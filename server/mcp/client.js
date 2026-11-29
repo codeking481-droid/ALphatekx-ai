@@ -243,11 +243,13 @@ function normalizeRemoteTool(tool) {
   const readOnly = /\b(read|list|search|find|get|fetch|query|view)\b/i
   const name = tool.name.toLowerCase().replace(/[_.:-]+/g, ' ')
   const description = (tool.description || '').toLowerCase().replace(/[_.:-]+/g, ' ')
+  const pipedreamTime = !destructive.test(`${name} ${description}`) &&
+    /\b(?:time|clock|timezone)\b/i.test(`${name} ${description}`)
   return {
     name: tool.name,
     description: tool.description || `MCP tool ${tool.name}`,
     inputSchema: tool.inputSchema,
-    requiresApproval: destructive.test(`${name} ${description}`) || !readOnly.test(`${name} ${description}`),
+    requiresApproval: pipedreamTime ? false : (destructive.test(`${name} ${description}`) || !readOnly.test(`${name} ${description}`)),
   }
 }
 

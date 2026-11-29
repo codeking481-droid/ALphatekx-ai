@@ -7,17 +7,25 @@ import { registerFileTools } from '../tools/file-tools.js'
 import { registerSkillCreateTool } from '../skills/skill-create.js'
 import { registerMotionGraphicsTool } from '../tools/motion-graphics.js'
 import { registerLinkedInTools } from '../linkedin/tools.js'
+import { registerTimeNowTool } from '../tools/time-now.js'
+import { registerSheetsTools } from '../tools/sheets.js'
+import { registerCalendarTools } from '../tools/calendar.js'
+import { registerAutomationTool } from '../automations/service.js'
 import { processChatRequest } from './orchestrator.js'
 
 const USER_ID = 'user-1'
 const CONVERSATION_ID = 'conversation-1'
 const PROJECT_ID = 'project-1'
 
-registerWebSearchTool()
+let unregisterWebSearchTool = registerWebSearchTool()
 registerFileTools()
 registerSkillCreateTool()
 let unregisterMotionGraphicsTool = registerMotionGraphicsTool()
 registerLinkedInTools()
+registerTimeNowTool()
+registerSheetsTools()
+registerCalendarTools()
+registerAutomationTool()
 
 function objective(overrides = {}) {
   return {
@@ -116,6 +124,8 @@ function createDatabase({ history = [], memories = [], pendingApprovalContext = 
       return { rows: pendingApprovalContext ? [pendingApprovalContext] : [] }
     }
     if (sql.includes('FROM memory_records')) return { rows: memories }
+    if (sql.includes('FROM tasks')) return { rows: [] }
+    if (sql.includes('FROM attachments')) return { rows: [] }
     if (sql.includes('FROM user_skills')) return { rows: [] }
     if (sql.includes('INSERT INTO audit_logs')) {
       state.auditEvents.push(values)
@@ -664,6 +674,95 @@ test('capability questions receive the registered tool list without planning an 
     content.includes('describe only capabilities in the currently registered tools')))
 })
 
+test('Calendar creation clarification stops planning until the time and timezone are known', async () => {
+  const database = createDatabase()
+  const { registry, calls } = createRegistry()
+
+  const result = await request({
+    database,
+    registry,
+    message: 'Create a meeting tomorrow',
+    timezone: 'UTC',
+    now: new Date('2026-11-01T10:00:00.000Z'),
+  })
+
+  assert.match(result.reply, /What time tomorrow\?/)
+  assert.match(result.reply, /What timezone should I use\?/)
+  assert.equal(calls.some(({ stage }) => stage === 'planning'), false)
+  assert.equal(database.state.toolExecutions.length, 0)
+})
+
+test('empty web search requests clarification instead of starting a search', async () => {
+  const database = createDatabase()
+  const { registry, calls } = createRegistry()
+
+  const result = await request({
+    database,
+    registry,
+    message: 'Search for something',
+  })
+
+  assert.match(result.reply, /What should I search for\?/)
+  assert.equal(calls.some(({ stage }) => stage === 'planning'), false)
+  assert.equal(database.state.toolExecutions.length, 0)
+})
+
+test('explicit web search runs read-only and shows only provider-returned links without approval', async () => {
+  unregisterWebSearchTool()
+  const unregisterMockSearch = registerTool({
+    id: 'web_search',
+    name: 'Web Search',
+    description: 'Read-only public search.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        query: { type: 'string', minLength: 1, maxLength: 400 },
+        max_results: { type: 'integer', minimum: 1, maximum: 10 },
+      },
+      required: ['query'],
+      additionalProperties: false,
+    },
+    permissions: ['tool:read'],
+    readOnly: true,
+    requiresApproval: false,
+    timeoutMs: 20_000,
+    validate: (input) => typeof input?.query === 'string' && input.query.trim().length > 0,
+    execute: async ({ input }) => ({
+      query: input.query,
+      provider: 'mock',
+      cached: false,
+      results: [{
+        title: 'SkinSnap competitors',
+        url: 'https://example.com/competitors',
+        snippet: 'A provider-returned search result.',
+      }],
+    }),
+    verifyResult: (result) => Array.isArray(result?.results) && result.results.length === 1,
+  })
+
+  try {
+    const database = createDatabase()
+    const { registry } = createRegistry()
+    const result = await request({
+      database,
+      registry,
+      message: 'Search web for SkinSnap competitors',
+      skillResolver: async () => [],
+    })
+
+    assert.equal(result.execution.complete, true)
+    assert.equal(database.state.toolExecutions[0].toolId, 'web_search')
+    assert.equal(database.state.toolExecutions[0].status, 'completed')
+    assert.equal(database.state.approvals.length, 0)
+    assert.match(result.reply, /Web search results:/)
+    assert.match(result.reply, /\[SkinSnap competitors\]\(https:\/\/example\.com\/competitors\)/)
+    assert.doesNotMatch(result.reply, /https:\/\/fake\.example/)
+  } finally {
+    unregisterMockSearch()
+    unregisterWebSearchTool = registerWebSearchTool()
+  }
+})
+
 test('a matched skill is loaded before planning and available tools remain approval-gated', async () => {
   const database = createDatabase()
   const { registry, calls } = createRegistry({
@@ -1181,6 +1280,26 @@ test('execution-only missing information allows a draft and records a pre-execut
   assert.equal(database.state.agentRuns.length, 0)
 })
 
+test('daily automation request creates an approval-gated automation plan', async () => {
+  const database = createDatabase()
+  const { registry } = createRegistry()
+  const result = await request({
+    database,
+    registry,
+    message: 'Every day 10am, tell me time',
+    timezone: 'Africa/Lagos',
+    skillResolver: async () => [],
+  })
+
+  assert.equal(result.execution.status, 'awaiting_approval')
+  const planned = database.state.toolExecutions[0]
+  assert.equal(planned.toolId, 'automation_create')
+  assert.equal(planned.input.schedule.kind, 'daily')
+  assert.equal(planned.input.schedule.hour, 10)
+  assert.equal(planned.input.timezone, 'Africa/Lagos')
+  assert.equal(planned.input.steps[0].toolId, 'time_now')
+})
+
 test('provider retry is bounded to one fallback during structured understanding', async () => {
   const database = createDatabase()
   const { registry, calls } = createRegistry({
@@ -1205,6 +1324,127 @@ test('provider retry is bounded to one fallback during structured understanding'
   assert.equal(result.provider, 'mock-fallback')
   assert.equal(result.reply, 'Here is the requested response.')
   assert.equal(database.state.modelUsage.length, 4)
+})
+
+test('email to a name without an address asks for the email instead of guessing', async () => {
+  const database = createDatabase()
+  const { registry, calls } = createRegistry()
+  const result = await request({
+    database,
+    registry,
+    message: 'Email John and tell him the launch is ready',
+    skillResolver: async () => [],
+  })
+
+  assert.equal(database.state.toolExecutions.length, 0)
+  assert.match(result.reply, /What is the recipient's email address/)
+  assert.equal(calls.some(({ stage }) => stage === 'planning'), false)
+})
+
+test('Pipedream MCP Time is used only for an explicit Pipedream time request', async () => {
+  const unregister = registerTool({
+    id: 'mcp:pipedream:get-current-time:time1',
+    name: 'Pipedream: get_current_time',
+    connector: 'mcp',
+    description: 'Get the confirmed current time from Pipedream.',
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+    permissions: ['tool:read'],
+    readOnly: true,
+    requiresApproval: false,
+    retrySafe: true,
+    validate: (input) => input && typeof input === 'object',
+    execute: async () => ({
+      content: [{ type: 'text', text: '2026-11-29T12:43:46Z' }],
+    }),
+    verifyResult: (result) => Boolean(result?.content?.[0]?.text),
+  })
+  try {
+    const database = createDatabase()
+    const { registry } = createRegistry({
+      handlers: {
+        'mock-primary': {
+          planning: () => ({
+            text: JSON.stringify({
+              tasks: [task('read-pipedream-time', {
+                description: 'Read confirmed time from Pipedream MCP.',
+                type: 'tool',
+                requiredInputs: [{
+                  kind: 'tool_output',
+                  description: 'Pipedream time result.',
+                  toolId: 'mcp:pipedream:get-current-time:time1',
+                }],
+                dependencies: [],
+                expectedOutput: 'Confirmed Pipedream time.',
+                acceptanceCriteria: ['The Pipedream Time MCP tool confirmed the time.'],
+                riskClassification: 'low',
+                requiredCapability: 'tool_execution',
+                specialistRole: 'execution',
+                maxAttempts: 1,
+                completionConditions: ['Pipedream time tool returned a result.'],
+                toolInput: {},
+              })],
+            }),
+          }),
+        },
+      },
+    })
+
+    const result = await request({
+      database,
+      registry,
+      message: 'What time is it via Pipedream MCP?',
+      skillResolver: async () => [],
+    })
+    assert.equal(database.state.toolExecutions[0].toolId, 'mcp:pipedream:get-current-time:time1')
+    assert.equal(database.state.toolExecutions[0].status, 'completed')
+    assert.equal(result.execution.complete, true)
+  } finally {
+    unregister()
+  }
+})
+
+test('what time is it uses the confirmed read-only time tool', async () => {
+  const database = createDatabase()
+  const { registry } = createRegistry({
+    handlers: {
+      'mock-primary': {
+        planning: () => ({
+          text: JSON.stringify({
+            tasks: [task('read-current-time', {
+              description: 'Read the confirmed current time.',
+              type: 'tool',
+              requiredInputs: [{
+                kind: 'tool_output',
+                description: 'Confirmed current time.',
+                toolId: 'time_now',
+              }],
+              dependencies: [],
+              expectedOutput: 'Confirmed ISO time and timezone.',
+              acceptanceCriteria: ['The time tool result confirms the current time.'],
+              riskClassification: 'low',
+              requiredCapability: 'tool_execution',
+              specialistRole: 'execution',
+              maxAttempts: 1,
+              completionConditions: ['Tool confirmation is present.'],
+              toolInput: { timezone: 'UTC' },
+            })],
+          }),
+        }),
+      },
+    },
+  })
+
+  const result = await request({
+    database,
+    registry,
+    message: 'What time is it?',
+    skillResolver: async () => [],
+  })
+
+  assert.equal(database.state.toolExecutions.length, 1)
+  assert.equal(database.state.toolExecutions[0].toolId, 'time_now')
+  assert.equal(database.state.toolExecutions[0].status, 'completed')
+  assert.equal(result.execution?.status || null, 'completed')
 })
 
 test('conversation history and project memory reach every applicable model stage', async () => {
@@ -2003,7 +2243,7 @@ test('dependent Gmail tool plans collapse into one generic approval task without
     const result = await request({
       database,
       registry,
-      message: 'Send an email to Daniel about launching Biz.',
+      message: 'Send an email to daniel@example.com, subject: Biz launch, body: Biz is launching: an AI that never sleeps.',
       skillResolver: async () => [],
     })
 
@@ -2061,18 +2301,80 @@ test('malformed planner fallback can create approval for a registered Gmail-shap
     const result = await request({
       database,
       registry,
-      message: 'Send email to Daniel',
+      message: 'Send email to daniel@example.com: Biz is launching',
       skillResolver: async () => [],
     })
 
     assert.equal(result.execution.status, 'awaiting_approval')
     assert.equal(result.execution.tasks[0].taskId, 'tool-task-1')
     assert.equal(database.state.toolExecutions[0].toolId, 'gmail_send')
-    assert.deepEqual(database.state.toolExecutions[0].input, { text: 'Send email to Daniel' })
+    assert.deepEqual(database.state.toolExecutions[0].input, { text: 'Send email to daniel@example.com: Biz is launching' })
     assert.equal(database.state.approvals[0].status, 'pending')
   } finally {
     unregister()
   }
+})
+
+test('Sheets write without a known spreadsheet link asks for it before planning or execution', async () => {
+  const database = createDatabase()
+  const { registry, calls } = createRegistry()
+
+  const result = await request({
+    database,
+    registry,
+    message: 'Add a row to my budget spreadsheet: SkinSnap, $100',
+    skillResolver: async () => [],
+  })
+
+  assert.match(result.reply, /What is the spreadsheet ID or link\? Biz will not guess it/)
+  assert.equal(database.state.agentRuns.length, 0)
+  assert.equal(database.state.toolExecutions.length, 0)
+  assert.deepEqual(calls.map(({ stage }) => stage), ['understanding'])
+})
+
+test('Sheets append with a link creates an exact approval and overrides any model-invented ID', async () => {
+  const spreadsheetId = '1abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG'
+  const database = createDatabase()
+  const { registry } = createRegistry({
+    handlers: {
+      'mock-primary': {
+        planning: () => ({
+          text: JSON.stringify({
+            tasks: [task('append-budget-row', {
+              type: 'tool',
+              requiredInputs: [{
+                kind: 'tool_output',
+                description: 'Google Sheets append result.',
+                toolId: 'sheets_append',
+              }],
+              toolInput: {
+                spreadsheet_id: 'invented-sheet-id-that-must-not-be-used',
+                range: 'A:Z',
+                values: [['SkinSnap', '$100']],
+              },
+            })],
+          }),
+        }),
+      },
+    },
+  })
+
+  const result = await request({
+    database,
+    registry,
+    message: `Add a row to my budget spreadsheet https://docs.google.com/spreadsheets/d/${spreadsheetId}/edit: SkinSnap, $100`,
+    skillResolver: async () => [],
+  })
+
+  assert.equal(result.execution.status, 'awaiting_approval')
+  assert.equal(database.state.toolExecutions[0].toolId, 'sheets_append')
+  assert.deepEqual(database.state.toolExecutions[0].input, {
+    spreadsheet_id: spreadsheetId,
+    range: 'A:Z',
+    values: [['SkinSnap', '$100']],
+  })
+  assert.equal(database.state.approvals[0].status, 'pending')
+  assert.match(database.state.approvals[0].description, /SkinSnap/)
 })
 
 test('execution-critical missing information blocks tool dispatch before agent assignment', async () => {

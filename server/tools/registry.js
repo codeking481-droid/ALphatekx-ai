@@ -4,6 +4,192 @@ import { AsyncLocalStorage } from 'node:async_hooks'
 const tools = new Map()
 const scopedTools = new AsyncLocalStorage()
 
+/**
+ * Built-in tool contract reference.
+ *
+ * Every tool has:
+ * - name/id and description;
+ * - a JSON input schema and runtime validator;
+ * - permission and approval flags;
+ * - a timeout;
+ * - a verification function;
+ * - a normalized tool failure object.
+ *
+ * Normal tool failures use: { message, uncertain?, code?, toolExecution? }.
+ * Unknown tools are rejected before execution.
+ * MCP tools are dynamic, per-user scoped tools and follow the same contract.
+ */
+export const TOOL_REGISTRY_DOCUMENTATION = Object.freeze({
+  gmail_send: {
+    name: 'Send Gmail',
+    description: 'Send email after explicit approval to a verified recipient.',
+    inputSchema: '{ to: valid email, subject: string, body: string, project_id?: UUID }',
+    permissions: ['tool:approved'],
+    timeoutMs: 30000,
+    errorFormat: '{ message, uncertain?, code?, toolExecution? }',
+  },
+  gmail_read: {
+    name: 'Read Gmail',
+    description: 'Read Gmail metadata and snippets without full secret-bearing bodies.',
+    inputSchema: '{ query?: string, max_results?: 1-50 }',
+    permissions: ['tool:read'],
+    timeoutMs: 30000,
+    errorFormat: '{ message, uncertain?, code?, toolExecution? }',
+  },
+  sheets_read: {
+    name: 'Read Google Sheets',
+    description: 'Read a Google Sheets range through an enabled Pipedream MCP tool; return rows with recognizable secrets redacted.',
+    inputSchema: '{ spreadsheet_id | spreadsheet_url: required, range?: string }',
+    permissions: ['tool:read'],
+    timeoutMs: 30000,
+    errorFormat: '{ message, uncertain?, code?, toolExecution? }',
+  },
+  sheets_append: {
+    name: 'Append Google Sheets rows',
+    description: 'Append row values to Google Sheets only after explicit approval.',
+    inputSchema: '{ spreadsheet_id | spreadsheet_url: required, range: string, values: array<array> }',
+    permissions: ['tool:approved'],
+    timeoutMs: 30000,
+    errorFormat: '{ message, uncertain?, code?, toolExecution? }',
+  },
+  sheets_update: {
+    name: 'Update Google Sheets cells',
+    description: 'Update a Google Sheets range only after explicit approval.',
+    inputSchema: '{ spreadsheet_id | spreadsheet_url: required, range: string, values: array<array> }',
+    permissions: ['tool:approved'],
+    timeoutMs: 30000,
+    errorFormat: '{ message, uncertain?, code?, toolExecution? }',
+  },
+  calendar_list: {
+    name: 'List Google Calendar events',
+    description: 'Read event title, time, attendees, location, and event ID from Pipedream Calendar.',
+    inputSchema: '{ time_min?: ISO date-time, time_max?: ISO date-time, max_results?: 1-50 }',
+    permissions: ['tool:read'],
+    timeoutMs: 30000,
+    errorFormat: '{ message, uncertain?, code?, toolExecution? }',
+  },
+  calendar_create: {
+    name: 'Create Google Calendar event',
+    description: 'Create an event only after approval; requires explicit date-time and timezone.',
+    inputSchema: '{ title: string, start: ISO date-time, end: ISO date-time, description?: string, attendees?: email[], location?: string, timezone: IANA timezone }',
+    permissions: ['tool:approved'],
+    timeoutMs: 30000,
+    errorFormat: '{ message, uncertain?, code?, toolExecution? }',
+  },
+  calendar_delete: {
+    name: 'Delete Google Calendar event',
+    description: 'Delete a specific event only after approval and only with a verified event ID.',
+    inputSchema: '{ event_id: string }',
+    permissions: ['tool:approved'],
+    timeoutMs: 30000,
+    errorFormat: '{ message, uncertain?, code?, toolExecution? }',
+  },
+  linkedin_post: {
+    name: 'Publish LinkedIn Post',
+    description: 'Publish or schedule LinkedIn text only after Approvals.',
+    inputSchema: 'linkedin_post tool schema',
+    permissions: ['tool:approved'],
+    timeoutMs: 30000,
+    errorFormat: '{ message, uncertain?, code?, toolExecution? }',
+  },
+  computer_screenshot: {
+    name: 'Computer Screenshot',
+    description: 'Capture the current Windows desktop through the paired local Biz agent; read-only, no approval required.',
+    inputSchema: '{}',
+    permissions: ['tool:read'],
+    timeoutMs: 10000,
+    errorFormat: '{ message, uncertain?, code?, toolExecution? }',
+  },
+  computer_click: {
+    name: 'Computer Click',
+    description: 'Click once at a normalized screen coordinate after approval in Biz Approvals; never clicks blocked payment, deletion, or formatting controls.',
+    inputSchema: '{ x: 0-1000, y: 0-1000, button?: left|right, target_label?: string }',
+    permissions: ['tool:approved'],
+    timeoutMs: 10000,
+    errorFormat: '{ message, uncertain?, code?, toolExecution? }',
+  },
+  computer_type: {
+    name: 'Computer Type',
+    description: 'Type up to 500 non-secret characters in a verified safe GUI app after approval in Biz Approvals.',
+    inputSchema: '{ text: string (max 500), press_enter?: boolean }',
+    permissions: ['tool:approved'],
+    timeoutMs: 10000,
+    errorFormat: '{ message, uncertain?, code?, toolExecution? }',
+  },
+  computer_scroll: {
+    name: 'Computer Scroll',
+    description: 'Scroll once at a normalized screen coordinate after approval in Biz Approvals.',
+    inputSchema: '{ x: 0-1000, y: 0-1000, direction: up|down, amount: 1-10 }',
+    permissions: ['tool:approved'],
+    timeoutMs: 10000,
+    errorFormat: '{ message, uncertain?, code?, toolExecution? }',
+  },
+  computer_open_app: {
+    name: 'Computer Open App',
+    description: 'Open exactly one allowlisted GUI app after approval in Biz Approvals. Terminal, PowerShell, CMD, Settings, and Registry are blocked.',
+    inputSchema: '{ app_name: Notepad|Calculator|Chrome|Edge|Paint|File Explorer }',
+    permissions: ['tool:approved'],
+    timeoutMs: 10000,
+    errorFormat: '{ message, uncertain?, code?, toolExecution? }',
+  },
+  computer_key: {
+    name: 'Computer Key',
+    description: 'Press one approved safe key or key combination after approval in Biz Approvals; dangerous system shortcuts are blocked.',
+    inputSchema: '{ keys: supported safe key or combination }',
+    permissions: ['tool:approved'],
+    timeoutMs: 10000,
+    errorFormat: '{ message, uncertain?, code?, toolExecution? }',
+  },
+  time_now: {
+    name: 'Current time',
+    description: 'Return confirmed current time and timezone.',
+    inputSchema: '{ timezone?: IANA timezone }',
+    permissions: ['tool:read'],
+    timeoutMs: 5000,
+    errorFormat: '{ message, uncertain?, code?, toolExecution? }',
+  },
+  web_search: {
+    name: 'Web Search',
+    description: 'Read-only public web search via connected Pipedream Brave/Web Search first, then Tavily; returns provider-supplied title, URL, and snippet.',
+    inputSchema: '{ query: non-empty string, max_results?: 1-10 (default 5) }',
+    permissions: ['tool:read'],
+    timeoutMs: 20000,
+    errorFormat: '{ message, uncertain?, code?, toolExecution? }',
+  },
+  motion_graphics_create: {
+    name: 'Create motion graphic',
+    description: 'Save an approved safe standalone HTML animation.',
+    inputSchema: '{ filename: string, html: HTML string }',
+    permissions: ['tool:approved'],
+    timeoutMs: 30000,
+    errorFormat: '{ message, uncertain?, code?, toolExecution? }',
+  },
+  file_list: {
+    name: 'File List',
+    description: 'List files in the user workspace.',
+    inputSchema: '{ path?: workspace-relative path }',
+    permissions: ['tool:read'],
+    timeoutMs: 30000,
+    errorFormat: '{ message, uncertain?, code?, toolExecution? }',
+  },
+  file_read: {
+    name: 'File Read',
+    description: 'Read a text file in the user workspace.',
+    inputSchema: '{ path: workspace-relative path }',
+    permissions: ['tool:read'],
+    timeoutMs: 30000,
+    errorFormat: '{ message, uncertain?, code?, toolExecution? }',
+  },
+  file_write: {
+    name: 'File Write',
+    description: 'Write a text file after explicit approval.',
+    inputSchema: '{ path: workspace-relative path, content: string }',
+    permissions: ['tool:approved'],
+    timeoutMs: 30000,
+    errorFormat: '{ message, uncertain?, code?, toolExecution? }',
+  },
+})
+
 export function registerTool(tool) {
   if (typeof tool?.id !== 'string' || !/^[a-z0-9][a-z0-9._:-]{0,127}$/i.test(tool.id) ||
     typeof tool.description !== 'string' || !tool.description.trim() ||
@@ -18,6 +204,7 @@ export function registerTool(tool) {
     (tool.verifyResult !== undefined && typeof tool.verifyResult !== 'function') ||
     (tool.describeAction !== undefined && typeof tool.describeAction !== 'function') ||
     (tool.auditDetails !== undefined && typeof tool.auditDetails !== 'function') ||
+    (tool.validationMessage !== undefined && typeof tool.validationMessage !== 'function') ||
     (tool.normalizeInput !== undefined && typeof tool.normalizeInput !== 'function') ||
     (tool.approvalScope !== undefined && (typeof tool.approvalScope !== 'string' || !tool.approvalScope.trim() || tool.approvalScope.length > 512)) ||
     typeof tool.validate !== 'function' || !Array.isArray(tool.permissions) || !tool.permissions.length ||
@@ -61,7 +248,7 @@ export function getTool(id) {
 export function listTools() {
   const available = new Map(tools)
   for (const [id, tool] of scopedTools.getStore() || []) available.set(id, tool)
-  return [...available.values()].map(({ execute, validate, verifyResult, describeAction, auditDetails, normalizeInput, approvalScope, ...tool }) => tool)
+  return [...available.values()].map(({ execute, validate, verifyResult, describeAction, auditDetails, validationMessage, normalizeInput, approvalScope, ...tool }) => tool)
 }
 
 export function withScopedTools(toolsForScope, operation) {
@@ -90,6 +277,7 @@ export function getToolActionFingerprint(tool, input) {
       verifyResult: tool.verifyResult?.toString() || null,
       describeAction: tool.describeAction?.toString() || null,
       auditDetails: tool.auditDetails?.toString() || null,
+      validationMessage: tool.validationMessage?.toString() || null,
       normalizeInput: tool.normalizeInput?.toString() || null,
       input,
     }))

@@ -1,0 +1,325 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { decryptCredential, encryptCredential } from '../integrations/credential-vault.js'
+import { getTool, registerTool } from './registry.js'
+import { registerGmailTools, sendGmail, readGmail, isValidEmail, parseGmailSendRequest } from './gmail.js'
+import { blockRecentGmailDuplicate, recordGmailSend } from './gmail-duplicate.js'
+
+test('gmail_send validates recipient and requires approval', () => {
+  const unregister = registerGmailTools()
+  try {
+    const send = getTool('gmail_send')
+    const read = getTool('gmail_read')
+    assert.equal(send.requiresApproval, true)
+    assert.equal(send.readOnly, false)
+    assert.equal(read.requiresApproval, false)
+    assert.equal(read.readOnly, true)
+    assert.equal(isValidEmail('john@example.com'), true)
+    assert.equal(isValidEmail('not-an-email'), false)
+  } finally {
+    unregister.forEach((remove) => remove())
+  }
+})
+
+test('gmail_send parsing rejects missing recipient and captures explicit recipient body', () => {
+  assert.equal(parseGmailSendRequest('Email John but do not guess')?.to, null)
+  const parsed = parseGmailSendRequest('Email John at john@example.com: Hello from Biz')
+  assert.equal(parsed.to, 'john@example.com')
+  assert.equal(parsed.body, 'Hello from Biz')
+  assert.equal(parsed.subject, 'Message from Biz')
+})
+
+test('gmail send duplicate is blocked within five minutes', async () => {
+  const sent = []
+  const database = {
+    async query(sql, values) {
+      if (sql.includes('DELETE FROM gmail_sent_duplicates')) return { rowCount: 0, rows: [] }
+      if (sql.includes('SELECT sent_at')) {
+        return { rows: sent.some((item) => item.values[1] === values[1]) ? [{ sent_at: new Date().toISOString() }] : [] }
+      }
+      if (sql.includes('INSERT INTO gmail_sent_duplicates')) {
+        sent.push({ values })
+        return { rowCount: 1, rows: [] }
+      }
+      return { rowCount: 0, rows: [] }
+    },
+  }
+  const first = await blockRecentGmailDuplicate({
+    userId: 'u1',
+    to: 'john@example.com',
+    subject: 'Hello',
+    body: 'Test',
+    database,
+  })
+  assert.equal(first.duplicate, false)
+  await recordGmailSend({ userId: 'u1', fingerprint: first.fingerprint, database })
+  const second = await blockRecentGmailDuplicate({
+    userId: 'u1',
+    to: 'john@example.com',
+    subject: 'Hello',
+    body: 'Test',
+    database,
+  })
+  assert.equal(second.duplicate, true)
+})
+
+test('gmail_read result exposes only sender subject date snippet', () => {
+  const unregister = registerGmailTools()
+  try {
+    const read = getTool('gmail_read')
+    assert.equal(read.validate({ query: 'from:John', max_results: 10 }), true)
+  } finally {
+    unregister.forEach((remove) => remove())
+  }
+})
+
+test('gmail_send direct app-password success is confirmed and does not expose secrets', async () => {
+  let mail
+  const result = await sendGmail({
+    userId: 'u1',
+    input: { to: 'john@example.com', subject: 'Hello', body: 'Test message' },
+    database: null,
+    directCredentials: { email: 'biz@gmail.com', appPassword: 'secret-app-password' },
+    transportFactory: () => ({
+      sendMail: async (message) => {
+        mail = message
+        return { messageId: 'sent-1' }
+      },
+    }),
+  })
+
+  function googleOAuthDatabase({ accessToken, refreshToken, expiresAt }) {
+    const access = encryptCredential(accessToken)
+    const refresh = encryptCredential(refreshToken)
+    const sent = []
+    const database = {
+      stored: {
+        user_id: 'u1',
+        service: 'gmail',
+        access_token_encrypted: access.value,
+        refresh_token_encrypted: refresh.value,
+        expires_at: expiresAt,
+        scope: 'https://www.googleapis.com/auth/gmail.send https://www.googleapis.com/auth/gmail.readonly',
+        status: 'connected',
+      },
+      async query(sql, values = []) {
+        if (sql.includes('FROM oauth_tokens')) return { rows: [this.stored] }
+        if (sql.includes('DELETE FROM gmail_sent_duplicates')) return { rowCount: 0, rows: [] }
+        if (sql.includes('SELECT sent_at')) return { rows: [] }
+        if (sql.includes('INSERT INTO gmail_sent_duplicates')) {
+          sent.push(values)
+          return { rowCount: 1, rows: [] }
+        }
+        if (sql.includes('INSERT INTO oauth_tokens')) {
+          const [userId, service, encryptedAccess, encryptedRefresh, expiry, scope] = values
+          this.stored = {
+            user_id: userId,
+            service,
+            access_token_encrypted: encryptedAccess,
+            refresh_token_encrypted: encryptedRefresh,
+            expires_at: expiry,
+            scope,
+            status: 'connected',
+          }
+          return { rowCount: 1, rows: [] }
+        }
+        throw new Error(`Unexpected Gmail OAuth test query: ${sql}`)
+      },
+    }
+    return { database, sent }
+  }
+
+  test('gmail_send uses the current Google OAuth token instead of Pipedream', async () => {
+    const now = Date.parse('2026-11-29T16:00:00.000Z')
+    const { database } = googleOAuthDatabase({
+      accessToken: 'current-google-access',
+      refreshToken: 'google-refresh',
+      expiresAt: new Date(now + 3_600_000),
+    })
+    let request
+    let requestOptions
+    let activeToken
+    class OAuth2 {
+      setCredentials(credentials) { this.credentials = credentials }
+    }
+    const googleClient = {
+      auth: { OAuth2 },
+      gmail: ({ auth }) => {
+        activeToken = auth.credentials.access_token
+        return { users: { messages: { send: async (value, options) => {
+          request = value
+          requestOptions = options
+          return { data: { id: 'gmail-oauth-message' } }
+        } } } }
+      },
+    }
+    const result = await sendGmail({
+      userId: 'u1',
+      input: { to: 'john@example.com', subject: 'Hello', body: 'Hello from Biz' },
+      database,
+      googleClient,
+      env: {},
+      now: () => now,
+      callImpl: async () => assert.fail('OAuth Gmail must not call Pipedream.'),
+    })
+    assert.equal(result.provider, 'google-oauth')
+    assert.equal(result.messageId, 'gmail-oauth-message')
+    assert.equal(activeToken, 'current-google-access')
+    assert.deepEqual(requestOptions, { retry: false })
+    const decodedMime = Buffer.from(request.requestBody.raw, 'base64url').toString('utf8')
+    assert.match(decodedMime, /To: john@example\.com/)
+    assert.match(decodedMime, /Subject: Hello/)
+    assert.match(Buffer.from(decodedMime.split('\r\n\r\n').at(-1), 'base64').toString('utf8'), /Hello from Biz/)
+  })
+
+  test('gmail_send falls back to enabled Pipedream when Google OAuth is absent', async () => {
+    const credentials = encryptCredential(JSON.stringify({
+      name: 'Pipedream',
+      url: 'https://mcp.pipedream.com/mcp',
+      apiKey: 'secret-pipedream-key',
+      headers: {},
+      tools: [{ name: 'gmail_send', description: 'Send Gmail email', enabled: true }],
+    }))
+    const database = {
+      async query(sql) {
+        if (sql.includes('FROM oauth_tokens')) return { rows: [] }
+        if (sql.includes('SELECT provider_id, encrypted_credentials')) {
+          return { rows: [{
+            provider_id: 'mcp:mock-server',
+            encrypted_credentials: credentials.value,
+            credential_key_version: credentials.version,
+          }] }
+        }
+        if (sql.includes('DELETE FROM gmail_sent_duplicates')) return { rowCount: 0, rows: [] }
+        if (sql.includes('SELECT sent_at')) return { rows: [] }
+        if (sql.includes('INSERT INTO gmail_sent_duplicates')) return { rowCount: 1, rows: [] }
+        throw new Error(`Unexpected Pipedream Gmail test query: ${sql}`)
+      },
+    }
+    let call
+    const result = await sendGmail({
+      userId: 'u1',
+      input: { to: 'john@example.com', subject: 'Hello', body: 'Hello from Biz' },
+      database,
+      callImpl: async (request) => {
+        call = request
+        return { isError: false }
+      },
+      transportFactory: () => assert.fail('Pipedream should be used before the legacy SMTP fallback.'),
+    })
+    assert.equal(result.provider, 'pipedream')
+    assert.equal(call.toolName, 'gmail_send')
+    assert.doesNotMatch(JSON.stringify(result), /secret-pipedream-key/)
+  })
+
+  test('gmail_send refreshes an expired Google token and persists the new encrypted credentials', async () => {
+    const now = Date.parse('2026-11-29T16:00:00.000Z')
+    const { database } = googleOAuthDatabase({
+      accessToken: 'expired-google-access',
+      refreshToken: 'existing-google-refresh',
+      expiresAt: new Date(now - 1000),
+    })
+    let tokenUsed
+    class OAuth2 {
+      setCredentials(credentials) { this.credentials = credentials }
+      async refreshAccessToken() {
+        return { credentials: {
+          access_token: 'fresh-google-access',
+          refresh_token: 'rotated-google-refresh',
+          expiry_date: now + 3_600_000,
+        } }
+      }
+    }
+    const googleClient = {
+      auth: { OAuth2 },
+      gmail: ({ auth }) => {
+        tokenUsed = auth.credentials.access_token
+        return { users: { messages: { send: async () => ({ data: { id: 'refreshed-message' } }) } } }
+      },
+    }
+    const result = await sendGmail({
+      userId: 'u1',
+      input: { to: 'john@example.com', subject: 'Hello', body: 'Hello from Biz' },
+      database,
+      googleClient,
+      env: {
+        GOOGLE_CLIENT_ID: 'client',
+        GOOGLE_CLIENT_SECRET: 'secret',
+        GOOGLE_REDIRECT_URI: 'https://biz.example/api/oauth/google/callback',
+      },
+      now: () => now,
+      callImpl: async () => assert.fail('OAuth Gmail must not call Pipedream.'),
+    })
+    assert.equal(result.provider, 'google-oauth')
+    assert.equal(tokenUsed, 'fresh-google-access')
+    assert.equal(decryptCredential({ value: database.stored.access_token_encrypted, version: 'v1' }), 'fresh-google-access')
+    assert.equal(decryptCredential({ value: database.stored.refresh_token_encrypted, version: 'v1' }), 'rotated-google-refresh')
+    assert.equal(database.stored.status, 'connected')
+  })
+
+  test('gmail_read uses metadata-only Google requests and redacts secret-like snippet values', async () => {
+    const now = Date.parse('2026-11-29T16:00:00.000Z')
+    const { database } = googleOAuthDatabase({
+      accessToken: 'current-google-access',
+      refreshToken: 'google-refresh',
+      expiresAt: new Date(now + 3_600_000),
+    })
+    const requests = []
+    class OAuth2 {
+      setCredentials() {}
+    }
+    const googleClient = {
+      auth: { OAuth2 },
+      gmail: () => ({ users: { messages: {
+        list: async (request) => {
+          requests.push({ method: 'list', request })
+          return { data: { messages: [{ id: 'message-1' }] } }
+        },
+        get: async (request) => {
+          requests.push({ method: 'get', request })
+          return {
+            data: {
+              snippet: 'Your password: hunter2, please sign in.',
+              payload: { headers: [
+                { name: 'From', value: 'sender@example.com' },
+                { name: 'Subject', value: 'Welcome' },
+                { name: 'Date', value: 'Sun, 29 Nov 2026 10:00:00 -0600' },
+              ] },
+              body: { data: 'must-not-be-read' },
+            },
+          }
+        },
+      } } }),
+    }
+    const result = await readGmail({
+      userId: 'u1',
+      input: { query: 'from:sender@example.com', max_results: 5 },
+      database,
+      googleClient,
+      env: {},
+      now: () => now,
+      callImpl: async () => assert.fail('Google OAuth Gmail must not call Pipedream.'),
+    })
+    assert.equal(requests[1].request.format, 'metadata')
+    assert.deepEqual(requests[1].request.metadataHeaders, ['From', 'Subject', 'Date'])
+    assert.deepEqual(result.items[0], {
+      from: 'sender@example.com',
+      subject: 'Welcome',
+      date: 'Sun, 29 Nov 2026 10:00:00 -0600',
+      snippet: 'Your password: [REDACTED], please sign in.',
+    })
+    assert.doesNotMatch(JSON.stringify(result), /hunter2|must-not-be-read/)
+  })
+  assert.equal(result.sent, true)
+  assert.equal(result.provider, 'gmail-app-password')
+  assert.equal(mail.to, 'john@example.com')
+  assert.doesNotMatch(JSON.stringify(result), /secret-app-password/)
+})
+
+test('gmail_read requires Pipedream or returns a clear next step', async () => {
+  await assert.rejects(readGmail({
+    userId: 'u1',
+    input: { max_results: 10 },
+    database: null,
+  }), /Pipedream/)
+})

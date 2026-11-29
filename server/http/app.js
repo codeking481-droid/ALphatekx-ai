@@ -26,9 +26,30 @@ import { requestContext } from '../observability/request-context.js'
 import { decideApproval } from '../tools/executor.js'
 import { getTool, parseApprovalDescription } from '../tools/registry.js'
 import { registerWebSearchTool } from '../tools/web-search.js'
+import { registerTimeNowTool } from '../tools/time-now.js'
+import { registerAutomationTool } from '../automations/service.js'
+import { registerGmailTools } from '../tools/gmail.js'
+import { registerSheetsTools } from '../tools/sheets.js'
+import { registerCalendarTools } from '../tools/calendar.js'
+import {
+  beginGoogleOAuth,
+  completeGoogleOAuth,
+  disconnectGoogleOAuth,
+  listGoogleOAuthStatus,
+} from '../google/oauth.js'
+import { getIntegrationCredentials, storeIntegrationCredentials, revokeIntegration } from '../integrations/service.js'
 import { registerFileTools } from '../tools/file-tools.js'
 import { registerMotionGraphicsTool } from '../tools/motion-graphics.js'
 import { registerSkillCreateTool } from '../skills/skill-create.js'
+import { registerComputerTools } from '../computer/tools.js'
+import {
+  claimNextComputerCommand,
+  createApprovedComputerCommand,
+  getOwnedComputerCommand,
+  recordComputerCommandResult,
+  validatePngScreenshot,
+} from '../computer/commands.js'
+import { getComputerSigningPublicKey } from '../computer/authorization.js'
 import { extractSkillUpload, MAX_SKILL_UPLOAD_BYTES } from '../skills/archive.js'
 import { normalizeSkillUpload } from '../skills/loader.js'
 import { createCorsMiddleware } from './cors.js'
@@ -62,6 +83,7 @@ import {
   removeMcpServer,
   setMcpToolEnabled,
 } from '../mcp/registry.js'
+import { createMcpCorsMiddleware, createMcpRequireUser, createMcpRouter } from '../mcp/server.js'
 import {
   listSupportedApiKeyProviders,
   listUserApiKeys,
@@ -70,6 +92,13 @@ import {
   withUserProviderRegistry,
 } from '../settings/byok.js'
 import { freeQuotaFailureMessage } from '../providers/fallback-chain.js'
+import {
+  listAutomations,
+  getAutomation,
+  updateAutomation,
+  deleteAutomation,
+  listAutomationRuns,
+} from '../automations/service.js'
 
 const app = express()
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: MAX_FILE_BYTES, files: 1 } })
@@ -79,16 +108,33 @@ const skillUpload = multer({
 })
 const chatRateLimit = createRateLimiter({ limit: 10, windowMs: 60_000 })
 registerWebSearchTool()
+registerTimeNowTool()
+registerAutomationTool()
+registerGmailTools()
+registerSheetsTools()
+registerCalendarTools()
 registerLinkedInTools()
 registerFileTools()
 registerMotionGraphicsTool()
 registerSkillCreateTool()
+registerComputerTools()
 
 app.disable('x-powered-by')
 app.use(requestContext)
 app.use('/api', createCorsMiddleware(config.webOrigin))
 app.all('/api/auth/*', toNodeHandler(auth))
+app.use('/api/computer', express.json({ limit: '8mb' }))
 app.use(express.json({ limit: '1mb' }))
+app.use('/mcp', createMcpCorsMiddleware())
+app.use('/mcp', createMcpRouter({
+  requireUser: createMcpRequireUser((headers) => auth.api.getSession({ headers })),
+  database: pool,
+}))
+
+app.get('/api/computer/signing-key', (_req, res) => {
+  res.set('Cache-Control', 'public, max-age=300')
+  res.json({ public_key: getComputerSigningPublicKey(config.authSecret) })
+})
 
 app.get('/api/health', async (_req, res, next) => {
   try {
@@ -135,6 +181,119 @@ app.delete('/api/linkedin/disconnect', requireUser, async (req, res, next) => {
     await disconnectLinkedIn({ userId: req.user.id })
     res.status(204).end()
   } catch (error) {
+    next(error)
+  }
+})
+
+app.get('/api/gmail/status', requireUser, async (req, res, next) => {
+  try {
+    const direct = await getIntegrationCredentials({
+      userId: req.user.id,
+      providerId: 'gmail_direct',
+      database: pool,
+    })
+    res.json({
+      directConnected: Boolean(direct?.email),
+      email: direct?.email || null,
+      method: direct?.email ? 'Gmail app password (SMTP)' : null,
+    })
+  } catch (error) {
+    next(error)
+  }
+})
+
+app.post('/api/gmail/connect', requireUser, requireObjectBody, async (req, res, next) => {
+  try {
+    const email = typeof req.body.email === 'string' ? req.body.email.trim() : ''
+    const appPassword = typeof req.body.app_password === 'string' ? req.body.app_password.replace(/\s+/g, '') : ''
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      return res.status(400).json({ error: 'Enter a valid Gmail address.' })
+    }
+    if (!appPassword || appPassword.length < 16 || appPassword.length > 128) {
+      return res.status(400).json({ error: 'Enter a Gmail app password. Next step: create one in Google Account security.' })
+    }
+    await storeIntegrationCredentials({
+      userId: req.user.id,
+      providerId: 'gmail_direct',
+      credentials: { email, appPassword, method: 'smtp-app-password' },
+      scopes: ['smtp.send'],
+      database: pool,
+    })
+    res.status(201).json({ connected: true, email, method: 'Gmail app password (SMTP)' })
+  } catch (error) {
+    next(error)
+  }
+})
+
+app.delete('/api/gmail/disconnect', requireUser, async (req, res, next) => {
+  try {
+    await revokeIntegration({ userId: req.user.id, providerId: 'gmail_direct', database: pool })
+    res.status(204).end()
+  } catch (error) {
+    next(error)
+  }
+})
+
+app.get('/api/oauth/status', requireUser, async (req, res, next) => {
+  try {
+    res.set('Cache-Control', 'no-store')
+    res.json(await listGoogleOAuthStatus({ userId: req.user.id, database: pool }))
+  } catch (error) {
+    next(error)
+  }
+})
+
+app.get('/api/oauth/google/start', requireUser, async (req, res, next) => {
+  try {
+    res.set('Cache-Control', 'no-store')
+    const url = await beginGoogleOAuth({
+      userId: req.user.id,
+      service: req.query.service,
+      database: pool,
+    })
+    res.redirect(302, url)
+  } catch (error) {
+    if (error.status === 503 && /Google OAuth not configured/.test(error.message)) {
+      return res.status(503).json({ error: 'Google OAuth not configured.' })
+    }
+    if (error.status === 400) return res.status(400).json({ error: error.message })
+    next(error)
+  }
+})
+
+app.get('/api/oauth/google/callback', async (req, res) => {
+  res.set('Cache-Control', 'no-store')
+  const destination = new URL('/connections', config.webOrigin)
+  try {
+    const result = await completeGoogleOAuth({
+      state: req.query.state,
+      code: req.query.code,
+      providerError: req.query.error,
+      database: pool,
+    })
+    if (result.denied) {
+      destination.searchParams.set('oauth_error', 'denied')
+      destination.searchParams.set('service', result.service)
+    } else {
+      destination.searchParams.set('connected', result.service)
+    }
+  } catch {
+    destination.searchParams.set('oauth_error', 'failed')
+  }
+  res.redirect(302, destination.toString())
+})
+
+app.delete('/api/oauth/google/:service', requireUser, async (req, res, next) => {
+  try {
+    res.json(await disconnectGoogleOAuth({
+      userId: req.user.id,
+      service: req.params.service,
+      database: pool,
+    }))
+  } catch (error) {
+    if (error.status === 400 || error.status === 502) {
+      return res.status(error.status).json({ error: error.message })
+    }
     next(error)
   }
 })
@@ -470,7 +629,7 @@ app.post('/api/chat', requireUser, chatRateLimit, requireObjectBody, async (req,
       return res.status(400).json({ error: 'The timezone is invalid.' })
     }
     let projectId = req.body.project_id ?? null
-    const conversationId = req.body.conversation_id ?? null
+    let conversationId = req.body.conversation_id ?? null
     if (projectId !== null && !isUuid(projectId)) {
       return res.status(400).json({ error: 'The project ID is invalid.' })
     }
@@ -483,9 +642,6 @@ app.post('/api/chat', requireUser, chatRateLimit, requireObjectBody, async (req,
         [conversationId, req.user.id],
       )
       if (!rows[0]) return res.status(404).json({ error: 'Conversation not found.' })
-      if (projectId && rows[0].project_id && projectId !== rows[0].project_id) {
-        return res.status(409).json({ error: 'Conversation belongs to a different project.' })
-      }
       projectId = projectId || rows[0].project_id
     }
     if (projectId) {
@@ -495,15 +651,22 @@ app.post('/api/chat', requireUser, chatRateLimit, requireObjectBody, async (req,
       )
       if (!rowCount) return res.status(404).json({ error: 'Project not found.' })
     }
-    if (!conversationId && !projectId) {
-      const requestedProjectName = parseCreateProjectRequest(message)
-      if (requestedProjectName) {
-        const existing = await findProjectByName({ userId: req.user.id, name: requestedProjectName })
-        const project = existing || await createProject({ userId: req.user.id, name: requestedProjectName })
-        projectId = project.id
-      } else {
-        const mentionedProject = await findProjectMention({ userId: req.user.id, message })
-        projectId = mentionedProject?.id || null
+    const requestedProjectName = parseCreateProjectRequest(message)
+    if (requestedProjectName) {
+      const existing = await findProjectByName({ userId: req.user.id, name: requestedProjectName })
+      const project = existing || await createProject({ userId: req.user.id, name: requestedProjectName })
+      projectId = project.id
+    } else {
+      const mentionedProject = await findProjectMention({ userId: req.user.id, message })
+      if (mentionedProject) projectId = mentionedProject.id
+    }
+    if (conversationId && projectId) {
+      const { rows } = await pool.query(
+        'SELECT project_id FROM conversations WHERE id = $1 AND user_id = $2',
+        [conversationId, req.user.id],
+      )
+      if (rows[0]?.project_id && rows[0].project_id !== projectId) {
+        conversationId = null
       }
     }
     const attachments = Array.isArray(req.body.attachments)
@@ -538,7 +701,12 @@ app.post('/api/chat', requireUser, chatRateLimit, requireObjectBody, async (req,
       requestId: req.requestId,
       timezone,
     })
-    res.status(202).json({ job_id: job.id, status: job.status, progress: job.progress })
+    res.status(202).json({
+      job_id: job.id,
+      status: job.status,
+      progress: job.progress,
+      project_id: projectId,
+    })
   } catch (error) {
     next(error)
   }
@@ -550,6 +718,59 @@ app.get('/api/jobs/:jobId', requireUser, async (req, res, next) => {
     const job = await getOwnedJob({ userId: req.user.id, jobId: req.params.jobId })
     if (!job) return res.status(404).json({ error: 'Job not found.' })
     res.json(job)
+  } catch (error) {
+    next(error)
+  }
+})
+
+app.post('/api/computer/commands/claim', requireUser, requireObjectBody, async (req, res, next) => {
+  try {
+    if (!isUuid(req.body.agent_id)) return res.status(400).json({ error: 'The local agent ID is invalid.' })
+    const command = await claimNextComputerCommand({
+      userId: req.user.id,
+      agentId: req.body.agent_id,
+      agentNonce: req.body.agent_nonce,
+      database: pool,
+    })
+    res.json({ command })
+  } catch (error) {
+    next(error)
+  }
+})
+
+app.get('/api/computer/commands/:commandId', requireUser, async (req, res, next) => {
+  try {
+    if (!isUuid(req.params.commandId)) return res.status(400).json({ error: 'The local computer command ID is invalid.' })
+    const command = await getOwnedComputerCommand({
+      userId: req.user.id,
+      commandId: req.params.commandId,
+      database: pool,
+    })
+    if (!command) return res.status(404).json({ error: 'The local computer command was not found.' })
+    res.json(command)
+  } catch (error) {
+    next(error)
+  }
+})
+
+app.post('/api/computer/commands/:commandId/result', requireUser, requireObjectBody, async (req, res, next) => {
+  try {
+    if (!isUuid(req.params.commandId) || !isUuid(req.body.agent_id)) {
+      return res.status(400).json({ error: 'The local computer command ID is invalid.' })
+    }
+    if (!['completed', 'failed'].includes(req.body.status)) {
+      return res.status(400).json({ error: 'The local computer result status is invalid.' })
+    }
+    const result = await recordComputerCommandResult({
+      userId: req.user.id,
+      agentId: req.body.agent_id,
+      commandId: req.params.commandId,
+      status: req.body.status,
+      result: req.body.result,
+      error: req.body.error,
+      database: pool,
+    })
+    res.json(result)
   } catch (error) {
     next(error)
   }
@@ -793,6 +1014,73 @@ app.get('/api/settings/plan', requireUser, async (req, res, next) => {
   }
 })
 
+app.get('/api/automations', requireUser, async (req, res, next) => {
+  try {
+    res.json({ items: await listAutomations({ userId: req.user.id }) })
+  } catch (error) {
+    next(error)
+  }
+})
+
+app.post('/api/automations', requireUser, requireObjectBody, async (req, res, next) => {
+  try {
+    res.status(400).json({
+      error: 'Automations can only be created through Biz chat approval. Send the schedule request in chat first.',
+    })
+  } catch (error) {
+    next(error)
+  }
+})
+
+app.get('/api/automations/:automationId', requireUser, async (req, res, next) => {
+  try {
+    if (!isUuid(req.params.automationId)) return res.status(400).json({ error: 'Automation ID is invalid.' })
+    const automation = await getAutomation({ userId: req.user.id, automationId: req.params.automationId })
+    if (!automation) return res.status(404).json({ error: 'Automation not found.' })
+    res.json(automation)
+  } catch (error) {
+    next(error)
+  }
+})
+
+app.patch('/api/automations/:automationId', requireUser, requireObjectBody, async (req, res, next) => {
+  try {
+    if (!isUuid(req.params.automationId)) return res.status(400).json({ error: 'Automation ID is invalid.' })
+    const automation = await updateAutomation({
+      userId: req.user.id,
+      automationId: req.params.automationId,
+      patch: req.body,
+    })
+    res.json(automation)
+  } catch (error) {
+    next(error)
+  }
+})
+
+app.delete('/api/automations/:automationId', requireUser, async (req, res, next) => {
+  try {
+    if (!isUuid(req.params.automationId)) return res.status(400).json({ error: 'Automation ID is invalid.' })
+    if (!await deleteAutomation({ userId: req.user.id, automationId: req.params.automationId })) {
+      return res.status(404).json({ error: 'Automation not found.' })
+    }
+    res.status(204).end()
+  } catch (error) {
+    next(error)
+  }
+})
+
+app.get('/api/automations/:automationId/runs', requireUser, async (req, res, next) => {
+  try {
+    if (!isUuid(req.params.automationId)) return res.status(400).json({ error: 'Automation ID is invalid.' })
+    res.json({ items: await listAutomationRuns({
+      userId: req.user.id,
+      automationId: req.params.automationId,
+    }) })
+  } catch (error) {
+    next(error)
+  }
+})
+
 app.post('/api/projects', requireUser, requireObjectBody, async (req, res, next) => {
   try {
     const name = typeof req.body.name === 'string' ? req.body.name.trim() : ''
@@ -850,7 +1138,9 @@ app.get('/api/approvals', requireUser, async (req, res, next) => {
           description: parseApprovalDescription(row.description)?.description || 'This approval record is stale and requires review.',
           tool_name: getTool(row.tool_id)?.name || row.tool_id,
           connector: getTool(row.tool_id)?.connector || 'unknown',
-          ...(row.tool_id === 'file_write' ? { input: parseStoredObject(tool_input) } : {}),
+          ...(row.tool_id === 'file_write' || row.tool_id.startsWith('computer_')
+            ? { input: parseStoredObject(tool_input) }
+            : {}),
         })),
       })
     })
@@ -975,14 +1265,65 @@ app.post('/api/approvals/:approvalId', requireUser, requireObjectBody, async (re
     if (req.body.remember_for_workspace !== undefined && typeof req.body.remember_for_workspace !== 'boolean') {
       return res.status(400).json({ error: 'remember_for_workspace must be a boolean.' })
     }
+    const source = await pool.query(
+      `SELECT r.input->>'source' AS source, e.id AS tool_execution_id,
+              e.tool_id, e.input AS tool_input, e.agent_run_id
+       FROM approval_requests a
+       JOIN tool_executions e ON e.id = a.tool_execution_id
+       JOIN agent_runs r ON r.id = e.agent_run_id AND r.user_id = a.user_id
+       WHERE a.id = $1 AND a.user_id = $2`,
+      [req.params.approvalId, req.user.id],
+    )
+    const isMcpApproval = source.rows[0]?.source === 'mcp'
+    const computerApproval = source.rows[0]?.tool_id?.startsWith('computer_') &&
+      source.rows[0]?.tool_id !== 'computer_screenshot'
+    if (computerApproval && req.body.decision === 'approved') {
+      if (req.body.remember_for_workspace === true) {
+        return res.status(400).json({ error: 'Computer actions cannot be remembered or auto-approved.' })
+      }
+      validatePngScreenshot(req.body.computer_screenshot_before)
+      const activeJob = await pool.query(
+        `SELECT id FROM jobs
+         WHERE user_id = $1 AND agent_run_id = $2 AND status = 'waiting_approval'
+         LIMIT 1`,
+        [req.user.id, source.rows[0].agent_run_id],
+      )
+      if (!activeJob.rowCount) {
+        return res.status(409).json({ error: 'The computer action has no active chat job to resume.' })
+      }
+    }
     const approvalResult = await withUserMcpTools({ userId: req.user.id, database: pool }, () => decideApproval({
       userId: req.user.id,
       approvalId: req.params.approvalId,
       decision: req.body.decision,
       requestId: req.requestId,
-      deferExecution: true,
+      deferExecution: !isMcpApproval,
       rememberForWorkspace: req.body.remember_for_workspace === true,
     }))
+    if (isMcpApproval) {
+      return res.json({
+        approval: approvalResult,
+        job_id: null,
+        status: approvalResult.status,
+      })
+    }
+    if (computerApproval && req.body.decision === 'approved') {
+      const commandId = await createApprovedComputerCommand({
+        userId: req.user.id,
+        approvalId: req.params.approvalId,
+        toolExecutionId: source.rows[0].tool_execution_id,
+        toolId: source.rows[0].tool_id,
+        input: parseStoredObject(source.rows[0].tool_input),
+        screenshotBefore: req.body.computer_screenshot_before,
+        database: pool,
+      })
+      return res.status(202).json({
+        approval: approvalResult,
+        job_id: null,
+        computer_command_id: commandId,
+        status: 'awaiting_local_agent',
+      })
+    }
     const execution = await pool.query(
       `SELECT e.agent_run_id, r.input->'continuation' AS continuation
        FROM approval_requests a

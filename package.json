@@ -10,6 +10,7 @@
     "dev:web": "vite",
     "start": "node server/index.js",
     "start:worker": "node server/job-worker.js",
+    "agent:computer": "node server/computer/agent-cli.js",
     "db:migrate": "node server/db/migrate.js",
     "build": "vite build",
     "lint": "eslint . --quiet",
@@ -24,6 +25,7 @@
   "dependencies": {
     "@hello-pangea/dnd": "^17.0.0",
     "@hookform/resolvers": "^4.1.2",
+    "@nut-tree-fork/nut-js": "^4.2.6",
     "@radix-ui/react-accordion": "^1.2.3",
     "@radix-ui/react-alert-dialog": "^1.1.6",
     "@radix-ui/react-aspect-ratio": "^1.1.2",
@@ -65,8 +67,10 @@
     "embla-carousel-react": "^8.5.2",
     "express": "^4.21.2",
     "framer-motion": "^11.16.4",
+    "googleapis": "^190.0.0",
     "html2canvas": "^1.4.1",
     "input-otp": "^1.4.2",
+    "jimp": "^0.22.10",
     "jspdf": "^4.2.1",
     "lodash": "^4.17.21",
     "lucide-react": "^0.475.0",
@@ -89,7 +93,8 @@
     "tailwind-merge": "^3.0.2",
     "tailwindcss-animate": "^1.0.7",
     "three": "^0.171.0",
-    "vaul": "^1.1.2"
+    "vaul": "^1.1.2",
+    "ws": "^8.18.3"
   },
   "devDependencies": {
     "@eslint/js": "^9.19.0",

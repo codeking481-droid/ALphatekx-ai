@@ -7,6 +7,7 @@ import PageContainer from "@/components/layout/PageContainer";
 import Section from "@/components/settings/Section";
 import { applyTheme, getTheme, setTheme } from "@/lib/theme";
 import { cn } from "@/lib/utils";
+import { setComputerAgentToken, useComputerAgent } from "@/components/computer/ComputerAgentContext";
 
 const THEMES = [
   { value: "dark", label: "Dark", icon: Moon },
@@ -40,6 +41,9 @@ export default function Settings() {
   const [aiProviders, setAiProviders] = useState([]);
   const [providerStatus, setProviderStatus] = useState({});
   const [providerTestBusy, setProviderTestBusy] = useState("");
+  const [computerToken, setComputerToken] = useState("");
+  const [computerNotice, setComputerNotice] = useState("");
+  const computerAgent = useComputerAgent();
 
   useEffect(() => {
     api.auth
@@ -104,6 +108,28 @@ export default function Settings() {
     }
   };
 
+  const refreshProviderAvailability = async (providerId) => {
+    try {
+      const { providers } = await api.providers.list();
+      setAiProviders((providers || []).filter((provider) =>
+        ["workers_ai", "groq", "openrouter", "gemini", "worker1"].includes(provider.id)
+      ));
+      setProviderStatus((current) => {
+        const next = { ...current };
+        delete next[providerId];
+        return next;
+      });
+    } catch {
+      setProviderStatus((current) => ({
+        ...current,
+        [providerId]: {
+          status: "failed",
+          error: "The key was saved, but provider availability couldn't be refreshed.",
+        },
+      }));
+    }
+  };
+
   const saveProfile = async () => {
     setSaving(true);
     setError("");
@@ -143,6 +169,7 @@ export default function Settings() {
       setKeyInputs((current) => ({ ...current, [provider]: "" }));
       setPlan((current) => ({ ...current, hasOwnKey: true }));
       setKeyNotice(`${keyProviders.find((item) => item.id === provider)?.name || provider} key saved securely.`);
+      await refreshProviderAvailability(provider);
     } catch (requestError) {
       setKeyError(requestError.message || "The API key couldn't be saved.");
     } finally {
@@ -160,6 +187,7 @@ export default function Settings() {
       setSavedKeys(next);
       setPlan((current) => ({ ...current, hasOwnKey: next.length > 0 }));
       setKeyNotice("The saved key was removed.");
+      await refreshProviderAvailability(provider);
     } catch (requestError) {
       setKeyError(requestError.message || "The API key couldn't be removed.");
     } finally {
@@ -260,12 +288,10 @@ export default function Settings() {
             const status = providerStatus[provider.id];
             const busy = providerTestBusy === provider.id;
             const initialStatus = !status && provider.available
-              ? "ready"
-              : !status && provider.id === "groq" && !provider.available
-                ? "not_set"
-                : !status
-                  ? "not_configured"
-                  : status.status;
+              ? "not_tested"
+              : !status
+                ? "not_configured"
+                : status.status;
             const saved = savedKeys.find((item) => item.provider === provider.id);
             const keySuffix = saved?.keySuffix || provider.keySuffix;
             return (
@@ -299,14 +325,13 @@ export default function Settings() {
                         Failed{status.upstreamStatus ? ` · HTTP ${status.upstreamStatus}` : ""}
                       </span>
                     )}
-                    {initialStatus === "not_set" && (
-                      <span className="text-[11.5px] text-muted-foreground">Not set</span>
-                    )}
                     {initialStatus === "not_configured" && (
-                      <span className="text-[11.5px] text-destructive">Not configured</span>
+                      <span className="text-[11.5px] text-destructive">
+                        Not configured{provider.id === "groq" ? " · add key" : ""}
+                      </span>
                     )}
-                    {initialStatus === "ready" && (
-                      <span className="text-[11.5px] text-muted-foreground">Ready to test</span>
+                    {initialStatus === "not_tested" && (
+                      <span className="text-[11.5px] text-muted-foreground">Configured · not tested</span>
                     )}
                     {initialStatus === "testing" && (
                       <span className="text-[11.5px] text-muted-foreground">Testing…</span>
@@ -401,6 +426,65 @@ export default function Settings() {
           {!aiProviders.some((provider) => provider.id === "workers_ai") && (
             <p className="text-[12.5px] text-muted-foreground">Workers AI credentials are not configured on the server.</p>
           )}
+        </div>
+      </Section>
+
+      <Section title="Local computer agent" description="Pair Biz with the local Windows agent. The token stays in this browser session and is never sent as a credential to Biz's server.">
+        <div className="max-w-xl space-y-3">
+          <div className="flex flex-wrap items-center gap-2 text-sm">
+            <span className={cn(
+              "h-2 w-2 rounded-full",
+              computerAgent.status === "connected" ? "bg-emerald-500" : "bg-muted-foreground/50",
+            )} />
+            <span>
+              {computerAgent.status === "connected" ? "Connected to local agent" :
+                computerAgent.status === "connecting" ? "Connecting…" :
+                  computerAgent.status === "not_configured" ? "Not paired" :
+                    computerAgent.status === "failed" ? "Pairing failed" : "Disconnected"}
+            </span>
+          </div>
+          {computerAgent.error && <p role="status" className="text-xs text-destructive">{computerAgent.error}</p>}
+          <p className="text-xs text-muted-foreground">
+            Start <code>npm run agent:computer</code> on your Windows PC, then paste its private pairing token here. Computer actions still require individual approval in Approvals.
+          </p>
+          <div className="flex flex-col gap-2 sm:flex-row">
+            <input
+              type="password"
+              autoComplete="new-password"
+              value={computerToken}
+              onChange={(event) => {
+                setComputerToken(event.target.value);
+                setComputerNotice("");
+              }}
+              placeholder="Local agent pairing token"
+              aria-label="Local computer agent pairing token"
+              className="h-10 min-w-0 flex-1 rounded-xl border border-border/80 bg-background px-3 text-sm text-foreground placeholder:text-muted-foreground/70 focus:outline-none focus:ring-2 focus:ring-ring/20"
+            />
+            <button
+              type="button"
+              disabled={computerToken.trim().length < 32}
+              onClick={() => {
+                setComputerAgentToken(computerToken);
+                setComputerToken("");
+                setComputerNotice("Pairing token saved for this browser session.");
+              }}
+              className="inline-flex h-10 items-center justify-center rounded-xl bg-primary px-4 text-xs font-medium text-primary-foreground disabled:opacity-50"
+            >
+              Pair agent
+            </button>
+            <button
+              type="button"
+              disabled={computerAgent.status === "not_configured"}
+              onClick={() => {
+                setComputerAgentToken("");
+                setComputerNotice("Local agent was unpaired.");
+              }}
+              className="inline-flex h-10 items-center justify-center rounded-xl border border-border px-4 text-xs font-medium text-muted-foreground disabled:opacity-50"
+            >
+              Unpair
+            </button>
+          </div>
+          {computerNotice && <p role="status" className="text-xs text-emerald-600">{computerNotice}</p>}
         </div>
       </Section>
 

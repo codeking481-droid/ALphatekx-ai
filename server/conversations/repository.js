@@ -17,7 +17,7 @@ export async function listConversations({ userId, search = '', cursor = null, li
   }
   values.push(parsedLimit + 1)
   const { rows } = await database.query(
-    `SELECT id, title, last_message, message_count, created_at, updated_at
+    `SELECT id, title, last_message, message_count, project_id, created_at, updated_at
      FROM conversations WHERE ${clauses.join(' AND ')}
      ORDER BY updated_at DESC, id DESC LIMIT $${values.length}`,
     values,
@@ -33,7 +33,7 @@ export async function listConversations({ userId, search = '', cursor = null, li
 
 export async function getConversation({ userId, conversationId, database = pool }) {
   const { rows } = await database.query(
-    `SELECT id, title, last_message, message_count, created_at, updated_at
+    `SELECT id, title, last_message, message_count, project_id, created_at, updated_at
      FROM conversations WHERE id = $1 AND user_id = $2`,
     [conversationId, userId],
   )
@@ -96,6 +96,7 @@ function toClientConversation(row) {
     title: row.title,
     last_message: row.last_message,
     message_count: row.message_count,
+    ...(row.project_id ? { project_id: row.project_id } : {}),
     created_date: row.created_at,
     updated_date: row.updated_at,
   }

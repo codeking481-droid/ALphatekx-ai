@@ -1,6 +1,6 @@
 import React from "react";
 import { Link, NavLink, useLocation } from "react-router-dom";
-import { History, Plus, Search, Settings2, Plug, ShieldCheck, Sparkles, Brain, FolderKanban } from "lucide-react";
+import { History, Plus, Search, Settings2, Plug, ShieldCheck, Sparkles, Brain, FolderKanban, Clock3 } from "lucide-react";
 import Brand from "@/components/Brand";
 import useCurrentUser from "@/hooks/useCurrentUser";
 import { cn } from "@/lib/utils";
@@ -8,6 +8,7 @@ import { cn } from "@/lib/utils";
 const ITEMS = [
   { label: "Search", to: "/history#search", icon: Search },
   { label: "Projects", to: "/projects", icon: FolderKanban },
+  { label: "Automations", to: "/automations", icon: Clock3 },
   { label: "History", to: "/history", icon: History },
   { label: "Connections", to: "/connections", icon: Plug },
   { label: "Approvals", to: "/approvals", icon: ShieldCheck },

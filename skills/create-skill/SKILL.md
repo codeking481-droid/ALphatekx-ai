@@ -3,6 +3,7 @@ name: create-skill
 description: Research a requested workflow and create a validated, reusable Markdown-only AlphaTekx skill.
 version: 1.0.0
 permissions:
+  - tool:read
   - tool:approved
 tools:
   - web_search

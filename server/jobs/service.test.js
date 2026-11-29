@@ -22,6 +22,7 @@ test('chat submission persists the input and structured clarification answers in
     userId: 'user-1',
     message: 'Search current weather',
     attachments: [],
+    projectId: 'skinsnap-id',
     clarificationAnswers,
     database,
   })
@@ -29,6 +30,7 @@ test('chat submission persists the input and structured clarification answers in
   assert.equal(job.id, 'job-1')
   assert.equal(inserted.message, 'Search current weather')
   assert.equal(inserted.conversation_id, null)
+  assert.equal(inserted.project_id, 'skinsnap-id')
   assert.deepEqual(inserted.clarification_answers, clarificationAnswers)
 })
 

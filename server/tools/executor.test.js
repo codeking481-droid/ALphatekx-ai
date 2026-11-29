@@ -214,6 +214,53 @@ test('LinkedIn posts still require a fresh approval even when a permission grant
   }
 })
 
+test('MCP-forced approval does not honor a saved permission grant', async () => {
+  const unregister = createTool('test-mcp-forced-approval')
+  let grantChecked = false
+  let approvalCreated = false
+  const database = {
+    async connect() {
+      return {
+        async query(sql) {
+          if (['BEGIN', 'COMMIT', 'ROLLBACK'].includes(sql)) return { rowCount: 0, rows: [] }
+          if (sql.includes('FROM agent_runs')) {
+            return { rowCount: 1, rows: [{ status: 'running', permissions: ['tool:approved'] }] }
+          }
+          if (sql.includes('FROM tool_permission_grants')) {
+            grantChecked = true
+            return { rowCount: 1, rows: [{}] }
+          }
+          if (sql.includes('SELECT id, status FROM tool_executions')) return { rowCount: 0, rows: [] }
+          if (sql.includes('INSERT INTO tool_executions')) return { rowCount: 1, rows: [{ id: 'execution-1' }] }
+          if (sql.includes('INSERT INTO approval_requests')) {
+            approvalCreated = true
+            return { rowCount: 1, rows: [{ id: 'approval-1' }] }
+          }
+          if (sql.includes('INSERT INTO audit_logs')) return { rowCount: 1, rows: [] }
+          assert.fail(`Unexpected query: ${sql}`)
+        },
+        release() {},
+      }
+    },
+  }
+
+  try {
+    const execution = await executeTool({
+      toolId: 'test-mcp-forced-approval',
+      userId: 'user-1',
+      agentRunId: 'run-1',
+      input: { value: 'write' },
+      database,
+      forceApproval: true,
+    })
+    assert.equal(execution.status, 'pending_approval')
+    assert.equal(approvalCreated, true)
+    assert.equal(grantChecked, false)
+  } finally {
+    unregister()
+  }
+})
+
 test('duplicate tool calls for the same agent run are rejected before recording another execution', async () => {
   let executions = 0
   const unregister = registerTool({

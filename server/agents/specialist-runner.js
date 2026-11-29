@@ -26,7 +26,7 @@ const SPECIALIST_REVIEW_SCHEMA = {
 
 export function getSpecialistAttemptLimit(task) {
   const definition = getSpecialistDefinition(task)
-  const plannedLimit = Math.min(task.maxAttempts, definition.maxAttempts)
+  const plannedLimit = Math.min(task.maxAttempts, definition.maxAttempts, 3)
   if (task.type !== 'tool') return plannedLimit
   const toolInput = task.requiredInputs.find((input) => input.kind === 'tool_output')
   const tool = getTool(toolInput?.toolId)

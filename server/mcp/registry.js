@@ -4,6 +4,9 @@ import { syncToolDefinitions } from '../tools/sync.js'
 import { validateJsonSchema } from '../tools/schema-validation.js'
 import { withScopedTools } from '../tools/registry.js'
 import { callMcpTool, listMcpTools, validateMcpHeaders, validateMcpUrl } from './client.js'
+import { blockRecentGmailDuplicate, recordGmailSend } from '../tools/gmail-duplicate.js'
+import { blockRecentSheetsDuplicate, recordSheetsWrite } from '../tools/sheets-duplicate.js'
+import { extractSpreadsheetId } from '../tools/sheets.js'
 
 export async function withUserMcpTools({ userId, database }, operation) {
   const tools = await loadUserMcpTools({ userId, database })
@@ -31,11 +34,26 @@ export async function loadUserMcpTools({ userId, database, callTool = callMcpToo
   })
 }
 
-export async function connectMcpServer({ userId, name, url, apiKey = '', headers = {}, database }) {
+export async function connectMcpServer({
+  userId,
+  name,
+  url,
+  apiKey = '',
+  headers = {},
+  database,
+  listToolsImpl = listMcpTools,
+}) {
   const serverName = validateName(name)
   const secret = validateApiKey(apiKey)
   const safeHeaders = validateMcpHeaders(headers)
-  const tools = await listMcpTools({ url, apiKey: secret, headers: safeHeaders })
+  let tools
+  try {
+    tools = await listToolsImpl({ url, apiKey: secret, headers: safeHeaders })
+  } catch (error) {
+    throw Object.assign(new Error(
+      `${serverName}: the MCP server could not be reached or returned an invalid response. Next step: check the Pipedream URL, optional API key, and server status in Connections.`,
+    ), { status: 502, cause: error })
+  }
   const serverId = randomUUID()
   const providerId = `mcp:${serverId}`
   const validatedUrl = await validateMcpUrl(url)
@@ -199,15 +217,53 @@ function createMcpTool(server, tool, callTool) {
       }
     },
     describeAction: (input) => `${server.name} — ${tool.name}:\n${JSON.stringify(input, null, 2)}`,
-    execute: async ({ input }) => {
+    execute: async ({ input, userId, database }) => {
+      const isGmailSend = /gmail|email/i.test(`${tool.name} ${tool.description || ''}`) &&
+        /\b(send|draft|compose|create)\b/i.test(`${tool.name} ${tool.description || ''}`)
+      const isSheetsWrite = /\b(?:google[\s_.-]*sheets?|spreadsheets?)\b/i.test(`${tool.name} ${tool.description || ''}`) &&
+        /\b(?:append|add|insert|update|edit|write)\b/i.test(`${tool.name} ${tool.description || ''}`)
+      let duplicate
+      let sheetsDuplicate
+      if (isGmailSend) {
+        const to = typeof input.to === 'string' ? input.to : input.recipient
+        const subject = typeof input.subject === 'string' ? input.subject : ''
+        const body = typeof input.body === 'string' ? input.body : (typeof input.message === 'string' ? input.message : '')
+        if (!to || !subject || !body) {
+          throw new Error('Gmail send requires a recipient, subject, and body. Next step: provide the missing email details.')
+        }
+        duplicate = await blockRecentGmailDuplicate({ userId, to, subject, body, database })
+        if (duplicate.duplicate) throw new Error('Already sent, not sending duplicate')
+      }
+      if (isSheetsWrite) {
+        const spreadsheetId = extractSpreadsheetId(input.spreadsheet_id || input.spreadsheet_url || '')
+        const range = typeof input.range === 'string' ? input.range : ''
+        if (!spreadsheetId || !range || !Array.isArray(input.values)) {
+          throw new Error('Google Sheets write requires a spreadsheet ID or link, range, and values. Next step: provide the missing sheet details.')
+        }
+        sheetsDuplicate = await blockRecentSheetsDuplicate({
+          userId,
+          spreadsheetId,
+          range,
+          values: input.values,
+          database,
+        })
+        if (sheetsDuplicate.duplicate) throw new Error('Already added, not sending duplicate')
+      }
       try {
-        return await callTool({
+        const response = await callTool({
           url: server.url,
           apiKey: server.apiKey,
           headers: server.headers,
           toolName: tool.name,
           input,
         })
+        if (isGmailSend && duplicate) {
+          await recordGmailSend({ userId, fingerprint: duplicate.fingerprint, database })
+        }
+        if (isSheetsWrite && sheetsDuplicate) {
+          await recordSheetsWrite({ userId, fingerprint: sheetsDuplicate.fingerprint, database })
+        }
+        return response
       } catch (cause) {
         if (/^MCP tool reported an execution error/i.test(cause.message || '')) throw cause
         throw new Error(`MCP server ${server.name} is offline: ${cause.message || 'the request was rejected'}. Check its status in Connections.`, { cause })
@@ -223,6 +279,9 @@ function publicServer(server) {
     name: server.name,
     url: server.url,
     toolsCount: Array.isArray(server.tools) ? server.tools.length : 0,
+    toolNames: Array.isArray(server.tools)
+      ? server.tools.filter((tool) => tool.enabled !== false).map((tool) => tool.name)
+      : [],
     status: server.connectionStatus || 'connected',
     ...(server.lastError ? { lastError: server.lastError } : {}),
     hasApiKey: Boolean(server.apiKey),

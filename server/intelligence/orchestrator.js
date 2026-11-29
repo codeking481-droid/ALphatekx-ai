@@ -24,6 +24,13 @@ import {
   isMotionGraphicsRegeneration,
   isMotionGraphicsRequest,
 } from './motion-graphics-intent.js'
+import { isTimeNowRequest } from '../tools/time-now.js'
+import { isPipedreamTimeRequest } from '../tools/time-now.js'
+import { parseAutomationRequest } from '../automations/service.js'
+import { parseGmailSendRequest, isValidEmail } from '../tools/gmail.js'
+import { parseSheetsRequest } from '../tools/sheets.js'
+import { parseCalendarRequest } from '../tools/calendar.js'
+import { parseWebSearchRequest, renderWebSearchResults } from '../tools/web-search.js'
 
 const SYSTEM_PROMPT = `You are Biz, an AI assistant built for serious work.
 
@@ -31,6 +38,7 @@ Voice: calm, direct and precise. Lead with the answer, be specific, state assump
 First distinguish a direct answer from research, file or artifact work, and connected-tool actions. Inspect the registered tool descriptions in context and use a matching tool when it materially improves the result; do not make the user choose a tool or claim a tool ran unless it actually did.
 For creative work, use sensible defaults from the request and known context, then produce a useful first draft. Ask only when a missing detail materially changes the result or blocks a safe action; do not turn optional style preferences into blockers.
 When returning runnable HTML, CSS, or JavaScript, use language-labeled fenced code blocks named html, css, or javascript so the user can preview them in an isolated browser frame. Never execute generated code on the server.
+For web-search tasks, present only URLs returned by the verified search tool. If the results are marked cached, say that they were cached.
 If a tool fails, explain what failed and the next useful option. Never disguise a failure as success or ask the user to repeat information already supplied.
 When the user appears to answer a question you asked earlier in this conversation, use that answer with the earlier request and continue without asking them to repeat the context. If they clearly start a new topic, handle the new request.
 Ask zero questions when the user has already supplied the required information. Never repeat an unanswered question; ask no more than four short clarification questions, and never ask in chat whether the user approves. Create action drafts in Approvals; only the user's Approve click there can authorize external actions.
@@ -124,6 +132,23 @@ export async function processChatRequest({
       role: 'system',
       content:       "Known Biz product context for drafting: Biz is a general AI assistant for business owners, creators, and busy people; it can answer questions, research with available tools, create text and files, generate HTML animations, and use user-configured connectors when present. LinkedIn is one connected action, not Biz's only purpose. Its cloud-hosted service can keep working independently of the user's laptop, and external actions use approval. Use this context for requests about Biz without asking for its audience or basic features. Do not claim a connector is connected or a tool is available unless the current context confirms it.",
     },
+    ...(context.project ? [{
+      role: 'system',
+      content: [
+        `Selected project scope: ${context.project.name || 'Unnamed project'} (${context.project.id}).`,
+        context.project.description ? `Project instructions: ${context.project.description}` : 'Project instructions: none.',
+        context.project.tasks.length
+          ? `Project tasks:\n${context.project.tasks.map((task) => `- ${task.title || 'Untitled task'} [${task.status || 'pending'}]: ${task.description || ''}`).join('\n')}`
+          : 'Project tasks: none.',
+        context.project.files?.length
+          ? `Project files: ${context.project.files.map((file) => file.original_name || 'Unnamed file').join(', ')}`
+          : 'Project files: none.',
+        'Use only data from this selected project plus account-level global preferences. Never retrieve or combine data from another project.',
+      ].join('\n'),
+    }] : [{
+      role: 'system',
+      content: 'General mode: no project is selected. Use conversation history and account-level global preferences only. Do not use project-specific memory, tasks, files, or instructions.',
+    }]),
     ...context.messages.map(({ role, content }) => ({ role, content })),
     ...(context.pendingQuestion ? [{
       role: 'system',
@@ -253,6 +278,117 @@ export async function processChatRequest({
         database,
         signal,
       })
+  const pipedreamTimeRequest = isPipedreamTimeRequest(message)
+  const pipedreamTimeTools = pipedreamTimeRequest
+    ? listTools().filter((tool) =>
+        tool.connector === 'mcp' &&
+        /\b(?:time|clock|timezone)\b/i.test(`${tool.id} ${tool.name} ${tool.description}`))
+    : []
+  const mcpTimeUnavailable = pipedreamTimeRequest && pipedreamTimeTools.length === 0
+  const automationIntent = parseAutomationRequest(message, timezone, now)
+  const automationCreateRequest = Boolean(automationIntent)
+  const webSearchIntent = parseWebSearchRequest(message, { context })
+  const gmailIntent = webSearchIntent ? null : parseGmailSendRequest(message)
+  const sheetsIntent = webSearchIntent ? null : parseSheetsRequest(message, context)
+  const calendarIntent = webSearchIntent ? null : parseCalendarRequest(message, { context, timezone, now })
+  const timeNowRequest = isTimeNowRequest(message) && !pipedreamTimeRequest
+  if (timeNowRequest) {
+    understanding.objective.clarificationRequired = false
+    understanding.objective.clarificationQuestions = []
+    understanding.objective.executionQuestions = []
+    understanding.objective.planningRequired = true
+    understanding.objective.requiresExternalAction = false
+    understanding.objective.riskClassification = 'low'
+  }
+  if (pipedreamTimeRequest) {
+    understanding.objective.clarificationRequired = false
+    understanding.objective.clarificationQuestions = []
+    understanding.objective.executionQuestions = []
+    understanding.objective.planningRequired = !mcpTimeUnavailable
+    understanding.objective.requiresExternalAction = false
+    understanding.objective.riskClassification = 'low'
+  }
+  if (automationCreateRequest) {
+    understanding.objective.clarificationRequired = false
+    understanding.objective.clarificationQuestions = []
+    understanding.objective.executionQuestions = []
+    understanding.objective.planningRequired = true
+    understanding.objective.requiresExternalAction = true
+    understanding.objective.riskClassification = 'medium'
+  }
+  if (gmailIntent) {
+    if (!gmailIntent.to || !isValidEmail(gmailIntent.to)) {
+      understanding.objective.clarificationRequired = true
+      understanding.objective.clarificationQuestions = ["What is the recipient's email address? Biz will not guess it."]
+      understanding.objective.executionQuestions = understanding.objective.clarificationQuestions
+      understanding.objective.planningRequired = false
+      understanding.objective.requiresExternalAction = false
+    } else if (!gmailIntent.subject || !gmailIntent.body) {
+      understanding.objective.clarificationRequired = true
+      understanding.objective.clarificationQuestions = ['What subject and body should Biz use for this email?']
+      understanding.objective.executionQuestions = understanding.objective.clarificationQuestions
+      understanding.objective.planningRequired = false
+      understanding.objective.requiresExternalAction = false
+    } else {
+      understanding.objective.planningRequired = true
+      understanding.objective.requiresExternalAction = true
+      understanding.objective.riskClassification = 'high'
+    }
+  }
+  if (sheetsIntent) {
+    const clarificationQuestion = !sheetsIntent.spreadsheetId
+      ? 'What is the spreadsheet ID or link? Biz will not guess it.'
+      : sheetsIntent.action === 'update' && !sheetsIntent.range
+        ? 'What range should Biz update?'
+        : null
+    if (clarificationQuestion) {
+      understanding.objective.clarificationRequired = true
+      understanding.objective.clarificationQuestions = [clarificationQuestion]
+      understanding.objective.executionQuestions = [clarificationQuestion]
+      understanding.objective.planningRequired = false
+      understanding.objective.requiresExternalAction = false
+    } else {
+      understanding.objective.clarificationRequired = false
+      understanding.objective.clarificationQuestions = []
+      understanding.objective.executionQuestions = []
+      understanding.objective.planningRequired = true
+      understanding.objective.requiresExternalAction = true
+      understanding.objective.riskClassification = sheetsIntent.action === 'read' ? 'low' : 'high'
+    }
+  }
+  if (calendarIntent) {
+    const questions = calendarIntent.clarificationQuestions || []
+    if (questions.length) {
+      understanding.objective.clarificationRequired = true
+      understanding.objective.clarificationQuestions = questions
+      understanding.objective.executionQuestions = questions
+      understanding.objective.planningRequired = false
+      understanding.objective.requiresExternalAction = false
+    } else {
+      understanding.objective.clarificationRequired = false
+      understanding.objective.clarificationQuestions = []
+      understanding.objective.executionQuestions = []
+      understanding.objective.planningRequired = true
+      understanding.objective.requiresExternalAction = true
+      understanding.objective.riskClassification = calendarIntent.action === 'list' ? 'low' : 'high'
+    }
+  }
+  if (webSearchIntent) {
+    if (!webSearchIntent.query) {
+      understanding.objective.clarificationRequired = true
+      understanding.objective.clarificationQuestions = [webSearchIntent.clarificationQuestion]
+      understanding.objective.executionQuestions = understanding.objective.clarificationQuestions
+      understanding.objective.planningRequired = false
+      understanding.objective.requiresExternalAction = false
+    } else {
+      understanding.objective.clarificationRequired = false
+      understanding.objective.clarificationQuestions = []
+      understanding.objective.executionQuestions = []
+      understanding.objective.planningRequired = true
+      understanding.objective.requiresExternalAction = true
+      understanding.objective.riskClassification = 'low'
+    }
+  }
   const objective = understanding.objective
   if (scheduleIntent?.clarificationQuestion) {
     objective.clarificationRequired = true
@@ -287,6 +423,27 @@ export async function processChatRequest({
   }
   if (generatedAnimationRequest) {
     allowedToolIds = ['motion_graphics_create']
+  } else if (webSearchIntent) {
+    allowedToolIds = webSearchIntent.query ? ['web_search'] : []
+  } else if (calendarIntent) {
+    allowedToolIds = calendarIntent.clarificationQuestions?.length
+      ? []
+      : [`calendar_${calendarIntent.action}`]
+  } else if (gmailIntent) {
+    allowedToolIds = gmailIntent.to && gmailIntent.subject && gmailIntent.body
+      ? ['gmail_send']
+      : []
+  } else if (sheetsIntent) {
+    allowedToolIds = sheetsIntent.spreadsheetId &&
+      !(sheetsIntent.action === 'update' && !sheetsIntent.range)
+      ? [`sheets_${sheetsIntent.action}`]
+      : []
+  } else if (automationCreateRequest) {
+    allowedToolIds = ['automation_create']
+  } else if (pipedreamTimeRequest) {
+    allowedToolIds = pipedreamTimeTools.map((tool) => tool.id)
+  } else if (timeNowRequest) {
+    allowedToolIds = ['time_now']
   } else if (objective.requiresExternalAction) {
     allowedToolIds = listTools().map(({ id }) => id)
   }
@@ -311,7 +468,21 @@ export async function processChatRequest({
           model: activeProvider.model,
           fallbackUsed: false,
         }
-      : await createPlanGraph(registry, activeProvider, {
+      : automationCreateRequest
+        ? {
+            planGraph: createAutomationApprovalPlan(automationIntent, projectId),
+            provider: activeProvider,
+            model: activeProvider.model,
+            fallbackUsed: false,
+          }
+        : webSearchIntent?.query
+          ? {
+              planGraph: createWebSearchPlan(webSearchIntent),
+              provider: activeProvider,
+              model: activeProvider.model,
+              fallbackUsed: false,
+            }
+        : await createPlanGraph(registry, activeProvider, {
       message: linkedinPostIntent?.kind === 'post' && !/\blinkedin\b/i.test(message)
         ? `Post this to LinkedIn: ${linkedinPostIntent.text}`
         : message,
@@ -328,6 +499,9 @@ export async function processChatRequest({
       toolContext: {
         timezone,
         scheduleIntent,
+        ...(webSearchIntent?.query ? { webSearchIntent } : {}),
+        ...(calendarIntent ? { calendarIntent } : {}),
+        ...(sheetsIntent?.spreadsheetId ? { spreadsheetId: sheetsIntent.spreadsheetId } : {}),
         ...(linkedinPostIntent?.kind === 'post' ? { linkedinPostText: linkedinPostIntent.text } : {}),
       },
     })
@@ -443,10 +617,16 @@ export async function processChatRequest({
         previousApprovalSuperseded,
       )
     : null
+  const webSearchOutput = getWebSearchOutput(planGraph, executionReport)
+  const webSearchReply = webSearchIntent?.query && executionReport?.complete
+    ? renderWebSearchResults(webSearchOutput)
+    : null
   const verifiedExternalAction = hasVerifiedExternalAction(executionReport)
-  let reply = motionGenerationUnavailable
-    ? motionGenerationFailureMessage
-    : scheduleUpdateReply || clarificationReply || (executionReport && !executionReport.complete
+  let reply = mcpTimeUnavailable
+    ? 'Pipedream Time MCP is not connected or its Time tool is disabled. Add the Pipedream MCP URL in Connections, enable the Time tool, then retry.'
+    : motionGenerationUnavailable
+      ? motionGenerationFailureMessage
+    : webSearchReply || scheduleUpdateReply || clarificationReply || (executionReport && !executionReport.complete
     ? renderIncompleteExecution(executionReport, planGraph, objective.requiresExternalAction && !verifiedExternalAction)
     : objective.requiresExternalAction && !verifiedExternalAction
       ? renderUnverifiedExternalAction(executionReport)
@@ -641,6 +821,7 @@ export async function processChatRequest({
       const result = {
         conversation_id: conversation.id,
         title: conversation.title,
+        project_id: projectId,
         reply,
         provider: activeProvider.id,
         execution: executionReport,
@@ -682,6 +863,7 @@ export async function processChatRequest({
   return {
     conversation_id: conversation.id,
     title: conversation.title,
+    project_id: projectId,
     reply,
     provider: activeProvider.id,
     execution: executionReport,
@@ -917,6 +1099,7 @@ export async function resumeExecutionAfterApproval({
       const status = pendingTask ? 'waiting_approval' : 'completed'
       const result = {
         conversation_id: continuation.conversationId,
+        project_id: continuation.projectId || null,
         reply,
         provider: activeProvider.id,
         execution: executionReport,
@@ -977,6 +1160,69 @@ function isLinkedInTaskFollowUp(message, activeTask) {
 function isLinkedInScheduleCorrection(message) {
   return /\b(?:fix|change|update|correct|adjust|move|start)\b/i.test(message) &&
     /\b(?:date|dates|schedule|tomorrow|today|am|pm|mon(?:day)?|tue(?:sday)?|wed(?:nesday)?|thu(?:rsday)?|fri(?:day)?|sat(?:urday)?|sun(?:day)?|jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\b/i.test(message)
+}
+
+function createWebSearchPlan(intent) {
+  return validatePlanGraph({
+    tasks: [{
+      id: 'search-public-web',
+      description: 'Search the public web for the exact topic supplied by the user.',
+      type: 'tool',
+      requiredInputs: [{
+        kind: 'tool_output',
+        description: 'Verified public search results with provider-supplied source URLs.',
+        toolId: 'web_search',
+      }],
+      dependencies: [],
+      expectedOutput: 'A bounded list of search result titles, URLs, and snippets.',
+      acceptanceCriteria: ['Results are returned by a connected search provider with source URLs.'],
+      riskClassification: 'low',
+      requiredCapability: 'tool_execution',
+      specialistRole: 'execution',
+      maxAttempts: 1,
+      completionConditions: ['Search results are verified and ready to show the user.'],
+      toolInput: { query: intent.query, max_results: intent.maxResults || 5 },
+    }],
+  }, { allowedToolIds: ['web_search'], requiresExternalAction: true })
+}
+
+function getWebSearchOutput(planGraph, executionReport) {
+  const toolTask = planGraph?.tasks.find((task) => task.type === 'tool' &&
+    task.requiredInputs.some((input) => input.kind === 'tool_output' && input.toolId === 'web_search'))
+  if (!toolTask) return null
+  const execution = executionReport?.tasks.find((task) => task.taskId === toolTask.id)
+  return execution?.status === 'verified' ? execution.output : null
+}
+
+function createAutomationApprovalPlan(intent, projectId = null) {
+  return validatePlanGraph({
+    tasks: [{
+      id: 'create-approved-automation',
+      description: 'Create the requested automation only after explicit approval.',
+      type: 'tool',
+      requiredInputs: [{
+        kind: 'tool_output',
+        description: 'Created automation record.',
+        toolId: 'automation_create',
+      }],
+      dependencies: [],
+      expectedOutput: 'A paused automation pending activation in the Automations page.',
+      acceptanceCriteria: ['The automation schedule and steps are shown exactly in the approval.'],
+      riskClassification: 'medium',
+      requiredCapability: 'tool_execution',
+      specialistRole: 'execution',
+      maxAttempts: 1,
+      completionConditions: ['The automation creation is approved.'],
+      toolInput: {
+        name: intent.name,
+        ...(projectId ? { project_id: projectId } : {}),
+        schedule: intent.schedule,
+        timezone: intent.timezone,
+        steps: intent.steps,
+        conditions: intent.conditions,
+      },
+    }],
+  }, { allowedToolIds: ['automation_create'] })
 }
 
 function scheduleAnswerText(answer) {
@@ -1192,10 +1438,14 @@ function renderIncompleteExecution(report, planGraph, externalActionUnverified) 
       : report.status === 'awaiting_input'
         ? 'Execution is awaiting required user input; I cannot report this work as complete.'
         : 'Execution did not complete successfully; I cannot report this work as complete.'
+  const failedTask = report.tasks.find((task) => task.status === 'failed')
+  const nextStep = failedTask
+    ? `\nFailed: ${failedTask.error || failedTask.verificationFailure || 'the task did not return a confirmed result'}. Next step: retry once or check the relevant connection and try again.`
+    : ''
   const actionStatus = externalActionUnverified && report.status !== 'awaiting_approval'
     ? `\n${renderUnverifiedExternalAction(report)}`
     : ''
-  return `${heading}\n${lines.join('\n')}${actionStatus}`
+  return `${heading}\n${lines.join('\n')}${nextStep}${actionStatus}`
 }
 
 function hasVerifiedExternalAction(report) {

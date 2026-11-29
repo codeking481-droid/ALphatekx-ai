@@ -20,6 +20,7 @@ export async function executeTool({
   taskId = null,
   attempt = null,
   providerId = null,
+  forceApproval = false,
 }) {
   const tool = getTool(toolId)
   if (!tool) throw Object.assign(new Error(`Tool "${toolId}" is not registered.`), { status: 404 })
@@ -56,7 +57,7 @@ export async function executeTool({
     if (!tool.permissions.every((permission) => grantedPermissions.includes(permission))) {
       throw Object.assign(new Error('Agent is not authorized to execute this tool.'), { status: 403 })
     }
-    if (approvalRequired && tool.id !== 'linkedin_post' &&
+    if (!forceApproval && approvalRequired && tool.id !== 'linkedin_post' && !tool.id.startsWith('computer_') &&
       await hasToolPermissionGrant({ userId, tool, database: client })) {
       approvalRequired = false
     }
@@ -734,6 +735,8 @@ async function runTool(tool, {
       userId,
       input,
       signal: controller.signal,
+      executionId,
+      database,
     }))
     const timeoutPromise = new Promise((resolve, reject) => {
       timeout = setTimeout(() => {
@@ -851,7 +854,10 @@ function assertToolInput(tool, input, invalidStatus = 400) {
     throw new TypeError(`Tool "${tool.id}" validator must return a boolean synchronously.`)
   }
   if (!valid) {
-    throw Object.assign(new Error('Tool input does not match its registered schema.'), { status: invalidStatus })
+    const message = tool.validationMessage?.(input)
+    throw Object.assign(new Error(typeof message === 'string' && message.trim()
+      ? message
+      : 'Tool input does not match its registered schema.'), { status: invalidStatus })
   }
 }
 

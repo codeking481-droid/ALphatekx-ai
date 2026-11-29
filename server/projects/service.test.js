@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import {
   createProjectTask,
   deleteProject,
+  findProjectByName,
   findProjectMention,
   getProjectDetails,
   parseCreateProjectRequest,
@@ -145,6 +146,31 @@ test('chat project commands and project mentions resolve to an owned project', a
     },
   })
   assert.deepEqual(project, { id: 'project-1', name: 'SkinSnap Sales' })
+})
+
+test('fuzzy project names match case and spacing variants', async () => {
+  const database = {
+    async query(_sql, values) {
+      assert.deepEqual(values, ['user-1'])
+      return { rows: [{ id: 'skinsnap-id', name: 'SkinSnap' }, { id: 'biz-id', name: 'Biz' }] }
+    },
+  }
+
+  assert.deepEqual(await findProjectByName({
+    userId: 'user-1',
+    name: 'SKINSNAP',
+    database,
+  }), { id: 'skinsnap-id', name: 'SkinSnap' })
+  assert.deepEqual(await findProjectMention({
+    userId: 'user-1',
+    message: 'in skinsnap project: summarize my account',
+    database,
+  }), { id: 'skinsnap-id', name: 'SkinSnap' })
+  assert.deepEqual(await findProjectMention({
+    userId: 'user-1',
+    message: 'for BIZ project: post to LinkedIn',
+    database,
+  }), { id: 'biz-id', name: 'Biz' })
 })
 
 test('project details combine owned tasks, jobs, memories, and skills used', async () => {

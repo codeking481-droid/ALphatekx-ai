@@ -256,3 +256,32 @@ test('LinkedIn scheduled posts keep the schedule bound to approval and do not pu
   assert.equal(result.count, 1)
   assert.equal(inserts.length, 1)
 })
+
+test('LinkedIn 7-day different-text schedules reject duplicate texts', () => {
+  const duplicateTexts = Array.from({ length: 7 }, (_value, index) =>
+    index === 6 ? 'Same text for every post' : 'Same text for every post')
+  assert.throws(() => validatePostSchedule({
+    mode: 'recurring',
+    scheduledAt: new Date(Date.now() + 24 * 60 * 60_000).toISOString(),
+    timezone: 'America/Chicago',
+    count: 7,
+    intervalMinutes: 1440,
+    sameText: false,
+    texts: duplicateTexts,
+  }), /7 texts must all be different, you have duplicates/)
+})
+
+test('LinkedIn 7-day different-text schedules accept seven distinct texts', () => {
+  const texts = Array.from({ length: 7 }, (_value, index) => `Distinct LinkedIn draft ${index + 1}`)
+  const normalized = validatePostSchedule({
+    mode: 'recurring',
+    scheduledAt: new Date(Date.now() + 24 * 60 * 60_000).toISOString(),
+    timezone: 'America/Chicago',
+    count: 7,
+    intervalMinutes: 1440,
+    sameText: false,
+    texts,
+  })
+  assert.equal(normalized.texts.length, 7)
+  assert.equal(new Set(normalized.texts).size, 7)
+})

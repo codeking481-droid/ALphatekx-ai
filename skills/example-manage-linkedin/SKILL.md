@@ -3,7 +3,7 @@ name: example-manage-linkedin
 description: Plan and draft accurate LinkedIn content, profile improvements, and engagement ideas.
 version: 1.0.0
 permissions:
-  - tool:approved
+  - tool:read
 tools:
   - web_search
 ---

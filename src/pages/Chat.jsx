@@ -31,6 +31,18 @@ export default function Chat() {
   const [jobProgress, setJobProgress] = useState("");
   const [pendingApproval, setPendingApproval] = useState(false);
   const [showAds, setShowAds] = useState(false);
+  const [projects, setProjects] = useState([]);
+  const [selectedProjectId, setSelectedProjectId] = useState("");
+
+  useEffect(() => {
+    let active = true;
+    api.projects.list()
+      .then(({ items }) => {
+        if (active) setProjects(items || []);
+      })
+      .catch(() => {});
+    return () => { active = false; };
+  }, []);
 
   useEffect(() => () => activePollRef.current?.abort(), []);
 
@@ -74,6 +86,11 @@ export default function Chat() {
       .finally(() => {
         if (alive) setLoading(false);
       });
+    api.conversations.get(conversationId)
+      .then((conversation) => {
+        if (alive) setSelectedProjectId(conversation.project_id || "");
+      })
+      .catch(() => {});
 
     return () => {
       alive = false;
@@ -95,6 +112,7 @@ export default function Chat() {
 
   const applyJobResult = useCallback((messageId, job) => {
     let response = job.result?.reply || "";
+    if (job.result?.project_id) setSelectedProjectId(job.result.project_id);
     setPendingApproval(job.status === "waiting_approval");
     if (job.status === "waiting_approval") {
       response = `${response}${response ? "\n\n" : ""}This task is paused for your approval. Open Approvals in the sidebar to continue.`;
@@ -147,11 +165,20 @@ export default function Chat() {
       try {
         const data = await api.chat({
           conversation_id: conversationId || null,
+          project_id: selectedProjectId || null,
           message: text,
           timezone: userTimezone(),
           attachments: attachments.map((file) => ({ name: file.name, url: file.url })),
           ...(clarificationAnswers.length ? { clarification_answers: clarificationAnswers } : {}),
         });
+        if (data.project_id) {
+          setSelectedProjectId(data.project_id);
+          api.projects.list()
+            .then(({ items }) => setProjects(items || []))
+            .catch(() => {});
+        } else if (Object.hasOwn(data, 'project_id')) {
+          setSelectedProjectId(data.project_id || "");
+        }
         submittedJobId = data.job_id;
         setActiveJobId(submittedJobId);
         const controller = new AbortController();
@@ -190,7 +217,7 @@ export default function Chat() {
         return true;
       }
     },
-    [applyJobResult, conversationId, navigate, sending]
+    [applyJobResult, conversationId, navigate, sending, selectedProjectId]
   );
 
   const handleVoiceAsk = useCallback(
@@ -202,6 +229,7 @@ export default function Chat() {
 
       const data = await api.chat({
         conversation_id: conversationId || null,
+        project_id: selectedProjectId || null,
         message: text,
         timezone: userTimezone(),
         attachments: [],
@@ -220,12 +248,22 @@ export default function Chat() {
       activePollRef.current = null;
       return job.result?.reply || "";
     },
-    [applyJobResult, conversationId, navigate]
+    [applyJobResult, conversationId, navigate, selectedProjectId]
   );
 
   const isEmpty = !loading && messages.length === 0;
   const latestAssistant = [...messages].reverse().find((message) => message.role === "assistant");
   const clarificationQuestions = latestAssistant ? getClarificationQuestions(latestAssistant.content) : [];
+
+  const changeProject = (projectId) => {
+    setSelectedProjectId(projectId);
+    if (conversationId) {
+      activePollRef.current?.abort();
+      loadedIdRef.current = null;
+      setMessages([]);
+      navigate("/", { replace: true });
+    }
+  };
 
   const composer = (
     <Composer
@@ -243,6 +281,9 @@ export default function Chat() {
         }
         setVoiceOpen(true);
       }}
+      projects={projects}
+      selectedProjectId={selectedProjectId}
+      onProjectChange={changeProject}
       sending={sending}
     />
   );

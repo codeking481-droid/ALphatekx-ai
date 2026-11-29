@@ -1,0 +1,355 @@
+import { google } from 'googleapis'
+import nodemailer from 'nodemailer'
+import { decryptCredential } from '../integrations/credential-vault.js'
+import { createGoogleApiClient } from '../google/oauth.js'
+import { callMcpTool } from '../mcp/client.js'
+import { blockRecentGmailDuplicate, recordGmailSend } from './gmail-duplicate.js'
+import { registerTool } from './registry.js'
+
+export function isValidEmail(value) {
+  if (typeof value !== 'string') return false
+  const email = value.trim()
+  if (email.length > 254) return false
+  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)
+}
+
+export function parseGmailSendRequest(message) {
+  if (typeof message !== 'string') return null
+  if (/\b(?:read|search|list|check|find)\b[\s\S]*\bgmail\b/i.test(message)) return null
+  if (!/\b(?:send|email|mail)\b/i.test(message) && /\bgmail\b/i.test(message)) return null
+  if (!/\b(?:email|mail|gmail)\b/i.test(message)) return null
+  const addressMatch = /([A-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Z0-9.-]+\.[A-Z]{2,})(?=[:,\s]|$)/i.exec(message)
+  const colonMatch = /(?:email|mail|gmail)[^:]*:\s*([\s\S]+)$/i.exec(message)
+  const body = colonMatch?.[1]?.trim() || ''
+  const subjectMatch = /\bsubject\s*[:=-]\s*(.+?)(?:\bbody\b|$)/i.exec(message)
+  const bodyMatch = /\bbody\s*[:=-]\s*([\s\S]+)$/i.exec(message)
+  let explicitBody = bodyMatch?.[1]?.trim() || ''
+  if (!explicitBody && addressMatch) {
+    const afterAddress = message.slice((addressMatch.index || 0) + addressMatch[0].length)
+      .replace(/^\s*(?:at|:|\-|–|—)\s*/, '')
+      .trim()
+    explicitBody = afterAddress
+  }
+  if (!explicitBody && body) explicitBody = body
+  return {
+    to: addressMatch?.[1] || null,
+    subject: subjectMatch?.[1]?.trim() || (explicitBody ? 'Message from Biz' : null),
+    body: explicitBody || null,
+  }
+}
+
+export function registerGmailTools() {
+  return [
+    registerTool({
+      id: 'gmail_send',
+      name: 'Send Gmail',
+      connector: 'gmail',
+      description: 'Send email only after explicit approval and only to a verified recipient address.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          to: { type: 'string', minLength: 3, maxLength: 254 },
+          subject: { type: 'string', minLength: 1, maxLength: 998 },
+          body: { type: 'string', minLength: 1, maxLength: 100000 },
+          project_id: { type: 'string', minLength: 36, maxLength: 36 },
+        },
+        required: ['to', 'subject', 'body'],
+        additionalProperties: false,
+      },
+      permissions: ['tool:approved'],
+      readOnly: false,
+      requiresApproval: true,
+      retrySafe: false,
+      timeoutMs: 30_000,
+      validate: (input) =>
+        isValidEmail(input?.to) &&
+        typeof input?.subject === 'string' && input.subject.trim().length > 0 && input.subject.length <= 998 &&
+        typeof input?.body === 'string' && input.body.trim().length > 0 && input.body.length <= 100000,
+      describeAction: (input) => `Send Gmail:\n\nTo: ${input.to}\nSubject: ${input.subject}\n\n${input.body}`,
+      auditDetails: (input) => ({ to: input.to, subject: input.subject, bodyCharacters: input.body.length }),
+      execute: async ({ userId, input, database, signal }) => sendGmail({ userId, input, database, signal }),
+      verifyResult: (result) => result?.sent === true &&
+        typeof result?.to === 'string' &&
+        typeof result?.provider === 'string',
+    }),
+    registerTool({
+      id: 'gmail_read',
+      name: 'Read Gmail',
+      connector: 'gmail',
+      description: 'Read Gmail metadata and snippets without approval. Never return full bodies or secrets.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          query: { type: 'string', maxLength: 500 },
+          max_results: { type: 'integer', minimum: 1, maximum: 50, default: 10 },
+        },
+        additionalProperties: false,
+      },
+      permissions: ['tool:read'],
+      readOnly: true,
+      requiresApproval: false,
+      retrySafe: true,
+      timeoutMs: 30_000,
+      validate: (input) => input == null ||
+        (typeof input === 'object' &&
+          (input.query === undefined || (typeof input.query === 'string' && input.query.length <= 500)) &&
+          (input.max_results === undefined || (Number.isInteger(input.max_results) && input.max_results >= 1 && input.max_results <= 50))),
+      execute: async ({ userId, input, database }) => readGmail({ userId, input, database }),
+      verifyResult: (result) => result && Array.isArray(result.items),
+    }),
+  ]
+}
+
+export async function sendGmail({
+  userId,
+  input,
+  database,
+  signal,
+  callImpl = callMcpTool,
+  transportFactory = nodemailer.createTransport,
+  directCredentials = null,
+  googleClient = google,
+  env = process.env,
+  now = Date.now,
+}) {
+  if (!isValidEmail(input.to)) {
+    throw Object.assign(new Error('What is the recipient email address? No email was guessed.'), { code: 'INVALID_RECIPIENT' })
+  }
+  const duplicate = await blockRecentGmailDuplicate({
+    userId,
+    to: input.to,
+    subject: input.subject,
+    body: input.body,
+    database,
+  })
+  if (duplicate.duplicate) {
+    throw Object.assign(new Error('Already sent, not sending duplicate'), { code: 'GMAIL_DUPLICATE', uncertain: false })
+  }
+
+  let sent
+  const gmail = await createGoogleApiClient({
+    userId,
+    service: 'gmail',
+    database,
+    env,
+    googleClient,
+    now,
+  })
+  if (gmail) {
+    try {
+      const response = await gmail.users.messages.send({
+        userId: 'me',
+        requestBody: { raw: encodeGmailMessage(input) },
+      }, { retry: false })
+      const messageId = response?.data?.id
+      if (typeof messageId !== 'string' || !messageId) {
+        throw new Error('Google did not confirm the Gmail message.')
+      }
+      sent = { sent: true, provider: 'google-oauth', to: input.to, subject: input.subject, messageId }
+    } catch (error) {
+      if (error?.code === 'GOOGLE_RECONNECT_REQUIRED') throw error
+      throw new Error('Gmail send failed via Google OAuth. Next step: check the Gmail connection and permissions in Connections.')
+    }
+  } else {
+    const pipedream = await findPipedreamGmail({ userId, database, send: true })
+    if (pipedream) {
+    try {
+      const response = await callImpl({
+        url: pipedream.server.url,
+        apiKey: pipedream.server.apiKey,
+        headers: pipedream.server.headers,
+        toolName: pipedream.tool.name,
+        input: { to: input.to, subject: input.subject, body: input.body },
+      })
+      if (response.isError === true) throw new Error('Pipedream Gmail send tool reported an execution error.')
+      sent = { sent: true, provider: 'pipedream', to: input.to, subject: input.subject }
+    } catch (error) {
+      throw new Error(`Gmail send failed via Pipedream. Next step: check the Gmail connection in Connections. ${error.message || ''}`.trim())
+    }
+    } else {
+      const direct = directCredentials || await findDirectGmail({ userId, database })
+      if (!direct) {
+        throw new Error('Connect Gmail with Google or in Connections > Pipedream. No email was sent.')
+      }
+      try {
+        const transporter = transportFactory({
+          host: 'smtp.gmail.com',
+          port: 465,
+          secure: true,
+          auth: { user: direct.email, pass: direct.appPassword },
+        })
+        const sentMail = await transporter.sendMail({
+          from: direct.email,
+          to: input.to,
+          subject: input.subject,
+          text: input.body,
+        })
+        sent = { sent: true, provider: 'gmail-app-password', to: input.to, subject: input.subject, messageId: sentMail.messageId }
+      } catch {
+        throw new Error('Gmail send failed with the direct app-password method. Next step: check the Gmail app password and connection.')
+      }
+    }
+  }
+  await recordGmailSend({ userId, fingerprint: duplicate.fingerprint, database })
+  return sent
+}
+
+export async function readGmail({
+  userId,
+  input,
+  database,
+  callImpl = callMcpTool,
+  googleClient = google,
+  env = process.env,
+  now = Date.now,
+}) {
+  const gmail = await createGoogleApiClient({
+    userId,
+    service: 'gmail',
+    database,
+    env,
+    googleClient,
+    now,
+  })
+  if (gmail) {
+    try {
+      const response = await gmail.users.messages.list({
+        userId: 'me',
+        ...(input?.query ? { q: input.query } : {}),
+        maxResults: input?.max_results || 10,
+      })
+      const messages = (response?.data?.messages || []).slice(0, input?.max_results || 10)
+      const items = await Promise.all(messages.map(async ({ id }) => {
+        if (typeof id !== 'string' || !id) return null
+        const result = await gmail.users.messages.get({
+          userId: 'me',
+          id,
+          format: 'metadata',
+          metadataHeaders: ['From', 'Subject', 'Date'],
+        })
+        const headers = result?.data?.payload?.headers || []
+        const header = (name) => headers.find((item) => item.name?.toLowerCase() === name.toLowerCase())?.value || ''
+        return {
+          from: header('From'),
+          subject: header('Subject'),
+          date: header('Date'),
+          snippet: sanitizeGmailSnippet(result?.data?.snippet || ''),
+        }
+      }))
+      return { items: items.filter(Boolean) }
+    } catch (error) {
+      if (error?.code === 'GOOGLE_RECONNECT_REQUIRED') throw error
+      throw new Error('Gmail read failed via Google OAuth. Next step: check the Gmail connection and permissions in Connections.')
+    }
+  }
+  const pipedream = await findPipedreamGmail({ userId, database, send: false })
+  if (!pipedream) {
+    throw new Error('Connect Gmail with Google or in Connections > Pipedream first. Gmail read is not configured.')
+  }
+  try {
+    const response = await callImpl({
+      url: pipedream.server.url,
+      apiKey: pipedream.server.apiKey,
+      headers: pipedream.server.headers,
+      toolName: pipedream.tool.name,
+      input: {
+        query: input?.query || '',
+        max_results: input?.max_results || 10,
+      },
+    })
+    return normalizeGmailRead(response)
+  } catch (error) {
+    throw new Error(`Gmail read failed. Next step: check the Pipedream Gmail connection in Connections. ${error.message || ''}`.trim())
+  }
+}
+
+async function findPipedreamGmail({ userId, database, send }) {
+  if (!database?.query) return null
+  const { rows } = await database.query(
+    `SELECT provider_id, encrypted_credentials, credential_key_version
+     FROM integration_accounts
+     WHERE user_id=$1 AND provider_id LIKE 'mcp:%'`,
+    [userId],
+  )
+  for (const row of rows) {
+    let server
+    try {
+      server = JSON.parse(decryptCredential({
+        value: row.encrypted_credentials,
+        version: row.credential_key_version,
+      }))
+    } catch {
+      continue
+    }
+    if (!Array.isArray(server.tools)) continue
+    const tool = server.tools.find((item) => item.enabled !== false &&
+      /gmail|email/i.test(`${item.name} ${item.description || ''}`) &&
+      (send
+        ? /\b(send|draft|compose|create)\b/i.test(`${item.name} ${item.description || ''}`)
+        : /\b(read|list|search|fetch|get)\b/i.test(`${item.name} ${item.description || ''}`)))
+    if (tool) return { server, tool }
+  }
+  return null
+}
+
+async function findDirectGmail({ userId, database }) {
+  if (!database?.query) return null
+  const { rows } = await database.query(
+    `SELECT encrypted_credentials, credential_key_version
+     FROM integration_accounts WHERE user_id=$1 AND provider_id='gmail_direct'`,
+    [userId],
+  )
+  if (!rows[0]) return null
+  try {
+    return JSON.parse(decryptCredential({
+      value: rows[0].encrypted_credentials,
+      version: rows[0].credential_key_version,
+    }))
+  } catch {
+    return null
+  }
+}
+
+function normalizeGmailRead(response) {
+  const candidates = response?.items ||
+    response?.messages ||
+    response?.result?.items ||
+    response?.content?.map((item) => item.text ? { snippet: item.text } : item) ||
+    []
+  const items = candidates.slice(0, 50).map((item) => ({
+    from: typeof item.from === 'string' ? item.from : '',
+    subject: typeof item.subject === 'string' ? item.subject : '',
+    date: typeof item.date === 'string' ? item.date : '',
+    snippet: typeof item.snippet === 'string'
+      ? sanitizeGmailSnippet(item.snippet)
+      : typeof item.text === 'string'
+        ? sanitizeGmailSnippet(item.text)
+        : '',
+  }))
+  return { items }
+}
+
+function encodeGmailMessage({ to, subject, body }) {
+  if (/[\r\n]/.test(subject)) throw new Error('Gmail subject must not contain line breaks.')
+  const encodedSubject = /^[\x20-\x7e]*$/.test(subject)
+    ? subject
+    : `=?UTF-8?B?${Buffer.from(subject, 'utf8').toString('base64')}?=`
+  const encodedBody = Buffer.from(body.replace(/\r?\n/g, '\r\n'), 'utf8')
+    .toString('base64')
+    .match(/.{1,76}/g)
+    ?.join('\r\n') || ''
+  return Buffer.from([
+    `To: ${to}`,
+    `Subject: ${encodedSubject}`,
+    'MIME-Version: 1.0',
+    'Content-Type: text/plain; charset=UTF-8',
+    'Content-Transfer-Encoding: base64',
+    '',
+    encodedBody,
+  ].join('\r\n')).toString('base64url')
+}
+
+function sanitizeGmailSnippet(value) {
+  return String(value).slice(0, 500)
+    .replace(/\b(password|passcode|secret|access[\s_-]?token|refresh[\s_-]?token|api[\s_-]?key|authorization)\b(?:\s*[:=]\s*|\s+)[^\r\n,;]{1,200}/gi, '$1: [REDACTED]')
+}

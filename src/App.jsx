@@ -8,6 +8,7 @@ import ScrollToTop from './components/ScrollToTop';
 import ProtectedRoute from '@/components/ProtectedRoute';
 import AppShell from '@/components/layout/AppShell';
 import { applyTheme, getTheme } from '@/lib/theme';
+import { ComputerAgentProvider } from '@/components/computer/ComputerAgentContext';
 
 // Add page imports here
 import Login from '@/pages/Login';
@@ -23,6 +24,7 @@ import Approvals from '@/pages/Approvals';
 import Skills from '@/pages/Skills';
 import Memory from '@/pages/Memory';
 import Projects from '@/pages/Projects';
+import Automations from '@/pages/Automations';
 
 applyTheme(getTheme());
 
@@ -74,6 +76,7 @@ const AuthenticatedApp = () => {
           <Route path="/skills" element={<Skills />} />
           <Route path="/memory" element={<Memory />} />
           <Route path="/projects" element={<Projects />} />
+          <Route path="/automations" element={<Automations />} />
         </Route>
       </Route>
 
@@ -86,13 +89,15 @@ function App() {
 
   return (
     <AuthProvider>
-      <QueryClientProvider client={queryClientInstance}>
-        <Router>
-          <ScrollToTop />
-          <AuthenticatedApp />
-        </Router>
-        <Toaster />
-      </QueryClientProvider>
+      <ComputerAgentProvider>
+        <QueryClientProvider client={queryClientInstance}>
+          <Router>
+            <ScrollToTop />
+            <AuthenticatedApp />
+          </Router>
+          <Toaster />
+        </QueryClientProvider>
+      </ComputerAgentProvider>
     </AuthProvider>
   )
 }

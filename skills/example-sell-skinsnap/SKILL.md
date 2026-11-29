@@ -3,7 +3,7 @@ name: example-sell-skinsnap
 description: Research and draft careful, personalized outreach for selling SkinSnap to UK businesses.
 version: 1.0.0
 permissions:
-  - tool:approved
+  - tool:read
 tools:
   - web_search
 ---

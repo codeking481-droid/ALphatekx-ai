@@ -1,0 +1,42 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import {
+  isDangerousComputerLabel,
+  validateComputerInput,
+} from './safety.js'
+import { validatePngScreenshot } from './commands.js'
+
+test('computer screenshot is read-only and accepts no arguments', () => {
+  assert.equal(validateComputerInput('computer_screenshot', {}), null)
+  assert.match(validateComputerInput('computer_screenshot', { path: 'C:\\private' }), /takes no input/)
+})
+
+test('computer clicks block dangerous labels and normalize coordinates', () => {
+  assert.match(validateComputerInput('computer_click', { x: 500, y: 300, target_label: 'Pay Now' }), /blocked for safety/)
+  assert.equal(isDangerousComputerLabel('Delete'), true)
+  assert.equal(validateComputerInput('computer_click', { x: 500, y: 300, target_label: 'Notepad canvas' }), null)
+  assert.match(validateComputerInput('computer_click', { x: 1001, y: 300 }), /coordinates/)
+})
+
+test('computer typing blocks passwords and limits text length', () => {
+  assert.match(validateComputerInput('computer_type', { text: 'password123' }), /Never type passwords or secrets/)
+  assert.match(validateComputerInput('computer_type', { text: 'my secret is abc123' }), /Never type passwords or secrets/)
+  assert.match(validateComputerInput('computer_type', { text: 'x'.repeat(501) }), /at most 500/)
+  assert.equal(validateComputerInput('computer_type', { text: 'Hello from Biz' }), null)
+})
+
+test('computer app and key allowlists fail closed', () => {
+  assert.match(validateComputerInput('computer_open_app', { app_name: 'PowerShell' }), /blocked for safety/)
+  assert.match(validateComputerInput('computer_open_app', { app_name: 'CMD' }), /blocked for safety/)
+  assert.equal(validateComputerInput('computer_open_app', { app_name: 'Notepad' }), null)
+  assert.match(validateComputerInput('computer_key', { keys: 'ctrl+alt+del' }), /blocked for safety/)
+  assert.match(validateComputerInput('computer_key', { keys: 'win+r' }), /blocked for safety/)
+  assert.equal(validateComputerInput('computer_key', { keys: 'alt+tab' }), null)
+})
+
+test('screenshot payloads require a bounded PNG and reject other formats', () => {
+  const png = Buffer.from('89504e470d0a1a0a', 'hex').toString('base64')
+  assert.deepEqual(validatePngScreenshot({ mimeType: 'image/png', data: png }), Buffer.from(png, 'base64'))
+  assert.throws(() => validatePngScreenshot({ mimeType: 'image/jpeg', data: png }), /valid PNG/)
+  assert.throws(() => validatePngScreenshot({ mimeType: 'image/png', data: 'not-base64' }), /valid PNG/)
+})

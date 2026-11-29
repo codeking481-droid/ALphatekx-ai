@@ -111,3 +111,47 @@ test('Streamable HTTP client initializes a session and classifies MCP tools gene
   assert.equal(calls[2].method, 'POST')
   assert.equal(calls[3].method, 'DELETE')
 })
+
+test('Pipedream Time and write tools receive the correct approval policy', async () => {
+  const requestImpl = async ({ body, method }) => {
+    if (method === 'DELETE') return { status: 200, headers: {}, body: '' }
+    if (!body) return { status: 202, headers: {}, body: '' }
+    const request = JSON.parse(body)
+    if (request.method === 'initialize') {
+      return {
+        status: 200,
+        headers: { 'mcp-session-id': 'time-session' },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: request.id,
+          result: { protocolVersion: '2025-03-26', capabilities: {}, serverInfo: { name: 'Pipedream', version: '1' } },
+        }),
+      }
+    }
+    return {
+      status: 200,
+      headers: {},
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: request.id,
+        result: {
+          tools: [
+            { name: 'get_current_time', description: 'Get the current Pipedream time', inputSchema: { type: 'object', properties: {} } },
+            { name: 'send_message', description: 'Send a message', inputSchema: { type: 'object', properties: {} } },
+          ],
+        },
+      }),
+    }
+  }
+
+  const tools = await listMcpTools({
+    url: 'https://mcp.pipedream.net/mcp',
+    requestImpl,
+    lookup: publicLookup,
+  })
+
+  assert.deepEqual(tools.map(({ name, requiresApproval }) => ({ name, requiresApproval })), [
+    { name: 'get_current_time', requiresApproval: false },
+    { name: 'send_message', requiresApproval: true },
+  ])
+})

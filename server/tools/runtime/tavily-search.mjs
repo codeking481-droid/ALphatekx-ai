@@ -1,4 +1,4 @@
-const MAX_RESULTS = 5
+const MAX_RESULTS = 10
 
 export async function searchTavily({ query, maxResults = MAX_RESULTS, apiKey, fetchImpl = fetch }) {
   if (typeof apiKey !== 'string' || !apiKey.trim()) throw new Error('TAVILY_API_KEY is not configured on the server.')

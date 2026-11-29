@@ -5,21 +5,58 @@ import { EventEmitter } from 'node:events'
 import { fileURLToPath } from 'node:url'
 import { createSearchWorkerEnv, getSearchWorkerLaunchOptions, runIsolatedWebSearch } from './isolated-web-search.js'
 import { searchTavily } from './runtime/tavily-search.mjs'
-import { getTool } from './registry.js'
+import { getTool, registerTool, withScopedTools } from './registry.js'
 import { registerWebSearchTool } from './web-search.js'
+import { executeWebSearch, parseWebSearchRequest, renderWebSearchResults } from './web-search.js'
 
-test('web_search is a bounded, approval-gated read tool', () => {
+test('web_search is a bounded read-only tool with no approval requirement', () => {
   const unregister = registerWebSearchTool()
   try {
     const tool = getTool('web_search')
-    assert.equal(tool.requiresApproval, true)
+    assert.equal(tool.requiresApproval, false)
+    assert.equal(tool.readOnly, true)
     assert.equal(tool.retrySafe, true)
-    assert.deepEqual(tool.permissions, ['tool:approved'])
+    assert.deepEqual(tool.permissions, ['tool:read'])
+    assert.equal(tool.timeoutMs, 20_000)
     assert.equal(tool.validate({ query: 'latest research', max_results: 5 }), true)
-    assert.equal(tool.validate({ query: 'latest research', max_results: 6 }), false)
+    assert.equal(tool.validate({ query: 'latest research', max_results: 10 }), true)
+    assert.equal(tool.validate({ query: 'latest research', max_results: 11 }), false)
+    assert.equal(tool.validate({ query: '  ' }), false)
+    assert.equal(tool.normalizeInput({ query: 'latest research' }).max_results, 5)
   } finally {
     unregister()
   }
+})
+
+test('web search asks for a topic instead of inventing an empty-query search', () => {
+  assert.deepEqual(parseWebSearchRequest('Search for something'), {
+    query: null,
+    clarificationQuestion: 'What should I search for?',
+  })
+  assert.deepEqual(parseWebSearchRequest('Search for something.'), {
+    query: null,
+    clarificationQuestion: 'What should I search for?',
+  })
+  assert.deepEqual(parseWebSearchRequest('Search web for SkinSnap competitors'), {
+    query: 'SkinSnap competitors',
+    clarificationQuestion: null,
+  })
+  assert.deepEqual(parseWebSearchRequest('SkinSnap competitors', {
+    context: {
+      pendingQuestion: {
+        question: 'What should I search for?',
+        previousUserMessage: 'Search for something',
+      },
+    },
+  }), {
+    query: 'SkinSnap competitors',
+    clarificationQuestion: null,
+  })
+  assert.deepEqual(parseWebSearchRequest(`Search web for ${'x'.repeat(401)}`), {
+    query: null,
+    clarificationQuestion: 'Please shorten the search topic to 400 characters or fewer.',
+  })
+  assert.equal(parseWebSearchRequest('Create a calendar event'), null)
 })
 
 test('Tavily search sends bounded queries and returns only safe HTTPS results', async () => {
@@ -49,10 +86,151 @@ test('Tavily search sends bounded queries and returns only safe HTTPS results', 
   assert.equal(request.options.method, 'POST')
   assert.equal(request.body.api_key, 'test-tavily-key')
   assert.equal(request.body.query, 'current AI research')
-  assert.equal(request.body.max_results, 5)
+  assert.equal(request.body.max_results, 9)
   assert.equal(request.body.include_answer, false)
   assert.deepEqual(result.results.map((item) => item.title), ['Research'])
   assert.equal(result.results[0].url, 'https://example.com/paper')
+})
+
+test('search results are cached per user and query for one minute', async () => {
+  const previousKey = process.env.TAVILY_API_KEY
+  process.env.TAVILY_API_KEY = 'test-key'
+  let calls = 0
+  const tavilySearch = async ({ maxResults }) => {
+    calls += 1
+    assert.equal(maxResults, 10)
+    return {
+      provider: 'tavily',
+      results: Array.from({ length: 10 }, (_, index) => ({
+        title: `Result ${index + 1}`,
+        url: `https://example.com/${index + 1}`,
+        content: `Snippet ${index + 1}`,
+      })),
+    }
+  }
+  try {
+    const first = await executeWebSearch({
+      input: { query: 'unique cache query', max_results: 5 },
+      userId: 'cache-user',
+      now: 50_000,
+      tavilySearch,
+    })
+    const second = await executeWebSearch({
+      input: { query: ' UNIQUE   CACHE QUERY ', max_results: 10 },
+      userId: 'cache-user',
+      now: 50_500,
+      tavilySearch,
+    })
+    assert.equal(first.cached, false)
+    assert.equal(first.results.length, 5)
+    assert.equal(second.cached, true)
+    assert.equal(second.results.length, 10)
+    assert.equal(calls, 1)
+    assert.match(renderWebSearchResults(second), /^Cached web search results/)
+  } finally {
+    if (previousKey === undefined) delete process.env.TAVILY_API_KEY
+    else process.env.TAVILY_API_KEY = previousKey
+  }
+})
+
+test('connected read-only Pipedream web search is tried before Tavily', async () => {
+  let pipedreamCalls = 0
+  let tavilyCalls = 0
+  const pipedreamTool = {
+    id: 'mcp:pipedream:brave-search',
+    name: 'Pipedream: Brave Search',
+    description: 'Search the web using Brave. (MCP server: Pipedream)',
+    connector: 'mcp',
+    inputSchema: {
+      type: 'object',
+      properties: { query: { type: 'string' }, count: { type: 'integer' } },
+      required: ['query'],
+    },
+    permissions: ['tool:read'],
+    readOnly: true,
+    requiresApproval: false,
+    retrySafe: true,
+    timeoutMs: 30_000,
+    validate: (input) => typeof input.query === 'string',
+    execute: async ({ input }) => {
+      pipedreamCalls += 1
+      assert.deepEqual(input, { query: 'SkinSnap competitors', count: 10 })
+      return {
+        structuredContent: {
+          results: [{ title: 'Competitor list', url: 'https://example.com/competitors', snippet: 'A real provider snippet.' }],
+        },
+      }
+    },
+  }
+  const result = await withScopedTools([pipedreamTool], () => executeWebSearch({
+    input: { query: 'SkinSnap competitors' },
+    userId: 'pipedream-user',
+    now: 60_000,
+    tavilySearch: async () => {
+      tavilyCalls += 1
+      throw new Error('Tavily must not run when Pipedream succeeds.')
+    },
+  }))
+
+  assert.equal(result.provider, 'pipedream')
+  assert.equal(result.results[0].url, 'https://example.com/competitors')
+  assert.equal(result.results[0].snippet, 'A real provider snippet.')
+  assert.equal(pipedreamCalls, 1)
+  assert.equal(tavilyCalls, 0)
+})
+
+test('no search provider returns a clear configuration error and no fabricated results', async () => {
+  const previousKey = process.env.TAVILY_API_KEY
+  delete process.env.TAVILY_API_KEY
+  try {
+    await assert.rejects(executeWebSearch({
+      input: { query: 'unique no provider query' },
+      userId: 'no-provider-user',
+      now: 70_000,
+      tavilySearch: async () => assert.fail('Tavily must not run without its key'),
+    }), /Web search needs TAVILY_API_KEY in Connections \/ \.env/)
+  } finally {
+    if (previousKey === undefined) delete process.env.TAVILY_API_KEY
+    else process.env.TAVILY_API_KEY = previousKey
+  }
+})
+
+test('provider failures return a plain next step instead of fabricated results', async () => {
+  const previousKey = process.env.TAVILY_API_KEY
+  process.env.TAVILY_API_KEY = 'test-key'
+  try {
+    await assert.rejects(executeWebSearch({
+      input: { query: 'unique network failure query' },
+      userId: 'network-failure-user',
+      now: 75_000,
+      tavilySearch: async () => { throw new Error('network unreachable') },
+    }), /Web search failed\. Next step: connect Tavily \/ check API key/)
+  } finally {
+    if (previousKey === undefined) delete process.env.TAVILY_API_KEY
+    else process.env.TAVILY_API_KEY = previousKey
+  }
+})
+
+test('web search rejects empty input and refuses non-HTTPS or credential-bearing URLs', async () => {
+  await assert.rejects(executeWebSearch({ input: { query: '' } }), /What should I search for/)
+  const previousKey = process.env.TAVILY_API_KEY
+  process.env.TAVILY_API_KEY = 'test-key'
+  try {
+    await assert.rejects(executeWebSearch({
+      input: { query: 'unique invalid result query' },
+      userId: 'invalid-results-user',
+      now: 80_000,
+      tavilySearch: async () => ({
+        results: [
+          { title: 'Insecure', url: 'http://example.com', content: 'No' },
+          { title: 'Secret URL', url: 'https://example.com/?access_token=secret', content: 'No' },
+        ],
+      }),
+    }), /Web search failed\. Next step: connect Tavily \/ check API key/)
+  } finally {
+    if (previousKey === undefined) delete process.env.TAVILY_API_KEY
+    else process.env.TAVILY_API_KEY = previousKey
+  }
 })
 
 test('Tavily errors are explicit and invalid queries never make a request', async () => {

@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
-import { ArrowUp, AudioLines, FileText, Loader2, Linkedin, Mic, Paperclip, Square, X } from "lucide-react";
+import { ArrowUp, AudioLines, FileText, FolderKanban, Loader2, Linkedin, Mic, Paperclip, Square, X } from "lucide-react";
 
 import { cn } from "@/lib/utils";
 import { api } from "@/api/client";
@@ -10,10 +10,22 @@ import { api } from "@/api/client";
  *   onChange: (value: string) => void,
  *   onSend: (value: string, attachments: Array<{ name: string, url: string, type: string }>) => Promise<boolean>,
  *   onVoice: () => void,
+ *   projects?: Array<{ id: string, name: string }>,
+ *   selectedProjectId?: string,
+ *   onProjectChange?: (projectId: string) => void,
  *   sending: boolean
  * }} props
  */
-export default function Composer({ value, onChange, onSend, onVoice, sending }) {
+export default function Composer({
+  value,
+  onChange,
+  onSend,
+  onVoice,
+  projects = [],
+  selectedProjectId = "",
+  onProjectChange = () => {},
+  sending,
+}) {
   const textareaRef = useRef(null);
   const fileRef = useRef(null);
   const recognitionRef = useRef(null);
@@ -215,6 +227,21 @@ export default function Composer({ value, onChange, onSend, onVoice, sending }) 
           >
             <AudioLines className="h-5 w-5" strokeWidth={1.7} />
           </button>
+
+          <label className="ml-1 flex h-9 max-w-[190px] items-center gap-1.5 rounded-full border border-border/70 px-2 text-[11.5px] text-muted-foreground">
+            <FolderKanban className="h-3.5 w-3.5 shrink-0" strokeWidth={1.7} />
+            <select
+              aria-label="Project"
+              value={selectedProjectId}
+              onChange={(event) => onProjectChange(event.target.value)}
+              className="min-w-0 max-w-[150px] bg-transparent text-xs text-foreground outline-none"
+            >
+              <option value="">General</option>
+              {projects.map((project) => (
+                <option key={project.id} value={project.id}>{project.name}</option>
+              ))}
+            </select>
+          </label>
 
           {linkedinConnected && (
             <button

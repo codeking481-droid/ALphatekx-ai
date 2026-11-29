@@ -430,6 +430,44 @@ function inferToolId(toolInput, allowedToolIds) {
 
 function inferToolIdFromRequest(message, allowedToolIds, skill) {
   if (typeof message !== 'string' || !message.trim()) return null
+  if (/\b(?:calendar|meeting|meetings|event|events)\b/i.test(message)) {
+    const toolIds = allowedToolIds || listTools().map(({ id }) => id)
+    if (/\b(?:delete|remove|cancel)\b/i.test(message) && toolIds.includes('calendar_delete')) return 'calendar_delete'
+    if (/\b(?:create|schedule|book|add)\b/i.test(message) && toolIds.includes('calendar_create')) return 'calendar_create'
+    if (/\b(?:list|show|read|view|check|find|search|what|do i have)\b/i.test(message) &&
+      toolIds.includes('calendar_list')) return 'calendar_list'
+  }
+  if (/\b(?:google\s*sheets?|spreadsheets?)\b/i.test(message)) {
+    const toolIds = allowedToolIds || listTools().map(({ id }) => id)
+    if (/\b(?:read|show|view|get|open|list|check|review|fetch)\b/i.test(message)) {
+      if (toolIds.includes('sheets_read')) return 'sheets_read'
+    }
+    if (/\b(?:append|add|insert)\b/i.test(message)) {
+      if (toolIds.includes('sheets_append')) return 'sheets_append'
+    }
+    if (/\b(?:update|edit|change|replace|overwrite)\b/i.test(message)) {
+      if (toolIds.includes('sheets_update')) return 'sheets_update'
+    }
+  }
+  if (/\bgmail\b/i.test(message) || /\b(?:send|email|mail)\b/i.test(message)) {
+    const gmailToolId = (allowedToolIds || listTools().map(({ id }) => id))
+      .find((id) => /\bgmail_(?:send|read)\b/i.test(id))
+    if (gmailToolId) {
+      if (/\b(?:read|search|list|check|find)\b/i.test(message) && !/\bsend\b/i.test(message)) return 'gmail_read'
+      if (/\b(?:send|email|mail)\b/i.test(message)) return 'gmail_send'
+    }
+  }
+  if (/\bpipedream\b/i.test(message) && /\b(?:time|clock|timezone)\b/i.test(message)) {
+    const pipedreamTimeId = (allowedToolIds || listTools().map(({ id }) => id))
+      .map((id) => getTool(id))
+      .find((tool) => tool?.connector === 'mcp' &&
+        /\b(?:time|clock|timezone)\b/i.test(`${tool.id} ${tool.name} ${tool.description}`))
+      ?.id
+    if (pipedreamTimeId) return pipedreamTimeId
+  }
+  if (/\b(?:what(?:'s| is)? the time|what time (?:is it|now)|current time|time now)\b/i.test(message)) {
+    if ((allowedToolIds || listTools().map(({ id }) => id)).includes('time_now')) return 'time_now'
+  }
   const toolIds = allowedToolIds || listTools().map(({ id }) => id)
   const messageTokens = tokenize(message)
   const skillToolIds = new Set(Array.isArray(skill?.tools) ? skill.tools : [])

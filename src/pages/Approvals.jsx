@@ -3,6 +3,7 @@ import { Link } from "react-router-dom";
 import { Check, Loader2, ShieldCheck, X } from "lucide-react";
 
 import { api } from "@/api/client";
+import { useComputerAgent } from "@/components/computer/ComputerAgentContext";
 
 const TERMINAL_JOB_STATES = new Set(["completed", "failed", "cancelled", "waiting_approval"]);
 
@@ -18,7 +19,13 @@ export default function Approvals() {
   const [busySkillId, setBusySkillId] = useState(null);
   const [revokingToolId, setRevokingToolId] = useState(null);
   const [error, setError] = useState("");
+  const [computerPreviews, setComputerPreviews] = useState({});
+  const [previewBusy, setPreviewBusy] = useState({});
+  const [computerAfter, setComputerAfter] = useState({});
+  const computerAgent = useComputerAgent();
   const monitorControllers = useRef(new Map());
+  const requestComputer = computerAgent.request;
+  const computerAgentStatus = computerAgent.status;
 
   const refresh = useCallback(async () => {
     try {
@@ -46,7 +53,37 @@ export default function Approvals() {
     };
   }, [refresh]);
 
-  const monitorJob = async (approvalId, jobId, signal) => {
+  const refreshComputerPreview = useCallback(async (approvalId) => {
+    setPreviewBusy((current) => ({ ...current, [approvalId]: true }));
+    try {
+      const screenshot = await requestComputer("computer_screenshot", {});
+      setComputerPreviews((current) => ({
+        ...current,
+        [approvalId]: { ...screenshot, capturedAt: new Date().toISOString() },
+      }));
+    } catch {
+      setComputerPreviews((current) => ({
+        ...current,
+        [approvalId]: { error: "Could not capture the required before-action screenshot." },
+      }));
+    } finally {
+      setPreviewBusy((current) => ({ ...current, [approvalId]: false }));
+    }
+  }, [requestComputer]);
+
+  useEffect(() => {
+    if (computerAgentStatus !== "connected") return;
+    items.forEach((approval) => {
+      if (approval.tool_id?.startsWith("computer_") &&
+        approval.tool_id !== "computer_screenshot" &&
+        !computerPreviews[approval.id] &&
+        !previewBusy[approval.id]) {
+        void refreshComputerPreview(approval.id);
+      }
+    });
+  }, [computerAgentStatus, computerPreviews, items, previewBusy, refreshComputerPreview]);
+
+  const monitorJob = useCallback(async (approvalId, jobId, signal) => {
     while (true) {
       await new Promise((resolve) => setTimeout(resolve, 1200));
       if (signal.aborted) return;
@@ -63,16 +100,66 @@ export default function Approvals() {
         return;
       }
     }
-  };
+  }, [refresh]);
+
+  useEffect(() => {
+    const onComputerResult = async (event) => {
+      const { commandId, jobId, status } = event.detail || {};
+      const approvalEntry = Object.entries(jobs).find(([, job]) => job.computer_command_id === commandId);
+      if (!approvalEntry) return;
+      const [approvalId] = approvalEntry;
+      try {
+        const command = await api.computer.get(commandId);
+        setComputerAfter((previous) => ({ ...previous, [approvalId]: command }));
+      } catch (requestError) {
+        setError(requestError.message || "The after-action screenshot couldn't be loaded.");
+      }
+      if (jobId) {
+        setJobs((previous) => ({
+          ...previous,
+          [approvalId]: { id: jobId, status: "queued", progress: { message: "Local action finished; Biz is recording the result." } },
+        }));
+        const controller = new AbortController();
+        monitorControllers.current.set(approvalId, controller);
+        void monitorJob(approvalId, jobId, controller.signal).finally(() => {
+          if (monitorControllers.current.get(approvalId) === controller) monitorControllers.current.delete(approvalId);
+        });
+      } else {
+        setJobs((previous) => ({
+          ...previous,
+          [approvalId]: { ...previous[approvalId], status: status === "completed" ? "completed" : "failed" },
+        }));
+      }
+    };
+    window.addEventListener("biz-computer-command-result", onComputerResult);
+    return () => window.removeEventListener("biz-computer-command-result", onComputerResult);
+  }, [jobs, monitorJob]);
 
   const decide = async (approval, decision) => {
     setBusyId(approval.id);
     setError("");
     try {
       const rememberForWorkspace = decision === "approved" && rememberSelections[approval.id] === true;
-      const result = await api.approvals.decide(approval.id, decision, rememberForWorkspace);
+      let beforeScreenshot = null;
+      if (decision === "approved" && approval.tool_id?.startsWith("computer_")) {
+        if (computerAgentStatus !== "connected") throw new Error("Connect the local Biz computer agent before approving this action.");
+        const before = computerPreviews[approval.id];
+        if (!before?.screenshot?.data) throw new Error("A before-action screenshot is required before approval.");
+        beforeScreenshot = before.screenshot;
+      }
+      const result = await api.approvals.decide(approval.id, decision, rememberForWorkspace, beforeScreenshot);
       setDecisions((previous) => ({ ...previous, [approval.id]: decision }));
       setRecent((previous) => [approval, ...previous.filter((item) => item.id !== approval.id)].slice(0, 10));
+      if (result.computer_command_id) {
+        setJobs((previous) => ({
+          ...previous,
+          [approval.id]: {
+            status: "awaiting_local_agent",
+            computer_command_id: result.computer_command_id,
+            progress: { message: "Waiting for the paired local agent to perform this one approved action." },
+          },
+        }));
+      }
       if (result.job_id) {
         setJobs((previous) => ({
           ...previous,
@@ -237,6 +324,59 @@ export default function Approvals() {
                   </div>
                 )}
 
+                {approval.tool_id?.startsWith("computer_") && approval.tool_id !== "computer_screenshot" && (
+                  <div className="mt-3 rounded-xl border border-border/70 bg-background/70 p-3">
+                    <p className="text-xs font-medium">Screenshot before this action</p>
+                    {computerPreviews[approval.id]?.screenshot?.data ? (
+                      <>
+                        <img
+                          src={`data:image/png;base64,${computerPreviews[approval.id].screenshot.data}`}
+                          alt="Desktop screenshot before the proposed computer action"
+                          className="mt-2 max-h-80 w-full rounded-lg border border-border object-contain"
+                        />
+                        <p className="mt-2 text-[11px] text-muted-foreground">
+                          Screen {computerPreviews[approval.id].screen_size?.width} × {computerPreviews[approval.id].screen_size?.height}
+                          {computerPreviews[approval.id].capturedAt
+                            ? ` · captured ${new Date(computerPreviews[approval.id].capturedAt).toLocaleTimeString()}`
+                            : ""}
+                        </p>
+                      </>
+                    ) : (
+                      <p role="status" className="mt-2 text-xs text-muted-foreground">
+                        {computerPreviews[approval.id]?.error || (computerAgent.status === "connected"
+                          ? "Capturing screenshot…"
+                          : "Pair the local Windows computer agent in Settings to review a screenshot.")}
+                      </p>
+                    )}
+                    <button
+                      type="button"
+                      disabled={previewBusy[approval.id] || computerAgentStatus !== "connected" || busyId === approval.id}
+                      onClick={() => refreshComputerPreview(approval.id)}
+                      className="mt-2 rounded-lg border border-border px-2.5 py-1.5 text-[11px] text-muted-foreground hover:bg-accent disabled:opacity-50"
+                    >
+                      {previewBusy[approval.id] ? "Capturing…" : "Refresh screenshot"}
+                    </button>
+                    <p className="mt-2 text-xs text-destructive">
+                      This approval authorizes exactly one action. Biz will capture another screenshot after it finishes.
+                    </p>
+                    {computerAfter[approval.id]?.screenshot_after?.data && (
+                      <div className="mt-4 border-t border-border/70 pt-3">
+                        <p className="text-xs font-medium">Screenshot after the action</p>
+                        <img
+                          src={`data:image/png;base64,${computerAfter[approval.id].screenshot_after.data}`}
+                          alt="Desktop screenshot after the approved computer action"
+                          className="mt-2 max-h-80 w-full rounded-lg border border-border object-contain"
+                        />
+                      </div>
+                    )}
+                    {computerAfter[approval.id]?.error?.message && (
+                      <p role="alert" className="mt-2 text-xs text-destructive">
+                        {computerAfter[approval.id].error.message}
+                      </p>
+                    )}
+                  </div>
+                )}
+
                 {job?.conversation_id && (
                   <Link className="mt-3 inline-block text-xs text-primary hover:underline" to={`/c/${job.conversation_id}`}>
                     Open conversation
@@ -280,7 +420,9 @@ export default function Approvals() {
                     <div className="flex gap-2">
                       <button
                         type="button"
-                        disabled={busyId === approval.id}
+                        disabled={busyId === approval.id ||
+                          (approval.tool_id?.startsWith("computer_") &&
+                            (computerAgentStatus !== "connected" || !computerPreviews[approval.id]?.screenshot?.data))}
                         onClick={() => decide(approval, "approved")}
                         className="inline-flex items-center gap-1.5 rounded-xl bg-primary px-3 py-2 text-xs font-semibold text-white disabled:opacity-50"
                       >

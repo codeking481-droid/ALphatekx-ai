@@ -2,6 +2,39 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { retrieveContext } from './context.js'
 
+test('selected project context excludes another project memory', async () => {
+  const database = {
+    async query(sql) {
+      if (sql.includes('FROM projects')) {
+        return { rowCount: 1, rows: [{ name: 'SkinSnap', description: 'UK sales campaign' }] }
+      }
+      if (sql.includes('FROM tasks')) {
+        return { rows: [{ title: 'Prepare launch', description: 'Draft launch assets', status: 'pending' }] }
+      }
+      if (sql.includes('FROM memory_records')) {
+        return { rows: [
+          { project_id: null, kind: 'preference', content: 'Use short answers.', source: 'settings' },
+          { project_id: 'skinsnap-id', kind: 'project_context', content: 'Sell in the UK.', source: 'chat' },
+          { project_id: 'biz-id', kind: 'project_context', content: 'Biz launch plan.', source: 'chat' },
+        ] }
+      }
+      return { rows: [] }
+    },
+  }
+
+  const context = await retrieveContext({
+    userId: 'user-1',
+    projectId: 'skinsnap-id',
+    database,
+  })
+
+  assert.equal(context.project.name, 'SkinSnap')
+  assert.equal(context.project.description, 'UK sales campaign')
+  assert.equal(context.project.tasks[0].title, 'Prepare launch')
+  assert.deepEqual(context.projectMemories.map(({ content }) => content), ['Sell in the UK.'])
+  assert.doesNotMatch(context.projectMemories.map(({ content }) => content).join(' '), /Biz launch plan/)
+})
+
 test('context retrieval includes global and only the selected owned project memory', async () => {
   const calls = []
   const database = {
@@ -31,6 +64,28 @@ test('context retrieval includes global and only the selected owned project memo
   assert.equal(context.projectId, 'project-1')
 })
 
+test('General context does not load project-specific memories or project state', async () => {
+  const context = await retrieveContext({
+    userId: 'user-1',
+    projectId: null,
+    database: {
+      async query(sql) {
+        if (sql.includes('FROM memory_records')) {
+          return { rows: [
+            { project_id: null, kind: 'preference', content: 'Use short answers.', source: 'settings' },
+            { project_id: 'skinsnap-id', kind: 'project_context', content: 'SkinSnap secret.', source: 'chat' },
+          ] }
+        }
+        return { rows: [] }
+      },
+    },
+  })
+
+  assert.equal(context.project, null)
+  assert.equal(context.projectMemories.length, 0)
+  assert.deepEqual(context.globalMemories.map(({ content }) => content), ['Use short answers.'])
+})
+
 test('retrieval keeps global preferences and selects keyword-relevant memories', async () => {
   const memories = [
     { project_id: null, kind: 'preference', content: 'Likes simple English', source: 'chat:auto' },
@@ -58,6 +113,8 @@ test('context retrieval rejects a project not owned by the user', async () => {
   const database = {
     async query(sql) {
       if (sql.includes('FROM projects')) return { rowCount: 0, rows: [] }
+      if (sql.includes('FROM tasks')) return { rows: [] }
+      if (sql.includes('FROM attachments')) return { rows: [] }
       assert.fail('Must not retrieve context for an unowned project')
     },
   }

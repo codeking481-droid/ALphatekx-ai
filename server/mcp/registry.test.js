@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { encryptCredential } from '../integrations/credential-vault.js'
 import { getTool, listTools, withScopedTools } from '../tools/registry.js'
-import { loadUserMcpTools, setMcpToolEnabled } from './registry.js'
+import { connectMcpServer, listMcpServers, loadUserMcpTools, setMcpToolEnabled } from './registry.js'
 
 const serverId = 'c65d4ec2-bde4-4d4c-88b6-0d2f55b6022e'
 
@@ -109,4 +109,88 @@ test('per-user MCP tools share the registry and retain generic approval policy',
   })
   assert.equal(calls[0].toolName, 'create_page')
   assert.equal(calls[0].apiKey, 'secret-key')
+})
+
+test('Pipedream MCP connection failure gives a plain next step', async () => {
+  const database = { async query() { throw new Error('The server should not be stored.') } }
+  await assert.rejects(connectMcpServer({
+    userId: 'user-1',
+    name: 'Pipedream',
+    url: 'https://mcp.pipedream.invalid/mcp',
+    apiKey: '',
+    headers: {},
+    database,
+    listToolsImpl: async () => { throw new Error('ECONNREFUSED') },
+  }), (error) => {
+    assert.equal(error.status, 502)
+    assert.match(error.message, /Pipedream/)
+    assert.match(error.message, /Next step/)
+    assert.match(error.message, /Pipedream URL/)
+    return true
+  })
+})
+
+test('Pipedream Time MCP tool is read-only and a Pipedream write tool requires approval', async () => {
+  const sealed = encryptCredential(JSON.stringify({
+    serverId,
+    name: 'Pipedream',
+    url: 'https://mcp.pipedream.net/mcp',
+    apiKey: '',
+    headers: {},
+    tools: [
+      { name: 'get_current_time', description: 'Get current time', inputSchema: { type: 'object', properties: {} }, requiresApproval: false },
+      { name: 'send_message', description: 'Send a message', inputSchema: { type: 'object', properties: {} }, requiresApproval: true },
+    ],
+  }))
+  const database = {
+    async query() {
+      return {
+        rows: [{
+          provider_id: `mcp:${serverId}`,
+          encrypted_credentials: sealed.value,
+          credential_key_version: sealed.version,
+        }],
+      }
+    },
+  }
+  const tools = await loadUserMcpTools({ userId: 'user-1', database, callTool: async () => ({ ok: true }) })
+  await withScopedTools(tools, async () => {
+    const listed = listTools().filter(({ connector }) => connector === 'mcp')
+    const timeTool = listed.find(({ name }) => name.includes('get_current_time'))
+    const writeTool = listed.find(({ name }) => name.includes('send_message'))
+    assert.equal(timeTool.requiresApproval, false)
+    assert.equal(timeTool.readOnly, true)
+    assert.equal(writeTool.requiresApproval, true)
+    assert.equal(writeTool.readOnly, false)
+  })
+})
+
+test('Connections metadata lists enabled Pipedream tool names without exposing credentials', async () => {
+  const sealed = encryptCredential(JSON.stringify({
+    serverId,
+    name: 'Pipedream',
+    url: 'https://mcp.pipedream.net/mcp',
+    apiKey: 'secret-key',
+    headers: {},
+    tools: [
+      { name: 'google_calendar_list_events', description: 'List events', requiresApproval: false, enabled: true },
+      { name: 'google_calendar_delete_event', description: 'Delete an event', requiresApproval: true, enabled: false },
+    ],
+  }))
+  const database = {
+    async query() {
+      return {
+        rows: [{
+          provider_id: `mcp:${serverId}`,
+          encrypted_credentials: sealed.value,
+          credential_key_version: sealed.version,
+        }],
+      }
+    },
+  }
+
+  const [server] = await listMcpServers({ userId: 'user-1', database })
+  assert.deepEqual(server.toolNames, ['google_calendar_list_events'])
+  assert.equal(JSON.stringify(server).includes('secret-key'), false)
+  assert.equal(JSON.stringify(server).includes('encrypted_credentials'), false)
 })

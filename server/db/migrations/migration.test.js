@@ -100,3 +100,73 @@ test('skill source migration stores display provenance without deleting existing
   assert.match(migration, /details->>'source'/)
   assert.doesNotMatch(migration, /\bDROP\s+(?:TABLE|COLUMN)|\bDELETE\s+FROM|\bTRUNCATE\b/i)
 })
+
+test('skill supporting files migration adds inert file metadata without deleting existing data', async () => {
+  const migration = await readFile(new URL('./011_skill_supporting_files.sql', import.meta.url), 'utf8')
+  assert.match(migration, /ALTER TABLE skill_install_requests/)
+  assert.match(migration, /ADD COLUMN IF NOT EXISTS supporting_files JSONB NOT NULL DEFAULT '\[\]'::jsonb/)
+  assert.doesNotMatch(migration, /\bDROP\s+(?:TABLE|COLUMN)|\bDELETE\s+FROM|\bTRUNCATE\b/i)
+})
+
+test('automation migration adds isolated tables and due indexes without destructive SQL', async () => {
+  const migration = await readFile(new URL('./012_automations.sql', import.meta.url), 'utf8')
+  assert.match(migration, /CREATE TABLE IF NOT EXISTS automations/)
+  assert.match(migration, /CREATE TABLE IF NOT EXISTS automation_runs/)
+  assert.match(migration, /REFERENCES projects/)
+  assert.match(migration, /CHECK \(status IN \('active', 'paused', 'deleted'\)\)/)
+  assert.match(migration, /CREATE INDEX IF NOT EXISTS automations_due_idx/)
+  assert.doesNotMatch(migration, /\bDROP\s+(?:TABLE|COLUMN)|\bDELETE\s+FROM|\bTRUNCATE\b/i)
+})
+
+test('Gmail migration adds a user-scoped duplicate ledger additively', async () => {
+  const migration = await readFile(new URL('./013_gmail_email.sql', import.meta.url), 'utf8')
+  assert.match(migration, /CREATE TABLE IF NOT EXISTS gmail_sent_duplicates/)
+  assert.match(migration, /UNIQUE \(user_id, fingerprint\)/)
+  assert.match(migration, /REFERENCES "user"/)
+  assert.doesNotMatch(migration, /\bDROP\s+(?:TABLE|COLUMN)|\bDELETE\s+FROM|\bTRUNCATE\b/i)
+})
+
+test('Google Sheets migration adds a user-scoped duplicate ledger additively', async () => {
+  const migration = await readFile(new URL('./014_google_sheets.sql', import.meta.url), 'utf8')
+  assert.match(migration, /CREATE TABLE IF NOT EXISTS sheets_write_duplicates/)
+  assert.match(migration, /UNIQUE \(user_id, fingerprint\)/)
+  assert.match(migration, /CHECK \(status IN \('pending', 'completed'\)\)/)
+  assert.match(migration, /REFERENCES "user"\("id"\) ON DELETE CASCADE/)
+  assert.match(migration, /CREATE INDEX IF NOT EXISTS sheets_write_duplicates_recent_idx/)
+  assert.doesNotMatch(migration, /\bDROP\s+(?:TABLE|COLUMN)|\bDELETE\s+FROM|\bTRUNCATE\b/i)
+})
+
+test('Google Calendar migration adds a user-scoped duplicate ledger additively', async () => {
+  const migration = await readFile(new URL('./015_google_calendar.sql', import.meta.url), 'utf8')
+  assert.match(migration, /CREATE TABLE IF NOT EXISTS calendar_create_duplicates/)
+  assert.match(migration, /UNIQUE \(user_id, fingerprint\)/)
+  assert.match(migration, /CHECK \(status IN \('pending', 'completed'\)\)/)
+  assert.match(migration, /REFERENCES "user"\("id"\) ON DELETE CASCADE/)
+  assert.match(migration, /CREATE INDEX IF NOT EXISTS calendar_create_duplicates_recent_idx/)
+  assert.doesNotMatch(migration, /\bDROP\s+(?:TABLE|COLUMN)|\bDELETE\s+FROM|\bTRUNCATE\b/i)
+})
+
+test('Google OAuth migration encrypts per-user service tokens and expires one-time states additively', async () => {
+  const migration = await readFile(new URL('./017_google_oauth.sql', import.meta.url), 'utf8')
+  assert.match(migration, /CREATE TABLE IF NOT EXISTS oauth_tokens/)
+  assert.match(migration, /access_token_encrypted BYTEA NOT NULL/)
+  assert.match(migration, /refresh_token_encrypted BYTEA NOT NULL/)
+  assert.match(migration, /PRIMARY KEY \(user_id, service\)/)
+  assert.match(migration, /CHECK \(service IN \('gmail', 'sheets', 'calendar'\)\)/)
+  assert.match(migration, /CREATE TABLE IF NOT EXISTS google_oauth_states/)
+  assert.match(migration, /state_hash TEXT PRIMARY KEY/)
+  assert.match(migration, /expires_at TIMESTAMPTZ NOT NULL/)
+  assert.doesNotMatch(migration, /\bDROP\s+(?:TABLE|COLUMN)|\bDELETE\s+FROM|\bTRUNCATE\b/i)
+})
+
+test('computer agent migration stores one-time user-scoped commands and screenshot audit references additively', async () => {
+  const migration = await readFile(new URL('./016_computer_agent.sql', import.meta.url), 'utf8')
+  assert.match(migration, /CREATE TABLE IF NOT EXISTS computer_agent_sessions/)
+  assert.match(migration, /CREATE TABLE IF NOT EXISTS computer_agent_commands/)
+  assert.match(migration, /tool_execution_id UUID NOT NULL UNIQUE/)
+  assert.match(migration, /screenshot_before BYTEA/)
+  assert.match(migration, /screenshot_after BYTEA/)
+  assert.match(migration, /CHECK \(status IN \('pending', 'claimed', 'completed', 'failed', 'cancelled'\)\)/)
+  assert.match(migration, /REFERENCES "user"\("id"\) ON DELETE CASCADE/)
+  assert.doesNotMatch(migration, /\bDROP\s+(?:TABLE|COLUMN)|\bDELETE\s+FROM|\bTRUNCATE\b/i)
+})

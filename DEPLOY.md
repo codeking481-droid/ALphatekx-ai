@@ -1,0 +1,134 @@
+# AlphaTekx deployment checklist
+
+**Preparation only:** no deployment, Oracle connection, migration execution, commit, or push was performed for this checklist. The code must be committed and pushed to `main` before a server can receive it with `git pull`.
+
+## 1. Confirm the release and back up data
+
+1. Confirm the intended commit is on `origin/main` and the Oracle checkout has no local changes that need preserving.
+2. Take and verify a PostgreSQL backup before applying schema changes. Migrations are additive; keep the backup until post-deploy checks pass.
+3. Confirm the API, worker, database, persistent uploads/workspace directories, and secret-manager values are available.
+4. Google OAuth requires registering both Google redirect URIs: `/api/auth/callback/google` for sign-in and `https://alphatekx-ai.pages.dev/api/oauth/google/callback` for Gmail, Sheets, and Calendar. The latter must exactly match `GOOGLE_REDIRECT_URI`.
+
+## 2. Apply migrations 008–017 in order
+
+`npm run db:migrate` applies every unapplied migration in version order, including any earlier migrations absent from the database. The following files are present:
+
+| Version | Migration | Purpose | Migration test coverage |
+| --- | --- | --- | --- |
+| 008 | [008_mcp_byok_plan.sql](./server/db/migrations/008_mcp_byok_plan.sql) | User plan foundation | BYOK plan and scheduled-post test |
+| 009 | [009_scheduled_linkedin_posts.sql](./server/db/migrations/009_scheduled_linkedin_posts.sql) | LinkedIn scheduled posts | BYOK plan and scheduled-post test |
+| 010 | [010_skill_sources.sql](./server/db/migrations/010_skill_sources.sql) | Skill provenance | Skill source migration test |
+| 011 | [011_skill_supporting_files.sql](./server/db/migrations/011_skill_supporting_files.sql) | Supporting skill-file metadata | Skill supporting-files migration test |
+| 012 | [012_automations.sql](./server/db/migrations/012_automations.sql) | Automations and run history | Automation migration test |
+| 013 | [013_gmail_email.sql](./server/db/migrations/013_gmail_email.sql) | Gmail duplicate ledger | Gmail migration test |
+| 014 | [014_google_sheets.sql](./server/db/migrations/014_google_sheets.sql) | Sheets duplicate ledger | Google Sheets migration test |
+| 015 | [015_google_calendar.sql](./server/db/migrations/015_google_calendar.sql) | Calendar duplicate ledger | Google Calendar migration test |
+| 016 | [016_computer_agent.sql](./server/db/migrations/016_computer_agent.sql) | Local computer-agent sessions and commands | Computer-agent migration test |
+| 017 | [017_google_oauth.sql](./server/db/migrations/017_google_oauth.sql) | Encrypted Google OAuth tokens and one-use states | Google OAuth migration test |
+
+Coverage is in [migration.test.js](./server/db/migrations/migration.test.js). These tests assert migration structure and additive safeguards; they do not replace running the migration against the production database.
+
+## 3. Configure Oracle environment variables
+
+Set values in the Oracle secret manager or the environment files for the API and worker. **Do not copy secret values into this document, source control, `VITE_*` variables, or browser storage.** The names below are taken from `.env.example` and `.env.production.example`; configure optional variables only when using that feature.
+
+### Required/runtime and API settings
+
+- Both API and worker: `NODE_ENV`, `DATABASE_URL`, `BETTER_AUTH_SECRET`, `WORKSPACE_DIR`, `AI_REQUEST_TIMEOUT_MS`.
+- API: `PORT`, `WEB_ORIGIN`, `BETTER_AUTH_URL`, `UPLOAD_DIR`.
+- API and worker when the database requires TLS: `PGSSLMODE`.
+- Use one stable `BETTER_AUTH_SECRET` for both processes; it also protects encrypted credentials. Do not rotate it without a credential re-encryption plan.
+- Keep `WORKSPACE_DIR` and `UPLOAD_DIR` on the intended persistent storage. The worker must be able to access the workspace used by the API.
+
+### Google OAuth: Gmail, Sheets, and Calendar
+
+Set these on both API and worker so OAuth can start/callback and the worker can refresh stored tokens:
+
+- `GOOGLE_CLIENT_ID`
+- `GOOGLE_CLIENT_SECRET`
+- `GOOGLE_REDIRECT_URI`
+
+Set `GOOGLE_REDIRECT_URI` to the exact registered callback URL, normally `https://alphatekx-ai.pages.dev/api/oauth/google/callback`. The Google OAuth client must also retain the existing sign-in callback `https://alphatekx-ai.pages.dev/api/auth/callback/google`.
+
+### LinkedIn
+
+Set on the API and worker:
+
+- `LINKEDIN_CLIENT_ID`
+- `LINKEDIN_CLIENT_SECRET`
+- `LINKEDIN_REDIRECT_URI`
+- `LINKEDIN_API_VERSION`
+- `LINKEDIN_TOKEN_ENCRYPTION_KEY`
+
+### AI providers and web search
+
+- API and worker: `GROQ_API_KEY`, `OPENROUTER_API_KEY`, `GEMINI_API_KEY`, `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN`.
+- Worker: `TAVILY_API_KEY` (web-search subprocess uses this server-side key).
+- Optional provider endpoint configuration: `AI_PROVIDER_URL_1`, `AI_PROVIDER_URL_2`.
+- Optional/legacy provider credentials and model names from `.env.example`: `AI_MODEL_OPENAI`, `OPENAI_API_KEY`, `AI_MODEL_ANTHROPIC`, `ANTHROPIC_API_KEY`, `AI_MODEL_DEEPSEEK`, `DEEPSEEK_API_KEY`, `AI_MODEL_MISTRAL`, `MISTRAL_API_KEY`, `AI_MODEL_XAI`, `XAI_API_KEY`. The free primary chain remains fixed; do not set these unless the corresponding supported integration is intentionally used.
+- Optional review/tuning settings: `AI_REVIEW_PROVIDERS`, `AI_REVIEW_MODE`, `AI_PROVIDER_QUALITY_SCORE_OPENAI`, `AI_PROVIDER_LATENCY_SCORE_OPENAI`, `AI_PROVIDER_COST_SCORE_OPENAI`.
+
+### Password-reset email
+
+Configure on the API only if password-reset email is enabled:
+
+- `SMTP_HOST`
+- `SMTP_PORT`
+- `SMTP_USER`
+- `SMTP_PASSWORD`
+- `SMTP_FROM`
+
+Google OAuth tokens, Gmail app-password credentials, Pipedream credentials, and MCP credentials are stored per user in the database with encryption; they are not Oracle environment variables. `BIZ_COMPUTER_API_URL` and `BIZ_COMPUTER_ALLOWED_ORIGIN` are optional settings for the user's **local Windows computer agent**, not Oracle.
+
+## 4. Added direct npm packages
+
+The direct dependencies added for Sections 1–8 are present in both `package.json` and `package-lock.json`:
+
+- `@nut-tree-fork/nut-js` — `^4.2.6`
+- `googleapis` — `^190.0.0`
+- `jimp` — `^0.22.10`
+- `ws` — `^8.18.3`
+
+The lockfile also records their transitive dependencies; install from the repository manifest/lockfile rather than adding packages manually on Oracle.
+
+## 5. Update the server checkout and restart services
+
+These are instructions for a later approved deployment; they have **not** been run:
+
+```bash
+cd /path/to/alphatekx-ai
+git status --short
+git pull --ff-only origin main
+npm install
+npm test
+npm run lint
+npm run typecheck
+npm run build
+npm run db:migrate
+pm2 list
+pm2 restart <actual-api-process-name> <actual-worker-process-name>
+pm2 status
+curl -fsS --max-time 10 https://alphatekx-ai.pages.dev/api/health
+```
+
+Confirm the health response reports both `"status":"ok"` and `"database":"ok"`. Check API and worker logs for startup/migration errors without printing environment values or tokens.
+
+**Process-manager note:** this repository does not define PM2 process names or an ecosystem file; its README documents separately managed API and worker services (currently described as Oracle/systemd-managed). Use `pm2 restart` only if this host already runs those two processes under PM2, replacing the placeholders with names from `pm2 list`. If systemd owns them, restart the existing API and worker units instead; do not start a second copy under PM2. The static frontend is built separately and must go through the established Cloudflare Pages release process.
+
+## 6. Post-deploy live checks
+
+Use a test account and test data. Confirm write approvals in **Approvals** before any external change.
+
+1. **LinkedIn:** connect/status works; create a draft, approve it, and verify the resulting post. Confirm scheduled posts remain queued and require approval.
+2. **Time:** ask Biz for the current time and confirm the returned time/timezone.
+3. **Projects:** create or select a project, verify the chat action is scoped to it, and confirm another project is unaffected.
+4. **Automations:** create “Every day 10am, tell me time,” approve the proposed automation, verify the saved timezone/schedule, pause it, and check its run history.
+5. **Gmail/OAuth:** connect Gmail from **Connections**, allow the requested Google scopes, confirm “Connected via Google,” read metadata, then send a test message only after approving it. Check Sent and confirm the tool reports Google as the provider.
+6. **Sheets:** connect Google Sheets, read a known range, then append a test row and approve the write. Verify the row and duplicate protection.
+7. **Calendar:** connect Google Calendar, list test events, create an event with an explicit timezone after approval, verify it in Google Calendar, and verify deletion also waits for approval.
+8. **Web Search:** run a concrete search and check that titles and URLs are provider-returned; confirm the clear missing-key error when search is not configured.
+9. **Biz MCP:** use an authenticated MCP client to initialize, list tools, call `time_now`, and call a write tool; verify writes create an approval rather than executing immediately.
+10. **Computer Use:** on the user's Windows PC (not Oracle), start `npm run agent:computer`, pair it in Biz Settings, request a screenshot, then approve one Notepad open/type action at a time. Verify screenshots and the audit record; do not attempt terminal, payment, deletion, or other blocked actions.
+11. **OAuth lifecycle:** verify Gmail, Sheets, and Calendar status and disconnect controls; test reconnect status using an invalidated/revoked test grant. Confirm no token is present in frontend responses or browser storage.
+
+Record failures and request IDs for follow-up. Do not claim completion for any external action unless the provider confirms it.

@@ -78,10 +78,19 @@ export async function getProjectDetails({ userId, projectId, database = pool }) 
 
 export async function findProjectByName({ userId, name, database = pool }) {
   const { rows } = await database.query(
-    'SELECT id, name FROM projects WHERE user_id = $1 AND lower(name) = lower($2) ORDER BY updated_at DESC LIMIT 1',
-    [userId, name],
+    'SELECT id, name FROM projects WHERE user_id = $1 ORDER BY length(name) DESC, updated_at DESC',
+    [userId],
   )
-  return rows[0] || null
+  const requested = normalizeProjectName(name)
+  if (!requested) return null
+  const exact = rows.find((project) => normalizeProjectName(project.name) === requested)
+  if (exact) return exact
+  const prefixMatches = rows.filter((project) => {
+    const normalized = normalizeProjectName(project.name)
+    return normalized.length >= 3 &&
+      (normalized.startsWith(requested) || requested.startsWith(normalized))
+  })
+  return prefixMatches.length === 1 ? prefixMatches[0] : null
 }
 
 export async function findProjectMention({ userId, message, database = pool }) {
@@ -90,8 +99,14 @@ export async function findProjectMention({ userId, message, database = pool }) {
     'SELECT id, name FROM projects WHERE user_id = $1 ORDER BY length(name) DESC, updated_at DESC',
     [userId],
   )
-  const text = message.toLowerCase()
-  const matches = rows.filter(({ name }) => includesWholePhrase(text, name))
+  const text = normalizeProjectName(message)
+  const matches = rows.filter(({ name }) => {
+    const normalizedName = normalizeProjectName(name)
+    if (!normalizedName) return false
+    return text === normalizedName ||
+      text.includes(normalizedName) ||
+      text.includes(normalizedName.replace(/\s+/g, ''))
+  })
   if (!matches.length) return null
   const longest = Math.max(...matches.map(({ name }) => name.length))
   const strongest = matches.filter(({ name }) => name.length === longest)
@@ -105,17 +120,14 @@ export function parseCreateProjectRequest(message) {
   return name || null
 }
 
-function includesWholePhrase(text, phrase) {
-  const normalized = String(phrase || '').trim().toLowerCase()
-  if (normalized.length < 3) return false
-  let start = text.indexOf(normalized)
-  while (start !== -1) {
-    const before = start === 0 ? '' : text[start - 1]
-    const after = text[start + normalized.length] || ''
-    if ((!before || !/[a-z0-9]/i.test(before)) && (!after || !/[a-z0-9]/i.test(after))) return true
-    start = text.indexOf(normalized, start + 1)
-  }
-  return false
+function normalizeProjectName(value) {
+  return String(value || '')
+    .normalize('NFKD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
 }
 
 export async function deleteProject({ userId, projectId, database = pool }) {

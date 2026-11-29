@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { registerTool } from '../tools/registry.js'
 import { registerLinkedInTools } from '../linkedin/tools.js'
+import { registerTimeNowTool } from '../tools/time-now.js'
 import { parsePlanGraph, topologicalOrder, validatePlanGraph } from './plan-graph.js'
 
 function task(id, overrides = {}) {
@@ -365,5 +366,29 @@ test('tool tasks reject unregistered tools and accept registered tool outputs', 
     }), /must require approval/)
   } finally {
     unregisterUnapproved()
+  }
+})
+
+test('time_now is inferred from a direct time request', () => {
+  const unregister = registerTimeNowTool()
+  try {
+    const graph = parsePlanGraph(JSON.stringify({
+      tasks: [task('get-time', {
+        type: 'tool',
+        requiredInputs: [{
+          kind: 'tool_output',
+          description: 'Confirmed current time.',
+        }],
+        toolInput: {},
+      })],
+    }), {
+      allowedToolIds: ['time_now'],
+      requiresExternalAction: false,
+      message: 'What time is it?',
+    })
+    assert.equal(graph.tasks[0].requiredInputs[0].toolId, 'time_now')
+    assert.equal(graph.tasks[0].toolInput.timezone, undefined)
+  } finally {
+    unregister()
   }
 })

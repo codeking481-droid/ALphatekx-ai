@@ -4,6 +4,9 @@ import { containsSensitiveMemoryData, normalizeMemoryKind } from '../memory/serv
 export async function retrieveContext({ userId, conversationId, projectId = null, message = '', limit = 24, database = pool }) {
   let contextProjectId = projectId
   let projectName = ''
+  let projectDescription = ''
+  let projectTasks = []
+  let projectFiles = []
   if (conversationId) {
     const conversation = await database.query(
       'SELECT project_id FROM conversations WHERE id = $1 AND user_id = $2',
@@ -17,12 +20,31 @@ export async function retrieveContext({ userId, conversationId, projectId = null
     contextProjectId = projectId || conversationProjectId
   }
   if (contextProjectId) {
-    const project = await database.query(
-      'SELECT name FROM projects WHERE id = $1 AND user_id = $2',
+    const [project, tasks, files] = await Promise.all([
+      database.query(
+      'SELECT name, description FROM projects WHERE id = $1 AND user_id = $2',
       [contextProjectId, userId],
-    )
+      ),
+      database.query(
+        `SELECT title, description, status FROM tasks
+         WHERE user_id = $1 AND project_id = $2
+         ORDER BY position, created_at LIMIT 50`,
+        [userId, contextProjectId],
+      ),
+      database.query(
+        `SELECT a.original_name, a.mime_type, a.size_bytes
+         FROM attachments a
+         JOIN conversations c ON c.id = a.conversation_id
+         WHERE c.user_id = $1 AND c.project_id = $2
+         ORDER BY a.created_at DESC LIMIT 50`,
+        [userId, contextProjectId],
+      ),
+    ])
     if (!project.rowCount) throw Object.assign(new Error('Project not found.'), { status: 404 })
-    projectName = project.rows[0].name
+    projectName = project.rows[0].name || ''
+    projectDescription = project.rows[0].description || ''
+    projectTasks = tasks.rows || []
+    projectFiles = files.rows || []
   }
   const [history, pendingApprovalResult, memoryResult] = await Promise.all([
     conversationId
@@ -75,6 +97,13 @@ export async function retrieveContext({ userId, conversationId, projectId = null
     messages,
     pendingQuestion: findPendingQuestion(messages),
     activeTask,
+    project: contextProjectId ? {
+      id: contextProjectId,
+      name: projectName,
+      description: projectDescription,
+      tasks: projectTasks,
+      files: projectFiles,
+    } : null,
     memories,
     globalMemories: memories.filter((item) => item.project_id === null),
     projectMemories: contextProjectId

@@ -70,6 +70,18 @@ export const api = {
     test: (id) => request(`/api/mcp/servers/${encodeURIComponent(id)}/test`, { method: 'POST', body: {} }),
     disconnect: (id) => request(`/api/mcp/servers/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   },
+  gmail: {
+    status: () => request('/api/gmail/status'),
+    connect: ({ email, appPassword }) => request('/api/gmail/connect', {
+      method: 'POST',
+      body: { email, app_password: appPassword },
+    }),
+    disconnect: () => request('/api/gmail/disconnect', { method: 'DELETE' }),
+  },
+  oauth: {
+    status: () => request('/api/oauth/status'),
+    disconnect: (service) => request(`/api/oauth/google/${encodeURIComponent(service)}`, { method: 'DELETE' }),
+  },
   settings: {
     get: () => request('/api/settings'),
     update: (preferences) => request('/api/settings', { method: 'PATCH', body: preferences }),
@@ -93,11 +105,26 @@ export const api = {
     get: (id, signal) => request(`/api/jobs/${encodeURIComponent(id)}`, { signal }),
     cancel: (id) => request(`/api/jobs/${encodeURIComponent(id)}/cancel`, { method: 'POST', body: {} }),
   },
+  computer: {
+    claim: (agentId, agentNonce) => request('/api/computer/commands/claim', {
+      method: 'POST',
+      body: { agent_id: agentId, agent_nonce: agentNonce },
+    }),
+    get: (commandId) => request(`/api/computer/commands/${encodeURIComponent(commandId)}`),
+    complete: (commandId, agentId, result) => request(
+      `/api/computer/commands/${encodeURIComponent(commandId)}/result`,
+      { method: 'POST', body: { agent_id: agentId, ...result } },
+    ),
+  },
   approvals: {
     list: () => request('/api/approvals'),
-    decide: (id, decision, rememberForWorkspace = false) => request(`/api/approvals/${encodeURIComponent(id)}`, {
+    decide: (id, decision, rememberForWorkspace = false, computerScreenshotBefore = null) => request(`/api/approvals/${encodeURIComponent(id)}`, {
       method: 'POST',
-      body: { decision, remember_for_workspace: rememberForWorkspace },
+      body: {
+        decision,
+        remember_for_workspace: rememberForWorkspace,
+        ...(computerScreenshotBefore ? { computer_screenshot_before: computerScreenshotBefore } : {}),
+      },
     }),
   },
   toolPermissions: {
@@ -145,6 +172,13 @@ export const api = {
   tasks: {
     create: (task) => request('/api/tasks', { method: 'POST', body: task }),
     setStatus: (id, status) => request(`/api/tasks/${encodeURIComponent(id)}`, { method: 'PATCH', body: { status } }),
+  },
+  automations: {
+    list: () => request('/api/automations'),
+    get: (id) => request(`/api/automations/${encodeURIComponent(id)}`),
+    update: (id, patch) => request(`/api/automations/${encodeURIComponent(id)}`, { method: 'PATCH', body: patch }),
+    remove: (id) => request(`/api/automations/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+    runs: (id) => request(`/api/automations/${encodeURIComponent(id)}/runs`),
   },
   conversations: {
     list: ({ search = '', cursor = null } = {}) => {
