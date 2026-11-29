@@ -4,7 +4,7 @@ import { pool } from '../db/pool.js'
 import { config } from '../config.js'
 import { createComputerAuthorization } from './authorization.js'
 
-const SCREENSHOT_MAX_BYTES = 5 * 1024 * 1024
+const SCREENSHOT_MAX_BYTES = 50 * 1024
 const COMMAND_TIMEOUT_MS = 9_000
 const ACTIVE_AGENT_MS = 20_000
 
@@ -284,7 +284,10 @@ export async function getOwnedComputerCommand({ userId, commandId, database = po
     screenshot_before_sha256: command.screenshot_before_sha256,
     screenshot_after_sha256: command.screenshot_after_sha256,
     screenshot_after: command.screenshot_after
-      ? { mimeType: 'image/png', data: Buffer.from(command.screenshot_after).toString('base64') }
+      ? {
+          mimeType: screenshotMimeType(command.screenshot_after),
+          data: Buffer.from(command.screenshot_after).toString('base64'),
+        }
       : null,
     created_at: command.created_at,
     completed_at: command.completed_at,
@@ -412,7 +415,7 @@ export async function executeComputerTool({
   return {
     ...result,
     screenshot: {
-      mimeType: 'image/png',
+      mimeType: screenshotMimeType(command.screenshot_after),
       data: Buffer.from(command.screenshot_after).toString('base64'),
     },
   }
@@ -432,17 +435,28 @@ function validateComputerResult(value) {
 }
 
 export function validatePngScreenshot(value) {
-  const base64 = typeof value === 'string' ? value : value?.mimeType === 'image/png' ? value.data : ''
+  const base64 = typeof value === 'string'
+    ? value
+    : ['image/jpeg', 'image/png'].includes(value?.mimeType) ? value.data : ''
   if (typeof base64 !== 'string' || !base64 || base64.length > Math.ceil(SCREENSHOT_MAX_BYTES * 4 / 3) ||
     !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(base64)) {
-    throw Object.assign(new Error('A valid PNG screenshot is required before or after a computer action.'), { status: 400 })
+    throw Object.assign(new Error('A valid JPEG or PNG screenshot under 50 KB is required before or after a computer action.'), { status: 400 })
   }
   const buffer = Buffer.from(base64, 'base64')
-  if (buffer.length > SCREENSHOT_MAX_BYTES ||
-    buffer.subarray(0, 8).toString('hex') !== '89504e470d0a1a0a') {
-    throw Object.assign(new Error('The screenshot must be a PNG no larger than 5 MB.'), { status: 400 })
+  const isPng = buffer.subarray(0, 8).toString('hex') === '89504e470d0a1a0a'
+  const isJpeg = buffer.length >= 3 && buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff
+  const declaredMimeType = typeof value === 'string' ? null : value?.mimeType
+  if (buffer.length > SCREENSHOT_MAX_BYTES || (!isPng && !isJpeg) ||
+    (declaredMimeType === 'image/png' && !isPng) ||
+    (declaredMimeType === 'image/jpeg' && !isJpeg)) {
+    throw Object.assign(new Error('The screenshot must be a valid JPEG or PNG no larger than 50 KB.'), { status: 400 })
   }
   return buffer
+}
+
+function screenshotMimeType(value) {
+  const buffer = Buffer.from(value)
+  return buffer.subarray(0, 3).equals(Buffer.from([0xff, 0xd8, 0xff])) ? 'image/jpeg' : 'image/png'
 }
 
 function safeActionDetails(toolId, input) {

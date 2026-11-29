@@ -30,6 +30,16 @@ const SAFE_BROWSER_APP = /\b(?:chrome|edge|browser)\b/i
 const SAFE_EDITOR_APP = /\b(?:code|visual studio code)\b/i
 const BLOCKED_TEXT_APP = /\b(?:terminal|powershell|command prompt|password|sign.?in|login|authentication|payment|checkout|bank)\b/i
 const BLOCKED_WINDOW = /\b(?:terminal|powershell|cmd|command prompt|registry|settings)\b/i
+const MAX_SCREENSHOT_BYTES = 32 * 1024
+const APP_WINDOW_LABELS = Object.freeze({
+  Notepad: /notepad|textedit/i,
+  Calculator: /calculator/i,
+  Chrome: /chrome/i,
+  Edge: /edge/i,
+  Paint: /paint|preview/i,
+  'File Explorer': /file explorer|explorer|finder/i,
+  'VS Code': /visual studio code|vs code/i,
+})
 const KEY_MAP = Object.freeze({
   esc: [Key.Escape],
   tab: [Key.Tab],
@@ -58,6 +68,7 @@ export function createNutDriver({
   windowsApi = getWindows,
   spawnProcess = spawn,
   imageProcessor = Jimp,
+  wait = delay,
   workspaceRoot = process.env.BIZ_COMPUTER_WORKSPACE || process.cwd(),
 }) {
   return {
@@ -74,7 +85,18 @@ export function createNutDriver({
       }
       if (action === 'computer_open_app') {
         const executable = platform === 'darwin' ? MAC_APP_NAMES[input.app_name] : APP_EXECUTABLES[input.app_name]
-        await launchApp(spawnProcess, executable, [], platform)
+        const verification = await launchAndVerifyApp({
+          spawnProcess,
+          executable,
+          appName: input.app_name,
+          platform,
+          windowsApi,
+          wait,
+        })
+        if (!verification.verified) {
+          const detail = verification.error ? ` Last error: ${verification.error}` : ''
+          throw new Error(`Failed to open ${input.app_name}; tried launching it twice, but no matching window appeared.${detail}`)
+        }
         return { success: true, app_name: input.app_name, ...(await captureScreenshot({ screenApi, imageProcessor })) }
       }
       if (action === 'computer_open_file') {
@@ -136,18 +158,51 @@ async function captureScreenshot({ screenApi, imageProcessor }) {
   try {
     await screenApi.capture(fileName, FileType.PNG, directory)
     const image = await imageProcessor.read(filePath)
-    image.scaleToFit(1920, 1080)
-    image.deflateLevel(9)
-    const buffer = await image.getBufferAsync(imageProcessor.MIME_PNG)
-    if (buffer.length > 5 * 1024 * 1024) throw new Error('Compressed screenshot exceeded the safe 5 MB limit.')
+    image.scaleToFit(800, 800)
+    image.quality(60)
+    let buffer
+    for (const dimensions of [800, 640, 480, 360, 240]) {
+      image.scaleToFit(dimensions, dimensions)
+      buffer = await image.getBufferAsync(imageProcessor.MIME_JPEG)
+      if (buffer.length <= MAX_SCREENSHOT_BYTES) break
+    }
+    if (!buffer || buffer.length > MAX_SCREENSHOT_BYTES) {
+      throw new Error('The desktop screenshot could not be reduced below the 32 KB context-safe limit.')
+    }
     const [screenWidth, screenHeight] = await Promise.all([screenApi.width(), screenApi.height()])
     return {
-      screenshot: { mimeType: 'image/png', data: buffer.toString('base64') },
+      screenshot: { mimeType: 'image/jpeg', data: buffer.toString('base64') },
       screen_size: { width: screenWidth, height: screenHeight },
     }
   } finally {
     await unlink(filePath).catch(() => {})
   }
+}
+
+async function launchAndVerifyApp({ spawnProcess, executable, appName, platform, windowsApi, wait }) {
+  const expectedWindow = APP_WINDOW_LABELS[appName]
+  if (!expectedWindow) throw new Error('The requested app has no verified window-title rule.')
+  let lastError = ''
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      await launchApp(spawnProcess, executable, [], platform)
+      await wait(1000)
+      const windows = await windowsApi()
+      if (Array.isArray(windows)) {
+        for (const window of windows) {
+          try {
+            if (expectedWindow.test(await window.getTitle())) return { verified: true }
+          } catch {
+            continue
+          }
+        }
+      }
+      lastError = 'no matching window appeared'
+    } catch (error) {
+      lastError = error.message || 'the app launch failed'
+    }
+  }
+  return { verified: false, error: lastError }
 }
 
 function launchApp(spawnProcess, executable, args = [], platform = process.platform) {
@@ -163,6 +218,10 @@ function launchApp(spawnProcess, executable, args = [], platform = process.platf
       resolve()
     })
   })
+}
+
+function delay(milliseconds) {
+  return new Promise((resolve) => setTimeout(resolve, milliseconds))
 }
 
 async function getScreenSize(screenApi) {

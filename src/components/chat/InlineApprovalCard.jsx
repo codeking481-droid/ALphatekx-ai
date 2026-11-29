@@ -44,7 +44,7 @@ export default function InlineApprovalCard({ approval, onDecide, onEdit }) {
     }
     computerAgent.request("computer_screenshot", {})
       .then((result) => {
-        if (active && result?.screenshot?.mimeType === "image/png") {
+        if (active && ["image/jpeg", "image/png"].includes(result?.screenshot?.mimeType)) {
           setBeforeScreenshot(result.screenshot);
         }
       })
@@ -64,7 +64,7 @@ export default function InlineApprovalCard({ approval, onDecide, onEdit }) {
           throw new Error("Connect the local Biz computer agent before approving this action.");
         }
         const fresh = await computerAgent.request("computer_screenshot", {});
-        if (fresh?.screenshot?.mimeType !== "image/png") {
+        if (!["image/jpeg", "image/png"].includes(fresh?.screenshot?.mimeType)) {
           throw new Error("A before-action screenshot is required before approval.");
         }
         screenshot = fresh.screenshot;
@@ -109,7 +109,7 @@ export default function InlineApprovalCard({ approval, onDecide, onEdit }) {
           <p className="text-xs font-medium">Screenshot before this action</p>
           {beforeScreenshot?.data ? (
             <img
-              src={`data:image/png;base64,${beforeScreenshot.data}`}
+              src={`data:${beforeScreenshot.mimeType};base64,${beforeScreenshot.data}`}
               alt="Desktop before the proposed computer action"
               className="mt-2 max-h-72 w-full rounded-lg border border-border object-contain"
             />
@@ -124,7 +124,7 @@ export default function InlineApprovalCard({ approval, onDecide, onEdit }) {
         <div className="border-b border-border/70 px-3.5 py-3">
           <p className="text-xs font-medium">Screenshot after the action</p>
           <img
-            src={`data:image/png;base64,${approval.computerAfter.screenshot_after.data}`}
+            src={`data:${approval.computerAfter.screenshot_after.mimeType};base64,${approval.computerAfter.screenshot_after.data}`}
             alt="Desktop after the approved computer action"
             className="mt-2 max-h-72 w-full rounded-lg border border-border object-contain"
           />

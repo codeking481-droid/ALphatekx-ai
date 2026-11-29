@@ -49,9 +49,15 @@ test('computer open-file and open-URL inputs are constrained', () => {
   assert.match(validateComputerInput('computer_open_url', { url: 'https://user:pass@example.com' }), /credential-free/)
 })
 
-test('screenshot payloads require a bounded PNG and reject other formats', () => {
+test('screenshot payloads accept bounded JPEG or PNG and reject invalid or oversized images', () => {
   const png = Buffer.from('89504e470d0a1a0a', 'hex').toString('base64')
+  const jpeg = Buffer.from([0xff, 0xd8, 0xff, 0xd9]).toString('base64')
   assert.deepEqual(validatePngScreenshot({ mimeType: 'image/png', data: png }), Buffer.from(png, 'base64'))
-  assert.throws(() => validatePngScreenshot({ mimeType: 'image/jpeg', data: png }), /valid PNG/)
-  assert.throws(() => validatePngScreenshot({ mimeType: 'image/png', data: 'not-base64' }), /valid PNG/)
+  assert.deepEqual(validatePngScreenshot({ mimeType: 'image/jpeg', data: jpeg }), Buffer.from(jpeg, 'base64'))
+  assert.throws(() => validatePngScreenshot({ mimeType: 'image/jpeg', data: png }), /valid JPEG or PNG/)
+  assert.throws(() => validatePngScreenshot({ mimeType: 'image/png', data: 'not-base64' }), /valid JPEG or PNG/)
+  assert.throws(() => validatePngScreenshot({
+    mimeType: 'image/jpeg',
+    data: Buffer.concat([Buffer.from([0xff, 0xd8, 0xff]), Buffer.alloc(50 * 1024)]).toString('base64'),
+  }), /under 50 KB/)
 })

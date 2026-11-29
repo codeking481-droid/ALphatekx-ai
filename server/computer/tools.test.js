@@ -14,6 +14,7 @@ import {
 import { registerComputerTools } from './tools.js'
 
 const png = Buffer.from('89504e470d0a1a0a', 'hex')
+const jpeg = Buffer.from([0xff, 0xd8, 0xff, 0xd9])
 
 test('computer tools require approval for every action and never remember grants', async () => {
   const unregister = registerComputerTools()
@@ -107,7 +108,7 @@ test('computer tool validators explain blocked passwords and dangerous buttons b
   }
 })
 
-test('computer screenshot tool returns a confirmed PNG from an existing one-time command', async () => {
+test('computer screenshot tool returns the original image format from an existing command', async () => {
   const database = {
     async query(sql) {
       if (sql.includes('FROM computer_agent_commands')) {
@@ -117,7 +118,7 @@ test('computer screenshot tool returns a confirmed PNG from an existing one-time
             id: 'computer-command-1',
             status: 'completed',
             result: { success: true, screen_size: { width: 1280, height: 720 } },
-            screenshot_after: png,
+            screenshot_after: jpeg,
           }],
         }
       }
@@ -133,7 +134,8 @@ test('computer screenshot tool returns a confirmed PNG from an existing one-time
   })
   assert.equal(result.success, true)
   assert.deepEqual(result.screen_size, { width: 1280, height: 720 })
-  assert.deepEqual(Buffer.from(result.screenshot.data, 'base64'), png)
+  assert.equal(result.screenshot.mimeType, 'image/jpeg')
+  assert.deepEqual(Buffer.from(result.screenshot.data, 'base64'), jpeg)
 })
 
 test('computer tool fails clearly without an active local agent', async () => {
@@ -297,13 +299,14 @@ test('approved click runs one mocked click and returns the after-action screensh
       },
     }),
     imageProcessor: {
+      MIME_JPEG: 'image/jpeg',
       MIME_PNG: 'image/png',
       async read() {
         return {
           bitmap: { width: 1000, height: 1000 },
           scaleToFit() { return this },
-          deflateLevel() { return this },
-          async getBufferAsync() { return png },
+          quality() { return this },
+          async getBufferAsync() { return jpeg },
         }
       },
     },
@@ -316,8 +319,54 @@ test('approved click runs one mocked click and returns the after-action screensh
   })
   assert.deepEqual(positions, [{ x: 500, y: 300 }])
   assert.deepEqual(clicked, [0])
-  assert.deepEqual(Buffer.from(result.screenshot.data, 'base64'), png)
+  assert.equal(result.screenshot.mimeType, 'image/jpeg')
+  assert.deepEqual(Buffer.from(result.screenshot.data, 'base64'), jpeg)
   assert.deepEqual(result.screen_size, { width: 1000, height: 1000 })
+})
+
+test('screenshots are JPEGs resized to 800px or less and capped below the agent context limit', async () => {
+  const dimensions = []
+  const quality = []
+  const screenApi = {
+    async capture() {},
+    async width() { return 3840 },
+    async height() { return 2160 },
+  }
+  const driver = createNutDriver({
+    platform: 'win32',
+    screenApi,
+    imageProcessor: {
+      MIME_JPEG: 'image/jpeg',
+      async read() {
+        return {
+          scaleToFit(width, height) {
+            dimensions.push([width, height])
+            return this
+          },
+          quality(value) {
+            quality.push(value)
+            return this
+          },
+          async getBufferAsync(mimeType) {
+            assert.equal(mimeType, 'image/jpeg')
+            const width = dimensions[dimensions.length - 1][0]
+            const output = Buffer.alloc(width > 640 ? 40 * 1024 : 30 * 1024)
+            output.set([0xff, 0xd8, 0xff])
+            return output
+          },
+        }
+      },
+    },
+  })
+
+  const result = await driver.execute('computer_screenshot', {})
+  const bytes = Buffer.from(result.screenshot.data, 'base64')
+
+  assert.equal(result.screenshot.mimeType, 'image/jpeg')
+  assert.equal(bytes.length, 30 * 1024)
+  assert.ok(dimensions.every(([width, height]) => width <= 800 && height <= 800))
+  assert.deepEqual(quality, [60])
+  assert.deepEqual(result.screen_size, { width: 3840, height: 2160 })
 })
 
 test('label click resolves one visible safe element to its center', async () => {
@@ -346,12 +395,13 @@ test('label click resolves one visible safe element to its center', async () => 
       },
     }),
     imageProcessor: {
+      MIME_JPEG: 'image/jpeg',
       MIME_PNG: 'image/png',
       async read() {
         return {
           scaleToFit() { return this },
-          deflateLevel() { return this },
-          async getBufferAsync() { return png },
+          quality() { return this },
+          async getBufferAsync() { return jpeg },
         }
       },
     },
@@ -365,6 +415,7 @@ test('mocked Notepad open, type, and screenshot are separate one-action steps', 
   const launches = []
   const capturedText = []
   let text = ''
+  let windowChecks = 0
   const screenApi = {
     async capture() { capturedText.push(text) },
     async width() { return 1280 },
@@ -380,6 +431,14 @@ test('mocked Notepad open, type, and screenshot are separate one-action steps', 
       queueMicrotask(() => child.emit('spawn'))
       return child
     },
+    windowsApi: async () => {
+      windowChecks += 1
+      return windowChecks === 1 ? [] : [{
+        async getTitle() { return 'Untitled - Notepad' },
+        async getRegion() { return { width: 500, height: 300 } },
+      }]
+    },
+    wait: async () => {},
     activeWindow: async () => ({
       async getTitle() { return 'Untitled - Notepad' },
       async getElements() { return { children: [] } },
@@ -388,12 +447,13 @@ test('mocked Notepad open, type, and screenshot are separate one-action steps', 
       async type(value) { text += value },
     },
     imageProcessor: {
+      MIME_JPEG: 'image/jpeg',
       MIME_PNG: 'image/png',
       async read() {
         return {
           scaleToFit() { return this },
-          deflateLevel() { return this },
-          async getBufferAsync() { return Buffer.concat([png, Buffer.from(text)]) },
+          quality() { return this },
+          async getBufferAsync() { return Buffer.concat([jpeg, Buffer.from(text)]) },
         }
       },
     },
@@ -403,12 +463,40 @@ test('mocked Notepad open, type, and screenshot are separate one-action steps', 
   const typed = await driver.execute('computer_type', { text: 'Hello from Biz' })
   const screenshot = await driver.execute('computer_screenshot', {})
 
-  assert.equal(launches.length, 1)
+  assert.equal(launches.length, 2)
+  assert.equal(windowChecks, 2)
   assert.equal(launches[0].executable, 'notepad.exe')
   assert.equal(launches[0].args.length, 0)
   assert.deepEqual(capturedText, ['', 'Hello from Biz', 'Hello from Biz'])
   assert.ok(Buffer.from(typed.screenshot.data, 'base64').includes(Buffer.from('Hello from Biz')))
   assert.ok(Buffer.from(screenshot.screenshot.data, 'base64').includes(Buffer.from('Hello from Biz')))
+})
+
+test('opening an app reports failure after two launches when its window never appears', async () => {
+  let launches = 0
+  const driver = createNutDriver({
+    platform: 'win32',
+    screenApi: {
+      async capture() {},
+      async width() { return 1280 },
+      async height() { return 720 },
+    },
+    spawnProcess() {
+      launches += 1
+      const child = new EventEmitter()
+      child.unref = () => {}
+      queueMicrotask(() => child.emit('spawn'))
+      return child
+    },
+    windowsApi: async () => [],
+    wait: async () => {},
+  })
+
+  await assert.rejects(
+    driver.execute('computer_open_app', { app_name: 'Notepad' }),
+    /Failed to open Notepad; tried launching it twice, but no matching window appeared/,
+  )
+  assert.equal(launches, 2)
 })
 
 test('local workspace file opens only in Notepad, URLs open only in Chrome, and visible windows are listed', async () => {
@@ -433,12 +521,13 @@ test('local workspace file opens only in Notepad, URLs open only in Chrome, and 
       { async getTitle() { return '' }, async getRegion() { return { width: 0, height: 0 } } },
     ],
     imageProcessor: {
+      MIME_JPEG: 'image/jpeg',
       MIME_PNG: 'image/png',
       async read() {
         return {
           scaleToFit() { return this },
-          deflateLevel() { return this },
-          async getBufferAsync() { return png },
+          quality() { return this },
+          async getBufferAsync() { return jpeg },
         }
       },
     },

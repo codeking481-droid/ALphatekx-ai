@@ -332,7 +332,7 @@ export default function Approvals() {
                     {computerPreviews[approval.id]?.screenshot?.data ? (
                       <>
                         <img
-                          src={`data:image/png;base64,${computerPreviews[approval.id].screenshot.data}`}
+                          src={`data:${computerPreviews[approval.id].screenshot.mimeType};base64,${computerPreviews[approval.id].screenshot.data}`}
                           alt="Desktop screenshot before the proposed computer action"
                           className="mt-2 max-h-80 w-full rounded-lg border border-border object-contain"
                         />
@@ -365,7 +365,7 @@ export default function Approvals() {
                       <div className="mt-4 border-t border-border/70 pt-3">
                         <p className="text-xs font-medium">Screenshot after the action</p>
                         <img
-                          src={`data:image/png;base64,${computerAfter[approval.id].screenshot_after.data}`}
+                          src={`data:${computerAfter[approval.id].screenshot_after.mimeType};base64,${computerAfter[approval.id].screenshot_after.data}`}
                           alt="Desktop screenshot after the approved computer action"
                           className="mt-2 max-h-80 w-full rounded-lg border border-border object-contain"
                         />

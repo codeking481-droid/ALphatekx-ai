@@ -218,7 +218,7 @@ function executeHandler(toolId) {
 
 function validScreenshotResult(result) {
   return result?.success === true &&
-    result.screenshot?.mimeType === 'image/png' &&
+    ['image/jpeg', 'image/png'].includes(result.screenshot?.mimeType) &&
     typeof result.screenshot.data === 'string' &&
     Number.isInteger(result.screen_size?.width) &&
     Number.isInteger(result.screen_size?.height)
