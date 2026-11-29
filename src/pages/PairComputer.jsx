@@ -76,7 +76,7 @@ export default function PairComputer() {
             onClick={copyCommand}
             className="inline-flex min-h-10 w-full items-center justify-center gap-2 rounded-xl border border-border px-4 text-sm font-medium text-foreground hover:bg-accent"
           >
-            <Copy className="h-4 w-4" />Copy one-time command
+            <Copy className="h-4 w-4" />Copy Command
           </button>
           <p className="text-xs leading-relaxed text-muted-foreground">
             Browsers cannot launch native programs for safety. Run the command in the Biz project folder on this laptop, not on the Oracle server. The agent saves its pairing locally for future starts.

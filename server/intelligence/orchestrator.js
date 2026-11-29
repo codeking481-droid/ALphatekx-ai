@@ -1205,6 +1205,9 @@ export async function resumeExecutionAfterApproval({
     if (!evaluation.accepted) throw new Error('The configured AI provider returned an empty response.')
     reply = completion.result.text.trim()
   }
+  if (continuation.automationRunId && seriesDay && !denied && executionReport.complete) {
+    reply = `${reply}\n\n${seriesDay} Done.`
+  }
 
   const client = await database.connect()
   let assistantMessageId = null
@@ -1277,8 +1280,10 @@ export async function resumeExecutionAfterApproval({
     if (continuation.automationRunId && !pendingTask) {
       const runStatus = denied ? 'cancelled' : executionReport.complete ? 'success' : 'failed'
       const summary = denied
-        ? 'The user rejected this day’s draft; later scheduled drafts remain active.'
-        : executionReport.complete ? 'The user approved and completed this day’s LinkedIn post.' : 'The approved LinkedIn post did not complete successfully.'
+        ? `${seriesDay ? `${seriesDay} Rejected. ` : ''}The user rejected this day’s draft; later scheduled drafts remain active.`
+        : executionReport.complete
+          ? `${seriesDay ? `${seriesDay} Done. ` : ''}The user approved and completed this day’s LinkedIn post.`
+          : 'The approved LinkedIn post did not complete successfully.'
       await client.query(
         `UPDATE automation_runs
          SET status=$2, what_was_done=what_was_done || jsonb_build_array(jsonb_build_object('description',$3)),

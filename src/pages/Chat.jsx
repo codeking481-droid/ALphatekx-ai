@@ -7,6 +7,7 @@ import MessageList from "@/components/chat/MessageList";
 import Composer from "@/components/chat/Composer";
 import QuestionCard, { getClarificationQuestions } from "@/components/chat/QuestionCard";
 import VoiceMode from "@/components/voice/VoiceMode";
+import { useComputerAgent } from "@/components/computer/ComputerAgentContext";
 import { api } from "@/api/client";
 import { isUiPreview } from "@/lib/ui-preview";
 
@@ -25,6 +26,8 @@ export default function Chat() {
   const loadedIdRef = useRef(null);
   const activePollRef = useRef(null);
   const commandMessagesRef = useRef(new Map());
+  const connectionNoticeRef = useRef("");
+  const computerAgent = useComputerAgent();
 
   const [messages, setMessages] = useState([]);
   const [value, setValue] = useState("");
@@ -49,6 +52,24 @@ export default function Chat() {
   }, []);
 
   useEffect(() => () => activePollRef.current?.abort(), []);
+
+  useEffect(() => {
+    if (computerAgent.status !== "connected") {
+      connectionNoticeRef.current = "";
+      return;
+    }
+    const noticeKey = conversationId || "new";
+    if (loading || connectionNoticeRef.current === noticeKey) return;
+    connectionNoticeRef.current = noticeKey;
+    setMessages((previous) => [
+      ...previous,
+      {
+        id: `computer-connected-${Date.now()}`,
+        role: "assistant",
+        content: "Connected ✅ - Biz can now use your laptop!",
+      },
+    ]);
+  }, [computerAgent.status, conversationId, loading]);
 
   useEffect(() => {
     let active = true;
