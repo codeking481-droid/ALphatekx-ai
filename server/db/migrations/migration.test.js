@@ -180,3 +180,22 @@ test('computer action extension migration allows the added local GUI commands wi
   assert.match(migration, /ADD CONSTRAINT computer_agent_commands_tool_id_check/)
   assert.doesNotMatch(migration, /\bDROP\s+(?:TABLE|COLUMN)|\bDELETE\s+FROM|\bTRUNCATE\b/i)
 })
+
+test('computer pairing migration stores only expiring code and token hashes', async () => {
+  const migration = await readFile(new URL('./019_computer_agent_pairings.sql', import.meta.url), 'utf8')
+  assert.match(migration, /CREATE TABLE IF NOT EXISTS computer_agent_pairings/)
+  assert.match(migration, /code_hash TEXT NOT NULL/)
+  assert.match(migration, /token_hash TEXT NOT NULL/)
+  assert.match(migration, /expires_at TIMESTAMPTZ NOT NULL/)
+  assert.match(migration, /CHECK \(status IN \('pending', 'authorized', 'paired', 'revoked', 'expired'\)\)/)
+  assert.match(migration, /REFERENCES "user"\("id"\) ON DELETE CASCADE/)
+  assert.doesNotMatch(migration, /\bDROP\s+(?:TABLE|COLUMN)|\bDELETE\s+FROM|\bTRUNCATE\b/i)
+})
+
+test('LinkedIn series migration adds completed automations and approval-linked run history', async () => {
+  const migration = await readFile(new URL('./020_linkedin_content_series.sql', import.meta.url), 'utf8')
+  assert.match(migration, /'completed'/)
+  assert.match(migration, /ADD COLUMN IF NOT EXISTS approval_id UUID REFERENCES approval_requests\(id\) ON DELETE SET NULL/)
+  assert.match(migration, /CREATE INDEX IF NOT EXISTS automation_runs_approval_idx/)
+  assert.doesNotMatch(migration, /\bDROP\s+(?:TABLE|COLUMN)|\bDELETE\s+FROM|\bTRUNCATE\b/i)
+})

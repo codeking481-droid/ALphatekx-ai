@@ -558,6 +558,28 @@ test('clear requests use ObjectiveSpec and skip planning and research', async ()
   assert.equal(database.state.commits, 1)
 })
 
+test('recent-message requests return only visible chat history without calling an AI provider', async () => {
+  const history = Array.from({ length: 12 }, (_, index) => ({
+    role: index % 2 === 0 ? 'user' : 'assistant',
+    content: `Visible message ${index + 1}`,
+  }))
+  history.push({ role: 'system', content: 'ObjectiveSpec and Voice: internal-only system rules' })
+  const database = createDatabase({ history })
+  const { registry, calls } = createRegistry()
+
+  const result = await request({
+    database,
+    registry,
+    message: 'Most recent 10 messages',
+  })
+
+  assert.match(result.reply, /^Here are the 10 most recent chat messages:/)
+  assert.match(result.reply, /Visible message 12/)
+  assert.doesNotMatch(result.reply, /ObjectiveSpec|internal-only system rules/)
+  assert.equal(calls.length, 0)
+  assert.equal(database.state.persistedMessages.at(-1).role, 'assistant')
+})
+
 test('motion graphics are not fabricated when every AI provider is unavailable', async () => {
   const database = createDatabase()
   const ids = ['groq', 'workers_ai', 'openrouter', 'gemini', 'worker1']

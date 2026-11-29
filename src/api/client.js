@@ -113,9 +113,20 @@ export const api = {
     cancel: (id) => request(`/api/jobs/${encodeURIComponent(id)}/cancel`, { method: 'POST', body: {} }),
   },
   computer: {
-    claim: (agentId, agentNonce) => request('/api/computer/commands/claim', {
+    createPairing: () => request('/api/computer/pairings', { method: 'POST', body: {} }),
+    pairingStatus: (id) => request(`/api/computer/pairings/${encodeURIComponent(id)}`),
+    authorizePairing: ({ code, laptopName }) => request('/api/computer/pairings/authorize', {
       method: 'POST',
-      body: { agent_id: agentId, agent_nonce: agentNonce },
+      body: { code, laptop_name: laptopName },
+    }),
+    claimPairing: ({ code, laptopName }) => request('/api/computer/pairings/claim', {
+      method: 'POST',
+      body: { code, laptop_name: laptopName },
+    }),
+    unpair: (id) => request(`/api/computer/pairings/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+    claim: (agentId, agentNonce, pairingId = null) => request('/api/computer/commands/claim', {
+      method: 'POST',
+      body: { agent_id: agentId, agent_nonce: agentNonce, ...(pairingId ? { pairing_id: pairingId } : {}) },
     }),
     get: (commandId) => request(`/api/computer/commands/${encodeURIComponent(commandId)}`),
     complete: (commandId, agentId, result) => request(

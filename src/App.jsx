@@ -25,6 +25,7 @@ import Skills from '@/pages/Skills';
 import Memory from '@/pages/Memory';
 import Projects from '@/pages/Projects';
 import Automations from '@/pages/Automations';
+import PairComputer from '@/pages/PairComputer';
 
 applyTheme(getTheme());
 
@@ -60,6 +61,7 @@ const AuthenticatedApp = () => {
       <Route path="/forgot-password" element={<ForgotPassword />} />
       <Route path="/reset-password" element={<ResetPassword />} />
       <Route path="/mfa" element={<Mfa />} />
+      <Route path="/pair/:code" element={<PairComputer />} />
 
       <Route
         element={

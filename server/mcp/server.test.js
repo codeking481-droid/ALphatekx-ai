@@ -14,6 +14,7 @@ import {
   createMcpRequireUser,
   createMcpRouter,
   MCP_PROTOCOL_VERSION,
+  runMcpServerToolCall,
 } from './server.js'
 
 registerCalendarTools()
@@ -161,6 +162,40 @@ test('MCP write tool calls return an approval id without executing the action', 
 
   assert.equal(body.result.isError, false)
   assert.match(body.result.content[0].text, /Approval required in Biz Approvals - approvalId: approval-123/)
+})
+
+test('MCP forces approval for write tools but not read-only tools', async () => {
+  const approvalFlags = []
+  const database = {
+    async query(sql) {
+      if (sql.includes('INSERT INTO agent_runs')) return { rows: [{ id: 'agent-run-1' }], rowCount: 1 }
+      if (sql.includes('UPDATE agent_runs SET status = \'waiting_approval\'')) {
+        return { rows: [{ id: 'agent-run-1' }], rowCount: 1 }
+      }
+      return { rows: [], rowCount: 1 }
+    },
+  }
+  const execute = async ({ forceApproval }) => {
+    approvalFlags.push(forceApproval)
+    return { status: 'pending_approval', approvalId: 'approval-1' }
+  }
+
+  await runMcpServerToolCall({
+    userId: 'mcp-test-user',
+    toolId: 'time_now',
+    input: { timezone: 'UTC' },
+    database,
+    execute,
+  })
+  await runMcpServerToolCall({
+    userId: 'mcp-test-user',
+    toolId: 'linkedin_post',
+    input: { text: 'A real post' },
+    database,
+    execute,
+  })
+
+  assert.deepEqual(approvalFlags, [false, true])
 })
 
 test('MCP unknown tool calls are rejected without invoking the tool runner', async (t) => {

@@ -16,6 +16,15 @@ const APP_EXECUTABLES = Object.freeze({
   'File Explorer': 'explorer.exe',
   'VS Code': 'code.exe',
 })
+const MAC_APP_NAMES = Object.freeze({
+  Notepad: 'TextEdit',
+  Calculator: 'Calculator',
+  Chrome: 'Google Chrome',
+  Edge: 'Microsoft Edge',
+  Paint: 'Preview',
+  'File Explorer': 'Finder',
+  'VS Code': 'Visual Studio Code',
+})
 const SAFE_TEXT_APP = /(?:^|[- ])(?:notepad|paint|calculator)(?:$|[- ])/i
 const SAFE_BROWSER_APP = /\b(?:chrome|edge|browser)\b/i
 const SAFE_EDITOR_APP = /\b(?:code|visual studio code)\b/i
@@ -53,8 +62,8 @@ export function createNutDriver({
 }) {
   return {
     async execute(action, input) {
-      if (platform !== 'win32') {
-        throw new Error('Computer Use needs local Biz agent running on your Windows PC - not available on server.')
+      if (!['win32', 'darwin'].includes(platform)) {
+        throw new Error('Computer agent needs a real desktop (Windows/Mac). Do NOT run on Oracle server - run on your laptop.')
       }
       const validationError = validateComputerInput(action, input)
       if (validationError) throw new Error(validationError)
@@ -64,18 +73,20 @@ export function createNutDriver({
         return { success: true, windows, ...(await captureScreenshot({ screenApi, imageProcessor })) }
       }
       if (action === 'computer_open_app') {
-        const executable = APP_EXECUTABLES[input.app_name]
-        await launchApp(spawnProcess, executable)
+        const executable = platform === 'darwin' ? MAC_APP_NAMES[input.app_name] : APP_EXECUTABLES[input.app_name]
+        await launchApp(spawnProcess, executable, [], platform)
         return { success: true, app_name: input.app_name, ...(await captureScreenshot({ screenApi, imageProcessor })) }
       }
       if (action === 'computer_open_file') {
         const filePath = await resolveWorkspaceFile(workspaceRoot, input.path)
-        await launchApp(spawnProcess, APP_EXECUTABLES.Notepad, [filePath])
+        const editor = platform === 'darwin' ? MAC_APP_NAMES.Notepad : APP_EXECUTABLES.Notepad
+        await launchApp(spawnProcess, editor, [filePath], platform)
         return { success: true, path: input.path, ...(await captureScreenshot({ screenApi, imageProcessor })) }
       }
       if (action === 'computer_open_url') {
         const url = new URL(input.url).toString()
-        await launchApp(spawnProcess, APP_EXECUTABLES.Chrome, [url])
+        const browser = platform === 'darwin' ? MAC_APP_NAMES.Chrome : APP_EXECUTABLES.Chrome
+        await launchApp(spawnProcess, browser, [url], platform)
         return { success: true, url, ...(await captureScreenshot({ screenApi, imageProcessor })) }
       }
       if (action === 'computer_click') {
@@ -139,9 +150,13 @@ async function captureScreenshot({ screenApi, imageProcessor }) {
   }
 }
 
-function launchApp(spawnProcess, executable, args = []) {
+function launchApp(spawnProcess, executable, args = [], platform = process.platform) {
   return new Promise((resolve, reject) => {
-    const child = spawnProcess(executable, args, { detached: true, stdio: 'ignore', windowsHide: true })
+    const command = platform === 'darwin' ? 'open' : executable
+    const commandArgs = platform === 'darwin'
+      ? ['-a', executable, ...(args.length ? ['--', ...args] : [])]
+      : args
+    const child = spawnProcess(command, commandArgs, { detached: true, stdio: 'ignore', windowsHide: true })
     child.once('error', (error) => reject(new Error(`Could not open the requested GUI app: ${error.message}`)))
     child.once('spawn', () => {
       child.unref()

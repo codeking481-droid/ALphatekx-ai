@@ -2,10 +2,13 @@ import { randomUUID } from 'node:crypto'
 import { pool } from '../db/pool.js'
 import { log } from '../observability/logger.js'
 import { getTool, registerTool } from '../tools/registry.js'
+import { submitChatJob } from '../jobs/service.js'
 
 export function parseAutomationRequest(message, timezone = null, now = new Date()) {
   if (typeof message !== 'string') return null
   const text = message.trim()
+  const series = parseLinkedInSeries(text, timezone, now)
+  if (series) return series
   const timeMatch = /\b(?:at\s*)?(\d{1,2})(?::(\d{2}))?\s*(am|pm)\b/i.exec(text)
   if (!timeMatch) return null
   let hour = Number(timeMatch[1]) % 12
@@ -107,9 +110,11 @@ export async function createAutomation({
 
 export async function listAutomations({ userId, database = pool } = {}) {
   const { rows } = await database.query(
-    `SELECT * FROM automations
-     WHERE user_id = $1 AND status <> 'deleted'
-     ORDER BY updated_at DESC`,
+    `SELECT a.*,
+       (SELECT count(*)::integer FROM automation_runs r WHERE r.automation_id = a.id) AS runs_done
+     FROM automations a
+     WHERE a.user_id = $1 AND a.status <> 'deleted'
+     ORDER BY a.updated_at DESC`,
     [userId],
   )
   return rows
@@ -176,22 +181,31 @@ export async function processDueAutomations({
   runStep = executeAutomationStep,
 } = {}) {
   const due = await database.query(
-    `SELECT * FROM automations
-     WHERE status='active' AND trigger_type='schedule'
-       AND next_run_at <= $1
-     ORDER BY next_run_at LIMIT 50`,
+    `SELECT a.*,
+       (SELECT count(*)::integer FROM automation_runs r WHERE r.automation_id = a.id) AS runs_done
+     FROM automations a
+     WHERE a.status='active' AND a.trigger_type='schedule' AND a.next_run_at <= $1
+     ORDER BY a.next_run_at LIMIT 50`,
     [now],
   )
   const results = []
   for (const automation of due.rows) {
     if (automation.status !== 'active') continue
+    const runNumber = (Number(automation.runs_done) || 0) + 1
+    const maxRuns = Number(automation.schedule?.maxRuns) || null
+    let nextRunAt = maxRuns && runNumber >= maxRuns
+      ? null
+      : nextScheduledRun(automation.schedule, automation.timezone, now)
+    if (nextRunAt && automation.schedule?.endAt && Date.parse(nextRunAt) > Date.parse(automation.schedule.endAt)) {
+      nextRunAt = null
+    }
     const claimed = await database.query(
-      `UPDATE automations SET next_run_at=$3, updated_at=now()
+      `UPDATE automations SET next_run_at=$3,
+         status=CASE WHEN $3 IS NULL AND schedule ? 'maxRuns' THEN 'completed' ELSE status END,
+         updated_at=now()
        WHERE id=$1 AND user_id=$2 AND status='active' AND next_run_at=$4
        RETURNING id`,
-      [automation.id, automation.user_id,
-        nextScheduledRun(automation.schedule, automation.timezone, now),
-        automation.next_run_at],
+      [automation.id, automation.user_id, nextRunAt, automation.next_run_at],
     )
     if (!claimed.rowCount) continue
     const run = await database.query(
@@ -202,10 +216,10 @@ export async function processDueAutomations({
       [automation.id, automation.user_id, automation.next_run_at],
     )
     try {
-      const whatWasDone = await runAutomationSteps({ automation, now, runStep })
+      const whatWasDone = await runAutomationSteps({ automation, now, runStep, runId: run.rows[0].id, runNumber, database })
       await database.query(
         `UPDATE automation_runs SET status='success', what_was_done=$3::jsonb,
-         completed_at=now() WHERE id=$1 AND user_id=$2`,
+         completed_at=now() WHERE id=$1 AND user_id=$2 AND status='running'`,
         [run.rows[0].id, automation.user_id, JSON.stringify(whatWasDone)],
       )
       results.push({ id: automation.id, status: 'success' })
@@ -222,7 +236,7 @@ export async function processDueAutomations({
   return results
 }
 
-async function runAutomationSteps({ automation, now, runStep }) {
+async function runAutomationSteps({ automation, now, runStep, runId, runNumber, database }) {
   const conditions = Array.isArray(automation.conditions) ? automation.conditions : []
   let steps = Array.isArray(automation.steps) ? automation.steps : []
   const done = []
@@ -239,13 +253,49 @@ async function runAutomationSteps({ automation, now, runStep }) {
     }
   }
   for (const step of steps) {
-    const result = await runStep({ automation, step, now })
+    const result = await runStep({ automation, step, now, runId, runNumber, database })
     done.push({ toolId: step.toolId, description: step.description, result })
   }
   return done
 }
 
-export async function executeAutomationStep({ step }) {
+export async function executeAutomationStep({ automation, step, runId, runNumber, database }) {
+  if (step.toolId === 'linkedin_series_draft') {
+    const topic = typeof step.input?.topic === 'string' ? step.input.topic.trim() : ''
+    const totalRuns = Number(step.input?.totalRuns)
+    if (!topic || topic.length > 200 || !Number.isInteger(totalRuns) || totalRuns < 2 || totalRuns > 30) {
+      throw new Error('The LinkedIn content series settings are invalid.')
+    }
+    const conversationId = typeof step.input.conversation_id === 'string'
+      ? step.input.conversation_id
+      : null
+    const dailyAngles = [
+      'a beginner-friendly first step and why it matters',
+      'variables and data types, using a clear everyday analogy',
+      'conditionals and loops, with a practical example',
+      'functions and reusable code, with a small before-and-after',
+      'lists and dictionaries, explaining when each is useful',
+      'debugging and testing, including one common mistake',
+      'a small project that combines the week’s lessons',
+    ]
+    const job = await submitChatJob({
+      userId: automation.user_id,
+      conversationId,
+      projectId: automation.project_id || null,
+      timezone: automation.timezone,
+      requestId: `automation-${runId}`,
+      automationRunId: runId,
+      database,
+      message: [
+        `Automation: ${automation.name}`,
+        `Day ${runNumber}/${totalRuns}.`,
+        `Write a brand-new, publish-ready LinkedIn post about ${topic}; today's distinct angle is ${dailyAngles[(runNumber - 1) % dailyAngles.length]}.`,
+        'Use a strong first-line hook, a specific useful lesson or story in the body, relevant hashtags, and a clear call to action. Do not echo the user’s request or these instructions.',
+        'Do not repeat or quote these instructions. Do not copy previous series posts. Create only today’s post and leave it pending user approval before publishing.',
+      ].join(' '),
+    })
+    return { queued: true, draftJobId: job.id, day: runNumber, totalRuns }
+  }
   const tool = getTool(step.toolId)
   if (!tool) throw new Error(`Tool ${step.toolId} is not registered.`)
   if (tool.requiresApproval) throw new Error(`${step.toolId} requires approval and cannot run automatically without an approved automation step.`)
@@ -255,6 +305,11 @@ export async function executeAutomationStep({ step }) {
 
 export function nextScheduledRun(schedule, timezone, now = new Date()) {
   if (!schedule || typeof schedule !== 'object') return null
+  if (schedule.startAt) {
+    const startAt = new Date(schedule.startAt)
+    if (!Number.isFinite(startAt.getTime())) throw new Error('The automation start date is invalid.')
+    if (startAt > now) return startAt.toISOString()
+  }
   return nextLocalOccurrence(schedule, validTimezone(timezone), now).toISOString()
 }
 
@@ -325,6 +380,10 @@ function validateAutomation({ name, triggerType, schedule, timezone, steps, cond
       !Number.isInteger(Number(schedule.minute || 0)) || Number(schedule.minute || 0) < 0 || Number(schedule.minute || 0) > 59)) {
     throw Object.assign(new Error('Automation schedule is invalid.'), { status: 400 })
   }
+  if (schedule?.maxRuns !== undefined &&
+    (!Number.isInteger(schedule.maxRuns) || schedule.maxRuns < 2 || schedule.maxRuns > 30)) {
+    throw Object.assign(new Error('Automation run limit must be between 2 and 30.'), { status: 400 })
+  }
   if (!Array.isArray(steps) || steps.length < 1 || steps.length > 20) throw Object.assign(new Error('Automation steps are invalid.'), { status: 400 })
   if (!Array.isArray(conditions) || conditions.length > 10) throw Object.assign(new Error('Automation conditions are invalid.'), { status: 400 })
 }
@@ -340,6 +399,7 @@ export function registerAutomationTool() {
       properties: {
         name: { type: 'string', minLength: 1, maxLength: 120 },
         project_id: { type: 'string' },
+        conversation_id: { type: 'string' },
         schedule: { type: 'object' },
         timezone: { type: 'string', minLength: 1, maxLength: 100 },
         steps: { type: 'array', minItems: 1, maxItems: 20 },
@@ -366,7 +426,12 @@ export function registerAutomationTool() {
         triggerType: 'schedule',
         schedule: input.schedule,
         timezone: input.timezone,
-        steps: input.steps,
+        steps: typeof input.conversation_id === 'string'
+          ? input.steps.map((step) => ({
+              ...step,
+              input: { ...(step.input || {}), conversation_id: input.conversation_id },
+            }))
+          : input.steps,
         conditions: input.conditions || [],
         status: 'active',
       })
@@ -376,4 +441,42 @@ export function registerAutomationTool() {
       typeof result.automationId === 'string' &&
       result.status === 'active',
   })
+}
+
+function parseLinkedInSeries(text, timezone, now) {
+  if (!/\b(?:post|publish|draft|create|write)\b[\s\S]{0,100}\blinkedin\b/i.test(text) ||
+    !/\bfor\s+(?:one|a|1|7)\s+week\b|\bfor\s+7\s+days?\b/i.test(text)) return null
+  const zone = validTimezone(timezone)
+  if (!zone) return null
+  const topicMatch = /\babout\s+(.+?)(?:[,!.;]|$)/i.exec(text)
+  const topic = topicMatch?.[1]
+    ?.replace(/\s+for\s+(?:one|a|1|7)\s+week(?:\s+for\s+me)?\s*$/i, '')
+    .replace(/\s+for\s+me\s*$/i, '')
+    .trim()
+    .slice(0, 200)
+  if (!topic) return null
+  const current = zonedParts(now, zone)
+  const tomorrow = new Date(Date.UTC(current.year, current.month - 1, current.day + 1))
+  const startAt = localTimeToUtc(
+    tomorrow.getUTCFullYear(),
+    tomorrow.getUTCMonth() + 1,
+    tomorrow.getUTCDate(),
+    10,
+    0,
+    zone,
+  ).toISOString()
+  const label = topic.length > 70 ? `${topic.slice(0, 67)}…` : topic
+  return {
+    name: `LinkedIn ${label} 1 Week`,
+    triggerType: 'schedule',
+    schedule: { kind: 'daily', hour: 10, minute: 0, startAt, maxRuns: 7 },
+    timezone: zone,
+    steps: [{
+      toolId: 'linkedin_series_draft',
+      input: { topic, totalRuns: 7 },
+      description: `Generate and request approval for one original LinkedIn post about ${topic}.`,
+    }],
+    conditions: [],
+    series: { topic, totalRuns: 7 },
+  }
 }

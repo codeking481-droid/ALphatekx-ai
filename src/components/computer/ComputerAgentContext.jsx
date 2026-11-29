@@ -5,17 +5,37 @@ import { useAuth } from "@/lib/AuthContext";
 const ComputerAgentContext = createContext(null);
 const TOKEN_KEY = "bizComputerAgentToken";
 const AGENT_ID_KEY = "bizComputerAgentId";
+const PAIRING_ID_KEY = "bizComputerPairingId";
 const TOKEN_EVENT = "biz-computer-token-change";
 
 export function setComputerAgentToken(token) {
   const normalized = typeof token === "string" ? token.trim() : "";
-  if (normalized) window.sessionStorage.setItem(TOKEN_KEY, normalized);
-  else window.sessionStorage.removeItem(TOKEN_KEY);
+  if (normalized) window.localStorage.setItem(TOKEN_KEY, normalized);
+  else {
+    window.localStorage.removeItem(TOKEN_KEY);
+    window.sessionStorage.removeItem(TOKEN_KEY);
+  }
   window.dispatchEvent(new Event(TOKEN_EVENT));
 }
 
+export function setComputerAgentId(agentId) {
+  const normalized = typeof agentId === "string" ? agentId.trim() : "";
+  if (normalized) window.localStorage.setItem(AGENT_ID_KEY, normalized);
+  else window.localStorage.removeItem(AGENT_ID_KEY);
+}
+
+export function setComputerPairingId(pairingId) {
+  const normalized = typeof pairingId === "string" ? pairingId.trim() : "";
+  if (normalized) window.localStorage.setItem(PAIRING_ID_KEY, normalized);
+  else window.localStorage.removeItem(PAIRING_ID_KEY);
+}
+
+export function getComputerPairingId() {
+  return readPersistentStorage(PAIRING_ID_KEY);
+}
+
 function getOrCreateAgentId() {
-  let agentId = readSessionStorage(AGENT_ID_KEY);
+  let agentId = readPersistentStorage(AGENT_ID_KEY);
   if (agentId) return agentId;
   const bytes = new Uint8Array(16);
   globalThis.crypto.getRandomValues(bytes);
@@ -23,7 +43,7 @@ function getOrCreateAgentId() {
   bytes[8] = (bytes[8] & 0x3f) | 0x80;
   const hexadecimal = [...bytes].map((value) => value.toString(16).padStart(2, "0")).join("");
   agentId = `${hexadecimal.slice(0, 8)}-${hexadecimal.slice(8, 12)}-${hexadecimal.slice(12, 16)}-${hexadecimal.slice(16, 20)}-${hexadecimal.slice(20)}`;
-  window.sessionStorage.setItem(AGENT_ID_KEY, agentId);
+  window.localStorage.setItem(AGENT_ID_KEY, agentId);
   return agentId;
 }
 
@@ -40,7 +60,11 @@ export function ComputerAgentProvider({ children }) {
   useEffect(() => {
     const updateToken = () => setToken(readSessionStorage(TOKEN_KEY));
     window.addEventListener(TOKEN_EVENT, updateToken);
-    return () => window.removeEventListener(TOKEN_EVENT, updateToken);
+    window.addEventListener("storage", updateToken);
+    return () => {
+      window.removeEventListener(TOKEN_EVENT, updateToken);
+      window.removeEventListener("storage", updateToken);
+    };
   }, []);
 
   useEffect(() => {
@@ -140,8 +164,14 @@ export function ComputerAgentProvider({ children }) {
       if (!active || busy) return;
       busy = true;
       try {
-        const { command } = await api.computer.claim(agentId, agentNonceRef.current);
-        if (!active || !command) return;
+        const { command } = await api.computer.claim(
+          agentId,
+          agentNonceRef.current,
+          getComputerPairingId() || null,
+        );
+        if (!active) return;
+        setError("");
+        if (!command) return;
         let result;
         try {
           result = await request(command.action, command.input, command.authorization);
@@ -193,7 +223,15 @@ export function useComputerAgent() {
 
 function readSessionStorage(key) {
   try {
-    return window.sessionStorage.getItem(key) || "";
+    return window.localStorage.getItem(key) || window.sessionStorage.getItem(key) || "";
+  } catch {
+    return "";
+  }
+}
+
+function readPersistentStorage(key) {
+  try {
+    return window.localStorage.getItem(key) || window.sessionStorage.getItem(key) || "";
   } catch {
     return "";
   }

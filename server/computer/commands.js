@@ -78,9 +78,15 @@ export async function claimNextComputerCommand({
   try {
     await client.query('BEGIN')
     await client.query(
-      `INSERT INTO computer_agent_sessions (user_id, agent_id, last_seen_at)
-       VALUES ($1, $2, now())
-       ON CONFLICT (user_id, agent_id) DO UPDATE SET last_seen_at = now()`,
+      `WITH session_seen AS (
+         INSERT INTO computer_agent_sessions (user_id, agent_id, last_seen_at)
+         VALUES ($1, $2, now())
+         ON CONFLICT (user_id, agent_id) DO UPDATE SET last_seen_at = now()
+         RETURNING user_id, agent_id
+       )
+       UPDATE computer_agent_pairings p SET last_seen_at = now()
+       FROM session_seen s
+       WHERE p.user_id = s.user_id AND p.agent_id = s.agent_id AND p.status = 'paired'`,
       [userId, agentId],
     )
     await client.query(

@@ -7,7 +7,13 @@ import PageContainer from "@/components/layout/PageContainer";
 import Section from "@/components/settings/Section";
 import { applyTheme, getTheme, setTheme } from "@/lib/theme";
 import { cn } from "@/lib/utils";
-import { setComputerAgentToken, useComputerAgent } from "@/components/computer/ComputerAgentContext";
+import {
+  getComputerPairingId,
+  setComputerAgentId,
+  setComputerAgentToken,
+  setComputerPairingId,
+  useComputerAgent,
+} from "@/components/computer/ComputerAgentContext";
 
 const THEMES = [
   { value: "dark", label: "Dark", icon: Moon },
@@ -43,6 +49,11 @@ export default function Settings() {
   const [providerTestBusy, setProviderTestBusy] = useState("");
   const [computerToken, setComputerToken] = useState("");
   const [computerNotice, setComputerNotice] = useState("");
+  const [pairingId, setPairingId] = useState(getComputerPairingId);
+  const [pairingCode, setPairingCode] = useState(null);
+  const [pairingStatus, setPairingStatus] = useState(null);
+  const [pairingBusy, setPairingBusy] = useState(false);
+  const [pairingError, setPairingError] = useState("");
   const [tavilySettings, setTavilySettings] = useState({ configured: false, keySuffix: null });
   const [tavilyKey, setTavilyKey] = useState("");
   const [tavilyStatus, setTavilyStatus] = useState(null);
@@ -50,6 +61,30 @@ export default function Settings() {
   const [tavilyError, setTavilyError] = useState("");
   const [tavilyNotice, setTavilyNotice] = useState("");
   const computerAgent = useComputerAgent();
+
+  useEffect(() => {
+    if (!pairingId) {
+      setPairingStatus(null);
+      return undefined;
+    }
+    let active = true;
+    const refreshPairing = async () => {
+      try {
+        const status = await api.computer.pairingStatus(pairingId);
+        if (!active) return;
+        setPairingStatus(status);
+        if (["paired", "expired", "revoked"].includes(status.status)) setPairingCode(null);
+      } catch (requestError) {
+        if (active) setPairingError(requestError.message || "Laptop pairing status couldn't be refreshed.");
+      }
+    };
+    void refreshPairing();
+    const timer = window.setInterval(refreshPairing, 2000);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, [pairingId]);
 
   useEffect(() => {
     api.auth
@@ -117,6 +152,47 @@ export default function Settings() {
       }));
     } finally {
       setProviderTestBusy("");
+    }
+  };
+
+  const pairToLaptop = async () => {
+    setPairingBusy(true);
+    setPairingError("");
+    setPairingCode(null);
+    try {
+      const pairing = await api.computer.createPairing();
+      setComputerAgentId(pairing.agent_id);
+      setComputerPairingId(pairing.id);
+      setComputerAgentToken("");
+      setPairingId(pairing.id);
+      setPairingStatus({ ...pairing, laptop_name: "Laptop" });
+      setPairingCode({
+        code: pairing.code,
+        expires_at: pairing.expires_at,
+      });
+    } catch (requestError) {
+      setPairingError(requestError.message || "A laptop pairing code couldn't be created.");
+    } finally {
+      setPairingBusy(false);
+    }
+  };
+
+  const unpairComputer = async () => {
+    setPairingBusy(true);
+    setPairingError("");
+    try {
+      if (pairingId) await api.computer.unpair(pairingId);
+      setComputerAgentToken("");
+      setComputerAgentId("");
+      setComputerPairingId("");
+      setPairingId("");
+      setPairingCode(null);
+      setPairingStatus(null);
+      setComputerNotice("Laptop unpaired.");
+    } catch (requestError) {
+      setPairingError(requestError.message || "The laptop couldn't be unpaired.");
+    } finally {
+      setPairingBusy(false);
     }
   };
 
@@ -553,62 +629,103 @@ export default function Settings() {
         </div>
       </Section>
 
-      <Section title="Local computer agent" description="Pair Biz with the local Windows agent. The token stays in this browser session and is never sent as a credential to Biz's server.">
+      <Section title="Local computer agent" description="Pair Biz with your laptop once. Computer actions still require individual approval in Chat.">
         <div className="max-w-xl space-y-3">
-          <div className="flex flex-wrap items-center gap-2 text-sm">
-            <span className={cn(
-              "h-2 w-2 rounded-full",
-              computerAgent.status === "connected" ? "bg-emerald-500" : "bg-muted-foreground/50",
-            )} />
-            <span>
-              {computerAgent.status === "connected" ? "Connected to local agent" :
-                computerAgent.status === "connecting" ? "Connecting…" :
-                  computerAgent.status === "not_configured" ? "Not paired" :
-                    computerAgent.status === "failed" ? "Pairing failed" : "Disconnected"}
-            </span>
-          </div>
-          {computerAgent.error && <p role="status" className="text-xs text-destructive">{computerAgent.error}</p>}
-          <p className="text-xs text-muted-foreground">
-            Start <code>npm run agent:computer</code> on your Windows PC, then paste its private pairing token here. Computer actions still require individual approval in Approvals.
-          </p>
-          <div className="flex flex-col gap-2 sm:flex-row">
-            <input
-              type="password"
-              autoComplete="new-password"
-              value={computerToken}
-              onChange={(event) => {
-                setComputerToken(event.target.value);
-                setComputerNotice("");
-              }}
-              placeholder="Local agent pairing token"
-              aria-label="Local computer agent pairing token"
-              className="h-10 min-w-0 flex-1 rounded-xl border border-border/80 bg-background px-3 text-sm text-foreground placeholder:text-muted-foreground/70 focus:outline-none focus:ring-2 focus:ring-ring/20"
-            />
-            <button
-              type="button"
-              disabled={computerToken.trim().length < 32}
-              onClick={() => {
-                setComputerAgentToken(computerToken);
-                setComputerToken("");
-                setComputerNotice("Pairing token saved for this browser session.");
-              }}
-              className="inline-flex h-10 items-center justify-center rounded-xl bg-primary px-4 text-xs font-medium text-primary-foreground disabled:opacity-50"
-            >
-              Pair agent
-            </button>
-            <button
-              type="button"
-              disabled={computerAgent.status === "not_configured"}
-              onClick={() => {
-                setComputerAgentToken("");
-                setComputerNotice("Local agent was unpaired.");
-              }}
-              className="inline-flex h-10 items-center justify-center rounded-xl border border-border px-4 text-xs font-medium text-muted-foreground disabled:opacity-50"
-            >
-              Unpair
-            </button>
-          </div>
+          {pairingStatus?.status === "paired" ? (
+            <div className="rounded-xl border border-emerald-500/25 bg-emerald-500/[0.05] p-4">
+              <p className="text-sm font-semibold text-emerald-600">
+                Paired ✅ Laptop: {pairingStatus.laptop_name || "Laptop"}
+              </p>
+              <p className="mt-1 text-xs text-muted-foreground">
+                {computerAgent.status === "connected"
+                  ? "Laptop connected - Biz can use your system."
+                  : "Paired, but the laptop agent is currently disconnected. Start it again on your laptop to reconnect."}
+              </p>
+              <p className="mt-1 text-xs text-muted-foreground">
+                Last seen: {pairingStatus.last_seen_at
+                  ? new Date(pairingStatus.last_seen_at).toLocaleString()
+                  : "Not connected yet"}
+              </p>
+              <button
+                type="button"
+                disabled={pairingBusy}
+                onClick={unpairComputer}
+                className="mt-3 inline-flex h-10 items-center justify-center rounded-xl border border-border px-4 text-xs font-medium text-muted-foreground disabled:opacity-50"
+              >
+                Unpair
+              </button>
+            </div>
+          ) : (
+            <>
+              {pairingStatus?.status === "authorized" && !pairingCode && (
+                <p role="status" className="text-sm text-muted-foreground">Waiting for your laptop to finish pairing…</p>
+              )}
+              {pairingCode ? (
+                <div className="space-y-3 rounded-xl border border-primary/20 bg-primary/[0.04] p-4">
+                  <p className="text-sm font-medium">Waiting for your laptop…</p>
+                  <p className="text-3xl font-semibold tracking-[0.3em]">{pairingCode.code}</p>
+                  <p className="break-all text-xs text-muted-foreground">
+                    Open this link on your laptop: {window.location.origin}/pair/{pairingCode.code}
+                  </p>
+                  <p className="text-xs text-muted-foreground">
+                    Code expires {new Date(pairingCode.expires_at).toLocaleTimeString()} (5 minutes).
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => navigator.clipboard.writeText(`${window.location.origin}/pair/${pairingCode.code}`)
+                      .then(() => setComputerNotice("Pair link copied. Open it on your laptop."))
+                      .catch(() => setPairingError("Could not copy the pair link. Open the link shown above on your laptop."))}
+                    className="inline-flex h-9 items-center justify-center rounded-lg border border-border px-3 text-xs font-medium"
+                  >
+                    Copy pair link
+                  </button>
+                </div>
+              ) : null}
+              <button
+                type="button"
+                disabled={pairingBusy}
+                onClick={pairToLaptop}
+                className="inline-flex min-h-12 w-full items-center justify-center gap-2 rounded-xl bg-primary px-5 text-sm font-semibold text-primary-foreground disabled:opacity-50"
+              >
+                {pairingBusy && <Loader2 className="h-4 w-4 animate-spin" />}
+                Pair to Laptop
+              </button>
+              <p className="text-xs text-muted-foreground">
+                Pairing must be completed on your laptop with a screen, not on the Oracle server. After you allow the laptop, run the single command shown there.
+              </p>
+            </>
+          )}
+          {computerAgent.status !== "not_configured" && computerAgent.status !== "connected" && computerAgent.error && (
+            <p role="status" className="text-xs text-destructive">{computerAgent.error}</p>
+          )}
+          {pairingError && <p role="alert" className="text-xs text-destructive">{pairingError}</p>}
           {computerNotice && <p role="status" className="text-xs text-emerald-600">{computerNotice}</p>}
+          <details className="rounded-lg border border-border/70 px-3 py-2">
+            <summary className="cursor-pointer text-xs font-medium text-muted-foreground">Advanced: manual token fallback</summary>
+            <div className="mt-3 space-y-2">
+              <input
+                type="password"
+                autoComplete="new-password"
+                value={computerToken}
+                onChange={(event) => setComputerToken(event.target.value)}
+                placeholder="Paste legacy local agent token"
+                aria-label="Legacy local computer agent pairing token"
+                className="h-10 w-full rounded-xl border border-border/80 bg-background px-3 text-sm text-foreground placeholder:text-muted-foreground/70 focus:outline-none focus:ring-2 focus:ring-ring/20"
+              />
+              <button
+                type="button"
+                disabled={computerToken.trim().length < 32}
+                onClick={() => {
+                  setComputerAgentToken(computerToken);
+                  setComputerToken("");
+                  setComputerNotice("Legacy token saved on this browser.");
+                }}
+                className="inline-flex h-9 items-center justify-center rounded-lg border border-border px-3 text-xs font-medium disabled:opacity-50"
+              >
+                Use legacy token
+              </button>
+            </div>
+          </details>
         </div>
       </Section>
 

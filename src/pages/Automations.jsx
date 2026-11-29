@@ -121,7 +121,10 @@ export default function Automations() {
               >
                 <span className="flex items-center gap-2 text-sm font-medium"><Clock3 className="h-4 w-4" />{automation.name}</span>
                 <span className="mt-2 block text-[11px] text-muted-foreground">
-                  {automation.timezone} · {automation.status}
+                  {automation.timezone} · {automation.status === "completed" ? "Done" : automation.status}
+                  {Number.isInteger(automation.schedule?.maxRuns) && (
+                    <> · Runs done {automation.runs_done || 0}/{automation.schedule.maxRuns}</>
+                  )}
                 </span>
               </button>
             ))}
@@ -137,7 +140,13 @@ export default function Automations() {
                     <div>
                       <h2 className="text-base font-semibold">{selected.name}</h2>
                       <p className="mt-1 text-xs text-muted-foreground">
-                        {selected.trigger_type} · {selected.timezone} · {selected.status}
+                        {selected.trigger_type} · {selected.timezone} · {selected.status === "completed" ? "Done" : selected.status}
+                        {Number.isInteger(selected.schedule?.maxRuns) && (
+                          <> · Runs done {selected.runs_done || 0}/{selected.schedule.maxRuns}</>
+                        )}
+                        {selected.next_run_at && (
+                          <> · Next run {new Date(selected.next_run_at).toLocaleString()}</>
+                        )}
                       </p>
                     </div>
                     <div className="flex gap-2">
@@ -148,14 +157,21 @@ export default function Automations() {
                         <button type="button" disabled={busy} onClick={() => setStatus(selected, "active")} className="inline-flex items-center gap-1 rounded-lg border border-border px-2.5 py-1.5 text-xs">
                           <Play className="h-3.5 w-3.5" /> Resume
                         </button>
-                      ) : (
+                      ) : selected.status === "active" ? (
                         <button type="button" disabled={busy} onClick={() => setStatus(selected, "paused")} className="inline-flex items-center gap-1 rounded-lg border border-border px-2.5 py-1.5 text-xs">
                           <Pause className="h-3.5 w-3.5" /> Pause
                         </button>
+                      ) : null}
+                      {selected.status !== "completed" && (
+                        <button type="button" disabled={busy} onClick={() => remove(selected)} className="inline-flex items-center gap-1 rounded-lg border border-border px-2.5 py-1.5 text-xs text-muted-foreground">
+                          <Trash2 className="h-3.5 w-3.5" /> Cancel
+                        </button>
                       )}
-                      <button type="button" disabled={busy} onClick={() => remove(selected)} className="inline-flex items-center gap-1 rounded-lg border border-border px-2.5 py-1.5 text-xs text-muted-foreground">
-                        <Trash2 className="h-3.5 w-3.5" /> Delete
-                      </button>
+                      {selected.status === "completed" && (
+                        <button type="button" disabled={busy} onClick={() => remove(selected)} className="inline-flex items-center gap-1 rounded-lg border border-border px-2.5 py-1.5 text-xs text-muted-foreground">
+                          <Trash2 className="h-3.5 w-3.5" /> Delete
+                        </button>
+                      )}
                     </div>
                   </div>
                   <pre className="mt-4 overflow-auto rounded-xl bg-background/70 p-3 text-xs">{JSON.stringify({

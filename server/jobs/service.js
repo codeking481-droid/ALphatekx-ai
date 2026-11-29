@@ -1,6 +1,6 @@
 import { pool } from '../db/pool.js'
 
-export async function submitChatJob({ userId, message, conversationId = null, projectId = null, attachments = [], clarificationAnswers = [], requestId = null, timezone = null, database = pool }) {
+export async function submitChatJob({ userId, message, conversationId = null, projectId = null, attachments = [], clarificationAnswers = [], requestId = null, timezone = null, automationRunId = null, database = pool }) {
   const input = {
     message,
     conversation_id: conversationId,
@@ -9,6 +9,7 @@ export async function submitChatJob({ userId, message, conversationId = null, pr
     clarification_answers: clarificationAnswers,
     request_id: requestId,
     timezone,
+    ...(automationRunId ? { automation_run_id: automationRunId } : {}),
   }
   const { rows } = await database.query(
     `INSERT INTO jobs (user_id, status, input)

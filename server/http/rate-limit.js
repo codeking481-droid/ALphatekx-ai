@@ -5,6 +5,7 @@ export function createRateLimiter({
   windowMs,
   key = (req) => req.user?.id,
   now = Date.now,
+  errorMessage = 'Too many chat requests. Please try again shortly.',
 } = {}) {
   if (!Number.isInteger(limit) || limit < 1 || !Number.isInteger(windowMs) || windowMs < 1) {
     throw new TypeError('A rate limiter requires a positive integer limit and window.')
@@ -42,7 +43,7 @@ export function createRateLimiter({
 
     if (bucket.count >= limit) {
       res.setHeader('Retry-After', String(resetSeconds))
-      return res.status(429).json({ error: 'Too many chat requests. Please try again shortly.', requestId: req.requestId })
+      return res.status(429).json({ error: errorMessage, requestId: req.requestId })
     }
 
     bucket.count += 1

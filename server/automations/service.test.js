@@ -4,6 +4,7 @@ import {
   parseAutomationRequest,
   nextScheduledRun,
   processDueAutomations,
+  executeAutomationStep,
   updateAutomation,
   deleteAutomation,
   listAutomationRuns,
@@ -16,6 +17,55 @@ test('daily time automation parses Lagos timezone and approval-ready steps', () 
   assert.equal(parsed.schedule.minute, 0)
   assert.equal(parsed.timezone, 'Africa/Lagos')
   assert.equal(parsed.steps[0].toolId, 'time_now')
+})
+
+test('one-week LinkedIn request becomes a distinct daily series starting tomorrow at 10am', () => {
+  const parsed = parseAutomationRequest(
+    'post on LinkedIn for 1 week for me, about python programming',
+    'America/Chicago',
+    new Date('2026-11-29T21:00:00Z'),
+  )
+
+  assert.equal(parsed.name, 'LinkedIn python programming 1 Week')
+  assert.deepEqual(parsed.schedule, {
+    kind: 'daily',
+    hour: 10,
+    minute: 0,
+    startAt: '2026-11-30T16:00:00.000Z',
+    maxRuns: 7,
+  })
+  assert.equal(parsed.steps[0].toolId, 'linkedin_series_draft')
+  assert.equal(parsed.steps[0].input.topic, 'python programming')
+})
+
+test('series draft automation queues one day prompt in the original conversation', async () => {
+  let insertedInput
+  await executeAutomationStep({
+    automation: {
+      user_id: 'u1',
+      project_id: null,
+      timezone: 'Africa/Lagos',
+      name: 'LinkedIn Python 1 Week',
+    },
+    step: {
+      toolId: 'linkedin_series_draft',
+      input: { topic: 'Python', totalRuns: 7, conversation_id: 'conversation-1' },
+    },
+    runId: 'run-3',
+    runNumber: 3,
+    database: {
+      async query(_sql, values) {
+        insertedInput = JSON.parse(values[1])
+        return { rows: [{ id: 'job-3' }] }
+      },
+    },
+  })
+
+  assert.equal(insertedInput.automation_run_id, 'run-3')
+  assert.equal(insertedInput.conversation_id, 'conversation-1')
+  assert.match(insertedInput.message, /Day 3\/7/)
+  assert.match(insertedInput.message, /conditionals and loops/i)
+  assert.match(insertedInput.message, /hook.*lesson or story.*hashtags.*call to action/i)
 })
 
 test('Monday condition is saved with two steps', () => {
@@ -65,7 +115,7 @@ test('mock successful automation run records history', async () => {
   let updateHistory
   const database = {
     async query(sql, values) {
-      if (sql.includes('SELECT * FROM automations')) return { rows: [automation], rowCount: 1 }
+      if (sql.includes('FROM automations a')) return { rows: [{ ...automation, runs_done: 0 }], rowCount: 1 }
       if (sql.includes('UPDATE automations SET next_run_at')) return { rowCount: 1, rows: [{ id: automation.id }] }
       if (sql.includes('INSERT INTO automation_runs')) return { rowCount: 1, rows: [{ id: 'run-1' }] }
       if (sql.includes('UPDATE automation_runs')) {
@@ -82,6 +132,41 @@ test('mock successful automation run records history', async () => {
   })
   assert.equal(result[0].status, 'success')
   assert.match(updateHistory.sql, /what_was_done/)
+})
+
+test('last bounded series run completes the automation and does not schedule an eighth draft', async () => {
+  const now = new Date('2026-11-29T10:00:00Z')
+  const automation = {
+    id: 'series-1',
+    user_id: 'u1',
+    status: 'active',
+    trigger_type: 'schedule',
+    schedule: { kind: 'daily', hour: 10, minute: 0, maxRuns: 7 },
+    timezone: 'UTC',
+    next_run_at: now.toISOString(),
+    runs_done: 6,
+    steps: [{ toolId: 'linkedin_series_draft', input: { topic: 'Python', totalRuns: 7 } }],
+    conditions: [],
+  }
+  const statements = []
+  const database = {
+    async query(sql) {
+      statements.push(sql)
+      if (sql.includes('FROM automations a')) return { rows: [automation], rowCount: 1 }
+      if (sql.includes('UPDATE automations SET next_run_at')) return { rowCount: 1, rows: [{ id: automation.id }] }
+      if (sql.includes('INSERT INTO automation_runs')) return { rowCount: 1, rows: [{ id: 'run-7' }] }
+      return { rowCount: 1, rows: [] }
+    },
+  }
+
+  const result = await processDueAutomations({
+    database,
+    now,
+    runStep: async ({ runNumber }) => ({ queued: true, day: runNumber }),
+  })
+
+  assert.equal(result[0].status, 'success')
+  assert.match(statements.find((sql) => sql.includes('UPDATE automations SET next_run_at')), /'completed'/)
 })
 
 test('pause and delete update automation status safely', async () => {

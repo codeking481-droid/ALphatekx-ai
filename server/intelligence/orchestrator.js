@@ -31,6 +31,7 @@ import { parseGmailReadRequest, parseGmailSendRequest, isValidEmail } from '../t
 import { parseSheetsRequest } from '../tools/sheets.js'
 import { parseCalendarRequest } from '../tools/calendar.js'
 import { parseWebSearchRequest, renderWebSearchResults } from '../tools/web-search.js'
+import { formatRecentMessages, parseRecentMessagesRequest } from './conversation-history.js'
 
 const SYSTEM_PROMPT = `You are Biz, an AI assistant built for serious work.
 
@@ -112,13 +113,33 @@ export async function processChatRequest({
   signal = null,
   jobId = null,
   workerId = null,
+  automationRunId = null,
   onProgress = async () => {},
   skillResolver = getAvailableSkills,
 }) {
   await onProgress({ stage: 'understanding', message: 'Understanding your request.' })
   throwIfAborted(signal)
-  const provider = selectProvider(registry)
   const context = await retrieveContext({ userId, conversationId, projectId, message, database })
+  const recentMessageCount = parseRecentMessagesRequest(message)
+  if (recentMessageCount) {
+    const reply = formatRecentMessages(context.messages, message, recentMessageCount)
+    return persistRecentHistoryReply({
+      userId,
+      requestId,
+      conversationId,
+      projectId: context.projectId || projectId,
+      message,
+      reply,
+      count: recentMessageCount,
+      attachments,
+      activeTask: context.activeTask,
+      database,
+      signal,
+      jobId,
+      workerId,
+    })
+  }
+  const provider = selectProvider(registry)
   timezone = resolveTimezone({ browserTimezone: timezone, message, clarificationAnswers })
   const continuingLinkedInTask = isLinkedInTaskFollowUp(message, context.activeTask)
   const memoriesUsed = context.memories.map(({ kind, content }) => ({ kind, content }))
@@ -198,7 +219,10 @@ export async function processChatRequest({
   const scheduleRequest = linkedinPostIntent?.kind === 'post' && !/\blinkedin\b/i.test(scheduleSource)
     ? `Post to LinkedIn: ${linkedinPostIntent.text}\n${scheduleSource}`
     : scheduleSource
-  const scheduleIntent = parseScheduleIntent(scheduleRequest, { timezone, latestMessage: message, now })
+  const automationIntent = parseAutomationRequest(message, timezone, now)
+  const automationCreateRequest = Boolean(automationIntent)
+  let scheduleIntent = parseScheduleIntent(scheduleRequest, { timezone, latestMessage: message, now })
+  if (automationIntent?.series) scheduleIntent = null
   const scheduleCorrection = continuingLinkedInTask &&
     context.activeTask.status === 'awaiting_approval' &&
     isLinkedInScheduleCorrection(message) &&
@@ -292,8 +316,6 @@ export async function processChatRequest({
         /\b(?:time|clock|timezone)\b/i.test(`${tool.id} ${tool.name} ${tool.description}`))
     : []
   const mcpTimeUnavailable = pipedreamTimeRequest && pipedreamTimeTools.length === 0
-  const automationIntent = parseAutomationRequest(message, timezone, now)
-  const automationCreateRequest = Boolean(automationIntent)
   const webSearchIntent = parseWebSearchRequest(message, { context })
   const gmailIntent = webSearchIntent ? null : parseGmailSendRequest(message)
   const gmailReadIntent = webSearchIntent || gmailIntent ? null : parseGmailReadRequest(message)
@@ -445,6 +467,12 @@ export async function processChatRequest({
       content: 'The structured intent parser could not validate its response, even after one retry. Answer the user conversationally using their exact request and the available context below. Do not initiate plans or external actions, and do not claim an action was completed.',
     })
   }
+  if (linkedinPostIntent?.kind === 'compose') {
+    contextMessages.push({
+      role: 'system',
+      content: 'Write original, publish-ready LinkedIn copy rather than repeating the request. Start with a specific hook, give a substantive lesson or story, include relevant hashtags and a clear call to action. Keep the requested topic and do not include scheduling instructions in the post body.',
+    })
+  }
   if (linkedinPostIntent?.kind === 'post' || linkedinPostIntent?.kind === 'compose') {
     allowedToolIds = ['linkedin_post']
   } else if (generatedAnimationRequest) {
@@ -498,7 +526,7 @@ export async function processChatRequest({
         }
       : automationCreateRequest
         ? {
-            planGraph: createAutomationApprovalPlan(automationIntent, projectId),
+            planGraph: createAutomationApprovalPlan(automationIntent, projectId, conversationId),
             provider: activeProvider,
             model: activeProvider.model,
             fallbackUsed: false,
@@ -564,6 +592,7 @@ export async function processChatRequest({
       timezone,
       requestId,
       providerId: activeProvider.id,
+      automationRunId,
       skill: skillMetadata,
       memoriesUsed,
       allowedToolIds,
@@ -810,6 +839,7 @@ export async function processChatRequest({
           timezone,
           requestId,
           providerId: activeProvider.id,
+          automationRunId,
           skill: skillMetadata,
           memoriesUsed,
           allowedToolIds,
@@ -858,6 +888,12 @@ export async function processChatRequest({
       },
     }, client)
     const pendingApproval = executionReport?.tasks.find((task) => task.status === 'awaiting_approval')
+    if (automationRunId && pendingApproval?.approvalId) {
+      await client.query(
+        'UPDATE automation_runs SET approval_id = $2 WHERE id = $1 AND user_id = $3',
+        [automationRunId, pendingApproval.approvalId, userId],
+      )
+    }
     if (!pendingApproval) {
       await saveAutomaticMemories({ userId, message, projectId, database: client })
     }
@@ -875,6 +911,7 @@ export async function processChatRequest({
         memoriesUsed,
         assistant_message_id: assistantMessageId,
         pending_approval_id: pendingApproval?.approvalId || null,
+        ...(automationRunId ? { automation_run_id: automationRunId } : {}),
       }
       const updatedJob = await client.query(
         `UPDATE jobs SET status = $3, conversation_id = $4, agent_run_id = $5, approval_id = $6,
@@ -916,6 +953,118 @@ export async function processChatRequest({
     execution: executionReport,
     skill: skillMetadata,
     memoriesUsed,
+    assistant_message_id: assistantMessageId,
+  }
+}
+
+async function persistRecentHistoryReply({
+  userId,
+  requestId,
+  conversationId,
+  projectId,
+  message,
+  reply,
+  count,
+  attachments,
+  activeTask,
+  database,
+  signal,
+  jobId,
+  workerId,
+}) {
+  throwIfAborted(signal)
+  const client = await database.connect()
+  let conversation
+  let assistantMessageId = null
+  try {
+    await client.query('BEGIN')
+    if (conversationId) {
+      const { rows } = await client.query(
+        'SELECT id, title, message_count, project_id FROM conversations WHERE id = $1 AND user_id = $2 FOR UPDATE',
+        [conversationId, userId],
+      )
+      if (!rows[0]) throw Object.assign(new Error('Conversation not found.'), { status: 404 })
+      conversation = rows[0]
+      if (projectId && conversation.project_id && projectId !== conversation.project_id) {
+        throw Object.assign(new Error('Conversation belongs to a different project.'), { status: 409 })
+      }
+      projectId = projectId || conversation.project_id
+    } else {
+      const title = message.length > 58 ? `${message.slice(0, 58).replace(/\s+\S*$/, '')}…` : message
+      const { rows } = await client.query(
+        'INSERT INTO conversations (user_id, title, project_id) VALUES ($1, $2, $3) RETURNING id, title, message_count, project_id',
+        [userId, title || 'Recent messages', projectId],
+      )
+      conversation = rows[0]
+    }
+
+    const turnSequence = Math.max(0, Number(conversation.message_count) || 0)
+    await client.query(
+      `INSERT INTO messages (conversation_id, user_id, role, content, metadata)
+       VALUES ($1, $2, 'user', $3, $4::jsonb)`,
+      [conversation.id, userId, message, JSON.stringify({
+        attachments,
+        turnSequence: turnSequence + 1,
+      })],
+    )
+    const assistantMessage = await client.query(
+      `INSERT INTO messages (conversation_id, user_id, role, content, metadata)
+       VALUES ($1, $2, 'assistant', $3, $4::jsonb) RETURNING id`,
+      [conversation.id, userId, reply, JSON.stringify({
+        activeTask: activeTask || null,
+        approvalId: activeTask?.approvalId || null,
+        turnSequence: turnSequence + 2,
+      })],
+    )
+    assistantMessageId = assistantMessage.rows[0]?.id || null
+    await client.query(
+      `UPDATE conversations SET last_message = $2, message_count = message_count + 2, updated_at = now()
+       WHERE id = $1`,
+      [conversation.id, reply.slice(0, 180)],
+    )
+    await audit({
+      userId,
+      event: 'conversation.history.displayed',
+      resourceType: 'conversation',
+      resourceId: conversation.id,
+      details: { request_id: requestId, visible_message_count: count },
+    }, client)
+
+    const result = {
+      conversation_id: conversation.id,
+      title: conversation.title,
+      project_id: projectId,
+      reply,
+      assistant_message_id: assistantMessageId,
+      skill: null,
+      memoriesUsed: [],
+    }
+    if (jobId) {
+      if (!workerId) throw new Error('A durable job completion requires its worker lease owner.')
+      const updated = await client.query(
+        `UPDATE jobs SET status = 'completed', conversation_id = $3, result = $4::jsonb,
+           progress = '{"stage":"completed","message":"Recent chat messages displayed."}'::jsonb,
+           lease_owner = NULL, lease_expires_at = NULL, heartbeat_at = NULL,
+           completed_at = now(), updated_at = now()
+         WHERE id = $1 AND lease_owner = $2 AND status = 'running'
+           AND cancel_requested_at IS NULL`,
+        [jobId, workerId, conversation.id, JSON.stringify(result)],
+      )
+      if (!updated.rowCount) throw Object.assign(new Error('The durable job lease was lost before completion.'), { status: 409 })
+    }
+    throwIfAborted(signal)
+    await client.query('COMMIT')
+  } catch (error) {
+    await client.query('ROLLBACK')
+    throw error
+  } finally {
+    client.release()
+  }
+  return {
+    conversation_id: conversation.id,
+    title: conversation.title,
+    project_id: projectId,
+    reply,
     assistant_message_id: assistantMessageId,
   }
 }
@@ -1015,6 +1164,7 @@ export async function resumeExecutionAfterApproval({
   throwIfAborted(signal)
 
   const verifiedExternalAction = hasVerifiedExternalAction(executionReport)
+  const seriesDay = /\bDay\s+\d+\/\d+\b/i.exec(continuation.request)?.[0]
   let reply = executionReport.complete && !(continuation.objective.requiresExternalAction && !verifiedExternalAction)
     ? null
     : renderIncompleteExecution(
@@ -1022,6 +1172,9 @@ export async function resumeExecutionAfterApproval({
         continuation.planGraph,
         continuation.objective.requiresExternalAction && !verifiedExternalAction,
       )
+  if (continuation.automationRunId && denied) {
+      reply = `${seriesDay ? `${seriesDay} was rejected. ` : 'This draft was rejected. '}Want me to rewrite it? The next scheduled draft will still run.`
+  }
   if (!reply) {
     await onProgress({ stage: 'synthesizing', message: 'Preparing the final response.' })
     throwIfAborted(signal)
@@ -1121,6 +1274,19 @@ export async function resumeExecutionAfterApproval({
       )
     }
     const pendingTask = executionReport.tasks.find((task) => task.status === 'awaiting_approval')
+    if (continuation.automationRunId && !pendingTask) {
+      const runStatus = denied ? 'cancelled' : executionReport.complete ? 'success' : 'failed'
+      const summary = denied
+        ? 'The user rejected this day’s draft; later scheduled drafts remain active.'
+        : executionReport.complete ? 'The user approved and completed this day’s LinkedIn post.' : 'The approved LinkedIn post did not complete successfully.'
+      await client.query(
+        `UPDATE automation_runs
+         SET status=$2, what_was_done=what_was_done || jsonb_build_array(jsonb_build_object('description',$3)),
+             completed_at=now()
+         WHERE id=$1 AND user_id=$4`,
+        [continuation.automationRunId, runStatus, summary, userId],
+      )
+    }
     if (!pendingTask) {
       await saveAutomaticMemories({
         userId,
@@ -1156,6 +1322,7 @@ export async function resumeExecutionAfterApproval({
         memoriesUsed: continuation.memoriesUsed || [],
         assistant_message_id: assistantMessageId,
         pending_approval_id: pendingTask?.approvalId || null,
+        ...(continuation.automationRunId ? { automation_run_id: continuation.automationRunId } : {}),
       }
       const updatedJob = await client.query(
         `UPDATE jobs SET status = $3, agent_run_id = COALESCE($4, agent_run_id),
@@ -1290,7 +1457,7 @@ function getWebSearchOutput(planGraph, executionReport) {
   return execution?.status === 'verified' ? execution.output : null
 }
 
-function createAutomationApprovalPlan(intent, projectId = null) {
+function createAutomationApprovalPlan(intent, projectId = null, conversationId = null) {
   return validatePlanGraph({
     tasks: [{
       id: 'create-approved-automation',
@@ -1312,6 +1479,7 @@ function createAutomationApprovalPlan(intent, projectId = null) {
       toolInput: {
         name: intent.name,
         ...(projectId ? { project_id: projectId } : {}),
+        ...(conversationId ? { conversation_id: conversationId } : {}),
         schedule: intent.schedule,
         timezone: intent.timezone,
         steps: intent.steps,

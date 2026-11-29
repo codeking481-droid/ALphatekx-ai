@@ -50,6 +50,13 @@ import {
   validatePngScreenshot,
 } from '../computer/commands.js'
 import { getComputerSigningPublicKey } from '../computer/authorization.js'
+import {
+  authorizeComputerPairing,
+  claimComputerPairing,
+  createComputerPairing,
+  getComputerPairing,
+  revokeComputerPairing,
+} from '../computer/pairings.js'
 import { extractSkillUpload, MAX_SKILL_UPLOAD_BYTES } from '../skills/archive.js'
 import { normalizeSkillUpload } from '../skills/loader.js'
 import { createCorsMiddleware } from './cors.js'
@@ -113,6 +120,12 @@ const skillUpload = multer({
   limits: { fileSize: MAX_SKILL_UPLOAD_BYTES, files: 9, fields: 3, fieldSize: 4096 },
 })
 const chatRateLimit = createRateLimiter({ limit: 10, windowMs: 60_000 })
+const computerPairingRateLimit = createRateLimiter({
+  limit: 10,
+  windowMs: 60_000,
+  key: (req) => req.ip,
+  errorMessage: 'Too many pairing attempts. Wait a minute before trying again.',
+})
 registerWebSearchTool()
 registerTimeNowTool()
 registerAutomationTool()
@@ -140,6 +153,80 @@ app.use('/mcp', createMcpRouter({
 app.get('/api/computer/signing-key', (_req, res) => {
   res.set('Cache-Control', 'public, max-age=300')
   res.json({ public_key: getComputerSigningPublicKey(config.authSecret) })
+})
+
+app.post('/api/computer/pairings', requireUser, requireObjectBody, async (req, res, next) => {
+  try {
+    const pairing = await createComputerPairing({ userId: req.user.id, database: pool })
+    res.status(201).json({
+      id: pairing.id,
+      agent_id: pairing.agent_id,
+      code: pairing.code,
+      status: pairing.status,
+      expires_at: pairing.expires_at,
+    })
+  } catch (error) {
+    next(error)
+  }
+})
+
+app.post('/api/computer/pairings/authorize', computerPairingRateLimit, requireObjectBody, async (req, res, next) => {
+  try {
+    res.json(await authorizeComputerPairing({
+      code: req.body.code,
+      laptopName: req.body.laptop_name,
+      database: pool,
+      secret: config.authSecret,
+    }))
+  } catch (error) {
+    next(error)
+  }
+})
+
+app.post('/api/computer/pairings/claim', computerPairingRateLimit, requireObjectBody, async (req, res, next) => {
+  try {
+    const pairing = await claimComputerPairing({
+      code: req.body.code,
+      laptopName: req.body.laptop_name,
+      database: pool,
+    })
+    res.json({
+      ...pairing,
+      public_key: getComputerSigningPublicKey(config.authSecret),
+    })
+  } catch (error) {
+    next(error)
+  }
+})
+
+app.get('/api/computer/pairings/:pairingId', requireUser, async (req, res, next) => {
+  try {
+    if (!isUuid(req.params.pairingId)) return res.status(400).json({ error: 'The pairing ID is invalid.' })
+    const pairing = await getComputerPairing({
+      userId: req.user.id,
+      pairingId: req.params.pairingId,
+      database: pool,
+    })
+    if (!pairing) return res.status(404).json({ error: 'Computer pairing not found.' })
+    res.json(pairing)
+  } catch (error) {
+    next(error)
+  }
+})
+
+app.delete('/api/computer/pairings/:pairingId', requireUser, async (req, res, next) => {
+  try {
+    if (!isUuid(req.params.pairingId)) return res.status(400).json({ error: 'The pairing ID is invalid.' })
+    const removed = await revokeComputerPairing({
+      userId: req.user.id,
+      pairingId: req.params.pairingId,
+      database: pool,
+    })
+    if (!removed) return res.status(404).json({ error: 'Computer pairing not found.' })
+    res.status(204).end()
+  } catch (error) {
+    next(error)
+  }
 })
 
 app.get('/api/health', async (_req, res, next) => {
@@ -735,6 +822,17 @@ app.get('/api/jobs/:jobId', requireUser, async (req, res, next) => {
 app.post('/api/computer/commands/claim', requireUser, requireObjectBody, async (req, res, next) => {
   try {
     if (!isUuid(req.body.agent_id)) return res.status(400).json({ error: 'The local agent ID is invalid.' })
+    if (req.body.pairing_id !== undefined) {
+      if (!isUuid(req.body.pairing_id)) return res.status(400).json({ error: 'The laptop pairing ID is invalid.' })
+      const pairing = await getComputerPairing({
+        userId: req.user.id,
+        pairingId: req.body.pairing_id,
+        database: pool,
+      })
+      if (!pairing || pairing.status !== 'paired' || pairing.agent_id !== req.body.agent_id) {
+        return res.status(403).json({ error: 'This laptop is not paired with the current account.' })
+      }
+    }
     const command = await claimNextComputerCommand({
       userId: req.user.id,
       agentId: req.body.agent_id,

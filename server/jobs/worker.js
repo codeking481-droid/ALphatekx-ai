@@ -109,6 +109,7 @@ export function createJobWorker({
             projectId: input.project_id || null,
             message: input.message,
             timezone: input.timezone ?? null,
+            automationRunId: input.automation_run_id || null,
             attachments: input.attachments || [],
             clarificationAnswers: input.clarification_answers || [],
             database,

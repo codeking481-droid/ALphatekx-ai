@@ -142,6 +142,7 @@ export async function runMcpServerToolCall({
   input,
   database = pool,
   requestId = null,
+  execute = executeTool,
 }) {
   const agentRunId = await assignAgentTask({
     agentId: 'execution',
@@ -152,14 +153,16 @@ export async function runMcpServerToolCall({
 
   let execution
   try {
-    execution = await executeTool({
+    const tool = getTool(toolId)
+    if (!tool) throw new Error(`Tool "${toolId}" is not registered.`)
+    execution = await execute({
       toolId,
       userId,
       input,
       agentRunId,
       database,
       requestId,
-      forceApproval: true,
+      forceApproval: tool.requiresApproval,
     })
   } catch (error) {
     await completeAgentTask(agentRunId, {
