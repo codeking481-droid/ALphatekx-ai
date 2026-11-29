@@ -370,10 +370,13 @@ async function runToolTask({ task, definition, agentRunId, userId, database, sig
 
   let execution
   try {
+    const executionInput = tool.id === 'time_now' && workflowContext?.timezone
+      ? { ...task.toolInput, timezone: workflowContext.timezone }
+      : task.toolInput
     execution = await executeTool({
       toolId: tool.id,
       userId,
-      input: task.toolInput,
+      input: executionInput,
       agentRunId,
       database,
       signal,

@@ -10,6 +10,7 @@ export const TIME_NOW_INPUT_SCHEMA = {
       description: 'IANA timezone, for example America/Chicago.',
     },
   },
+  required: ['timezone'],
   additionalProperties: false,
 }
 
@@ -38,7 +39,6 @@ export function registerTimeNowTool() {
     timeoutMs: 5_000,
     validate: (input) => {
       if (!input || typeof input !== 'object' || Array.isArray(input)) return false
-      if (Object.keys(input).length === 0) return true
       if (Object.keys(input).length !== 1 || typeof input.timezone !== 'string') return false
       try {
         new Intl.DateTimeFormat('en', { timeZone: input.timezone })
@@ -49,9 +49,13 @@ export function registerTimeNowTool() {
     },
     execute: ({ input = {}, signal = null }) => {
       if (signal?.aborted) throw Object.assign(new Error('Time lookup was cancelled.'), { code: 'TOOL_INTERRUPTED' })
-      const timezone = typeof input.timezone === 'string' && input.timezone.trim()
-        ? input.timezone.trim()
-        : 'UTC'
+      const timezone = typeof input.timezone === 'string' ? input.timezone.trim() : ''
+      if (!timezone) {
+        throw Object.assign(new Error('Please provide your timezone (for example, Africa/Lagos). No time was returned.'), {
+          code: 'TIMEZONE_REQUIRED',
+          uncertain: false,
+        })
+      }
       try {
         new Intl.DateTimeFormat('en', { timeZone: timezone })
       } catch {

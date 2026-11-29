@@ -3,7 +3,7 @@ import { pool } from '../db/pool.js'
 import { log } from '../observability/logger.js'
 import { getTool, registerTool } from '../tools/registry.js'
 
-export function parseAutomationRequest(message, timezone = 'UTC', now = new Date()) {
+export function parseAutomationRequest(message, timezone = null, now = new Date()) {
   if (typeof message !== 'string') return null
   const text = message.trim()
   const timeMatch = /\b(?:at\s*)?(\d{1,2})(?::(\d{2}))?\s*(am|pm)\b/i.exec(text)
@@ -300,11 +300,12 @@ function localTimeToUtc(year, month, day, hour, minute, timezone) {
 }
 
 function validTimezone(timezone) {
+  if (typeof timezone !== 'string' || !timezone.trim() || timezone.length > 100) return null
   try {
     new Intl.DateTimeFormat('en', { timeZone: timezone })
     return timezone
   } catch {
-    return 'UTC'
+    return null
   }
 }
 

@@ -122,6 +122,82 @@ export async function executeTool({
   })
 }
 
+export async function editPendingApproval({ userId, approvalId, input, database = pool }) {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) {
+    throw Object.assign(new Error('Edited tool input must be a JSON object.'), { status: 400 })
+  }
+  const client = await database.connect()
+  try {
+    await client.query('BEGIN')
+    const { rows } = await client.query(
+      `SELECT a.id, a.description, e.id AS tool_execution_id, e.tool_id, e.input AS tool_input,
+              r.id AS agent_run_id, r.input AS agent_input
+       FROM approval_requests a
+       JOIN tool_executions e ON e.id = a.tool_execution_id
+       JOIN agent_runs r ON r.id = e.agent_run_id AND r.user_id = a.user_id
+       WHERE a.id = $1 AND a.user_id = $2 AND a.status = 'pending'
+         AND a.expires_at > now() AND e.status = 'pending_approval'
+         AND r.status = 'waiting_approval'
+       FOR UPDATE OF a, e, r`,
+      [approvalId, userId],
+    )
+    const approval = rows[0]
+    if (!approval) throw Object.assign(new Error('Approval request not found, expired, or already decided.'), { status: 404 })
+    const tool = getTool(approval.tool_id)
+    if (!tool || tool.connector === 'mcp') {
+      throw Object.assign(new Error('This approval cannot be edited here. Reject it and create a new request instead.'), { status: 409 })
+    }
+    assertToolInput(tool, input)
+    const agentInput = parseJsonObject(approval.agent_input)
+    const continuation = agentInput?.continuation
+    const pausedState = continuation?.executionReport?.tasks?.find((task) => task.status === 'awaiting_approval')
+    const pausedTask = continuation?.planGraph?.tasks?.find((task) => task.id === pausedState?.taskId)
+    const reference = pausedTask?.requiredInputs?.find((item) => item.kind === 'tool_output')
+    if (!continuation || reference?.toolId !== tool.id || !sameJson(pausedTask.toolInput, approval.tool_input)) {
+      throw Object.assign(new Error('This approval no longer matches its saved execution plan.'), { status: 409 })
+    }
+    pausedTask.toolInput = JSON.parse(JSON.stringify(input))
+    const description = serializeApprovalDescription(tool, input)
+    const updateExecution = await client.query(
+      `UPDATE tool_executions SET input = $2::jsonb
+       WHERE id = $1 AND status = 'pending_approval'`,
+      [approval.tool_execution_id, JSON.stringify(input)],
+    )
+    if (!updateExecution.rowCount) throw Object.assign(new Error('The approval action is no longer editable.'), { status: 409 })
+    const updateAgentRun = await client.query(
+      'UPDATE agent_runs SET input = $2::jsonb WHERE id = $1 AND status = $3',
+      [approval.agent_run_id, JSON.stringify(agentInput), 'waiting_approval'],
+    )
+    if (!updateAgentRun.rowCount) throw Object.assign(new Error('The saved approval continuation is no longer editable.'), { status: 409 })
+    await client.query('UPDATE approval_requests SET description = $2 WHERE id = $1 AND status = $3', [
+      approvalId,
+      description,
+      'pending',
+    ])
+    await audit({
+      userId,
+      event: 'tool.approval.edited',
+      resourceType: 'approval_request',
+      resourceId: approvalId,
+      details: { tool_id: tool.id, input: toolAuditDetails(tool, input) },
+    }, client)
+    await client.query('COMMIT')
+    return {
+      id: approvalId,
+      tool_id: tool.id,
+      tool_name: tool.name,
+      connector: tool.connector,
+      input: JSON.parse(JSON.stringify(input)),
+      description: parseApprovalDescription(description).description,
+    }
+  } catch (error) {
+    await client.query('ROLLBACK')
+    throw error
+  } finally {
+    client.release()
+  }
+}
+
 export async function recoverStaleExecutions({ database = pool } = {}) {
   const client = await database.connect()
   const recovered = { uncertainTools: 0, interruptedAgents: 0, uncertainAgents: 0 }
@@ -880,6 +956,17 @@ function toolAuditDetails(tool, input) {
 function parseJsonObject(value) {
   const parsed = parseJsonValue(value)
   return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null
+}
+
+function sameJson(left, right) {
+  const normalize = (value) => {
+    if (Array.isArray(value)) return `[${value.map(normalize).join(',')}]`
+    if (value && typeof value === 'object') {
+      return `{${Object.keys(value).sort().map((key) => `${JSON.stringify(key)}:${normalize(value[key])}`).join(',')}}`
+    }
+    return JSON.stringify(value)
+  }
+  return normalize(left) === normalize(right)
 }
 
 function parseJsonValue(value) {

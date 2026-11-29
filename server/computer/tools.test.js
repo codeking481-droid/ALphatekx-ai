@@ -1,5 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { EventEmitter } from 'node:events'
 import { writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { getTool } from '../tools/registry.js'
@@ -16,21 +17,26 @@ const png = Buffer.from('89504e470d0a1a0a', 'hex')
 
 test('computer tools require approval for every action and never remember grants', async () => {
   const unregister = registerComputerTools()
-  let approvalCreated = false
+  const approvals = []
+  let executions = 0
   const database = {
     async connect() {
       return {
-        async query(sql) {
+        async query(sql, values = []) {
           if (['BEGIN', 'COMMIT', 'ROLLBACK'].includes(sql)) return { rowCount: 0, rows: [] }
           if (sql.includes('FROM agent_runs')) {
             return { rowCount: 1, rows: [{ status: 'running', permissions: ['tool:approved'] }] }
           }
           if (sql.includes('FROM tool_permission_grants')) assert.fail('Computer actions must never accept remembered approval.')
           if (sql.includes('SELECT id, status FROM tool_executions')) return { rowCount: 0, rows: [] }
-          if (sql.includes('INSERT INTO tool_executions')) return { rowCount: 1, rows: [{ id: 'computer-execution-1' }] }
+          if (sql.includes('INSERT INTO tool_executions')) {
+            executions += 1
+            return { rowCount: 1, rows: [{ id: `computer-execution-${executions}` }] }
+          }
           if (sql.includes('INSERT INTO approval_requests')) {
-            approvalCreated = true
-            return { rowCount: 1, rows: [{ id: 'computer-approval-1' }] }
+            const id = `computer-approval-${approvals.length + 1}`
+            approvals.push({ id, values })
+            return { rowCount: 1, rows: [{ id }] }
           }
           if (sql.includes('INSERT INTO audit_logs')) return { rowCount: 1, rows: [] }
           assert.fail(`Unexpected transaction query: ${sql}`)
@@ -42,19 +48,32 @@ test('computer tools require approval for every action and never remember grants
   try {
     const tool = getTool('computer_click')
     assert.equal(tool.requiresApproval, true)
-    const result = await executeTool({
-      toolId: 'computer_click',
+    const openResult = await executeTool({
+      toolId: 'computer_open_app',
       userId: 'user-computer',
       agentRunId: 'run-computer',
-      input: { x: 500, y: 300, button: 'left', target_label: 'Notepad canvas' },
+      input: { app_name: 'Notepad' },
       database,
     })
-    assert.deepEqual(result, {
+    const typeResult = await executeTool({
+      toolId: 'computer_type',
+      userId: 'user-computer',
+      agentRunId: 'run-computer',
+      input: { text: 'Hello from Biz' },
+      database,
+    })
+    assert.deepEqual(openResult, {
       status: 'pending_approval',
       executionId: 'computer-execution-1',
       approvalId: 'computer-approval-1',
     })
-    assert.equal(approvalCreated, true)
+    assert.deepEqual(typeResult, {
+      status: 'pending_approval',
+      executionId: 'computer-execution-2',
+      approvalId: 'computer-approval-2',
+    })
+    assert.equal(approvals.length, 2)
+    assert.equal(getTool('computer_screenshot').requiresApproval, false)
   } finally {
     unregister()
   }
@@ -251,8 +270,8 @@ test('approved click runs one mocked click and returns the after-action screensh
   const clicked = []
   const positions = []
   const screenApi = {
-    async capture(_name, _format, directory) {
-      await writeFile(path.join(directory, 'screen.png'), 'mock capture')
+    async capture(name, _format, directory) {
+      await writeFile(path.join(directory, name), 'mock capture')
     },
     async width() { return 1000 },
     async height() { return 1000 },
@@ -301,6 +320,141 @@ test('approved click runs one mocked click and returns the after-action screensh
   assert.deepEqual(result.screen_size, { width: 1000, height: 1000 })
 })
 
+test('label click resolves one visible safe element to its center', async () => {
+  const positions = []
+  const driver = createNutDriver({
+    platform: 'win32',
+    screenApi: {
+      async capture() {},
+      async width() { return 1000 },
+      async height() { return 600 },
+    },
+    mouseApi: {
+      async setPosition(point) { positions.push(point) },
+      async click() {},
+    },
+    activeWindow: async () => ({
+      async getTitle() { return 'Untitled - Notepad' },
+      async getElements() {
+        return {
+          children: [{
+            title: 'Save',
+            role: 'button',
+            region: { left: 100, top: 50, width: 80, height: 30 },
+          }],
+        }
+      },
+    }),
+    imageProcessor: {
+      MIME_PNG: 'image/png',
+      async read() {
+        return {
+          scaleToFit() { return this },
+          deflateLevel() { return this },
+          async getBufferAsync() { return png },
+        }
+      },
+    },
+  })
+
+  await driver.execute('computer_click', { target_label: 'Save' })
+  assert.deepEqual(positions, [{ x: 140, y: 65 }])
+})
+
+test('mocked Notepad open, type, and screenshot are separate one-action steps', async () => {
+  const launches = []
+  const capturedText = []
+  let text = ''
+  const screenApi = {
+    async capture() { capturedText.push(text) },
+    async width() { return 1280 },
+    async height() { return 720 },
+  }
+  const driver = createNutDriver({
+    platform: 'win32',
+    screenApi,
+    spawnProcess(executable, args, options) {
+      launches.push({ executable, args, options })
+      const child = new EventEmitter()
+      child.unref = () => {}
+      queueMicrotask(() => child.emit('spawn'))
+      return child
+    },
+    activeWindow: async () => ({
+      async getTitle() { return 'Untitled - Notepad' },
+      async getElements() { return { children: [] } },
+    }),
+    keyboardApi: {
+      async type(value) { text += value },
+    },
+    imageProcessor: {
+      MIME_PNG: 'image/png',
+      async read() {
+        return {
+          scaleToFit() { return this },
+          deflateLevel() { return this },
+          async getBufferAsync() { return Buffer.concat([png, Buffer.from(text)]) },
+        }
+      },
+    },
+  })
+
+  await driver.execute('computer_open_app', { app_name: 'Notepad' })
+  const typed = await driver.execute('computer_type', { text: 'Hello from Biz' })
+  const screenshot = await driver.execute('computer_screenshot', {})
+
+  assert.equal(launches.length, 1)
+  assert.equal(launches[0].executable, 'notepad.exe')
+  assert.equal(launches[0].args.length, 0)
+  assert.deepEqual(capturedText, ['', 'Hello from Biz', 'Hello from Biz'])
+  assert.ok(Buffer.from(typed.screenshot.data, 'base64').includes(Buffer.from('Hello from Biz')))
+  assert.ok(Buffer.from(screenshot.screenshot.data, 'base64').includes(Buffer.from('Hello from Biz')))
+})
+
+test('local workspace file opens only in Notepad, URLs open only in Chrome, and visible windows are listed', async () => {
+  const launches = []
+  const screenApi = {
+    async capture() {},
+    async width() { return 1280 },
+    async height() { return 720 },
+  }
+  const driver = createNutDriver({
+    platform: 'win32',
+    screenApi,
+    spawnProcess(executable, args) {
+      launches.push({ executable, args })
+      const child = new EventEmitter()
+      child.unref = () => {}
+      queueMicrotask(() => child.emit('spawn'))
+      return child
+    },
+    windowsApi: async () => [
+      { async getTitle() { return 'Untitled - Notepad' }, async getRegion() { return { width: 500, height: 300 } } },
+      { async getTitle() { return '' }, async getRegion() { return { width: 0, height: 0 } } },
+    ],
+    imageProcessor: {
+      MIME_PNG: 'image/png',
+      async read() {
+        return {
+          scaleToFit() { return this },
+          deflateLevel() { return this },
+          async getBufferAsync() { return png },
+        }
+      },
+    },
+  })
+  const file = await driver.execute('computer_open_file', { path: path.join('server', 'computer', 'safety.js') })
+  const url = await driver.execute('computer_open_url', { url: 'https://example.com/docs' })
+  const listed = await driver.execute('computer_list_windows', {})
+
+  assert.equal(file.success, true)
+  assert.equal(launches[0].executable, 'notepad.exe')
+  assert.equal(launches[0].args[0], path.join(process.cwd(), 'server', 'computer', 'safety.js'))
+  assert.equal(url.success, true)
+  assert.deepEqual(launches[1], { executable: 'chrome.exe', args: ['https://example.com/docs'] })
+  assert.deepEqual(listed.windows, [{ title: 'Untitled - Notepad' }])
+})
+
 test('computer click fails closed when the active window target cannot be verified', async () => {
   let clicked = false
   const driver = createNutDriver({
@@ -325,4 +479,45 @@ test('computer click fails closed when the active window target cannot be verifi
     /could not verify the click target.*blocked/,
   )
   assert.equal(clicked, false)
+})
+
+test('safe keys and scrolling stay blocked when a system command window is active', async () => {
+  const keyCalls = []
+  const scrollCalls = []
+  let title = 'Windows PowerShell'
+  let elements = { children: [] }
+  const driver = createNutDriver({
+    platform: 'win32',
+    screenApi: {
+      async width() { return 1000 },
+      async height() { return 600 },
+    },
+    mouseApi: {
+      async setPosition() {},
+      async scrollDown(amount) { scrollCalls.push(amount) },
+      async scrollUp(amount) { scrollCalls.push(amount) },
+    },
+    keyboardApi: {
+      async pressKey(...keys) { keyCalls.push(keys) },
+      async releaseKey() {},
+      async type(value) { keyCalls.push(value) },
+    },
+    activeWindow: async () => ({
+      async getTitle() { return title },
+      async getElements() { return elements },
+    }),
+  })
+
+  await assert.rejects(driver.execute('computer_key', { keys: 'ctrl+a' }), /blocked in Terminal/)
+  await assert.rejects(
+    driver.execute('computer_scroll', { x: 500, y: 300, direction: 'down', amount: 1 }),
+    /blocked in Terminal/,
+  )
+  assert.deepEqual(keyCalls, [])
+  assert.deepEqual(scrollCalls, [])
+
+  title = 'project - Visual Studio Code'
+  elements = { children: [{ isFocused: true, role: 'text', subRole: 'terminal' }] }
+  await assert.rejects(driver.execute('computer_type', { text: 'not a command' }), /Typing in Terminal/)
+  assert.deepEqual(keyCalls, [])
 })

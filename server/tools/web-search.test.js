@@ -5,6 +5,7 @@ import { EventEmitter } from 'node:events'
 import { fileURLToPath } from 'node:url'
 import { createSearchWorkerEnv, getSearchWorkerLaunchOptions, runIsolatedWebSearch } from './isolated-web-search.js'
 import { searchTavily } from './runtime/tavily-search.mjs'
+import { encryptCredential } from '../integrations/credential-vault.js'
 import { getTool, registerTool, withScopedTools } from './registry.js'
 import { registerWebSearchTool } from './web-search.js'
 import { executeWebSearch, parseWebSearchRequest, renderWebSearchResults } from './web-search.js'
@@ -193,6 +194,37 @@ test('no search provider returns a clear configuration error and no fabricated r
     if (previousKey === undefined) delete process.env.TAVILY_API_KEY
     else process.env.TAVILY_API_KEY = previousKey
   }
+})
+
+test('web search uses the user-scoped encrypted Tavily key without exposing it', async () => {
+  const apiKey = 'tavily-user-secret-key'
+  const encrypted = encryptCredential(JSON.stringify({ apiKey }))
+  const database = {
+    async query(sql) {
+      assert.match(sql, /FROM integration_accounts/)
+      return {
+        rows: [{
+          encrypted_credentials: encrypted.value,
+          credential_key_version: encrypted.version,
+        }],
+      }
+    },
+  }
+  let receivedKey
+  const result = await executeWebSearch({
+    input: { query: 'unique user key search query' },
+    userId: 'user-key-search',
+    database,
+    now: 72_000,
+    tavilySearch: async ({ apiKey: key }) => {
+      receivedKey = key
+      return { results: [{ title: 'Result', url: 'https://example.com', content: 'Verified result.' }] }
+    },
+  })
+
+  assert.equal(receivedKey, apiKey)
+  assert.equal(result.results[0].url, 'https://example.com')
+  assert.doesNotMatch(JSON.stringify(result), /tavily-user-secret-key/)
 })
 
 test('provider failures return a plain next step instead of fabricated results', async () => {

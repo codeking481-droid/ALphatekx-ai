@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { decideApproval, executeTool } from './executor.js'
-import { registerTool } from './registry.js'
+import { decideApproval, editPendingApproval, executeTool } from './executor.js'
+import { getTool, registerTool, serializeApprovalDescription } from './registry.js'
 import { registerLinkedInTools } from '../linkedin/tools.js'
 
 function createTool(id) {
@@ -90,6 +90,82 @@ function createApprovalDatabase(toolId = 'test-approval-decision') {
   return database
 }
 
+function createEditableApprovalDatabase(tool) {
+  const toolInput = { value: 'before edit' }
+  const state = {
+    executionInput: toolInput,
+    agentInput: {
+      continuation: {
+        planGraph: {
+          tasks: [{
+            id: 'task-1',
+            toolInput,
+            requiredInputs: [{ kind: 'tool_output', toolId: tool.id }],
+          }],
+        },
+        executionReport: {
+          tasks: [{ taskId: 'task-1', status: 'awaiting_approval' }],
+        },
+      },
+    },
+  }
+  const database = {
+    state,
+    async connect() {
+      return {
+        async query(sql, values = []) {
+          if (['BEGIN', 'COMMIT', 'ROLLBACK'].includes(sql)) return { rowCount: 0, rows: [] }
+          if (sql.includes('SELECT a.id, a.description')) {
+            return {
+              rowCount: 1,
+              rows: [{
+                id: 'approval-1',
+                description: serializeApprovalDescription(tool, toolInput),
+                tool_execution_id: 'execution-1',
+                tool_id: tool.id,
+                tool_input: state.executionInput,
+                agent_run_id: 'run-1',
+                agent_input: state.agentInput,
+              }],
+            }
+          }
+          if (sql.includes('UPDATE tool_executions SET input')) {
+            state.executionInput = JSON.parse(values[1])
+            return { rowCount: 1, rows: [] }
+          }
+          if (sql.includes('UPDATE agent_runs SET input')) {
+            state.agentInput = JSON.parse(values[1])
+            return { rowCount: 1, rows: [] }
+          }
+          if (sql.includes('UPDATE approval_requests SET description')) return { rowCount: 1, rows: [] }
+          if (sql.includes('INSERT INTO audit_logs')) return { rowCount: 1, rows: [] }
+          assert.fail(`Unexpected transaction query: ${sql}`)
+        },
+        release() {},
+      }
+    },
+  }
+  return database
+}
+
+function registerEditableApprovalTool() {
+  return registerTool({
+    id: 'test-editable-approval',
+    name: 'Editable action',
+    connector: 'test',
+    description: 'Editable approval test action.',
+    inputSchema: {
+      type: 'object',
+      properties: { value: { type: 'string' } },
+      required: ['value'],
+      additionalProperties: false,
+    },
+    permissions: ['tool:approved'],
+    validate: (input) => typeof input?.value === 'string',
+    execute: async () => ({ completed: true }),
+  })
+}
+
 test('tool execution requires an agent run', async () => {
   const unregister = createTool('test-no-agent')
   try {
@@ -102,6 +178,46 @@ test('tool execution requires an agent run', async () => {
       }),
       (error) => error.status === 403,
     )
+  } finally {
+    unregister()
+  }
+})
+
+test('editing a pending approval updates both its tool input and saved continuation', async () => {
+  const unregister = registerEditableApprovalTool()
+  try {
+    const tool = getTool('test-editable-approval')
+    const database = createEditableApprovalDatabase(tool)
+    const updated = await editPendingApproval({
+      userId: 'user-1',
+      approvalId: 'approval-1',
+      input: { value: 'edited value' },
+      database,
+    })
+
+    assert.deepEqual(updated.input, { value: 'edited value' })
+    assert.deepEqual(database.state.executionInput, { value: 'edited value' })
+    assert.deepEqual(database.state.agentInput.continuation.planGraph.tasks[0].toolInput, { value: 'edited value' })
+  } finally {
+    unregister()
+  }
+})
+
+test('editing a pending approval rejects input that violates the tool schema', async () => {
+  const unregister = registerEditableApprovalTool()
+  try {
+    const tool = getTool('test-editable-approval')
+    const database = createEditableApprovalDatabase(tool)
+    await assert.rejects(
+      editPendingApproval({
+        userId: 'user-1',
+        approvalId: 'approval-1',
+        input: { unexpected: true },
+        database,
+      }),
+      (error) => error.status === 400 && /schema/.test(error.message),
+    )
+    assert.deepEqual(database.state.executionInput, { value: 'before edit' })
   } finally {
     unregister()
   }

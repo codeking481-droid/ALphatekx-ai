@@ -9,7 +9,7 @@
 3. Confirm the API, worker, database, persistent uploads/workspace directories, and secret-manager values are available.
 4. Google OAuth requires registering both Google redirect URIs: `/api/auth/callback/google` for sign-in and `https://alphatekx-ai.pages.dev/api/oauth/google/callback` for Gmail, Sheets, and Calendar. The latter must exactly match `GOOGLE_REDIRECT_URI`.
 
-## 2. Apply migrations 008–017 in order
+## 2. Apply migrations 008–018 in order
 
 `npm run db:migrate` applies every unapplied migration in version order, including any earlier migrations absent from the database. The following files are present:
 
@@ -25,6 +25,7 @@
 | 015 | [015_google_calendar.sql](./server/db/migrations/015_google_calendar.sql) | Calendar duplicate ledger | Google Calendar migration test |
 | 016 | [016_computer_agent.sql](./server/db/migrations/016_computer_agent.sql) | Local computer-agent sessions and commands | Computer-agent migration test |
 | 017 | [017_google_oauth.sql](./server/db/migrations/017_google_oauth.sql) | Encrypted Google OAuth tokens and one-use states | Google OAuth migration test |
+| 018 | [018_computer_action_extensions.sql](./server/db/migrations/018_computer_action_extensions.sql) | Adds allowlisted local GUI actions to existing computer command records | Computer-action migration test |
 
 Coverage is in [migration.test.js](./server/db/migrations/migration.test.js). These tests assert migration structure and additive safeguards; they do not replace running the migration against the production database.
 
@@ -50,6 +51,8 @@ Set these on both API and worker so OAuth can start/callback and the worker can 
 
 Set `GOOGLE_REDIRECT_URI` to the exact registered callback URL, normally `https://alphatekx-ai.pages.dev/api/oauth/google/callback`. The Google OAuth client must also retain the existing sign-in callback `https://alphatekx-ai.pages.dev/api/auth/callback/google`.
 
+If any Google OAuth variable is missing, the Connections page shows **Ask your admin to configure Google OAuth** and links to the README setup instructions; the user-facing connect button remains disabled.
+
 ### LinkedIn
 
 Set on the API and worker:
@@ -63,7 +66,7 @@ Set on the API and worker:
 ### AI providers and web search
 
 - API and worker: `GROQ_API_KEY`, `OPENROUTER_API_KEY`, `GEMINI_API_KEY`, `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN`.
-- Worker: `TAVILY_API_KEY` (web-search subprocess uses this server-side key).
+- Worker: `TAVILY_API_KEY` (optional server-side fallback; per-user keys can instead be saved and tested in Settings → Web Search and are encrypted in PostgreSQL).
 - Optional provider endpoint configuration: `AI_PROVIDER_URL_1`, `AI_PROVIDER_URL_2`.
 - Optional/legacy provider credentials and model names from `.env.example`: `AI_MODEL_OPENAI`, `OPENAI_API_KEY`, `AI_MODEL_ANTHROPIC`, `ANTHROPIC_API_KEY`, `AI_MODEL_DEEPSEEK`, `DEEPSEEK_API_KEY`, `AI_MODEL_MISTRAL`, `MISTRAL_API_KEY`, `AI_MODEL_XAI`, `XAI_API_KEY`. The free primary chain remains fixed; do not set these unless the corresponding supported integration is intentionally used.
 - Optional review/tuning settings: `AI_REVIEW_PROVIDERS`, `AI_REVIEW_MODE`, `AI_PROVIDER_QUALITY_SCORE_OPENAI`, `AI_PROVIDER_LATENCY_SCORE_OPENAI`, `AI_PROVIDER_COST_SCORE_OPENAI`.

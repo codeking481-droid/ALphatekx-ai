@@ -26,6 +26,24 @@ export function registerComputerTools() {
     auditDetails: () => ({ screenshot_requested: true }),
   }))
   disposers.push(registerTool({
+    id: 'computer_list_windows',
+    name: 'List Visible Windows',
+    description: 'List titles of visible desktop windows and capture the current screenshot; read-only.',
+    inputSchema: EMPTY_SCHEMA,
+    validate: (input) => validateComputerInput('computer_list_windows', input) === null,
+    permissions: ['tool:read'],
+    requiresApproval: false,
+    readOnly: true,
+    retrySafe: true,
+    timeoutMs: 10000,
+    verifyResult: (result) => validWindowListResult(result),
+    execute: ({ userId, input, signal, executionId, database }) => {
+      if (signal?.aborted) throw signal.reason || new Error('Window listing was cancelled.')
+      return executeComputerTool({ userId, toolId: 'computer_list_windows', input, executionId, database })
+    },
+    auditDetails: () => ({ windows_listed: true }),
+  }))
+  disposers.push(registerTool({
     id: 'computer_click',
     name: 'Computer Click',
     description: 'Click exactly once at a normalized screen coordinate after approval in Biz Approvals.',
@@ -35,9 +53,8 @@ export function registerComputerTools() {
         x: COORDINATE_SCHEMA,
         y: COORDINATE_SCHEMA,
         button: { type: 'string', enum: ['left', 'right'], default: 'left' },
-        target_label: { type: 'string', maxLength: 120 },
+        target_label: { type: 'string', minLength: 1, maxLength: 120 },
       },
-      required: ['x', 'y'],
       additionalProperties: false,
     },
     validate: (input) => validateComputerInput('computer_click', input) === null,
@@ -47,7 +64,7 @@ export function registerComputerTools() {
     readOnly: false,
     retrySafe: false,
     timeoutMs: 10000,
-    describeAction: (input) => `Before action: review the screenshot in Approvals.\nI will click at (${input.x}, ${input.y})${input.target_label ? ` on "${input.target_label}"` : ' on the visible target'} with the ${input.button || 'left'} button.\nApprove?`,
+    describeAction: (input) => `Before action: review the screenshot in Approvals.\nI will click ${input.target_label ? `the visible "${input.target_label}" target${input.x === undefined ? '' : ` at (${input.x}, ${input.y})`}` : `at (${input.x}, ${input.y})`} with the ${input.button || 'left'} button.\nApprove?`,
     auditDetails: (input) => ({ x: input.x, y: input.y, button: input.button || 'left', target_label: input.target_label || null }),
     execute: executeHandler('computer_click'),
   }))
@@ -59,7 +76,6 @@ export function registerComputerTools() {
       type: 'object',
       properties: {
         text: { type: 'string', minLength: 1, maxLength: 500 },
-        press_enter: { type: 'boolean', default: false },
       },
       required: ['text'],
       additionalProperties: false,
@@ -71,8 +87,8 @@ export function registerComputerTools() {
     readOnly: false,
     retrySafe: false,
     timeoutMs: 10000,
-    describeAction: (input) => `Before action: review the screenshot in Approvals.\nI will type ${input.text.length} characters${input.press_enter ? ' and press Enter' : ''} in the active verified safe app.\nThe text will be shown here before you approve.\n\n${input.text}\n\nApprove?`,
-    auditDetails: (input) => ({ text_length: input.text.length, press_enter: input.press_enter === true }),
+    describeAction: (input) => `Before action: review the screenshot in Approvals.\nI will type ${input.text.length} characters in the active verified safe app.\nThe text will be shown here before you approve.\n\n${input.text}\n\nApprove?`,
+    auditDetails: (input) => ({ text_length: input.text.length }),
     execute: executeHandler('computer_type'),
   }))
   disposers.push(registerTool({
@@ -108,7 +124,7 @@ export function registerComputerTools() {
     inputSchema: {
       type: 'object',
       properties: {
-        app_name: { type: 'string', enum: ['Notepad', 'Calculator', 'Chrome', 'Edge', 'Paint', 'File Explorer'] },
+        app_name: { type: 'string', enum: ['Notepad', 'Calculator', 'Chrome', 'Edge', 'Paint', 'File Explorer', 'VS Code'] },
       },
       required: ['app_name'],
       additionalProperties: false,
@@ -123,6 +139,51 @@ export function registerComputerTools() {
     describeAction: (input) => `Before action: review the screenshot in Approvals.\nI will open ${input.app_name} only.\nApprove?`,
     auditDetails: (input) => ({ app_name: input.app_name }),
     execute: executeHandler('computer_open_app'),
+  }))
+  disposers.push(registerTool({
+    id: 'computer_open_file',
+    name: 'Open Workspace File',
+    description: 'Open one existing file from the configured local workspace in Notepad after approval; the file is never executed.',
+    inputSchema: {
+      type: 'object',
+      properties: { path: { type: 'string', minLength: 1, maxLength: 1024 } },
+      required: ['path'],
+      additionalProperties: false,
+    },
+    validate: (input) => validateComputerInput('computer_open_file', input) === null,
+    validationMessage: (input) => validateComputerInput('computer_open_file', input),
+    permissions: ['tool:approved'],
+    requiresApproval: true,
+    readOnly: false,
+    retrySafe: false,
+    timeoutMs: 10000,
+    describeAction: (input) => `Before action: review the screenshot in Approvals.\nI will open "${input.path}" from the configured local workspace in Notepad. The file will not be executed.\nApprove?`,
+    auditDetails: (input) => ({ path: input.path }),
+    execute: executeHandler('computer_open_file'),
+  }))
+  disposers.push(registerTool({
+    id: 'computer_open_url',
+    name: 'Open Browser URL',
+    description: 'Open one credential-free HTTP(S) URL in Chrome after approval.',
+    inputSchema: {
+      type: 'object',
+      properties: { url: { type: 'string', minLength: 1, maxLength: 2000 } },
+      required: ['url'],
+      additionalProperties: false,
+    },
+    validate: (input) => validateComputerInput('computer_open_url', input) === null,
+    validationMessage: (input) => validateComputerInput('computer_open_url', input),
+    permissions: ['tool:approved'],
+    requiresApproval: true,
+    readOnly: false,
+    retrySafe: false,
+    timeoutMs: 10000,
+    describeAction: (input) => `Before action: review the screenshot in Approvals.\nI will open this URL in Chrome:\n${input.url}\nApprove?`,
+    auditDetails: (input) => {
+      const url = new URL(input.url)
+      return { host: url.host, path: url.pathname }
+    },
+    execute: executeHandler('computer_open_url'),
   }))
   disposers.push(registerTool({
     id: 'computer_key',
@@ -161,4 +222,10 @@ function validScreenshotResult(result) {
     typeof result.screenshot.data === 'string' &&
     Number.isInteger(result.screen_size?.width) &&
     Number.isInteger(result.screen_size?.height)
+}
+
+function validWindowListResult(result) {
+  return validScreenshotResult(result) &&
+    Array.isArray(result.windows) &&
+    result.windows.every((window) => typeof window?.title === 'string')
 }

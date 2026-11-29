@@ -31,7 +31,9 @@ test('time_now chat requests are detected and invalid timezone input is rejected
     assert.equal(isTimeNowRequest('What time is it now?'), true)
     assert.equal(isTimeNowRequest('Tell me a joke'), false)
     assert.equal(tool.validate({ timezone: 'America/Chicago' }), true)
+    assert.equal(tool.validate({}), false)
     assert.equal(tool.validate({ timezone: 'Not/A-Timezone' }), false)
+    assert.throws(() => tool.execute({ input: {} }), /Please provide your timezone/)
   } finally {
     unregister()
   }

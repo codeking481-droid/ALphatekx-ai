@@ -1,5 +1,5 @@
 export function parseScheduleIntent(message, {
-  timezone = 'UTC',
+  timezone = null,
   now = new Date(),
   latestMessage = message,
 } = {}) {
@@ -8,6 +8,13 @@ export function parseScheduleIntent(message, {
   const zone = validTimezone(timezone)
   if (/\b(only now|right now|immediately)\b/i.test(latestMessage || '')) {
     return { mode: 'now', timezone: zone }
+  }
+  if (!zone && /\b(?:schedule|scheduled|tomorrow|today|in \d+ hours?|in \d+ minutes?|every day|daily|weekly|every week|next week|for one week|for a week|for \d+ days?|posts?\s+total)\b/i.test(text)) {
+    return {
+      mode: /\b(?:every day|daily|weekly|every week|for one week|for a week|for \d+ days?|posts?\s+total)\b/i.test(text) ? 'recurring' : 'scheduled',
+      timezone: null,
+      clarificationQuestion: 'What timezone should I use?',
+    }
   }
   const durationDays = parseDurationDays(text)
   const requestedCount = Number(/\b(\d+) posts?\s*(?:total|this week|per week)\b/.exec(text)?.[1]) || null
@@ -287,11 +294,11 @@ function zonedParts(date, timezone) {
 }
 
 function validTimezone(value) {
-  if (typeof value !== 'string' || value.length > 100) return 'UTC'
+  if (typeof value !== 'string' || !value.trim() || value.length > 100) return null
   try {
     new Intl.DateTimeFormat('en', { timeZone: value })
     return value
   } catch {
-    return 'UTC'
+    return null
   }
 }

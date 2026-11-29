@@ -2,20 +2,20 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createScheduleOccurrences, parseScheduleIntent } from './scheduling.js'
 
-test('one-week post request asks for cadence and time instead of guessing', () => {
+test('one-week post request asks for timezone before scheduling details', () => {
   const intent = parseScheduleIntent('Post about Biz for one week')
   assert.equal(intent.mode, 'recurring')
-  assert.equal(intent.clarificationQuestion, 'How many posts per week, and what time each day? Example: 1 per day at 9am, or 3 posts total?')
+  assert.equal(intent.clarificationQuestion, 'What timezone should I use?')
 })
 
-test('next week without cadence asks before drafting or scheduling', () => {
+test('next week request asks for timezone instead of silently using UTC', () => {
   const intent = parseScheduleIntent('Post about Biz next week')
-  assert.equal(intent.mode, 'recurring')
-  assert.equal(intent.clarificationQuestion, 'How many posts per week, and what time each day? Example: 1 per day at 9am, or 3 posts total?')
+  assert.equal(intent.mode, 'scheduled')
+  assert.equal(intent.clarificationQuestion, 'What timezone should I use?')
 })
 
 test('posting now is explicitly immediate and needs no schedule clarification', () => {
-  assert.deepEqual(parseScheduleIntent('Post only now about Biz'), { mode: 'now', timezone: 'UTC' })
+  assert.deepEqual(parseScheduleIntent('Post only now about Biz'), { mode: 'now', timezone: null })
 })
 
 test('daily series without content choice asks one question after parsing its times', () => {
@@ -46,9 +46,19 @@ test('a time that has passed today asks whether to schedule tomorrow or post now
 
 test('two-hour schedule resolves relative to the request time', () => {
   const intent = parseScheduleIntent('Post on LinkedIn in 2 hours', {
+    timezone: 'Africa/Lagos',
     now: new Date('2026-03-09T12:00:00.000Z'),
   })
   assert.equal(intent.scheduledAt, '2026-03-09T14:00:00.000Z')
+  assert.equal(intent.timezone, 'Africa/Lagos')
+})
+
+test('scheduled posts ask for timezone when browser timezone is unavailable', () => {
+  const intent = parseScheduleIntent('Schedule a LinkedIn post for tomorrow 10am', {
+    now: new Date('2026-03-09T12:00:00.000Z'),
+  })
+  assert.equal(intent.clarificationQuestion, 'What timezone should I use?')
+  assert.equal(intent.timezone, null)
 })
 
 test('daily scheduled posts preserve local clock time across daylight-saving changes', () => {

@@ -27,7 +27,7 @@ import {
 import { isTimeNowRequest } from '../tools/time-now.js'
 import { isPipedreamTimeRequest } from '../tools/time-now.js'
 import { parseAutomationRequest } from '../automations/service.js'
-import { parseGmailSendRequest, isValidEmail } from '../tools/gmail.js'
+import { parseGmailReadRequest, parseGmailSendRequest, isValidEmail } from '../tools/gmail.js'
 import { parseSheetsRequest } from '../tools/sheets.js'
 import { parseCalendarRequest } from '../tools/calendar.js'
 import { parseWebSearchRequest, renderWebSearchResults } from '../tools/web-search.js'
@@ -103,7 +103,7 @@ export async function processChatRequest({
   conversationId = null,
   projectId = null,
   message,
-  timezone = 'UTC',
+  timezone = null,
   now = new Date(),
   attachments = [],
   clarificationAnswers = [],
@@ -119,6 +119,7 @@ export async function processChatRequest({
   throwIfAborted(signal)
   const provider = selectProvider(registry)
   const context = await retrieveContext({ userId, conversationId, projectId, message, database })
+  timezone = resolveTimezone({ browserTimezone: timezone, message, clarificationAnswers })
   const continuingLinkedInTask = isLinkedInTaskFollowUp(message, context.activeTask)
   const memoriesUsed = context.memories.map(({ kind, content }) => ({ kind, content }))
   const attachmentTexts = await Promise.all(attachments.map((file) => getAttachmentText({ userId, url: file.url, database })))
@@ -279,6 +280,12 @@ export async function processChatRequest({
         signal,
       })
   const pipedreamTimeRequest = isPipedreamTimeRequest(message)
+  const timeNowRequest = !pipedreamTimeRequest && (
+    isTimeNowRequest(message) ||
+    (context.pendingQuestion &&
+      /timezone/i.test(context.pendingQuestion.question) &&
+      isTimeNowRequest(context.pendingQuestion.previousUserMessage))
+  )
   const pipedreamTimeTools = pipedreamTimeRequest
     ? listTools().filter((tool) =>
         tool.connector === 'mcp' &&
@@ -289,15 +296,15 @@ export async function processChatRequest({
   const automationCreateRequest = Boolean(automationIntent)
   const webSearchIntent = parseWebSearchRequest(message, { context })
   const gmailIntent = webSearchIntent ? null : parseGmailSendRequest(message)
+  const gmailReadIntent = webSearchIntent || gmailIntent ? null : parseGmailReadRequest(message)
   const sheetsIntent = webSearchIntent ? null : parseSheetsRequest(message, context)
   const calendarIntent = webSearchIntent ? null : parseCalendarRequest(message, { context, timezone, now })
-  const timeNowRequest = isTimeNowRequest(message) && !pipedreamTimeRequest
   if (timeNowRequest) {
-    understanding.objective.clarificationRequired = false
-    understanding.objective.clarificationQuestions = []
-    understanding.objective.executionQuestions = []
-    understanding.objective.planningRequired = true
-    understanding.objective.requiresExternalAction = false
+    understanding.objective.clarificationRequired = !timezone
+    understanding.objective.clarificationQuestions = timezone ? [] : ['What timezone should I use?']
+    understanding.objective.executionQuestions = understanding.objective.clarificationQuestions
+    understanding.objective.planningRequired = Boolean(timezone)
+    understanding.objective.requiresExternalAction = Boolean(timezone)
     understanding.objective.riskClassification = 'low'
   }
   if (pipedreamTimeRequest) {
@@ -334,6 +341,14 @@ export async function processChatRequest({
       understanding.objective.requiresExternalAction = true
       understanding.objective.riskClassification = 'high'
     }
+  }
+  if (gmailReadIntent) {
+    understanding.objective.clarificationRequired = false
+    understanding.objective.clarificationQuestions = []
+    understanding.objective.executionQuestions = []
+    understanding.objective.planningRequired = true
+    understanding.objective.requiresExternalAction = true
+    understanding.objective.riskClassification = 'low'
   }
   if (sheetsIntent) {
     const clarificationQuestion = !sheetsIntent.spreadsheetId
@@ -390,6 +405,15 @@ export async function processChatRequest({
     }
   }
   const objective = understanding.objective
+  if (linkedinPostIntent?.kind === 'post' || linkedinPostIntent?.kind === 'compose') {
+    objective.clarificationRequired = false
+    objective.clarificationQuestions = []
+    objective.executionQuestions = []
+    objective.planningRequired = true
+    objective.requiresExternalAction = true
+    objective.riskClassification = 'medium'
+    allowedToolIds = ['linkedin_post']
+  }
   if (scheduleIntent?.clarificationQuestion) {
     objective.clarificationRequired = true
     objective.clarificationQuestions = [scheduleIntent.clarificationQuestion]
@@ -421,7 +445,9 @@ export async function processChatRequest({
       content: 'The structured intent parser could not validate its response, even after one retry. Answer the user conversationally using their exact request and the available context below. Do not initiate plans or external actions, and do not claim an action was completed.',
     })
   }
-  if (generatedAnimationRequest) {
+  if (linkedinPostIntent?.kind === 'post' || linkedinPostIntent?.kind === 'compose') {
+    allowedToolIds = ['linkedin_post']
+  } else if (generatedAnimationRequest) {
     allowedToolIds = ['motion_graphics_create']
   } else if (webSearchIntent) {
     allowedToolIds = webSearchIntent.query ? ['web_search'] : []
@@ -433,6 +459,8 @@ export async function processChatRequest({
     allowedToolIds = gmailIntent.to && gmailIntent.subject && gmailIntent.body
       ? ['gmail_send']
       : []
+  } else if (gmailReadIntent) {
+    allowedToolIds = ['gmail_read']
   } else if (sheetsIntent) {
     allowedToolIds = sheetsIntent.spreadsheetId &&
       !(sheetsIntent.action === 'update' && !sheetsIntent.range)
@@ -442,7 +470,7 @@ export async function processChatRequest({
     allowedToolIds = ['automation_create']
   } else if (pipedreamTimeRequest) {
     allowedToolIds = pipedreamTimeTools.map((tool) => tool.id)
-  } else if (timeNowRequest) {
+  } else if (timeNowRequest && timezone) {
     allowedToolIds = ['time_now']
   } else if (objective.requiresExternalAction) {
     allowedToolIds = listTools().map(({ id }) => id)
@@ -478,6 +506,13 @@ export async function processChatRequest({
         : webSearchIntent?.query
           ? {
               planGraph: createWebSearchPlan(webSearchIntent),
+              provider: activeProvider,
+              model: activeProvider.model,
+              fallbackUsed: false,
+            }
+        : gmailReadIntent
+          ? {
+              planGraph: createGmailReadPlan(gmailReadIntent),
               provider: activeProvider,
               model: activeProvider.model,
               fallbackUsed: false,
@@ -621,12 +656,16 @@ export async function processChatRequest({
   const webSearchReply = webSearchIntent?.query && executionReport?.complete
     ? renderWebSearchResults(webSearchOutput)
     : null
+  const gmailConnectionReply = gmailReadIntent && executionReport?.tasks.some((task) =>
+    task.status === 'failed' && /Connect Gmail in Connections first/i.test(task.error || ''))
+    ? 'Connect Gmail in Connections first. No email data was returned.'
+    : null
   const verifiedExternalAction = hasVerifiedExternalAction(executionReport)
   let reply = mcpTimeUnavailable
     ? 'Pipedream Time MCP is not connected or its Time tool is disabled. Add the Pipedream MCP URL in Connections, enable the Time tool, then retry.'
     : motionGenerationUnavailable
       ? motionGenerationFailureMessage
-    : webSearchReply || scheduleUpdateReply || clarificationReply || (executionReport && !executionReport.complete
+    : gmailConnectionReply || webSearchReply || scheduleUpdateReply || clarificationReply || (executionReport && !executionReport.complete
     ? renderIncompleteExecution(executionReport, planGraph, objective.requiresExternalAction && !verifiedExternalAction)
     : objective.requiresExternalAction && !verifiedExternalAction
       ? renderUnverifiedExternalAction(executionReport)
@@ -708,10 +747,15 @@ export async function processChatRequest({
       )
       conversation = rows[0]
     }
+    const turnSequence = Math.max(0, Number(conversation.message_count) || 0)
     const userMessage = await client.query(
       `INSERT INTO messages (conversation_id, user_id, role, content, metadata)
        VALUES ($1, $2, 'user', $3, $4::jsonb) RETURNING id`,
-      [conversation.id, userId, message, JSON.stringify({ attachments, clarificationAnswers })],
+      [conversation.id, userId, message, JSON.stringify({
+        attachments,
+        clarificationAnswers,
+        turnSequence: turnSequence + 1,
+      })],
     )
     const assistantMessage = await client.query(
       `INSERT INTO messages (conversation_id, user_id, role, content, metadata)
@@ -722,6 +766,8 @@ export async function processChatRequest({
          skill: skillMetadata,
          memoriesUsed,
          activeTask: activeTaskState,
+         approvalId: executionReport?.tasks.find((task) => task.status === 'awaiting_approval')?.approvalId || null,
+         turnSequence: turnSequence + 2,
        })],
     )
     assistantMessageId = assistantMessage.rows[0]?.id || null
@@ -828,6 +874,7 @@ export async function processChatRequest({
         skill: skillMetadata,
         memoriesUsed,
         assistant_message_id: assistantMessageId,
+        pending_approval_id: pendingApproval?.approvalId || null,
       }
       const updatedJob = await client.query(
         `UPDATE jobs SET status = $3, conversation_id = $4, agent_run_id = $5, approval_id = $6,
@@ -1028,6 +1075,8 @@ export async function resumeExecutionAfterApproval({
         planId: continuation.planId,
         executionStatus: executionReport.status,
         activeTask: null,
+        approvalId: executionReport.tasks.find((task) => task.status === 'awaiting_approval')?.approvalId || null,
+        turnSequence: Math.max(0, Number(conversation.rows[0].message_count) || 0) + 1,
       })],
     )
     assistantMessageId = assistantMessage.rows[0]?.id || null
@@ -1106,6 +1155,7 @@ export async function resumeExecutionAfterApproval({
         skill: continuation.skill || null,
         memoriesUsed: continuation.memoriesUsed || [],
         assistant_message_id: assistantMessageId,
+        pending_approval_id: pendingTask?.approvalId || null,
       }
       const updatedJob = await client.query(
         `UPDATE jobs SET status = $3, agent_run_id = COALESCE($4, agent_run_id),
@@ -1184,6 +1234,52 @@ function createWebSearchPlan(intent) {
       toolInput: { query: intent.query, max_results: intent.maxResults || 5 },
     }],
   }, { allowedToolIds: ['web_search'], requiresExternalAction: true })
+}
+
+function createGmailReadPlan(intent) {
+  return validatePlanGraph({
+    tasks: [{
+      id: 'read-gmail',
+      description: 'Read real Gmail metadata from the user’s connected Gmail account.',
+      type: 'tool',
+      requiredInputs: [{
+        kind: 'tool_output',
+        description: 'Verified Gmail metadata and snippets returned by a connected provider.',
+        toolId: 'gmail_read',
+      }],
+      dependencies: [],
+      expectedOutput: 'Email metadata returned by the connected Gmail provider.',
+      acceptanceCriteria: ['Email data is returned by Google OAuth or an enabled Pipedream tool.'],
+      riskClassification: 'low',
+      requiredCapability: 'tool_execution',
+      specialistRole: 'execution',
+      maxAttempts: 1,
+      completionConditions: ['The connected provider returns real email metadata.'],
+      toolInput: { query: intent.query },
+    }],
+  }, { allowedToolIds: ['gmail_read'], requiresExternalAction: true })
+}
+
+function resolveTimezone({ browserTimezone, message, clarificationAnswers = [] }) {
+  const clarificationTimezone = clarificationAnswers
+    .filter((answer) => /timezone/i.test(answer.question_text || ''))
+    .map((answer) => answer.answer_text)
+    .map(validTimezone)
+    .find(Boolean)
+  const explicitTimezone = [...String(message || '').matchAll(/\b(?:[A-Za-z_+-]+\/)+[A-Za-z_+-]+|\b(?:UTC|GMT)\b/g)]
+    .map(([candidate]) => validTimezone(candidate))
+    .find(Boolean)
+  return clarificationTimezone || explicitTimezone || validTimezone(browserTimezone)
+}
+
+function validTimezone(value) {
+  if (typeof value !== 'string' || !value.trim() || value.length > 100) return null
+  try {
+    new Intl.DateTimeFormat('en', { timeZone: value.trim() })
+    return value.trim()
+  } catch {
+    return null
+  }
 }
 
 function getWebSearchOutput(planGraph, executionReport) {

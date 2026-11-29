@@ -1,6 +1,6 @@
 import { pool } from '../db/pool.js'
 
-export async function submitChatJob({ userId, message, conversationId = null, projectId = null, attachments = [], clarificationAnswers = [], requestId = null, timezone = 'UTC', database = pool }) {
+export async function submitChatJob({ userId, message, conversationId = null, projectId = null, attachments = [], clarificationAnswers = [], requestId = null, timezone = null, database = pool }) {
   const input = {
     message,
     conversation_id: conversationId,

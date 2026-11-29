@@ -74,7 +74,8 @@ export default function Approvals() {
   useEffect(() => {
     if (computerAgentStatus !== "connected") return;
     items.forEach((approval) => {
-      if (approval.tool_id?.startsWith("computer_") &&
+      if (approval.status === "pending" && new Date(approval.expires_at) > new Date() &&
+        approval.tool_id?.startsWith("computer_") &&
         approval.tool_id !== "computer_screenshot" &&
         !computerPreviews[approval.id] &&
         !previewBusy[approval.id]) {
@@ -220,7 +221,7 @@ export default function Approvals() {
         </span>
         <div>
           <h1 className="text-xl font-semibold tracking-tight">Approvals</h1>
-          <p className="mt-1 text-sm text-muted-foreground">Review tool and skill requests before Biz uses or installs them.</p>
+          <p className="mt-1 text-sm text-muted-foreground">Review pending requests and see past tool decisions.</p>
         </div>
       </div>
 
@@ -294,13 +295,14 @@ export default function Approvals() {
 
       {displayedItems.length === 0 && skillApprovals.length === 0 ? (
         <div className="rounded-2xl border border-border/70 bg-card/60 px-5 py-8 text-sm text-muted-foreground">
-          No pending approvals.
+          No tool approval history yet.
         </div>
       ) : displayedItems.length > 0 ? (
         <div className="space-y-3">
           {displayedItems.map((approval) => {
             const job = jobs[approval.id];
             const decision = decisions[approval.id];
+            const pending = approval.status === "pending" && new Date(approval.expires_at) > new Date();
             return (
               <article key={approval.id} className="rounded-[20px] border border-[#1E2B22] bg-card p-4 sm:p-5">
                 <div className="flex flex-wrap items-start justify-between gap-3">
@@ -311,7 +313,7 @@ export default function Approvals() {
                     </p>
                   </div>
                   <span className="rounded-full bg-muted px-2.5 py-1 text-[11px] text-muted-foreground">
-                    {job?.status || "Pending"}
+                    {job?.status || (pending ? "Pending" : approval.status === "pending" ? "Expired" : approval.status)}
                   </span>
                 </div>
 
@@ -401,7 +403,7 @@ export default function Approvals() {
                 )}
                 {decision && !job && <p className="mt-3 text-xs text-muted-foreground">Decision recorded: {decision}.</p>}
 
-                {!decision && (
+                {!decision && pending && (
                   <div className="mt-4">
                     {approval.tool_id === "file_write" && (
                       <label className="mb-3 flex items-start gap-2 text-xs text-muted-foreground">

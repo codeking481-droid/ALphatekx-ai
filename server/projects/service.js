@@ -1,5 +1,6 @@
 import { pool } from '../db/pool.js'
 import { audit } from '../observability/audit.js'
+import { log } from '../observability/logger.js'
 import { topologicalOrder, validatePlanGraph } from '../intelligence/plan-graph.js'
 
 export async function createProject({ userId, name, description = '', database = pool }) {
@@ -19,16 +20,41 @@ export async function createProject({ userId, name, description = '', database =
 
 export async function listProjects(userId, database = pool) {
   const { rows } = await database.query(
-    `SELECT p.id, p.name, p.description, p.created_at, p.updated_at,
-       (SELECT count(*)::int FROM tasks t WHERE t.user_id = p.user_id AND t.project_id = p.id) AS task_count,
-       (SELECT count(*)::int FROM tasks t WHERE t.user_id = p.user_id AND t.project_id = p.id AND t.status = 'completed') AS completed_task_count,
-       (SELECT count(*)::int FROM jobs j
-        LEFT JOIN conversations c ON c.id = j.conversation_id AND c.user_id = j.user_id
-        WHERE j.user_id = p.user_id AND (j.input->>'project_id' = p.id::text OR c.project_id = p.id)) AS job_count
+    `SELECT p.id, p.name, p.description, p.created_at, p.updated_at
      FROM projects p WHERE p.user_id = $1 ORDER BY p.updated_at DESC`,
     [userId],
   )
-  return rows
+  const [taskCounts, jobCounts] = await Promise.all([
+    readOptionalRows({
+      database,
+      userId,
+      collection: 'task_counts',
+      sql: `SELECT project_id, count(*)::int AS task_count,
+                   count(*) FILTER (WHERE status = 'completed')::int AS completed_task_count
+            FROM tasks WHERE user_id = $1 AND project_id IS NOT NULL GROUP BY project_id`,
+      values: [userId],
+    }),
+    readOptionalRows({
+      database,
+      userId,
+      collection: 'job_counts',
+      sql: `SELECT p.id AS project_id, count(DISTINCT j.id)::int AS job_count
+            FROM projects p
+            LEFT JOIN conversations c ON c.user_id = p.user_id AND c.project_id = p.id
+            LEFT JOIN jobs j ON j.user_id = p.user_id
+              AND (j.input->>'project_id' = p.id::text OR j.conversation_id = c.id)
+            WHERE p.user_id = $1 GROUP BY p.id`,
+      values: [userId],
+    }),
+  ])
+  const tasksByProject = new Map(taskCounts.map((item) => [item.project_id, item]))
+  const jobsByProject = new Map(jobCounts.map((item) => [item.project_id, item.job_count]))
+  return rows.map((project) => ({
+    ...project,
+    task_count: tasksByProject.get(project.id)?.task_count || 0,
+    completed_task_count: tasksByProject.get(project.id)?.completed_task_count || 0,
+    job_count: jobsByProject.get(project.id) || 0,
+  }))
 }
 
 export async function getProjectDetails({ userId, projectId, database = pool }) {
@@ -38,41 +64,68 @@ export async function getProjectDetails({ userId, projectId, database = pool }) 
   )
   if (!project.rows[0]) return null
   const [tasks, jobs, memories, skills] = await Promise.all([
-    database.query(
+    readOptionalRows({
+      database, userId, projectId, collection: 'tasks',
+      sql:
       `SELECT id, project_id, title, description, status, dependencies, position, created_at, updated_at
        FROM tasks WHERE user_id = $1 AND project_id = $2 ORDER BY position, created_at`,
-      [userId, projectId],
-    ),
-    database.query(
+      values: [userId, projectId],
+    }),
+    readOptionalRows({
+      database, userId, projectId, collection: 'jobs',
+      sql:
       `SELECT j.id, j.status, j.progress, j.created_at, j.updated_at
        FROM jobs j
        LEFT JOIN conversations c ON c.id = j.conversation_id AND c.user_id = j.user_id
        WHERE j.user_id = $1 AND (j.input->>'project_id' = $2 OR c.project_id = $2)
        ORDER BY j.created_at DESC LIMIT 50`,
-      [userId, projectId],
-    ),
-    database.query(
+      values: [userId, projectId],
+    }),
+    readOptionalRows({
+      database, userId, projectId, collection: 'memories',
+      sql:
       `SELECT id, kind, content, created_at, updated_at
        FROM memory_records WHERE user_id = $1 AND project_id = $2
        ORDER BY updated_at DESC LIMIT 50`,
-      [userId, projectId],
-    ),
-    database.query(
+      values: [userId, projectId],
+    }),
+    readOptionalRows({
+      database, userId, projectId, collection: 'skills',
+      sql:
       `SELECT DISTINCT m.metadata->'skill'->>'name' AS name
        FROM conversations c
        JOIN messages m ON m.conversation_id = c.id AND m.user_id = c.user_id
        WHERE c.user_id = $1 AND c.project_id = $2 AND m.role = 'assistant'
          AND m.metadata->'skill'->>'name' IS NOT NULL
        ORDER BY name`,
-      [userId, projectId],
-    ),
+      values: [userId, projectId],
+    }),
   ])
   return {
     ...project.rows[0],
-    tasks: tasks.rows,
-    jobs: jobs.rows,
-    memories: memories.rows,
-    skillsUsed: skills.rows.map(({ name }) => name),
+    tasks,
+    jobs,
+    memories,
+    skillsUsed: skills.map(({ name }) => name),
+  }
+}
+
+async function readOptionalRows({ database, userId, projectId = null, collection, sql, values }) {
+  try {
+    const { rows } = await database.query(sql, values)
+    return rows
+  } catch (error) {
+    log('warn', 'project.optional_collection.failed', {
+      userId,
+      projectId,
+      collection,
+      error: {
+        name: error.name,
+        code: error.code || null,
+        message: typeof error.message === 'string' ? error.message.slice(0, 300) : 'Query failed.',
+      },
+    })
+    return []
   }
 }
 

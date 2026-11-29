@@ -38,6 +38,17 @@ export function parseGmailSendRequest(message) {
   }
 }
 
+export function parseGmailReadRequest(message) {
+  if (typeof message !== 'string' || parseGmailSendRequest(message)) return null
+  if (!/\b(?:gmail|emails?|inbox)\b/i.test(message)) return null
+  const explicitRead = /\b(?:read|check|show|list|search|find|summari[sz]e|fetch|retrieve|view|get)\b/i.test(message)
+  const clearQuestion = /\b(?:what(?:'s| is)?|latest|recent|unread|new)\b[\s\S]{0,40}\b(?:gmail|emails?|inbox)\b/i.test(message)
+  if (explicitRead || clearQuestion) {
+    return { query: '' }
+  }
+  return null
+}
+
 export function registerGmailTools() {
   return [
     registerTool({
@@ -244,7 +255,7 @@ export async function readGmail({
   }
   const pipedream = await findPipedreamGmail({ userId, database, send: false })
   if (!pipedream) {
-    throw new Error('Connect Gmail with Google or in Connections > Pipedream first. Gmail read is not configured.')
+    throw new Error('Connect Gmail in Connections first. Gmail read is not configured. No email data was returned.')
   }
   try {
     const response = await callImpl({

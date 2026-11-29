@@ -1,5 +1,6 @@
 import { getTool, listTools, registerTool } from './registry.js'
 import { runIsolatedWebSearch } from './isolated-web-search.js'
+import { getIntegrationCredentials } from '../integrations/service.js'
 
 const DEFAULT_RESULTS = 5
 const MAX_RESULTS = 10
@@ -140,7 +141,11 @@ export async function executeWebSearch({
     }
   }
 
-  if (!process.env.TAVILY_API_KEY) {
+  const userCredentials = userId !== 'anonymous' && database?.query
+    ? await getIntegrationCredentials({ userId, providerId: 'tavily_search', database })
+    : null
+  const apiKey = userCredentials?.apiKey || process.env.TAVILY_API_KEY
+  if (!apiKey) {
     const pipedreamNote = pipedreamTool
       ? ' The connected Pipedream search did not return usable results.'
       : ''
@@ -148,7 +153,7 @@ export async function executeWebSearch({
   }
 
   try {
-    const response = await tavilySearch({ query, maxResults: MAX_RESULTS, signal })
+    const response = await tavilySearch({ query, maxResults: MAX_RESULTS, signal, apiKey })
     const normalized = normalizeSearchResults(response, 'tavily')
     if (!normalized.length) throw new Error('No usable results were returned.')
     return cacheSearchResult(cacheKey, query, maxResults, 'tavily', normalized, now)

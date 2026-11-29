@@ -28,8 +28,7 @@ export function getSearchWorkerLaunchOptions(apiKey, platform = process.platform
   }
 }
 
-export function runIsolatedWebSearch({ query, maxResults, signal, timeoutMs = DEFAULT_TIMEOUT_MS, forkProcess = fork }) {
-  const apiKey = process.env.TAVILY_API_KEY
+export function runIsolatedWebSearch({ query, maxResults, signal, timeoutMs = DEFAULT_TIMEOUT_MS, forkProcess = fork, apiKey = process.env.TAVILY_API_KEY }) {
   const child = forkProcess(workerPath, [], getSearchWorkerLaunchOptions(apiKey))
 
   return new Promise((resolve, reject) => {

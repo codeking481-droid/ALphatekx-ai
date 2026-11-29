@@ -189,6 +189,29 @@ test('conversation context does not carry an old question after the user has rep
   assert.equal(context.pendingQuestion, null)
 })
 
+test('conversation history requests the latest twenty messages in stable turn order', async () => {
+  let historyQuery
+  const context = await retrieveContext({
+    userId: 'user-1',
+    conversationId: 'conversation-1',
+    database: {
+      async query(sql, values) {
+        if (sql.includes('FROM conversations')) return { rowCount: 1, rows: [{ project_id: null }] }
+        if (sql.includes('FROM messages')) {
+          historyQuery = { sql, values }
+          return { rows: [] }
+        }
+        return { rows: [] }
+      },
+    },
+  })
+
+  assert.equal(context.messages.length, 0)
+  assert.equal(historyQuery.values[2], 20)
+  assert.match(historyQuery.sql, /turnSequence/)
+  assert.match(historyQuery.sql, /m\.ctid DESC/)
+})
+
 test('answered card metadata and the active task survive later conversation turns', async () => {
   const activeTask = {
     version: 1,

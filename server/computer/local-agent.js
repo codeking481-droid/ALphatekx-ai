@@ -113,7 +113,7 @@ async function handleMessage(raw, socket, context) {
     send(socket, { type: 'result', id: message.id, ok: false, error: validationError })
     return
   }
-  if (message.action !== 'computer_screenshot' && !verifyComputerAuthorization({
+  if (!['computer_screenshot', 'computer_list_windows'].includes(message.action) && !verifyComputerAuthorization({
     authorization: message.authorization,
     publicKey: context.publicKey,
     agentId: context.getAgentId(),

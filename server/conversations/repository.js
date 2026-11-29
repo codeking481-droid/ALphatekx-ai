@@ -42,10 +42,18 @@ export async function getConversation({ userId, conversationId, database = pool 
 
 export async function getMessages({ userId, conversationId, limit = 200, database = pool }) {
   const { rows } = await database.query(
-    `SELECT m.id, m.role, m.content, m.metadata, m.created_at
-     FROM messages m JOIN conversations c ON c.id = m.conversation_id
-     WHERE c.id = $1 AND c.user_id = $2 AND m.role IN ('user', 'assistant')
-     ORDER BY m.created_at ASC, m.id ASC LIMIT $3`,
+    `SELECT id, role, content, metadata, created_at
+     FROM (
+       SELECT m.id, m.role, m.content, m.metadata, m.created_at,
+         CASE WHEN m.metadata->>'turnSequence' ~ '^[0-9]+$'
+           THEN (m.metadata->>'turnSequence')::bigint ELSE NULL END AS turn_sequence,
+         m.ctid AS row_position
+       FROM messages m JOIN conversations c ON c.id = m.conversation_id
+       WHERE c.id = $1 AND c.user_id = $2 AND m.role IN ('user', 'assistant')
+       ORDER BY turn_sequence DESC NULLS LAST, m.created_at DESC, m.ctid DESC
+       LIMIT $3
+     ) recent
+     ORDER BY turn_sequence ASC NULLS FIRST, created_at ASC, row_position ASC`,
     [conversationId, userId, Math.min(Math.max(Number(limit) || 200, 1), 500)],
   )
   return rows.map((row) => ({
@@ -55,6 +63,10 @@ export async function getMessages({ userId, conversationId, limit = 200, databas
     ...(Object.hasOwn(row.metadata || {}, 'skill') ? { skill: row.metadata.skill } : {}),
     ...(Array.isArray(row.metadata?.memoriesUsed) ? { memoriesUsed: row.metadata.memoriesUsed } : {}),
     ...(Array.isArray(row.metadata?.clarificationAnswers) ? { clarificationAnswers: row.metadata.clarificationAnswers } : {}),
+    ...(typeof row.metadata?.approvalId === 'string' ? { approvalId: row.metadata.approvalId } : {}),
+    ...(row.metadata?.activeTask && typeof row.metadata.activeTask === 'object'
+      ? { activeTask: row.metadata.activeTask }
+      : {}),
     attachments: row.metadata?.attachments || [],
     created_date: row.created_at,
   }))

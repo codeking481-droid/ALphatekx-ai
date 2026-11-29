@@ -316,10 +316,10 @@ test('gmail_send direct app-password success is confirmed and does not expose se
   assert.doesNotMatch(JSON.stringify(result), /secret-app-password/)
 })
 
-test('gmail_read requires Pipedream or returns a clear next step', async () => {
+test('gmail_read without a connection returns a clear error and no fabricated emails', async () => {
   await assert.rejects(readGmail({
     userId: 'u1',
     input: { max_results: 10 },
     database: null,
-  }), /Pipedream/)
+  }), /Connect Gmail in Connections first\. Gmail read is not configured\. No email data was returned\./)
 })

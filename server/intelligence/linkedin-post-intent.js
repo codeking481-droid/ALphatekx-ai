@@ -1,6 +1,6 @@
 const BARE_ACTION_WORDS = new Set([
-  'can', 'could', 'do', 'for', 'it', 'linkedin', 'me', 'now', 'on', 'please', 'post',
-  'publish', 'right', 'share', 'the', 'this', 'to', 'today', 'you',
+  'a', 'can', 'could', 'create', 'do', 'draft', 'for', 'it', 'linkedin', 'make', 'me', 'now',
+  'on', 'please', 'post', 'publish', 'right', 'share', 'the', 'this', 'to', 'today', 'write', 'you',
 ])
 
 export function resolveLinkedInPostIntent(message, { history = [], pendingQuestion = null } = {}) {
@@ -53,8 +53,8 @@ export function resolveLinkedInPostIntent(message, { history = [], pendingQuesti
 function hasLinkedInAction(value) {
   const text = normalizeText(value)
   if (!text || /\b(?:do not|don't|never)\s+(?:post|publish|share)\b/i.test(text)) return false
-  return /\b(?:post|publish|share)\b[\s\S]{0,100}\blinkedin\b/i.test(text) ||
-    /\blinkedin\b[\s\S]{0,100}\b(?:post|publish|share)\b/i.test(text)
+  return /\b(?:post|publish|share|draft|compose|write|create|make)\b[\s\S]{0,100}\blinkedin\b/i.test(text) ||
+    /\blinkedin\b[\s\S]{0,100}\b(?:post|publish|share|draft|compose|write|create|make)\b/i.test(text)
 }
 
 function extractExplicitPostText(value) {

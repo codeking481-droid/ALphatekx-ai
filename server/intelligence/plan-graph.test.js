@@ -323,7 +323,7 @@ test('tool tasks reject unregistered tools and accept registered tool outputs', 
         requiredCapability: 'tool_execution',
         specialistRole: 'execution',
         requiredInputs: [{ kind: 'tool_output', description: 'Tool result', toolId: 'plan-graph-test-tool' }],
-        toolInput: {},
+        toolInput: { timezone: 'Africa/Lagos' },
       })],
     })
     assert.equal(graph.tasks[0].id, 'run-tool')
@@ -333,7 +333,7 @@ test('tool tasks reject unregistered tools and accept registered tool outputs', 
         requiredCapability: 'tool_execution',
         specialistRole: 'execution',
         requiredInputs: [{ kind: 'tool_output', description: 'Tool result', toolId: 'plan-graph-test-tool' }],
-        toolInput: {},
+        toolInput: { timezone: 'Africa/Lagos' },
       })],
     }, { allowedToolIds: [] }), /unavailable to this task/)
   } finally {
@@ -379,7 +379,7 @@ test('time_now is inferred from a direct time request', () => {
           kind: 'tool_output',
           description: 'Confirmed current time.',
         }],
-        toolInput: {},
+        toolInput: { timezone: 'Africa/Lagos' },
       })],
     }), {
       allowedToolIds: ['time_now'],
@@ -387,7 +387,7 @@ test('time_now is inferred from a direct time request', () => {
       message: 'What time is it?',
     })
     assert.equal(graph.tasks[0].requiredInputs[0].toolId, 'time_now')
-    assert.equal(graph.tasks[0].toolInput.timezone, undefined)
+    assert.equal(graph.tasks[0].toolInput.timezone, 'Africa/Lagos')
   } finally {
     unregister()
   }

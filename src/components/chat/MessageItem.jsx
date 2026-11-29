@@ -1,6 +1,7 @@
 import React, { useState } from "react";
 import { Check, Copy, Download, FileText, Sparkles } from "lucide-react";
 import Markdown from "@/components/chat/Markdown";
+import InlineApprovalCard from "@/components/chat/InlineApprovalCard";
 
 function displayContent(content) {
   return String(content || "")
@@ -26,7 +27,7 @@ function AttachmentChip({ file }) {
   );
 }
 
-export default function MessageItem({ message }) {
+export default function MessageItem({ message, onApprovalDecision, onApprovalEdit }) {
   const [copied, setCopied] = useState(false);
   const isUser = message.role === "user";
   const attachments = message.attachments || [];
@@ -82,6 +83,13 @@ export default function MessageItem({ message }) {
           </span>
         )}
         <Markdown content={content} enableCodePreview />
+        {message.approval && (
+          <InlineApprovalCard
+            approval={message.approval}
+            onDecide={onApprovalDecision}
+            onEdit={onApprovalEdit}
+          />
+        )}
         {motionGraphicId && (
           <div className="mt-4 overflow-hidden rounded-xl border border-border/70 bg-card/60">
             <iframe

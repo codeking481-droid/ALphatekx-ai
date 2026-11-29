@@ -1,5 +1,6 @@
 import React, { useState } from "react";
 import { ArrowRight } from "lucide-react";
+import { getClarificationInputPlaceholder } from "@/lib/clarification-input";
 
 export function getClarificationQuestions(content) {
   const text = String(content || "").trim();
@@ -42,8 +43,9 @@ export default function QuestionCard({ questions, messageId, onAnswer }) {
   const question = questions[questionIndex];
   if (!question) return null;
 
-  const multiChoice = /\b(select all|choose any|any of the following)\b/i.test(question);
-  const options = choicesFor(question);
+  const inputPlaceholder = getClarificationInputPlaceholder(question);
+  const multiChoice = !inputPlaceholder && /\b(select all|choose any|any of the following)\b/i.test(question);
+  const options = inputPlaceholder ? [] : choicesFor(question);
   const finishAnswer = (answer, optionClicked = answer) => {
     const recordedAnswer = {
       question_id: `${messageId}:q${questionIndex + 1}`,
@@ -111,7 +113,8 @@ export default function QuestionCard({ questions, messageId, onAnswer }) {
               submitOther();
             }
           }}
-          placeholder="Something else"
+          placeholder={inputPlaceholder || "Something else"}
+          aria-label={inputPlaceholder || "Something else"}
           className="min-w-0 flex-1 bg-transparent text-xs outline-none placeholder:text-muted-foreground"
         />
         <button type="button" aria-label="Send answer" disabled={!other.trim()} onClick={submitOther} className="rounded-md p-1.5 text-primary disabled:opacity-40">
@@ -119,9 +122,11 @@ export default function QuestionCard({ questions, messageId, onAnswer }) {
         </button>
       </label>
       <div className="mt-2 flex items-center justify-between">
-        <button type="button" onClick={() => finishAnswer("Skip")} className="rounded-md px-2 py-1 text-xs text-muted-foreground hover:bg-accent hover:text-foreground">
-          Skip
-        </button>
+        {!inputPlaceholder && (
+          <button type="button" onClick={() => finishAnswer("Skip")} className="rounded-md px-2 py-1 text-xs text-muted-foreground hover:bg-accent hover:text-foreground">
+            Skip
+          </button>
+        )}
         {multiChoice && (
           <button type="button" disabled={!selected.length} onClick={() => finishAnswer(selected.join(", "))} className="inline-flex items-center gap-1 rounded-md bg-primary px-2.5 py-1.5 text-xs font-medium text-primary-foreground disabled:opacity-40">
             {selected.length} selected <ArrowRight className="h-3.5 w-3.5" />

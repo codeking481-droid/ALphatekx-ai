@@ -35,13 +35,26 @@ function Thinking() {
   );
 }
 
-export default function MessageList({ messages, thinking, showAds = false, hiddenMessageId = null }) {
+export default function MessageList({
+  messages,
+  thinking,
+  showAds = false,
+  hiddenMessageId = null,
+  onApprovalDecision,
+  onApprovalEdit,
+}) {
   const [adsDismissed, setAdsDismissed] = useState(false);
   return (
     <div className="space-y-7">
       {messages.map((message, index) => (
         <React.Fragment key={message.id || `${message.role}-${index}`}>
-          {message.id !== hiddenMessageId && <MessageItem message={message} />}
+          {message.id !== hiddenMessageId && (
+            <MessageItem
+              message={message}
+              onApprovalDecision={onApprovalDecision}
+              onApprovalEdit={onApprovalEdit}
+            />
+          )}
           {showAds && !adsDismissed && (index + 1) % 10 === 0 && (
             <Promotion onDismiss={() => setAdsDismissed(true)} />
           )}

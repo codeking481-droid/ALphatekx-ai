@@ -170,3 +170,13 @@ test('computer agent migration stores one-time user-scoped commands and screensh
   assert.match(migration, /REFERENCES "user"\("id"\) ON DELETE CASCADE/)
   assert.doesNotMatch(migration, /\bDROP\s+(?:TABLE|COLUMN)|\bDELETE\s+FROM|\bTRUNCATE\b/i)
 })
+
+test('computer action extension migration allows the added local GUI commands without deleting data', async () => {
+  const migration = await readFile(new URL('./018_computer_action_extensions.sql', import.meta.url), 'utf8')
+  for (const toolId of ['computer_open_file', 'computer_open_url', 'computer_list_windows']) {
+    assert.match(migration, new RegExp(`'${toolId}'`))
+  }
+  assert.match(migration, /DROP CONSTRAINT IF EXISTS computer_agent_commands_tool_id_check/)
+  assert.match(migration, /ADD CONSTRAINT computer_agent_commands_tool_id_check/)
+  assert.doesNotMatch(migration, /\bDROP\s+(?:TABLE|COLUMN)|\bDELETE\s+FROM|\bTRUNCATE\b/i)
+})

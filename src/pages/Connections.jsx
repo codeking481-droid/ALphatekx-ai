@@ -648,7 +648,17 @@ export default function Connections() {
                       <p className="mt-1 text-xs text-muted-foreground">Also connected through the existing Gmail SMTP fallback.</p>
                     )}
                     {!googleLoading && !googleStatus.configured && (
-                      <p className="mt-1 text-xs text-muted-foreground">Google OAuth is not configured on the server.</p>
+                      <p className="mt-1 text-xs text-muted-foreground">
+                        Ask your admin to configure Google OAuth.{" "}
+                        <a
+                          href="https://github.com/codeking481-droid/alphatekx-ai#google-service-connections"
+                          target="_blank"
+                          rel="noreferrer"
+                          className="font-medium text-primary hover:underline"
+                        >
+                          View setup docs
+                        </a>
+                      </p>
                     )}
                   </div>
                 </div>

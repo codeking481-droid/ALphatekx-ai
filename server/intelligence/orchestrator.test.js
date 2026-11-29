@@ -10,6 +10,7 @@ import { registerLinkedInTools } from '../linkedin/tools.js'
 import { registerTimeNowTool } from '../tools/time-now.js'
 import { registerSheetsTools } from '../tools/sheets.js'
 import { registerCalendarTools } from '../tools/calendar.js'
+import { registerGmailTools } from '../tools/gmail.js'
 import { registerAutomationTool } from '../automations/service.js'
 import { processChatRequest } from './orchestrator.js'
 
@@ -124,6 +125,7 @@ function createDatabase({ history = [], memories = [], pendingApprovalContext = 
       return { rows: pendingApprovalContext ? [pendingApprovalContext] : [] }
     }
     if (sql.includes('FROM memory_records')) return { rows: memories }
+    if (sql.includes('FROM oauth_tokens') || sql.includes('FROM integration_accounts')) return { rows: [] }
     if (sql.includes('FROM tasks')) return { rows: [] }
     if (sql.includes('FROM attachments')) return { rows: [] }
     if (sql.includes('FROM user_skills')) return { rows: [] }
@@ -225,7 +227,12 @@ function createDatabase({ history = [], memories = [], pendingApprovalContext = 
         if (sql.includes('SELECT id, title, message_count, project_id FROM conversations')) {
           return {
             rowCount: 1,
-            rows: [{ id: CONVERSATION_ID, title: 'Existing conversation', message_count: history.length, project_id: PROJECT_ID }],
+            rows: [{
+              id: CONVERSATION_ID,
+              title: 'Existing conversation',
+              message_count: history.length + state.persistedMessages.length,
+              project_id: PROJECT_ID,
+            }],
           }
         }
         if (sql.includes('SELECT id FROM memory_records')) {
@@ -1438,13 +1445,99 @@ test('what time is it uses the confirmed read-only time tool', async () => {
     database,
     registry,
     message: 'What time is it?',
+    timezone: 'Africa/Lagos',
     skillResolver: async () => [],
   })
 
   assert.equal(database.state.toolExecutions.length, 1)
   assert.equal(database.state.toolExecutions[0].toolId, 'time_now')
   assert.equal(database.state.toolExecutions[0].status, 'completed')
+  assert.equal(database.state.toolExecutions[0].input.timezone, 'Africa/Lagos')
   assert.equal(result.execution?.status || null, 'completed')
+})
+
+test('time_now asks for a timezone when the browser timezone is unavailable', async () => {
+  const database = createDatabase()
+  const { registry, calls } = createRegistry()
+
+  const result = await request({
+    database,
+    registry,
+    message: 'What time is it?',
+    timezone: null,
+    skillResolver: async () => [],
+  })
+
+  assert.equal(result.reply, 'Before I proceed, please clarify:\n- What timezone should I use?')
+  assert.equal(database.state.toolExecutions.length, 0)
+  assert.equal(calls.some(({ stage }) => stage === 'planning'), false)
+})
+
+test('answering the timezone question runs time_now in the supplied zone', async () => {
+  const database = createDatabase()
+  const { registry } = createRegistry({
+    handlers: {
+      'mock-primary': {
+        planning: () => ({
+          text: JSON.stringify({
+            tasks: [task('read-current-time', {
+              type: 'tool',
+              requiredInputs: [{
+                kind: 'tool_output',
+                description: 'Confirmed current time.',
+                toolId: 'time_now',
+              }],
+              riskClassification: 'low',
+              requiredCapability: 'tool_execution',
+              specialistRole: 'execution',
+              maxAttempts: 1,
+              completionConditions: ['Tool confirmation is present.'],
+              toolInput: { timezone: 'UTC' },
+            })],
+          }),
+        }),
+      },
+    },
+  })
+  await request({ database, registry, message: 'What time is it?', timezone: null, skillResolver: async () => [] })
+
+  const result = await request({
+    database,
+    registry,
+    message: 'Africa/Lagos',
+    timezone: null,
+    clarificationAnswers: [{
+      question_id: 'timezone:q1',
+      question_text: 'What timezone should I use?',
+      option_clicked: 'Something else',
+      answer_text: 'Africa/Lagos',
+    }],
+    skillResolver: async () => [],
+  })
+
+  assert.equal(database.state.toolExecutions.at(-1).input.timezone, 'Africa/Lagos')
+  assert.equal(result.execution?.status || null, 'completed')
+})
+
+test('Gmail read requests never invent emails when no provider is connected', async () => {
+  const unregister = registerGmailTools()
+  const database = createDatabase()
+  const { registry } = createRegistry()
+  try {
+    const result = await request({
+      database,
+      registry,
+      message: 'Check my latest Gmail emails',
+      skillResolver: async () => [],
+    })
+
+    assert.equal(result.reply, 'Connect Gmail in Connections first. No email data was returned.')
+    assert.equal(database.state.toolExecutions[0].toolId, 'gmail_read')
+    assert.equal(database.state.toolExecutions[0].status, 'failed')
+    assert.doesNotMatch(result.reply, /@|birthday|team@|your name/i)
+  } finally {
+    unregister.forEach((remove) => remove())
+  }
 })
 
 test('conversation history and project memory reach every applicable model stage', async () => {
@@ -1455,6 +1548,7 @@ test('conversation history and project memory reach every applicable model stage
       { project_id: null, kind: 'preference', content: 'Prefer concise summaries.', source: 'settings' },
     ],
   })
+
   const { registry, calls } = createRegistry({
     handlers: {
       'mock-primary': {
@@ -1486,6 +1580,49 @@ test('conversation history and project memory reach every applicable model stage
     assert.ok(call.messages.some((item) => item.content.includes('Using memories:')))
   }
   assert.ok(result.memoriesUsed.some(({ content }) => content === 'Prefer concise summaries.'))
+})
+
+test('a later turn recalls the LinkedIn request from its own conversation history', async () => {
+  const database = createDatabase()
+  const firstRegistry = createRegistry({
+    handlers: {
+      'mock-primary': {
+        planning: () => ({ text: JSON.stringify(linkedInPostGraph('We are preparing the SkinSnap launch.')) }),
+      },
+    },
+  }).registry
+  const draftResult = await request({
+    database,
+    registry: firstRegistry,
+    message: 'Draft a LinkedIn post about the SkinSnap launch.',
+    skillResolver: async () => [],
+  })
+  assert.equal(draftResult.execution.status, 'awaiting_approval')
+  assert.equal(database.state.approvals.length, 1)
+  assert.equal(database.state.approvals[0].status, 'pending')
+
+  const { registry, calls } = createRegistry({
+    handlers: {
+      'mock-primary': {
+        synthesis: ({ messages }) => ({
+          text: messages.some((item) => item.content.includes('Draft a LinkedIn post about the SkinSnap launch.'))
+            ? 'You asked for a LinkedIn draft about the SkinSnap launch.'
+            : 'No LinkedIn request found.',
+        }),
+      },
+    },
+  })
+  const result = await request({
+    database,
+    registry,
+    message: 'What did I ask about LinkedIn?',
+    skillResolver: async () => [],
+  })
+
+  assert.match(result.reply, /LinkedIn draft about the SkinSnap launch/)
+  assert.ok(calls.find(({ stage }) => stage === 'synthesis').messages.some((item) =>
+    item.content.includes('Draft a LinkedIn post about the SkinSnap launch.')))
+  assert.deepEqual(database.state.persistedMessages.slice(0, 4).map(({ metadata }) => metadata.turnSequence), [1, 2, 3, 4])
 })
 
 test("a short reply is contextualized as an answer to Biz's latest question", async () => {
@@ -1766,6 +1903,8 @@ test('LinkedIn post requests create an approval with the exact preview before ex
   assert.equal(database.state.toolExecutions[0].toolId, 'linkedin_post')
   assert.equal(database.state.toolExecutions[0].status, 'pending_approval')
   assert.equal(database.state.approvals[0].status, 'pending')
+  const approvalMessage = database.state.persistedMessages.filter((message) => message.role === 'assistant').at(-1)
+  assert.equal(approvalMessage.metadata.approvalId, database.state.approvals[0].id)
   assert.ok(database.state.auditEvents.some((event) => event[1] === 'conversation.message.awaiting_approval'))
   assert.match(database.state.approvals[0].description, new RegExp(postText))
   assert.match(result.reply, /Draft ready in Approvals/)

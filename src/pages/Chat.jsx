@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { Link, useNavigate, useParams } from "react-router-dom";
+import { useNavigate, useParams } from "react-router-dom";
 import { Loader2, X } from "lucide-react";
 
 import ChatWelcome from "@/components/chat/ChatWelcome";
@@ -11,7 +11,11 @@ import { api } from "@/api/client";
 import { isUiPreview } from "@/lib/ui-preview";
 
 function userTimezone() {
-  return Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+  try {
+    return Intl.DateTimeFormat().resolvedOptions().timeZone || null;
+  } catch {
+    return null;
+  }
 }
 
 export default function Chat() {
@@ -20,6 +24,7 @@ export default function Chat() {
   const scrollRef = useRef(null);
   const loadedIdRef = useRef(null);
   const activePollRef = useRef(null);
+  const commandMessagesRef = useRef(new Map());
 
   const [messages, setMessages] = useState([]);
   const [value, setValue] = useState("");
@@ -29,7 +34,6 @@ export default function Chat() {
   const [voiceOpen, setVoiceOpen] = useState(false);
   const [activeJobId, setActiveJobId] = useState(null);
   const [jobProgress, setJobProgress] = useState("");
-  const [pendingApproval, setPendingApproval] = useState(false);
   const [showAds, setShowAds] = useState(false);
   const [projects, setProjects] = useState([]);
   const [selectedProjectId, setSelectedProjectId] = useState("");
@@ -98,6 +102,24 @@ export default function Chat() {
   }, [conversationId]);
 
   useEffect(() => {
+    if (!conversationId || loading) return;
+    let active = true;
+    api.approvals.list()
+      .then(({ items }) => {
+        if (!active) return;
+        const byId = new Map((items || [])
+          .filter((approval) => approval.status === "pending" && new Date(approval.expires_at) > new Date())
+          .map((approval) => [approval.id, approval]));
+        setMessages((current) => current.map((message) => {
+          const approval = byId.get(message.approvalId);
+          return approval ? { ...message, approval } : message;
+        }));
+      })
+      .catch(() => {});
+    return () => { active = false; };
+  }, [conversationId, loading]);
+
+  useEffect(() => {
     const el = scrollRef.current;
     if (!el) return;
     el.scrollTo({ top: el.scrollHeight, behavior: messages.length > 1 ? "smooth" : "auto" });
@@ -110,30 +132,84 @@ export default function Chat() {
     }
   }, [conversationId, navigate]);
 
-  const applyJobResult = useCallback((messageId, job) => {
+  const attachPendingApproval = useCallback(async (messageId, approvalId) => {
+    if (!approvalId) return;
+    try {
+      const { items } = await api.approvals.list();
+      const approval = (items || []).find((item) =>
+        item.id === approvalId && item.status === "pending" && new Date(item.expires_at) > new Date()
+      );
+      if (approval) {
+        setMessages((previous) => previous.map((message) =>
+          message.id === messageId ? { ...message, approval } : message
+        ));
+      }
+    } catch {
+      setError("The action is pending, but its inline approval details couldn't be loaded. Open Approvals to review it.");
+    }
+  }, []);
+
+  const applyJobResult = useCallback((messageId, job, decision = null) => {
     let response = job.result?.reply || "";
     if (job.result?.project_id) setSelectedProjectId(job.result.project_id);
-    setPendingApproval(job.status === "waiting_approval");
-    if (job.status === "waiting_approval") {
-      response = `${response}${response ? "\n\n" : ""}This task is paused for your approval. Open Approvals in the sidebar to continue.`;
-    } else if (job.status === "failed") {
+    if (job.status === "completed" && decision === "approved" && job.result?.execution?.complete) {
+      response = `${response}${response ? "\n\n" : ""}Done ✅`;
+    } else if (job.status === "completed" && decision === "denied") {
+      response = `${response}${response ? "\n\n" : ""}Ok, cancelled. What next?`;
+    }
+    if (job.status === "failed") {
       response = `The task failed: ${job.error?.message || "The worker could not complete it."}`;
     } else if (job.status === "cancelled") {
       response = "Task cancelled.";
     }
-    setMessages((previous) => previous.map((message) =>
-      message.id === messageId
-        ? {
-            ...message,
-            id: job.result?.assistant_message_id || message.id,
-            content: response,
-            skill: job.result?.skill || null,
-            memoriesUsed: job.result?.memoriesUsed || [],
-          }
-        : message
-    ));
+    setMessages((previous) => {
+      if (decision) {
+        const updated = previous.map((message) => message.id === messageId
+          ? {
+              ...message,
+              approval: message.approval
+                ? {
+                    ...message.approval,
+                    status: decision === "denied"
+                      ? "denied"
+                      : decision === "computer_failed" ? "failed" : "completed",
+                  }
+                : null,
+            }
+          : message);
+        const assistantMessageId = job.result?.assistant_message_id || `approval-result-${Date.now()}`;
+        const finalReply = {
+          id: assistantMessageId,
+          role: "assistant",
+          content: response,
+          skill: job.result?.skill || null,
+          memoriesUsed: job.result?.memoriesUsed || [],
+          approvalId: job.result?.pending_approval_id || null,
+        };
+        const existingIndex = updated.findIndex((message) => message.id === assistantMessageId);
+        if (existingIndex >= 0) updated[existingIndex] = { ...updated[existingIndex], ...finalReply };
+        else updated.push(finalReply);
+        return updated;
+      }
+      return previous.map((message) =>
+        message.id === messageId
+          ? {
+              ...message,
+              id: job.result?.assistant_message_id || message.id,
+              content: response,
+              skill: job.result?.skill || null,
+              memoriesUsed: job.result?.memoriesUsed || [],
+              approvalId: job.result?.pending_approval_id || null,
+              approval: null,
+            }
+          : message
+      );
+    });
     trackConversation(job.result?.conversation_id || job.conversation_id);
-  }, [trackConversation]);
+    if (job.result?.pending_approval_id) {
+      void attachPendingApproval(job.result.assistant_message_id || messageId, job.result.pending_approval_id);
+    }
+  }, [attachPendingApproval, trackConversation]);
 
   const cancelActiveJob = async () => {
     if (!activeJobId) return;
@@ -160,7 +236,6 @@ export default function Chat() {
       setMessages((prev) => [...prev, { id: assistantId, role: "assistant", content: "Queued for the worker…" }]);
       setSending(true);
       setError("");
-      setPendingApproval(false);
 
       try {
         const data = await api.chat({
@@ -251,6 +326,108 @@ export default function Chat() {
     [applyJobResult, conversationId, navigate, selectedProjectId]
   );
 
+  const handleApprovalEdit = useCallback(async (approval, input) => {
+    const { approval: updated } = await api.approvals.edit(approval.id, input);
+    setMessages((previous) => previous.map((message) =>
+      message.approvalId === approval.id ? { ...message, approval: updated } : message
+    ));
+    return updated;
+  }, []);
+
+  const handleApprovalDecision = useCallback(async (approval, decision, screenshot) => {
+    const message = messages.find((item) => item.approvalId === approval.id);
+    if (!message) throw new Error("The approval is no longer attached to this chat message.");
+    setMessages((previous) => previous.map((item) => item.approvalId === approval.id
+      ? { ...item, approval: { ...approval, status: decision } }
+      : item));
+    try {
+      const result = await api.approvals.decide(approval.id, decision, false, screenshot);
+      if (result.computer_command_id) {
+        commandMessagesRef.current.set(result.computer_command_id, message.id);
+        setMessages((previous) => previous.map((item) => item.approvalId === approval.id
+          ? {
+              ...item,
+              approval: {
+                ...item.approval,
+                status: "awaiting_local_agent",
+                commandId: result.computer_command_id,
+              },
+            }
+          : item));
+        return;
+      }
+      if (result.job_id) {
+        setActiveJobId(result.job_id);
+        setJobProgress(decision === "approved" ? "Approval recorded. Biz is continuing the action…" : "Rejected. Biz is recording the cancellation…");
+        const controller = new AbortController();
+        activePollRef.current = controller;
+        const job = await pollJob(result.job_id, controller.signal, (update) => {
+          setJobProgress(update.progress?.message || "Continuing the approved task…");
+        });
+        applyJobResult(message.id, job, decision);
+        setActiveJobId(null);
+        setJobProgress("");
+        activePollRef.current = null;
+        return;
+      }
+      setMessages((previous) => previous.map((item) => item.approvalId === approval.id
+        ? {
+            ...item,
+            approval: { ...item.approval, status: decision === "denied" ? "denied" : "completed" },
+          }
+        : item));
+    } catch (requestError) {
+      setMessages((previous) => previous.map((item) => item.approvalId === approval.id
+        ? { ...item, approval: { ...approval, status: "pending" } }
+        : item));
+      throw requestError;
+    }
+  }, [applyJobResult, messages]);
+
+  useEffect(() => {
+    const onComputerResult = async (event) => {
+      const { commandId, jobId, status } = event.detail || {};
+      const messageId = commandMessagesRef.current.get(commandId);
+      const message = messages.find((item) => item.id === messageId);
+      if (!message) return;
+      try {
+        const command = await api.computer.get(commandId);
+        setMessages((previous) => previous.map((item) => item.id === message.id
+          ? {
+              ...item,
+              approval: {
+                ...item.approval,
+                status: status === "completed" ? "completed" : "failed",
+                computerAfter: command,
+              },
+            }
+          : item));
+      } catch (requestError) {
+        setError(requestError.message || "The after-action screenshot couldn't be loaded.");
+      }
+      if (jobId) {
+        setActiveJobId(jobId);
+        const controller = new AbortController();
+        activePollRef.current = controller;
+        try {
+          const job = await pollJob(jobId, controller.signal, (update) => {
+            setJobProgress(update.progress?.message || "Biz is recording the local action…");
+          });
+          applyJobResult(message.id, job, status === "completed" ? "approved" : "computer_failed");
+        } catch (requestError) {
+          if (requestError.name !== "AbortError") setError(requestError.message || "The local action result couldn't be refreshed.");
+        } finally {
+          setActiveJobId(null);
+          setJobProgress("");
+          activePollRef.current = null;
+        }
+      }
+      commandMessagesRef.current.delete(commandId);
+    };
+    window.addEventListener("biz-computer-command-result", onComputerResult);
+    return () => window.removeEventListener("biz-computer-command-result", onComputerResult);
+  }, [applyJobResult, messages]);
+
   const isEmpty = !loading && messages.length === 0;
   const latestAssistant = [...messages].reverse().find((message) => message.role === "assistant");
   const clarificationQuestions = latestAssistant ? getClarificationQuestions(latestAssistant.content) : [];
@@ -332,6 +509,8 @@ export default function Chat() {
                   thinking={sending}
                   showAds={showAds}
                   hiddenMessageId={clarificationQuestions.length ? latestAssistant.id : null}
+                  onApprovalDecision={handleApprovalDecision}
+                  onApprovalEdit={handleApprovalEdit}
                 />
               )}
             </div>
@@ -348,11 +527,6 @@ export default function Chat() {
                   <button type="button" onClick={cancelActiveJob} className="inline-flex shrink-0 items-center gap-1 rounded-md px-2 py-1 hover:bg-accent hover:text-foreground">
                     <X className="h-3 w-3" /> Cancel
                   </button>
-                </div>
-              )}
-              {pendingApproval && (
-                <div className="mb-2 rounded-xl border border-primary/20 bg-primary/[0.04] px-3 py-2 text-xs text-muted-foreground">
-                  This task needs your approval. <Link className="font-medium text-primary hover:underline" to="/approvals">Review approvals</Link>
                 </div>
               )}
               {clarificationQuestions.length > 0 && !sending && (

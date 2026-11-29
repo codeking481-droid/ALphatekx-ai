@@ -1,7 +1,7 @@
 import { pool } from '../db/pool.js'
 import { containsSensitiveMemoryData, normalizeMemoryKind } from '../memory/service.js'
 
-export async function retrieveContext({ userId, conversationId, projectId = null, message = '', limit = 24, database = pool }) {
+export async function retrieveContext({ userId, conversationId, projectId = null, message = '', limit = 20, database = pool }) {
   let contextProjectId = projectId
   let projectName = ''
   let projectDescription = ''
@@ -53,7 +53,10 @@ export async function retrieveContext({ userId, conversationId, projectId = null
            FROM messages m
            JOIN conversations c ON c.id = m.conversation_id
            WHERE c.id = $1 AND c.user_id = $2
-           ORDER BY m.created_at DESC, m.id DESC
+           ORDER BY CASE
+             WHEN m.metadata->>'turnSequence' ~ '^[0-9]+$' THEN (m.metadata->>'turnSequence')::bigint
+             ELSE NULL
+           END DESC NULLS LAST, m.created_at DESC, m.ctid DESC
            LIMIT $3`,
           [conversationId, userId, limit],
         )

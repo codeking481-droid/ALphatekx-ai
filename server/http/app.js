@@ -23,7 +23,7 @@ import {
 import { audit } from '../observability/audit.js'
 import { log } from '../observability/logger.js'
 import { requestContext } from '../observability/request-context.js'
-import { decideApproval } from '../tools/executor.js'
+import { decideApproval, editPendingApproval } from '../tools/executor.js'
 import { getTool, parseApprovalDescription } from '../tools/registry.js'
 import { registerWebSearchTool } from '../tools/web-search.js'
 import { registerTimeNowTool } from '../tools/time-now.js'
@@ -91,6 +91,12 @@ import {
   saveUserApiKey,
   withUserProviderRegistry,
 } from '../settings/byok.js'
+import {
+  getTavilySettings,
+  removeTavilyKey,
+  saveTavilyKey,
+  testTavilyConnection,
+} from '../settings/tavily.js'
 import { freeQuotaFailureMessage } from '../providers/fallback-chain.js'
 import {
   listAutomations,
@@ -620,13 +626,16 @@ app.get('/api/files/:fileId/preview', requireUser, async (req, res, next) => {
 app.post('/api/chat', requireUser, chatRateLimit, requireObjectBody, async (req, res, next) => {
   try {
     const message = typeof req.body.message === 'string' ? req.body.message.trim().slice(0, 8000) : ''
-    const timezone = typeof req.body.timezone === 'string' && req.body.timezone.length <= 100
-      ? req.body.timezone
-      : 'UTC'
-    try {
-      new Intl.DateTimeFormat('en', { timeZone: timezone })
-    } catch {
-      return res.status(400).json({ error: 'The timezone is invalid.' })
+    const timezone = req.body.timezone ?? null
+    if (timezone !== null) {
+      if (typeof timezone !== 'string' || !timezone.trim() || timezone.length > 100) {
+        return res.status(400).json({ error: 'The timezone is invalid.' })
+      }
+      try {
+        new Intl.DateTimeFormat('en', { timeZone: timezone })
+      } catch {
+        return res.status(400).json({ error: 'The timezone is invalid.' })
+      }
     }
     let projectId = req.body.project_id ?? null
     let conversationId = req.body.conversation_id ?? null
@@ -1004,6 +1013,45 @@ app.delete('/api/settings/keys/:provider', requireUser, async (req, res, next) =
   }
 })
 
+app.get('/api/settings/tavily', requireUser, async (req, res, next) => {
+  try {
+    res.json(await getTavilySettings({ userId: req.user.id, database: pool }))
+  } catch (error) {
+    next(error)
+  }
+})
+
+app.put('/api/settings/tavily', requireUser, requireObjectBody, async (req, res, next) => {
+  try {
+    res.json(await saveTavilyKey({
+      userId: req.user.id,
+      apiKey: req.body.api_key,
+      database: pool,
+    }))
+  } catch (error) {
+    next(error)
+  }
+})
+
+app.post('/api/settings/tavily/test', requireUser, async (req, res, next) => {
+  try {
+    res.json(await testTavilyConnection({ userId: req.user.id, database: pool }))
+  } catch (error) {
+    next(error)
+  }
+})
+
+app.delete('/api/settings/tavily', requireUser, async (req, res, next) => {
+  try {
+    if (!await removeTavilyKey({ userId: req.user.id, database: pool })) {
+      return res.status(404).json({ error: 'The Tavily API key was not found.' })
+    }
+    res.status(204).end()
+  } catch (error) {
+    next(error)
+  }
+})
+
 app.get('/api/settings/plan', requireUser, async (req, res, next) => {
   try {
     const { rows } = await pool.query('SELECT plan FROM user_plans WHERE user_id = $1', [req.user.id])
@@ -1123,13 +1171,13 @@ app.get('/api/approvals', requireUser, async (req, res, next) => {
   try {
     await withUserMcpTools({ userId: req.user.id, database: pool }, async () => {
       const { rows } = await pool.query(
-        `SELECT a.id, a.tool_execution_id, a.description, a.expires_at, a.created_at,
+        `SELECT a.id, a.status, a.tool_execution_id, a.description, a.expires_at, a.created_at,
                 e.tool_id, e.input AS tool_input, j.id AS job_id, j.conversation_id
          FROM approval_requests a
          JOIN tool_executions e ON e.id = a.tool_execution_id
          LEFT JOIN jobs j ON j.agent_run_id = e.agent_run_id AND j.approval_id = a.id
-         WHERE a.user_id = $1 AND a.status = 'pending' AND a.expires_at > now()
-         ORDER BY a.created_at`,
+         WHERE a.user_id = $1
+         ORDER BY a.created_at DESC`,
         [req.user.id],
       )
       res.json({
@@ -1138,7 +1186,8 @@ app.get('/api/approvals', requireUser, async (req, res, next) => {
           description: parseApprovalDescription(row.description)?.description || 'This approval record is stale and requires review.',
           tool_name: getTool(row.tool_id)?.name || row.tool_id,
           connector: getTool(row.tool_id)?.connector || 'unknown',
-          ...(row.tool_id === 'file_write' || row.tool_id.startsWith('computer_')
+          ...(row.tool_id === 'file_write' || row.tool_id.startsWith('computer_') ||
+            ['linkedin_post', 'gmail_send', 'sheets_append', 'sheets_update', 'calendar_create', 'calendar_delete'].includes(row.tool_id)
             ? { input: parseStoredObject(tool_input) }
             : {}),
         })),
@@ -1253,6 +1302,25 @@ app.post('/api/skills/approvals/:approvalId', requireUser, requireObjectBody, as
       decision: req.body.decision,
       database: pool,
     }))
+  } catch (error) {
+    next(error)
+  }
+})
+
+app.patch('/api/approvals/:approvalId', requireUser, requireObjectBody, async (req, res, next) => {
+  try {
+    if (!isUuid(req.params.approvalId)) return res.status(400).json({ error: 'The approval ID is invalid.' })
+    if (!req.body.input || typeof req.body.input !== 'object' || Array.isArray(req.body.input)) {
+      return res.status(400).json({ error: 'Edited approval input must be a JSON object.' })
+    }
+    const approval = await withUserMcpTools({ userId: req.user.id, database: pool }, () =>
+      editPendingApproval({
+        userId: req.user.id,
+        approvalId: req.params.approvalId,
+        input: req.body.input,
+        database: pool,
+      }))
+    res.json({ approval })
   } catch (error) {
     next(error)
   }

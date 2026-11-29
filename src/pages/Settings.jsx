@@ -43,6 +43,12 @@ export default function Settings() {
   const [providerTestBusy, setProviderTestBusy] = useState("");
   const [computerToken, setComputerToken] = useState("");
   const [computerNotice, setComputerNotice] = useState("");
+  const [tavilySettings, setTavilySettings] = useState({ configured: false, keySuffix: null });
+  const [tavilyKey, setTavilyKey] = useState("");
+  const [tavilyStatus, setTavilyStatus] = useState(null);
+  const [tavilyBusy, setTavilyBusy] = useState(false);
+  const [tavilyError, setTavilyError] = useState("");
+  const [tavilyNotice, setTavilyNotice] = useState("");
   const computerAgent = useComputerAgent();
 
   useEffect(() => {
@@ -83,6 +89,12 @@ export default function Settings() {
         (providers || []).filter((provider) => ["workers_ai", "groq", "openrouter", "gemini", "worker1"].includes(provider.id))
       ))
       .catch(() => setProviderStatus({ workers_ai: { status: "failed", error: "Provider status couldn't be loaded." } }));
+  }, []);
+
+  useEffect(() => {
+    api.settings.tavily()
+      .then(setTavilySettings)
+      .catch((requestError) => setTavilyError(requestError.message || "Tavily settings couldn't be loaded."));
   }, []);
 
   const testProvider = async (provider) => {
@@ -195,6 +207,59 @@ export default function Settings() {
     }
   };
 
+  const saveTavily = async () => {
+    if (!tavilyKey.trim() || tavilyBusy) return;
+    setTavilyBusy(true);
+    setTavilyError("");
+    setTavilyNotice("");
+    try {
+      const saved = await api.settings.saveTavily(tavilyKey);
+      setTavilySettings(saved);
+      setTavilyKey("");
+      setTavilyStatus(null);
+      setTavilyNotice("Tavily API key saved securely. Test the connection before using web search.");
+    } catch (requestError) {
+      setTavilyError(requestError.message || "The Tavily API key couldn't be saved.");
+    } finally {
+      setTavilyBusy(false);
+    }
+  };
+
+  const testTavily = async () => {
+    if (tavilyBusy) return;
+    setTavilyBusy(true);
+    setTavilyError("");
+    setTavilyNotice("");
+    setTavilyStatus("testing");
+    try {
+      const result = await api.settings.testTavily();
+      setTavilyStatus("connected");
+      setTavilyNotice(`Tavily connection test passed · ${result.resultCount} result returned.`);
+    } catch (requestError) {
+      setTavilyStatus("failed");
+      setTavilyError(requestError.message || "Tavily connection test failed.");
+    } finally {
+      setTavilyBusy(false);
+    }
+  };
+
+  const deleteTavily = async () => {
+    if (tavilyBusy) return;
+    setTavilyBusy(true);
+    setTavilyError("");
+    setTavilyNotice("");
+    try {
+      await api.settings.deleteTavily();
+      setTavilySettings({ configured: false, keySuffix: null });
+      setTavilyStatus(null);
+      setTavilyNotice("The Tavily API key was removed.");
+    } catch (requestError) {
+      setTavilyError(requestError.message || "The Tavily API key couldn't be removed.");
+    } finally {
+      setTavilyBusy(false);
+    }
+  };
+
   return (
     <PageContainer
       title="Settings"
@@ -278,6 +343,65 @@ export default function Settings() {
           })}
         </div>
         {settingsError && <p className="mt-3 text-[12.5px] text-destructive">{settingsError}</p>}
+      </Section>
+
+      <Section title="Web Search" description="Connect Tavily for real public web search results. The API key is encrypted on the server and never returned to this page.">
+        <div className="max-w-xl space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
+            <span>Tavily API Key</span>
+            <span className={
+              tavilyStatus === "connected" ? "text-emerald-600" :
+                tavilyStatus === "failed" ? "text-destructive" :
+                  "text-muted-foreground"
+            }>
+              {tavilyStatus === "testing" ? "Testing…" :
+                tavilyStatus === "connected" ? "Connected · test passed" :
+                  tavilyStatus === "failed" ? "Test failed" :
+                    tavilySettings.configured ? `Configured · key ending in ${tavilySettings.keySuffix}` : "Not configured"}
+            </span>
+          </div>
+          <div className="flex flex-col gap-2 sm:flex-row">
+            <input
+              type="password"
+              autoComplete="new-password"
+              value={tavilyKey}
+              onChange={(event) => setTavilyKey(event.target.value)}
+              placeholder="Paste your Tavily API key"
+              aria-label="Tavily API Key"
+              className="h-10 min-w-0 flex-1 rounded-xl border border-border/80 bg-background px-3 text-sm text-foreground placeholder:text-muted-foreground/70 focus:outline-none focus:ring-2 focus:ring-ring/20"
+            />
+            <button
+              type="button"
+              disabled={!tavilyKey.trim() || tavilyBusy}
+              onClick={saveTavily}
+              className="inline-flex h-10 items-center justify-center gap-2 rounded-xl bg-primary px-4 text-xs font-medium text-primary-foreground disabled:opacity-50"
+            >
+              {tavilyBusy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+              Save key
+            </button>
+            <button
+              type="button"
+              disabled={!tavilySettings.configured || tavilyBusy}
+              onClick={testTavily}
+              className="inline-flex h-10 items-center justify-center gap-2 rounded-xl border border-border px-4 text-xs font-medium text-muted-foreground disabled:opacity-50"
+            >
+              Test
+            </button>
+            {tavilySettings.configured && (
+              <button
+                type="button"
+                disabled={tavilyBusy}
+                onClick={deleteTavily}
+                aria-label="Remove Tavily API key"
+                className="inline-flex h-10 items-center justify-center rounded-xl border border-border px-3 text-muted-foreground disabled:opacity-50"
+              >
+                <Trash2 className="h-4 w-4" />
+              </button>
+            )}
+          </div>
+          {tavilyError && <p role="alert" className="text-xs text-destructive">{tavilyError}</p>}
+          {tavilyNotice && <p role="status" className="text-xs text-muted-foreground">{tavilyNotice}</p>}
+        </div>
       </Section>
 
       <Section title="AI provider" description="Fallback chain: Groq → Workers AI → OpenRouter → Gemini → configured AI Worker 1 → local text response.">

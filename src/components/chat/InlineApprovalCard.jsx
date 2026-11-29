@@ -1,0 +1,191 @@
+import React, { useEffect, useState } from "react";
+import { Check, Loader2, Pencil, X } from "lucide-react";
+import { useComputerAgent } from "@/components/computer/ComputerAgentContext";
+
+const EDITABLE_TOOL_IDS = new Set([
+  "linkedin_post",
+  "gmail_send",
+  "sheets_append",
+  "sheets_update",
+  "calendar_create",
+  "calendar_delete",
+  "computer_click",
+  "computer_type",
+  "computer_scroll",
+  "computer_open_app",
+  "computer_open_file",
+  "computer_open_url",
+  "computer_key",
+]);
+
+export default function InlineApprovalCard({ approval, onDecide, onEdit }) {
+  const [editing, setEditing] = useState(false);
+  const [editedInput, setEditedInput] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [beforeScreenshot, setBeforeScreenshot] = useState(null);
+  const computerAgent = useComputerAgent();
+  const isComputerAction = approval.tool_id?.startsWith("computer_") && approval.tool_id !== "computer_screenshot";
+  const canEdit = EDITABLE_TOOL_IDS.has(approval.tool_id) && approval.input;
+  const decided = approval.status && approval.status !== "pending";
+
+  useEffect(() => {
+    setEditedInput(JSON.stringify(approval.input || {}, null, 2));
+  }, [approval.id, approval.input]);
+
+  useEffect(() => {
+    let active = true;
+    if (!isComputerAction || decided) {
+      return () => { active = false; };
+    }
+    if (computerAgent.status !== "connected") {
+      setBeforeScreenshot(null);
+      return () => { active = false; };
+    }
+    computerAgent.request("computer_screenshot", {})
+      .then((result) => {
+        if (active && result?.screenshot?.mimeType === "image/png") {
+          setBeforeScreenshot(result.screenshot);
+        }
+      })
+      .catch((requestError) => {
+        if (active) setError(requestError.message || "Could not capture the required before-action screenshot.");
+      });
+    return () => { active = false; };
+  }, [approval.id, computerAgent.request, computerAgent.status, decided, isComputerAction]);
+
+  const decide = async (decision) => {
+    setBusy(true);
+    setError("");
+    try {
+      let screenshot = null;
+      if (decision === "approved" && isComputerAction) {
+        if (computerAgent.status !== "connected") {
+          throw new Error("Connect the local Biz computer agent before approving this action.");
+        }
+        const fresh = await computerAgent.request("computer_screenshot", {});
+        if (fresh?.screenshot?.mimeType !== "image/png") {
+          throw new Error("A before-action screenshot is required before approval.");
+        }
+        screenshot = fresh.screenshot;
+        setBeforeScreenshot(screenshot);
+      }
+      await onDecide(approval, decision, screenshot);
+    } catch (requestError) {
+      setError(requestError.message || "The approval decision couldn't be saved.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const saveEdit = async () => {
+    setBusy(true);
+    setError("");
+    try {
+      const input = JSON.parse(editedInput);
+      if (!input || typeof input !== "object" || Array.isArray(input)) {
+        throw new Error("Edit the action as a JSON object.");
+      }
+      const updated = await onEdit(approval, input);
+      setEditedInput(JSON.stringify(updated.input, null, 2));
+      setEditing(false);
+    } catch (requestError) {
+      setError(requestError instanceof SyntaxError
+        ? "The edited action must be valid JSON."
+        : requestError.message || "The action couldn't be edited.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <section aria-label="Approval request" className="mt-4 overflow-hidden rounded-xl border border-primary/25 bg-card/80">
+      <div className="border-b border-border/70 bg-primary/[0.05] px-3.5 py-2.5">
+        <p className="text-xs font-semibold text-foreground">{approval.tool_name || "Biz action"} · Approval required</p>
+        <p className="mt-1 whitespace-pre-wrap text-xs leading-relaxed text-muted-foreground">{approval.description}</p>
+      </div>
+      {isComputerAction && (
+        <div className="border-b border-border/70 px-3.5 py-3">
+          <p className="text-xs font-medium">Screenshot before this action</p>
+          {beforeScreenshot?.data ? (
+            <img
+              src={`data:image/png;base64,${beforeScreenshot.data}`}
+              alt="Desktop before the proposed computer action"
+              className="mt-2 max-h-72 w-full rounded-lg border border-border object-contain"
+            />
+          ) : (
+            <p className="mt-2 text-xs text-muted-foreground">
+              {computerAgent.status === "connected" ? "Capturing screenshot…" : "Pair the local computer agent in Settings to review and approve this action."}
+            </p>
+          )}
+        </div>
+      )}
+      {approval.computerAfter?.screenshot_after?.data && (
+        <div className="border-b border-border/70 px-3.5 py-3">
+          <p className="text-xs font-medium">Screenshot after the action</p>
+          <img
+            src={`data:image/png;base64,${approval.computerAfter.screenshot_after.data}`}
+            alt="Desktop after the approved computer action"
+            className="mt-2 max-h-72 w-full rounded-lg border border-border object-contain"
+          />
+        </div>
+      )}
+      {approval.computerAfter?.error?.message && (
+        <p role="alert" className="border-b border-border/70 px-3.5 py-3 text-xs text-destructive">
+          The local action failed: {approval.computerAfter.error.message}
+        </p>
+      )}
+      {editing && (
+        <div className="px-3.5 pt-3">
+          <label className="mb-1.5 block text-xs font-medium" htmlFor={`approval-edit-${approval.id}`}>Edit action data</label>
+          <textarea
+            id={`approval-edit-${approval.id}`}
+            value={editedInput}
+            onChange={(event) => setEditedInput(event.target.value)}
+            rows={Math.min(10, Math.max(4, editedInput.split("\n").length))}
+            spellCheck={false}
+            className="w-full rounded-lg border border-border bg-background p-2.5 font-mono text-xs text-foreground outline-none focus:ring-2 focus:ring-ring/20"
+          />
+        </div>
+      )}
+      {error && <p role="alert" className="px-3.5 pt-2 text-xs text-destructive">{error}</p>}
+      {!decided ? (
+        <div className="flex flex-wrap gap-2 p-3.5">
+          {editing ? (
+            <>
+              <button type="button" disabled={busy} onClick={saveEdit} className="rounded-lg bg-primary px-3 py-2 text-xs font-semibold text-primary-foreground disabled:opacity-50">
+                {busy && <Loader2 className="mr-1 inline h-3.5 w-3.5 animate-spin" />}Save edit
+              </button>
+              <button type="button" disabled={busy} onClick={() => setEditing(false)} className="rounded-lg border border-border px-3 py-2 text-xs text-muted-foreground disabled:opacity-50">Cancel edit</button>
+            </>
+          ) : (
+            <>
+              <button
+                type="button"
+                disabled={busy || (isComputerAction && (!beforeScreenshot?.data || computerAgent.status !== "connected"))}
+                onClick={() => decide("approved")}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-primary px-3 py-2 text-xs font-semibold text-primary-foreground disabled:opacity-50"
+              >
+                {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Check className="h-3.5 w-3.5" />}Approve
+              </button>
+              <button type="button" disabled={busy} onClick={() => decide("denied")} className="inline-flex items-center gap-1.5 rounded-lg border border-border px-3 py-2 text-xs font-medium text-muted-foreground disabled:opacity-50">
+                <X className="h-3.5 w-3.5" />Reject
+              </button>
+              {canEdit && (
+                <button type="button" disabled={busy} onClick={() => setEditing(true)} className="inline-flex items-center gap-1.5 rounded-lg border border-border px-3 py-2 text-xs font-medium text-muted-foreground disabled:opacity-50">
+                  <Pencil className="h-3.5 w-3.5" />Edit
+                </button>
+              )}
+            </>
+          )}
+        </div>
+      ) : (
+        <p role="status" className="px-3.5 py-3 text-xs text-muted-foreground">
+          {approval.status === "approved" ? "Approved. Biz is continuing the action." :
+            approval.status === "denied" ? "Ok, cancelled. What next?" :
+              approval.status === "completed" ? "Done." : approval.status}
+        </p>
+      )}
+    </section>
+  );
+}

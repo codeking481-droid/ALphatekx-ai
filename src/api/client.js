@@ -91,6 +91,13 @@ export const api = {
       body: { provider, api_key: apiKey },
     }),
     deleteKey: (provider) => request(`/api/settings/keys/${encodeURIComponent(provider)}`, { method: 'DELETE' }),
+    tavily: () => request('/api/settings/tavily'),
+    saveTavily: (apiKey) => request('/api/settings/tavily', {
+      method: 'PUT',
+      body: { api_key: apiKey },
+    }),
+    testTavily: () => request('/api/settings/tavily/test', { method: 'POST', body: {} }),
+    deleteTavily: () => request('/api/settings/tavily', { method: 'DELETE' }),
     plan: () => request('/api/settings/plan'),
   },
   providers: {
@@ -118,6 +125,10 @@ export const api = {
   },
   approvals: {
     list: () => request('/api/approvals'),
+    edit: (id, input) => request(`/api/approvals/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: { input },
+    }),
     decide: (id, decision, rememberForWorkspace = false, computerScreenshotBefore = null) => request(`/api/approvals/${encodeURIComponent(id)}`, {
       method: 'POST',
       body: {

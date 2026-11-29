@@ -6,6 +6,7 @@ import {
   findProjectByName,
   findProjectMention,
   getProjectDetails,
+  listProjects,
   parseCreateProjectRequest,
   persistTaskPlan,
 } from './service.js'
@@ -196,6 +197,22 @@ test('project details combine owned tasks, jobs, memories, and skills used', asy
   assert.equal(details.memories.length, 1)
   assert.deepEqual(details.skillsUsed, ['example-sell-skinsnap'])
   assert.equal(queries.length, 5)
+})
+
+test('projects remain available when optional task counts fail', async () => {
+  const projects = await listProjects('user-1', {
+    async query(sql) {
+      if (sql.includes('FROM projects p WHERE')) return { rows: [{ id: 'project-1', name: 'SkinSnap' }] }
+      if (sql.includes('FROM tasks')) throw Object.assign(new Error('tasks table unavailable'), { code: '42P01' })
+      if (sql.includes('LEFT JOIN jobs')) return { rows: [{ project_id: 'project-1', job_count: 2 }] }
+      assert.fail(`Unexpected query: ${sql}`)
+    },
+  })
+
+  assert.equal(projects.length, 1)
+  assert.equal(projects[0].task_count, 0)
+  assert.equal(projects[0].completed_task_count, 0)
+  assert.equal(projects[0].job_count, 2)
 })
 
 test('project deletion preserves other tasks and removes dangling dependencies', async () => {
