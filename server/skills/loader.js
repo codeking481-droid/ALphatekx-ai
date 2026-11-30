@@ -12,8 +12,9 @@ const BUILTIN_TOOL_IDS = new Set(['web_search', 'file_read', 'file_list', 'file_
 const DEFAULT_SKILL_TOOL_IDS = new Set(['web_search', 'file_read', 'file_list'])
 const SKILL_CREATION_TYPES = new Set(['text', 'file', 'animation'])
 const MATCH_STOP_WORDS = new Set([
-  'a', 'about', 'an', 'and', 'can', 'create', 'do', 'for', 'from', 'generate', 'help', 'i',
-  'in', 'make', 'me', 'my', 'of', 'on', 'please', 'the', 'to', 'with', 'write', 'you',
+  'a', 'about', 'an', 'and', 'any', 'answer', 'can', 'create', 'do', 'exactly', 'for', 'from',
+  'generate', 'help', 'i', 'in', 'make', 'me', 'my', 'not', 'of', 'on', 'only', 'please',
+  'the', 'to', 'tool', 'tools', 'use', 'with', 'write', 'you',
 ])
 const TEXT_ASSET_EXTENSIONS = new Set([
   '.csv', '.css', '.html', '.js', '.jsx', '.json', '.md', '.py', '.sh', '.svg', '.ts',
@@ -307,17 +308,21 @@ export function matchSkill(message, skills, {
     ]
     let score = 0
     const matchedTokens = new Set()
+    const tokenWeights = new Map()
     for (const { value, weight } of fields) {
       const fieldTokens = tokenize(value)
       for (const token of requestTokens) {
         if (fieldTokens.has(token)) {
-          score += weight * (token.length >= 7 ? 1.2 : 1)
           matchedTokens.add(token)
+          tokenWeights.set(token, Math.max(tokenWeights.get(token) || 0, weight))
         }
       }
       for (const token of contextTokens) {
         if (fieldTokens.has(token) && !requestTokens.has(token)) score += weight * 0.1
       }
+    }
+    for (const [token, weight] of tokenWeights) {
+      score += weight * (token.length >= 7 ? 1.2 : 1)
     }
     if (requestIntent && requestIntent === inferIntent(`${skill.name} ${skill.description} ${(skill.keywords || []).join(' ')} ${skill.body || ''}`)) {
       score += 1.5

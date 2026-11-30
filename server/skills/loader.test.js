@@ -49,6 +49,18 @@ test('skill matching chooses the strongest enabled description match and ignores
   assert.equal(matchSkill('Sell SkinSnap to UK companies', skills.map((skill) => ({ ...skill, enabled: false }))), null)
 })
 
+test('a generic reply request does not activate the LinkedIn skill', () => {
+  const skill = {
+    name: 'manage-linkedin',
+    description: 'Draft and manage LinkedIn posts, comments, replies, and people searches.',
+    body: 'Use this skill when asked to reply to a comment. Do not call a tool without approval.',
+    enabled: true,
+  }
+
+  assert.equal(matchSkill('Reply with exactly the answer to 2 + 2. Do not use any tools.', [skill]), null)
+  assert.equal(matchSkill('Draft a LinkedIn post about Python.', [skill])?.name, 'manage-linkedin')
+})
+
 test('active LinkedIn skill stays selected for date and schedule follow-ups', () => {
   const skills = [
     { name: 'manage-linkedin', description: 'Manage LinkedIn posts and schedules.', enabled: true },
