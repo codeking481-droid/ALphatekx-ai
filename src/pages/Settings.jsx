@@ -6,6 +6,7 @@ import { api } from "@/api/client";
 import PageContainer from "@/components/layout/PageContainer";
 import Section from "@/components/settings/Section";
 import { applyTheme, getTheme, setTheme } from "@/lib/theme";
+import { getBizBuddyEnabled, setBizBuddyEnabled } from "@/lib/biz-buddy";
 import { cn } from "@/lib/utils";
 import {
   getComputerPairingId,
@@ -37,6 +38,8 @@ export default function Settings() {
   const [error, setError] = useState("");
   const [settingsError, setSettingsError] = useState("");
   const [theme, setThemeChoice] = useState(getTheme());
+  const [bizBuddyEnabled, setBizBuddyEnabledState] = useState(getBizBuddyEnabled);
+  const [bizBuddyPreferenceError, setBizBuddyPreferenceError] = useState("");
   const [keyProviders, setKeyProviders] = useState([]);
   const [savedKeys, setSavedKeys] = useState([]);
   const [keyInputs, setKeyInputs] = useState(/** @type {Record<string, string>} */ ({}));
@@ -260,6 +263,15 @@ export default function Settings() {
     }
   };
 
+  const changeBizBuddyEnabled = (enabled) => {
+    setBizBuddyEnabledState(enabled);
+    setBizBuddyPreferenceError(
+      setBizBuddyEnabled(enabled)
+        ? ""
+        : "This browser couldn't save the Biz Buddy preference. It will apply until you leave this page.",
+    );
+  };
+
   const saveKey = async (provider) => {
     const apiKey = keyInputs[provider] || "";
     if (!apiKey.trim() || keyBusy) return;
@@ -476,6 +488,34 @@ export default function Settings() {
           })}
         </div>
         {settingsError && <p className="mt-3 text-[12.5px] text-destructive">{settingsError}</p>}
+      </Section>
+
+      <Section title="Biz Buddy" description="Show Biz's animated companion in Chat. This preference is saved on this device.">
+        <div className="flex max-w-md items-center justify-between gap-4 rounded-xl border border-border/70 px-4 py-3">
+          <div className="min-w-0">
+            <p className="text-[13.5px] font-medium text-foreground">
+              Biz Buddy: {bizBuddyEnabled ? "On" : "Off"}
+            </p>
+            <p className="mt-1 text-xs text-muted-foreground">
+              Show the buddy while you chat and while Biz works.
+            </p>
+          </div>
+          <button
+            type="button"
+            role="switch"
+            aria-checked={bizBuddyEnabled}
+            aria-label="Biz Buddy"
+            onClick={() => changeBizBuddyEnabled(!bizBuddyEnabled)}
+            className={`relative h-6 w-11 shrink-0 rounded-full transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background ${bizBuddyEnabled ? "bg-primary" : "bg-muted"}`}
+          >
+            <span
+              className={`absolute top-1 h-4 w-4 rounded-full bg-background shadow transition-transform ${bizBuddyEnabled ? "translate-x-6" : "translate-x-1"}`}
+            />
+          </button>
+        </div>
+        {bizBuddyPreferenceError && (
+          <p role="alert" className="mt-2 text-[12.5px] text-destructive">{bizBuddyPreferenceError}</p>
+        )}
       </Section>
 
       <Section title="Web Search" description="Connect Tavily for real public web search results. The API key is encrypted on the server and never returned to this page.">

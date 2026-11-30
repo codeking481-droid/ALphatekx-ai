@@ -179,115 +179,17 @@ export default function Composer({
           </div>
         )}
 
-        <textarea
-          ref={textareaRef}
-          rows={1}
-          value={value}
-          onChange={handleInput}
-          onKeyDown={handleKeyDown}
-          placeholder="Message Biz"
-          className="max-h-[220px] min-h-12 w-full resize-none bg-transparent px-1 pb-3 pt-1 text-[16px] leading-[1.6] text-foreground placeholder:text-muted-foreground/70 focus:outline-none"
-        />
-
-        <div className="flex items-center gap-0.5">
+        <div className="flex min-w-0 items-end gap-2">
           <input ref={fileRef} type="file" multiple className="hidden" onChange={handleFiles} />
-          <button
-            type="button"
-            onClick={() => fileRef.current?.click()}
-            aria-label="Attach a file"
-            title="Attach a file"
-            className={iconButton}
-          >
-            {uploading ? (
-              <Loader2 className="h-4 w-4 animate-spin" strokeWidth={1.8} />
-            ) : (
-              <Paperclip className="h-5 w-5" strokeWidth={1.7} />
-            )}
-          </button>
-
-          <button
-            type="button"
-            onClick={toggleDictation}
-            aria-label={listening ? "Stop dictation" : "Dictate a message"}
-            title="Dictate a message"
-            className={cn(
-              iconButton,
-              listening && "bg-primary/[0.15] text-primary hover:bg-primary/20 hover:text-primary"
-            )}
-          >
-            {listening ? (
-              <Square className="h-3 w-3" strokeWidth={2} fill="currentColor" />
-            ) : (
-              <Mic className="h-5 w-5" strokeWidth={1.7} />
-            )}
-          </button>
-
-          <button
-            type="button"
-            onClick={onVoice}
-            aria-label="Start voice conversation"
-            title="Voice conversation"
-            className={iconButton}
-          >
-            <AudioLines className="h-5 w-5" strokeWidth={1.7} />
-          </button>
-
-          <div className="ml-1 flex items-center rounded-full border border-border/70 p-0.5" role="group" aria-label="Computer mode">
-            <button
-              type="button"
-              onClick={() => onComputerModeChange("laptop")}
-              aria-pressed={computerMode === "laptop"}
-              title="Use my paired laptop"
-              className={cn(
-                "inline-flex h-8 items-center gap-1 rounded-full px-2 text-[10px] font-medium transition-colors",
-                computerMode === "laptop" ? "bg-primary/[0.12] text-primary" : "text-muted-foreground hover:text-foreground"
-              )}
-            >
-              <Laptop className="h-3.5 w-3.5" /> My Laptop
-            </button>
-            <button
-              type="button"
-              onClick={() => onComputerModeChange("biz")}
-              aria-pressed={computerMode === "biz"}
-              title="Use Biz's isolated browser"
-              className={cn(
-                "inline-flex h-8 items-center gap-1 rounded-full px-2 text-[10px] font-medium transition-colors",
-                computerMode === "biz" ? "bg-primary/[0.12] text-primary" : "text-muted-foreground hover:text-foreground"
-              )}
-            >
-              <Cloud className="h-3.5 w-3.5" /> Biz Computer
-            </button>
-          </div>
-
-          <label className="ml-1 flex h-9 max-w-[190px] items-center gap-1.5 rounded-full border border-border/70 px-2 text-[11.5px] text-muted-foreground">
-            <FolderKanban className="h-3.5 w-3.5 shrink-0" strokeWidth={1.7} />
-            <select
-              aria-label="Project"
-              value={selectedProjectId}
-              onChange={(event) => onProjectChange(event.target.value)}
-              className="min-w-0 max-w-[150px] bg-transparent text-xs text-foreground outline-none"
-            >
-              <option value="">General</option>
-              {projects.map((project) => (
-                <option key={project.id} value={project.id}>{project.name}</option>
-              ))}
-            </select>
-          </label>
-
-          {linkedinConnected && (
-            <button
-              type="button"
-              onClick={() => submit(`Post to LinkedIn: ${value.trim()}`)}
-              disabled={!value.trim() || !canSend}
-              title="Send this draft through Biz; review it in Approvals"
-              aria-label="Use LinkedIn tool and review the post in Approvals"
-              className="inline-flex h-10 items-center gap-2 rounded-full border border-primary/70 px-3 text-xs font-semibold text-primary transition-colors hover:bg-primary/[0.15] disabled:opacity-40"
-            >
-              <Linkedin className="h-4 w-4 text-[#0A66C2]" />
-              <span>LinkedIn</span>
-            </button>
-          )}
-
+          <textarea
+            ref={textareaRef}
+            rows={1}
+            value={value}
+            onChange={handleInput}
+            onKeyDown={handleKeyDown}
+            placeholder="Message Biz..."
+            className="max-h-[220px] min-h-12 min-w-0 flex-1 resize-none bg-transparent px-1 pb-2 pt-1 text-[16px] leading-[1.6] text-foreground placeholder:text-muted-foreground/70 focus:outline-none"
+          />
           <button
             type="button"
             onClick={() => submit()}
@@ -295,7 +197,7 @@ export default function Composer({
             aria-label="Send message"
             title="Send"
             className={cn(
-              "ml-auto flex h-11 w-11 items-center justify-center rounded-full transition-all",
+              "flex h-11 w-11 shrink-0 items-center justify-center rounded-full transition-all",
               canSend
                 ? "bg-primary text-white hover:opacity-90"
                 : "bg-muted text-muted-foreground/50"
@@ -307,6 +209,110 @@ export default function Composer({
               <ArrowUp className="h-5 w-5" strokeWidth={2.1} />
             )}
           </button>
+        </div>
+
+        <div className="mt-2 flex min-w-0 flex-wrap items-center justify-between gap-2">
+          <div className="flex shrink-0 items-center gap-2">
+            <button
+              type="button"
+              onClick={() => fileRef.current?.click()}
+              aria-label="Attach a file"
+              title="Attach a file"
+              className={cn(iconButton, "h-9 w-9")}
+            >
+              {uploading ? (
+                <Loader2 className="h-4 w-4 animate-spin" strokeWidth={1.8} />
+              ) : (
+                <Paperclip className="h-5 w-5" strokeWidth={1.7} />
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={toggleDictation}
+              aria-label={listening ? "Stop dictation" : "Dictate a message"}
+              title="Dictate a message"
+              className={cn(
+                iconButton,
+                "h-9 w-9",
+                listening && "bg-primary/[0.15] text-primary hover:bg-primary/20 hover:text-primary"
+              )}
+            >
+              {listening ? (
+                <Square className="h-3 w-3" strokeWidth={2} fill="currentColor" />
+              ) : (
+                <Mic className="h-5 w-5" strokeWidth={1.7} />
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={onVoice}
+              aria-label="Start voice conversation"
+              title="Voice conversation"
+              className={cn(iconButton, "h-9 w-9")}
+            >
+              <AudioLines className="h-5 w-5" strokeWidth={1.7} />
+            </button>
+          </div>
+
+          <div className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-2">
+            <div className="flex shrink-0 items-center gap-1 rounded-full border border-border/70 p-0.5" role="group" aria-label="Computer mode">
+              <button
+                type="button"
+                onClick={() => onComputerModeChange("laptop")}
+                aria-pressed={computerMode === "laptop"}
+                title="Use my paired laptop"
+                className={cn(
+                  "inline-flex h-8 shrink-0 items-center gap-1 whitespace-nowrap rounded-full px-2 text-[10px] font-medium transition-colors",
+                  computerMode === "laptop" ? "bg-primary/[0.12] text-primary" : "text-muted-foreground hover:text-foreground"
+                )}
+              >
+                <Laptop className="h-3.5 w-3.5" /> My Laptop
+              </button>
+              <button
+                type="button"
+                onClick={() => onComputerModeChange("biz")}
+                aria-pressed={computerMode === "biz"}
+                title="Use Biz's isolated browser"
+                className={cn(
+                  "inline-flex h-8 shrink-0 items-center gap-1 whitespace-nowrap rounded-full px-2 text-[10px] font-medium transition-colors",
+                  computerMode === "biz" ? "bg-primary/[0.12] text-primary" : "text-muted-foreground hover:text-foreground"
+                )}
+              >
+                <Cloud className="h-3.5 w-3.5" /> Biz Computer
+              </button>
+            </div>
+
+            <label className="flex h-9 shrink-0 items-center gap-1.5 rounded-full border border-border/70 px-2 text-[11.5px] text-muted-foreground">
+              <FolderKanban className="h-3.5 w-3.5 shrink-0" strokeWidth={1.7} />
+              <select
+                aria-label="Project"
+                value={selectedProjectId}
+                onChange={(event) => onProjectChange(event.target.value)}
+                className="w-[84px] min-w-0 truncate bg-transparent text-xs text-foreground outline-none"
+              >
+                <option value="">General</option>
+                {projects.map((project) => (
+                  <option key={project.id} value={project.id}>{project.name}</option>
+                ))}
+              </select>
+            </label>
+
+            {linkedinConnected && (
+              <button
+                type="button"
+                onClick={() => submit(`Post to LinkedIn: ${value.trim()}`)}
+                disabled={!value.trim() || !canSend}
+                title="Send this draft through Biz; review it in Approvals"
+                aria-label="Use LinkedIn tool and review the post in Approvals"
+                className="inline-flex h-10 items-center gap-2 rounded-full border border-primary/70 px-3 text-xs font-semibold text-primary transition-colors hover:bg-primary/[0.15] disabled:opacity-40"
+              >
+                <Linkedin className="h-4 w-4 text-[#0A66C2]" />
+                <span>LinkedIn</span>
+              </button>
+            )}
+          </div>
         </div>
       </div>
 

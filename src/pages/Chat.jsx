@@ -3,6 +3,7 @@ import { useNavigate, useParams } from "react-router-dom";
 import { Loader2, X } from "lucide-react";
 
 import ChatWelcome from "@/components/chat/ChatWelcome";
+import BizBuddy from "@/components/chat/BizBuddy";
 import MessageList from "@/components/chat/MessageList";
 import Composer from "@/components/chat/Composer";
 import QuestionCard, { getClarificationQuestions } from "@/components/chat/QuestionCard";
@@ -10,6 +11,7 @@ import VoiceMode from "@/components/voice/VoiceMode";
 import { BizBrowserPreview, mergeBizBrowserProgress } from "@/components/chat/LiveVideo.js";
 import { useComputerAgent } from "@/components/computer/ComputerAgentContext";
 import { api } from "@/api/client";
+import { getBizBuddyEnabled, getBizBuddyState } from "@/lib/biz-buddy";
 import { isUiPreview } from "@/lib/ui-preview";
 
 function userTimezone() {
@@ -26,6 +28,7 @@ export default function Chat() {
   const scrollRef = useRef(null);
   const loadedIdRef = useRef(null);
   const activePollRef = useRef(null);
+  const buddyDoneTimerRef = useRef(null);
   const commandMessagesRef = useRef(new Map());
   const connectionNoticeRef = useRef("");
   const computerAgent = useComputerAgent();
@@ -41,9 +44,27 @@ export default function Chat() {
   const [bizBrowserProgress, setBizBrowserProgress] = useState(null);
   const [coderBuildProgress, setCoderBuildProgress] = useState(null);
   const [computerMode, setComputerMode] = useState(/** @type {"laptop" | "biz"} */ ("laptop"));
+  const [bizBuddyEnabled] = useState(getBizBuddyEnabled);
+  const [buddyJobStage, setBuddyJobStage] = useState("");
+  const [buddyDone, setBuddyDone] = useState(false);
   const [showAds, setShowAds] = useState(false);
   const [projects, setProjects] = useState([]);
   const [selectedProjectId, setSelectedProjectId] = useState("");
+  const buddyState = getBizBuddyState({
+    enabled: bizBuddyEnabled,
+    value,
+    sending,
+    activeJobId,
+    jobStage: buddyJobStage,
+    done: buddyDone,
+  });
+  const markBuddyDone = useCallback(() => {
+    setBuddyDone(true);
+    window.clearTimeout(buddyDoneTimerRef.current);
+    buddyDoneTimerRef.current = window.setTimeout(() => setBuddyDone(false), 1800);
+  }, []);
+
+  useEffect(() => () => window.clearTimeout(buddyDoneTimerRef.current), []);
   const handleBizBrowserStreamEnded = useCallback(() => {
     setBizBrowserProgress((current) => current
       ? { ...current, stream_open: false }
@@ -266,6 +287,7 @@ export default function Chat() {
       let submittedJobId = null;
       setBizBrowserProgress(null);
       setCoderBuildProgress(null);
+      setBuddyJobStage("");
       setMessages((prev) => [...prev, { id: tempId, role: "user", content: text, attachments }]);
       setMessages((prev) => [...prev, { id: assistantId, role: "assistant", content: "Queued for the worker…" }]);
       setSending(true);
@@ -295,6 +317,7 @@ export default function Chat() {
         activePollRef.current = controller;
         const job = await pollJob(submittedJobId, controller.signal, (update) => {
           const progress = update.progress?.message || "Working on your task…";
+          setBuddyJobStage(update.progress?.stage || "");
           setJobProgress(progress);
           if (update.progress?.stage === "biz_browser") {
             setBizBrowserProgress((current) => mergeBizBrowserProgress(current, {
@@ -316,7 +339,9 @@ export default function Chat() {
           ));
         });
         applyJobResult(assistantId, job);
+        markBuddyDone();
         setActiveJobId(null);
+        setBuddyJobStage("");
         setJobProgress("");
         activePollRef.current = null;
         setSending(false);
@@ -337,12 +362,13 @@ export default function Chat() {
           setError(requestError.message || "The task was submitted, but its status couldn't be refreshed.");
         }
         setActiveJobId(null);
+        setBuddyJobStage("");
         setJobProgress("");
         setSending(false);
         return true;
       }
     },
-    [applyJobResult, computerMode, conversationId, navigate, sending, selectedProjectId]
+    [applyJobResult, computerMode, conversationId, markBuddyDone, navigate, sending, selectedProjectId]
   );
 
   const handleVoiceAsk = useCallback(
@@ -408,10 +434,12 @@ export default function Chat() {
       }
       if (result.job_id) {
         setActiveJobId(result.job_id);
+        setBuddyJobStage("");
         setJobProgress(decision === "approved" ? "Approval recorded. Biz is continuing the action…" : "Rejected. Biz is recording the cancellation…");
         const controller = new AbortController();
         activePollRef.current = controller;
         const job = await pollJob(result.job_id, controller.signal, (update) => {
+          setBuddyJobStage(update.progress?.stage || "");
           setJobProgress(update.progress?.message || "Continuing the approved task…");
           if (update.progress?.stage === "biz_browser") {
             setBizBrowserProgress((current) => mergeBizBrowserProgress(current, {
@@ -430,7 +458,9 @@ export default function Chat() {
           }
         });
         applyJobResult(message.id, job, decision);
+        markBuddyDone();
         setActiveJobId(null);
+        setBuddyJobStage("");
         setJobProgress("");
         activePollRef.current = null;
         return;
@@ -447,7 +477,7 @@ export default function Chat() {
         : item));
       throw requestError;
     }
-  }, [applyJobResult, messages]);
+  }, [applyJobResult, markBuddyDone, messages]);
 
   useEffect(() => {
     const onComputerResult = async (event) => {
@@ -476,13 +506,16 @@ export default function Chat() {
         activePollRef.current = controller;
         try {
           const job = await pollJob(jobId, controller.signal, (update) => {
+            setBuddyJobStage(update.progress?.stage || "");
             setJobProgress(update.progress?.message || "Biz is recording the local action…");
           });
           applyJobResult(message.id, job, status === "completed" ? "approved" : "computer_failed");
+          if (status === "completed") markBuddyDone();
         } catch (requestError) {
           if (requestError.name !== "AbortError") setError(requestError.message || "The local action result couldn't be refreshed.");
         } finally {
           setActiveJobId(null);
+          setBuddyJobStage("");
           setJobProgress("");
           activePollRef.current = null;
         }
@@ -491,7 +524,7 @@ export default function Chat() {
     };
     window.addEventListener("biz-computer-command-result", onComputerResult);
     return () => window.removeEventListener("biz-computer-command-result", onComputerResult);
-  }, [applyJobResult, messages]);
+  }, [applyJobResult, markBuddyDone, messages]);
 
   const isEmpty = !loading && messages.length === 0;
   const latestAssistant = [...messages].reverse().find((message) => message.role === "assistant");
@@ -540,6 +573,11 @@ export default function Chat() {
 
   return (
     <div className="flex h-full flex-col">
+      {bizBuddyEnabled && (
+        <header className="mx-auto flex h-12 w-full max-w-2xl shrink-0 items-center justify-end px-4 sm:px-8" aria-label="Chat header">
+          <BizBuddy state={buddyState} avatarOnly />
+        </header>
+      )}
       {isEmpty ? (
         <div className="flex min-h-0 flex-1 flex-col">
           <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
@@ -555,6 +593,11 @@ export default function Chat() {
               {error && (
                 <div className="mb-2.5 rounded-xl border border-destructive/25 bg-destructive/[0.06] px-3 py-2 text-[12.5px] text-destructive">
                   {error}
+                </div>
+              )}
+              {bizBuddyEnabled && (
+                <div className="mb-2 flex min-w-0 items-center" aria-label="Biz Buddy status">
+                  <BizBuddy state={buddyState} />
                 </div>
               )}
               {composer}
@@ -649,6 +692,11 @@ export default function Chat() {
               {error && (
                 <div className="mb-2.5 rounded-xl border border-destructive/25 bg-destructive/[0.06] px-3 py-2 text-[12.5px] text-destructive">
                   {error}
+                </div>
+              )}
+              {bizBuddyEnabled && (
+                <div className="mb-2 flex min-w-0 items-center" aria-label="Biz Buddy status">
+                  <BizBuddy state={buddyState} />
                 </div>
               )}
               {composer}

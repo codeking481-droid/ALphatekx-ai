@@ -1,0 +1,120 @@
+.biz-buddy-row {
+  display: inline-flex;
+  min-width: 0;
+  align-items: center;
+  gap: 0.625rem;
+  color: hsl(var(--muted-foreground));
+  font-size: 0.75rem;
+  line-height: 1.25rem;
+}
+
+.biz-buddy-row--avatar-only {
+  width: 3rem;
+  height: 3rem;
+  justify-content: center;
+}
+
+.biz-buddy {
+  display: block;
+  width: 3rem;
+  height: 3rem;
+  flex: 0 0 3rem;
+  overflow: visible;
+}
+
+.biz-buddy__eye {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: biz-buddy-blink 4.8s ease-in-out infinite;
+}
+
+.biz-buddy__arms {
+  transform-box: fill-box;
+  transform-origin: center;
+}
+
+.biz-buddy__code {
+  animation: none;
+}
+
+.biz-buddy[data-state="typing"] .biz-buddy__code,
+.biz-buddy[data-state="responding"] .biz-buddy__code,
+.biz-buddy[data-state="working"] .biz-buddy__code {
+  animation: biz-buddy-code 1.1s steps(2, end) infinite;
+}
+
+.biz-buddy[data-state="typing"] .biz-buddy__arms,
+.biz-buddy[data-state="working"] .biz-buddy__arms {
+  animation: biz-buddy-type 0.22s ease-in-out infinite alternate;
+}
+
+.biz-buddy[data-state="thinking"] {
+  animation: biz-buddy-think 1.8s ease-in-out infinite;
+}
+
+.biz-buddy[data-state="responding"] .biz-buddy__mouth {
+  animation: biz-buddy-talk 0.3s ease-in-out infinite alternate;
+}
+
+.biz-buddy[data-state="done"] .biz-buddy__eye {
+  animation: none;
+}
+
+.biz-buddy-dots {
+  display: inline-flex;
+  gap: 0.15rem;
+  margin-left: 0.2rem;
+}
+
+.biz-buddy-dots i {
+  width: 0.2rem;
+  height: 0.2rem;
+  border-radius: 50%;
+  background: currentColor;
+  animation: biz-buddy-dot 0.9s ease-in-out infinite;
+}
+
+.biz-buddy-dots i:nth-child(2) {
+  animation-delay: 0.15s;
+}
+
+.biz-buddy-dots i:nth-child(3) {
+  animation-delay: 0.3s;
+}
+
+@keyframes biz-buddy-blink {
+  0%, 45%, 49%, 100% { transform: scaleY(1); }
+  47% { transform: scaleY(0.12); }
+}
+
+@keyframes biz-buddy-type {
+  from { transform: translateY(0); }
+  to { transform: translateY(1.5px); }
+}
+
+@keyframes biz-buddy-code {
+  0%, 100% { opacity: 0.45; }
+  50% { opacity: 1; }
+}
+
+@keyframes biz-buddy-think {
+  0%, 100% { transform: rotate(0); }
+  50% { transform: rotate(-3deg) translateY(-1px); }
+}
+
+@keyframes biz-buddy-talk {
+  from { transform: scaleX(0.65); }
+  to { transform: scaleX(1.25); }
+}
+
+@keyframes biz-buddy-dot {
+  0%, 60%, 100% { opacity: 0.35; transform: translateY(0); }
+  30% { opacity: 1; transform: translateY(-2px); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .biz-buddy *,
+  .biz-buddy-dots i {
+    animation: none !important;
+  }
+}
