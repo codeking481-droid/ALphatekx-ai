@@ -37,6 +37,9 @@ export default function Chat() {
   const [voiceOpen, setVoiceOpen] = useState(false);
   const [activeJobId, setActiveJobId] = useState(null);
   const [jobProgress, setJobProgress] = useState("");
+  const [bizBrowserProgress, setBizBrowserProgress] = useState(null);
+  const [coderBuildProgress, setCoderBuildProgress] = useState(null);
+  const [computerMode, setComputerMode] = useState(/** @type {"laptop" | "biz"} */ ("laptop"));
   const [showAds, setShowAds] = useState(false);
   const [projects, setProjects] = useState([]);
   const [selectedProjectId, setSelectedProjectId] = useState("");
@@ -253,6 +256,8 @@ export default function Chat() {
       const tempId = `pending-${Date.now()}`;
       const assistantId = `assistant-pending-${Date.now()}`;
       let submittedJobId = null;
+      setBizBrowserProgress(null);
+      setCoderBuildProgress(null);
       setMessages((prev) => [...prev, { id: tempId, role: "user", content: text, attachments }]);
       setMessages((prev) => [...prev, { id: assistantId, role: "assistant", content: "Queued for the worker…" }]);
       setSending(true);
@@ -263,6 +268,7 @@ export default function Chat() {
           conversation_id: conversationId || null,
           project_id: selectedProjectId || null,
           message: text,
+          computer_mode: computerMode,
           timezone: userTimezone(),
           attachments: attachments.map((file) => ({ name: file.name, url: file.url })),
           ...(clarificationAnswers.length ? { clarification_answers: clarificationAnswers } : {}),
@@ -282,6 +288,18 @@ export default function Chat() {
         const job = await pollJob(submittedJobId, controller.signal, (update) => {
           const progress = update.progress?.message || "Working on your task…";
           setJobProgress(progress);
+          if (update.progress?.stage === "biz_browser") {
+            setBizBrowserProgress((current) => ({ ...current, ...update.progress, screenshot: update.progress.screenshot || current?.screenshot }));
+          }
+          if (update.progress?.stage?.startsWith("coder_")) {
+            setCoderBuildProgress((current) => ({
+              ...current,
+              ...update.progress,
+              screenshot: update.progress.screenshot || current?.screenshot,
+              steps: update.progress.steps || current?.steps,
+              build_log: update.progress.build_log || current?.build_log,
+            }));
+          }
           setMessages((previous) => previous.map((message) =>
             message.id === assistantId ? { ...message, content: progress } : message
           ));
@@ -313,7 +331,7 @@ export default function Chat() {
         return true;
       }
     },
-    [applyJobResult, conversationId, navigate, sending, selectedProjectId]
+    [applyJobResult, computerMode, conversationId, navigate, sending, selectedProjectId]
   );
 
   const handleVoiceAsk = useCallback(
@@ -384,6 +402,18 @@ export default function Chat() {
         activePollRef.current = controller;
         const job = await pollJob(result.job_id, controller.signal, (update) => {
           setJobProgress(update.progress?.message || "Continuing the approved task…");
+          if (update.progress?.stage === "biz_browser") {
+            setBizBrowserProgress((current) => ({ ...current, ...update.progress, screenshot: update.progress.screenshot || current?.screenshot }));
+          }
+          if (update.progress?.stage?.startsWith("coder_")) {
+            setCoderBuildProgress((current) => ({
+              ...current,
+              ...update.progress,
+              screenshot: update.progress.screenshot || current?.screenshot,
+              steps: update.progress.steps || current?.steps,
+              build_log: update.progress.build_log || current?.build_log,
+            }));
+          }
         });
         applyJobResult(message.id, job, decision);
         setActiveJobId(null);
@@ -482,6 +512,8 @@ export default function Chat() {
       projects={projects}
       selectedProjectId={selectedProjectId}
       onProjectChange={changeProject}
+      computerMode={computerMode}
+      onComputerModeChange={setComputerMode}
       sending={sending}
     />
   );
@@ -533,6 +565,54 @@ export default function Chat() {
                   onApprovalDecision={handleApprovalDecision}
                   onApprovalEdit={handleApprovalEdit}
                 />
+              )}
+              {bizBrowserProgress && (
+                <section aria-label="Biz Computer live view" className="mt-4 overflow-hidden rounded-xl border border-primary/25 bg-card/80">
+                  <div className="flex items-center justify-between border-b border-border/70 px-3 py-2">
+                    <span className="text-xs font-semibold">Biz Computer</span>
+                    <span className="text-[10px] font-medium uppercase tracking-wide text-emerald-600">Live</span>
+                  </div>
+                  {bizBrowserProgress.screenshot && (
+                    <img
+                      src={bizBrowserProgress.screenshot}
+                      alt="Current Biz Computer browser screen"
+                      className="max-h-64 w-full bg-black object-contain"
+                    />
+                  )}
+                  {Array.isArray(bizBrowserProgress.steps) && (
+                    <ol className="space-y-1 px-3 py-2 text-[11px] text-muted-foreground">
+                      {bizBrowserProgress.steps.map((step, index) => <li key={`${index}-${step}`}>{step}</li>)}
+                    </ol>
+                  )}
+                </section>
+              )}
+              {coderBuildProgress && (
+                <section aria-label="Biz Coder workflow progress" className="mt-4 overflow-hidden rounded-xl border border-primary/25 bg-card/80">
+                  <div className="flex items-center justify-between border-b border-border/70 px-3 py-2">
+                    <span className="text-xs font-semibold">Biz Coder</span>
+                    <span className="text-[10px] font-medium uppercase tracking-wide text-emerald-600">{coderBuildProgress.stage?.replace("coder_", "").replace("_", " ") || "Working"}</span>
+                  </div>
+                  {coderBuildProgress.message && (
+                    <p className="px-3 pt-2 text-[11px] text-muted-foreground">{coderBuildProgress.message}</p>
+                  )}
+                  {coderBuildProgress.screenshot && (
+                    <img
+                      src={coderBuildProgress.screenshot}
+                      alt="Static preview of the generated project"
+                      className="max-h-64 w-full bg-black object-contain"
+                    />
+                  )}
+                  {Array.isArray(coderBuildProgress.steps) && (
+                    <ol className="space-y-1 px-3 py-2 text-[11px] text-muted-foreground">
+                      {coderBuildProgress.steps.map((step, index) => <li key={`${index}-${step}`}>{step}</li>)}
+                    </ol>
+                  )}
+                  {coderBuildProgress.build_log && (
+                    <pre className="max-h-32 overflow-auto border-t border-border/70 px-3 py-2 text-[10px] leading-relaxed text-muted-foreground">
+                      {coderBuildProgress.build_log}
+                    </pre>
+                  )}
+                </section>
               )}
             </div>
           </div>

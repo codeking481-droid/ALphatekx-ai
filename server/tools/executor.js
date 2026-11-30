@@ -21,6 +21,7 @@ export async function executeTool({
   attempt = null,
   providerId = null,
   forceApproval = false,
+  onProgress = async () => {},
 }) {
   const tool = getTool(toolId)
   if (!tool) throw Object.assign(new Error(`Tool "${toolId}" is not registered.`), { status: 404 })
@@ -36,6 +37,14 @@ export async function executeTool({
   }
   const executionInput = JSON.parse(serializedInput)
   assertToolInput(tool, executionInput)
+  const preview = tool.requiresApproval && tool.prepareApproval
+    ? await tool.prepareApproval({ userId, input: executionInput, database, signal })
+    : null
+  if (preview !== null && (!preview || typeof preview !== 'object' ||
+    typeof preview.screenshot !== 'string' || preview.screenshot.length > 50 * 1024 ||
+    !/^data:image\/jpeg;base64,[a-z0-9+/=]+$/i.test(preview.screenshot))) {
+    throw new Error('The approval preview was invalid or exceeded the 50 KB limit.')
+  }
   const client = await database.connect()
   let execution
   let approvalId
@@ -57,7 +66,8 @@ export async function executeTool({
     if (!tool.permissions.every((permission) => grantedPermissions.includes(permission))) {
       throw Object.assign(new Error('Agent is not authorized to execute this tool.'), { status: 403 })
     }
-    if (!forceApproval && approvalRequired && tool.id !== 'linkedin_post' && !tool.id.startsWith('computer_') &&
+    if (!forceApproval && approvalRequired && tool.id !== 'linkedin_post' &&
+      !tool.id.startsWith('computer_') && !tool.id.startsWith('biz_browser_') &&
       await hasToolPermissionGrant({ userId, tool, database: client })) {
       approvalRequired = false
     }
@@ -95,9 +105,9 @@ export async function executeTool({
     }, client)
     if (approvalRequired) {
       const approval = await client.query(
-        `INSERT INTO approval_requests (user_id, tool_execution_id, status, description, expires_at)
-         VALUES ($1, $2, 'pending', $3, now() + interval '30 minutes') RETURNING id`,
-        [userId, execution.id, serializeApprovalDescription(tool, executionInput)],
+        `INSERT INTO approval_requests (user_id, tool_execution_id, status, description, preview, expires_at)
+         VALUES ($1, $2, 'pending', $3, $4::jsonb, now() + interval '30 minutes') RETURNING id`,
+        [userId, execution.id, serializeApprovalDescription(tool, executionInput), preview ? JSON.stringify(preview) : null],
       )
       approvalId = approval.rows[0].id
     }
@@ -119,6 +129,7 @@ export async function executeTool({
     userId, input: executionInput, executionId: execution.id, database, signal,
     requestId, objectiveId, planId, taskId, attempt, providerId,
     agentRunId,
+    onProgress,
   })
 }
 
@@ -288,6 +299,7 @@ export async function decideApproval({
   requestId = null,
   deferExecution = false,
   rememberForWorkspace = false,
+  onProgress = async () => {},
 }) {
   if (!['approved', 'denied'].includes(decision)) {
     throw Object.assign(new Error('Approval decision must be approved or denied.'), { status: 400 })
@@ -505,6 +517,7 @@ export async function decideApproval({
       attempt: agentInput?.attempt || null,
       providerId: workflowContext.providerId,
       agentRunId: approval.agent_run_id,
+      onProgress,
     })
     const evaluation = evaluateToolResult(tool, execution.result)
     const evidence = {
@@ -639,9 +652,16 @@ export async function supersedePendingApproval({ userId, approvalId, database = 
   }
 }
 
-export async function executeApprovedTool({ userId, approvalId, database = pool, signal = null, requestId = null }) {
+export async function executeApprovedTool({
+  userId,
+  approvalId,
+  database = pool,
+  signal = null,
+  requestId = null,
+  onProgress = async () => {},
+}) {
   const { rows } = await database.query(
-    `SELECT a.status AS approval_status, a.description,
+    `SELECT a.status AS approval_status, a.description, a.preview,
             e.id AS execution_id, e.status AS tool_status, e.tool_id, e.input AS tool_input,
             e.result AS tool_result, e.error AS tool_error,
             r.id AS agent_run_id, r.status AS agent_status, r.input AS agent_input
@@ -717,6 +737,14 @@ export async function executeApprovedTool({ userId, approvalId, database = pool,
   const agentInput = parseJsonObject(approval.agent_input)
   const workflowContext = agentInput?.continuation || agentInput?.workflowContext || {}
   try {
+    const preview = parseJsonValue(approval.preview)
+    if (typeof preview?.screenshot === 'string') {
+      await onProgress({
+        stage: getApprovalProgressStage(tool.id),
+        message: `Starting the approved ${tool.name} action.`,
+        screenshot: preview.screenshot,
+      })
+    }
     const execution = await runTool(tool, {
       userId,
       input: approval.tool_input,
@@ -730,6 +758,7 @@ export async function executeApprovedTool({ userId, approvalId, database = pool,
       attempt: agentInput?.attempt || null,
       providerId: workflowContext.providerId,
       agentRunId: approval.agent_run_id,
+      onProgress,
     })
     const evaluation = evaluateToolResult(tool, execution.result)
     const evidence = {
@@ -785,6 +814,7 @@ async function runTool(tool, {
   attempt = null,
   providerId = null,
   agentRunId = null,
+  onProgress = async () => {},
 }) {
   const started = await database.query(
     `UPDATE tool_executions SET status = $2, started_at = now()
@@ -813,6 +843,7 @@ async function runTool(tool, {
       signal: controller.signal,
       executionId,
       database,
+      onProgress,
     }))
     const timeoutPromise = new Promise((resolve, reject) => {
       timeout = setTimeout(() => {
@@ -976,6 +1007,15 @@ function parseJsonValue(value) {
   } catch {
     return null
   }
+}
+
+function getApprovalProgressStage(toolId) {
+  if (toolId === 'biz_browser_browse') return 'biz_browser'
+  if (toolId === 'coder_create_project') return 'coder_project'
+  if (toolId === 'coder_build_project') return 'coder_build'
+  if (toolId === 'github_push') return 'coder_github'
+  if (toolId === 'cloudflare_deploy') return 'coder_cloudflare'
+  return 'approved_action'
 }
 
 async function markPersistedTaskRecovery(client, agentRunId, outcome, toolExecutionId) {

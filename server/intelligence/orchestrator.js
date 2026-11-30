@@ -61,6 +61,7 @@ function formatSkillContext(skill) {
       truncated = true
       return
     }
+
     const section = `${title}\n${String(value || '')}`
     const available = Math.max(0, Math.min(limit, contentLimit - length))
     if (section.length > available) truncated = true
@@ -105,6 +106,7 @@ export async function processChatRequest({
   projectId = null,
   message,
   timezone = null,
+  computerMode = 'laptop',
   now = new Date(),
   attachments = [],
   clarificationAnswers = [],
@@ -154,6 +156,10 @@ export async function processChatRequest({
       role: 'system',
       content:       "Known Biz product context for drafting: Biz is a general AI assistant for business owners, creators, and busy people; it can answer questions, research with available tools, create text and files, generate HTML animations, and use user-configured connectors when present. LinkedIn is one connected action, not Biz's only purpose. Its cloud-hosted service can keep working independently of the user's laptop, and external actions use approval. Use this context for requests about Biz without asking for its audience or basic features. Do not claim a connector is connected or a tool is available unless the current context confirms it.",
     },
+    ...(computerMode === 'biz' ? [{
+      role: 'system',
+      content: 'Computer mode is Biz Computer: it is an isolated headless public-web browser, not a desktop and not the paired laptop. Do not use any computer_* tool in this mode. If the user asks for an app or local desktop action, explain briefly that they should switch to My Laptop.',
+    }] : []),
     ...(context.project ? [{
       role: 'system',
       content: [
@@ -243,7 +249,8 @@ export async function processChatRequest({
   const skillMetadata = selectedSkill
     ? { name: selectedSkill.name, version: selectedSkill.version }
     : null
-  let allowedToolIds = listTools().map(({ id }) => id)
+  const registeredTools = listTools().filter(({ id }) => computerMode !== 'biz' || !id.startsWith('computer_'))
+  let allowedToolIds = registeredTools.map(({ id }) => id)
   if (selectedSkill) {
     contextMessages.push({
       role: 'system',
@@ -280,6 +287,7 @@ export async function processChatRequest({
         requestId,
         database,
         signal,
+        onProgress,
       })
     : linkedinPostIntent
     ? {
@@ -302,6 +310,7 @@ export async function processChatRequest({
         requestId,
         database,
         signal,
+        onProgress,
       })
   const pipedreamTimeRequest = isPipedreamTimeRequest(message)
   const timeNowRequest = !pipedreamTimeRequest && (
@@ -316,7 +325,9 @@ export async function processChatRequest({
         /\b(?:time|clock|timezone)\b/i.test(`${tool.id} ${tool.name} ${tool.description}`))
     : []
   const mcpTimeUnavailable = pipedreamTimeRequest && pipedreamTimeTools.length === 0
-  const webSearchIntent = parseWebSearchRequest(message, { context })
+  const bizBrowserIntent = computerMode === 'biz' ? parseBizBrowserRequest(message) : null
+  const coderWorkflow = parseCoderWorkflowRequest(message)
+  const webSearchIntent = bizBrowserIntent ? null : parseWebSearchRequest(message, { context })
   const gmailIntent = webSearchIntent ? null : parseGmailSendRequest(message)
   const gmailReadIntent = webSearchIntent || gmailIntent ? null : parseGmailReadRequest(message)
   const sheetsIntent = webSearchIntent ? null : parseSheetsRequest(message, context)
@@ -426,8 +437,34 @@ export async function processChatRequest({
       understanding.objective.riskClassification = 'low'
     }
   }
+  if (bizBrowserIntent) {
+    understanding.objective.clarificationRequired = !bizBrowserIntent.topic
+    understanding.objective.clarificationQuestions = bizBrowserIntent.topic ? [] : ['What should I browse?']
+    understanding.objective.executionQuestions = understanding.objective.clarificationQuestions
+    understanding.objective.planningRequired = Boolean(bizBrowserIntent.topic)
+    understanding.objective.requiresExternalAction = Boolean(bizBrowserIntent.topic)
+    understanding.objective.riskClassification = 'medium'
+  }
+  if (coderWorkflow) {
+    contextMessages.push({
+      role: 'system',
+      content: [
+        'The current request is to build a real website or application. Use the coder tools, not prose-only instructions or placeholder files.',
+        'Generate complete project files with a package.json build script, create them with coder_create_project, then run coder_build_project only after project creation is verified.',
+        'After a successful build, prepare the GitHub push and Cloudflare Pages deployment as separate approval-gated tool actions. Each must wait for its own Approve click; never claim it completed before verification.',
+        'Use a concise project name derived from the request and sensible design defaults. Do not ask optional questions or invent a GitHub repository, credential, or deployment result.',
+        'The isolated Oracle workspace and container are the coder environment; do not claim that VS Code was opened on the paired laptop.',
+      ].join(' '),
+    })
+  }
   const objective = understanding.objective
-  if (linkedinPostIntent?.kind === 'post' || linkedinPostIntent?.kind === 'compose') {
+  if (bizBrowserIntent?.topic) {
+    allowedToolIds = ['biz_browser_browse']
+  } else if (bizBrowserIntent) {
+    allowedToolIds = []
+  } else if (coderWorkflow) {
+    allowedToolIds = ['coder_create_project', 'coder_build_project', 'github_push', 'cloudflare_deploy']
+  } else if (linkedinPostIntent?.kind === 'post' || linkedinPostIntent?.kind === 'compose') {
     objective.clarificationRequired = false
     objective.clarificationQuestions = []
     objective.executionQuestions = []
@@ -461,6 +498,14 @@ export async function processChatRequest({
     objective.requiresExternalAction = false
     objective.riskClassification = 'low'
   }
+  if (coderWorkflow) {
+    objective.clarificationRequired = false
+    objective.clarificationQuestions = []
+    objective.executionQuestions = []
+    objective.planningRequired = true
+    objective.requiresExternalAction = true
+    objective.riskClassification = 'medium'
+  }
   if (understanding.objectiveFallback && !generatedAnimationRequest) {
     contextMessages.push({
       role: 'system',
@@ -473,7 +518,13 @@ export async function processChatRequest({
       content: 'Write original, publish-ready LinkedIn copy rather than repeating the request. Start with a specific hook, give a substantive lesson or story, include relevant hashtags and a clear call to action. Keep the requested topic and do not include scheduling instructions in the post body.',
     })
   }
-  if (linkedinPostIntent?.kind === 'post' || linkedinPostIntent?.kind === 'compose') {
+  if (bizBrowserIntent?.topic) {
+    allowedToolIds = ['biz_browser_browse']
+  } else if (bizBrowserIntent) {
+    allowedToolIds = []
+  } else if (coderWorkflow) {
+    allowedToolIds = ['coder_create_project', 'coder_build_project', 'github_push', 'cloudflare_deploy']
+  } else if (linkedinPostIntent?.kind === 'post' || linkedinPostIntent?.kind === 'compose') {
     allowedToolIds = ['linkedin_post']
   } else if (generatedAnimationRequest) {
     allowedToolIds = ['motion_graphics_create']
@@ -501,11 +552,11 @@ export async function processChatRequest({
   } else if (timeNowRequest && timezone) {
     allowedToolIds = ['time_now']
   } else if (objective.requiresExternalAction) {
-    allowedToolIds = listTools().map(({ id }) => id)
+    allowedToolIds = registeredTools.map(({ id }) => id)
   }
   contextMessages.push({
     role: 'system',
-    content: `Currently registered tools (these are the only available tool capabilities; do not claim unlisted connectors):\n${listTools().map(({ id, name, description, readOnly, requiresApproval }) => `- ${id} (${name}; read-only: ${readOnly}; approval required: ${requiresApproval}): ${description}`).join('\n')}`,
+    content: `Currently registered tools (these are the only available tool capabilities; do not claim unlisted connectors):\n${registeredTools.map(({ id, name, description, readOnly, requiresApproval }) => `- ${id} (${name}; read-only: ${readOnly}; approval required: ${requiresApproval}): ${description}`).join('\n')}`,
   })
   let activeProvider = understanding.provider
   let responseModel = understanding.model
@@ -517,7 +568,14 @@ export async function processChatRequest({
   if (objective.planningRequired && !objective.clarificationRequired) {
     await onProgress({ stage: 'planning', message: 'Planning the task.' })
     throwIfAborted(signal)
-    const planning = scheduleCorrection
+    const planning = bizBrowserIntent?.topic
+      ? {
+          planGraph: createBizBrowserPlan(bizBrowserIntent),
+          provider: activeProvider,
+          model: activeProvider.model,
+          fallbackUsed: false,
+        }
+      : scheduleCorrection
       ? {
           planGraph: createLinkedInScheduleUpdatePlan(context.activeTask, scheduleIntent),
           provider: activeProvider,
@@ -560,6 +618,7 @@ export async function processChatRequest({
       requiresExternalAction: objective.requiresExternalAction,
       skill: selectedSkill,
       toolContext: {
+        ...(coderWorkflow ? { coderWorkflow: true } : {}),
         timezone,
         scheduleIntent,
         ...(webSearchIntent?.query ? { webSearchIntent } : {}),
@@ -624,6 +683,7 @@ export async function processChatRequest({
             requestId,
             database,
             signal,
+            onProgress,
           })
         },
       })
@@ -685,6 +745,10 @@ export async function processChatRequest({
   const webSearchReply = webSearchIntent?.query && executionReport?.complete
     ? renderWebSearchResults(webSearchOutput)
     : null
+  const bizBrowserOutput = getBizBrowserOutput(planGraph, executionReport)
+  const bizBrowserReply = bizBrowserIntent?.topic && executionReport?.complete
+    ? renderBizBrowserResult(bizBrowserOutput)
+    : null
   const gmailConnectionReply = gmailReadIntent && executionReport?.tasks.some((task) =>
     task.status === 'failed' && /Connect Gmail in Connections first/i.test(task.error || ''))
     ? 'Connect Gmail in Connections first. No email data was returned.'
@@ -694,7 +758,7 @@ export async function processChatRequest({
     ? 'Pipedream Time MCP is not connected or its Time tool is disabled. Add the Pipedream MCP URL in Connections, enable the Time tool, then retry.'
     : motionGenerationUnavailable
       ? motionGenerationFailureMessage
-    : gmailConnectionReply || webSearchReply || scheduleUpdateReply || clarificationReply || (executionReport && !executionReport.complete
+    : gmailConnectionReply || bizBrowserReply || webSearchReply || scheduleUpdateReply || clarificationReply || (executionReport && !executionReport.complete
     ? renderIncompleteExecution(executionReport, planGraph, objective.requiresExternalAction && !verifiedExternalAction)
     : objective.requiresExternalAction && !verifiedExternalAction
       ? renderUnverifiedExternalAction(executionReport)
@@ -1159,6 +1223,7 @@ export async function resumeExecutionAfterApproval({
       userId,
       requestId: continuation.requestId,
       database,
+      onProgress,
     }),
   })
   throwIfAborted(signal)
@@ -1384,6 +1449,29 @@ function isLinkedInScheduleCorrection(message) {
     /\b(?:date|dates|schedule|tomorrow|today|am|pm|mon(?:day)?|tue(?:sday)?|wed(?:nesday)?|thu(?:rsday)?|fri(?:day)?|sat(?:urday)?|sun(?:day)?|jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\b/i.test(message)
 }
 
+function parseBizBrowserRequest(message) {
+  if (typeof message !== 'string' || !/\b(?:browse|visit|open (?:the )?browser|search and open|check (?:out )?)\b/i.test(message)) {
+    return null
+  }
+  if (/^\s*(?:please\s+)?open (?:the )?browser[.!?\s]*$/i.test(message)) return { topic: null }
+  const topic = message
+    .replace(/^\s*(?:please\s+)?(?:open (?:the )?browser(?:\s+and)?\s+)?(?:browse|visit|search(?:\s+and\s+open)?|check(?:\s+out)?)\s*/i, '')
+    .replace(/,\s*(?:and\s+)?check\b[\s\S]*$/i, '')
+    .replace(/\b(?:and\s+)?check\s+(?:if|whether)\b[\s\S]*$/i, '')
+    .replace(/^\s*(?:for|about)\s+/i, '')
+    .replace(/[.!?;,\s]+$/g, '')
+    .trim()
+  return { topic: topic ? topic.slice(0, 400) : null }
+}
+
+function parseCoderWorkflowRequest(message) {
+  if (typeof message !== 'string') return false
+  const targetsProject = /\b(?:website|web\s+app|app|application|project|site)\b/i.test(message)
+  const directRequest = /^\s*(?:(?:please|kindly)\s+)?(?:(?:can|could|would)\s+you\s+|i\s+(?:want|need)\s+to\s+|i\s+need\s+you\s+to\s+|i\s+want\s+you\s+to\s+|i(?:'d| would)\s+like\s+you\s+to\s+)?(?:build|create|make|develop|code)\b/i.test(message)
+  const passiveRequest = /^\s*i\s+(?:want|need|(?:'d|would like))\b.{0,80}\b(?:website|web\s+app|app|application|project|site)\b.{0,30}\b(?:built|created|made|developed|coded)\b/i.test(message)
+  return targetsProject && directRequest || passiveRequest
+}
+
 function createWebSearchPlan(intent) {
   return validatePlanGraph({
     tasks: [{
@@ -1406,6 +1494,30 @@ function createWebSearchPlan(intent) {
       toolInput: { query: intent.query, max_results: intent.maxResults || 5 },
     }],
   }, { allowedToolIds: ['web_search'], requiresExternalAction: true })
+}
+
+function createBizBrowserPlan(intent) {
+  return validatePlanGraph({
+    tasks: [{
+      id: 'browse-public-site',
+      description: 'Search for the requested topic, open the first public HTTPS result in Biz Computer, and return page text plus screenshot evidence.',
+      type: 'tool',
+      requiredInputs: [{
+        kind: 'tool_output',
+        description: 'A screenshot and public page text from the isolated Biz Browser.',
+        toolId: 'biz_browser_browse',
+      }],
+      dependencies: [],
+      expectedOutput: 'A bounded screenshot, page text, source URL, and evidence about whether a free plan is available.',
+      acceptanceCriteria: ['The public result URL is verified and page text and screenshot come from the browser tool.'],
+      riskClassification: 'medium',
+      requiredCapability: 'tool_execution',
+      specialistRole: 'execution',
+      maxAttempts: 1,
+      completionConditions: ['The requested public page was opened and its evidence was returned.'],
+      toolInput: { topic: intent.topic },
+    }],
+  }, { allowedToolIds: ['biz_browser_browse'], requiresExternalAction: true })
 }
 
 function createGmailReadPlan(intent) {
@@ -1460,6 +1572,22 @@ function getWebSearchOutput(planGraph, executionReport) {
   if (!toolTask) return null
   const execution = executionReport?.tasks.find((task) => task.taskId === toolTask.id)
   return execution?.status === 'verified' ? execution.output : null
+}
+
+function getBizBrowserOutput(planGraph, executionReport) {
+  const toolTask = planGraph?.tasks.find((task) => task.type === 'tool' &&
+    task.requiredInputs.some((input) => input.kind === 'tool_output' && input.toolId === 'biz_browser_browse'))
+  const execution = toolTask && executionReport?.tasks.find((task) => task.taskId === toolTask.id)
+  return execution?.status === 'verified' ? execution.output : null
+}
+
+function renderBizBrowserResult(result) {
+  if (!result || typeof result.url !== 'string' || typeof result.free !== 'string') return null
+  const verdict = result.free === 'yes' ? 'Yes' : result.free === 'no' ? 'No' : 'Unclear'
+  const evidence = Array.isArray(result.free_evidence) && result.free_evidence.length
+    ? result.free_evidence.map((line) => `- ${line}`).join('\n')
+    : 'The opened page did not contain clear pricing evidence.'
+  return `Biz Computer opened [${result.title || result.url}](${result.url}).\n\nFree plan? ${verdict}\n\nEvidence:\n${evidence}`
 }
 
 function createAutomationApprovalPlan(intent, projectId = null, conversationId = null) {
@@ -1750,6 +1878,7 @@ function dispatchSpecialistTask({
   userId,
   requestId,
   database,
+  onProgress,
 }) {
   if (task.type === 'tool') {
     const toolInput = task.requiredInputs.find((input) => input.kind === 'tool_output')
@@ -1791,6 +1920,7 @@ function dispatchSpecialistTask({
     signal: taskContext.signal,
     workflowContext,
     onAuthorized: taskContext.onAuthorized,
+    onProgress,
   })
 }
 

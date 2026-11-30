@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
-import { ArrowUp, AudioLines, FileText, FolderKanban, Loader2, Linkedin, Mic, Paperclip, Square, X } from "lucide-react";
+import { ArrowUp, AudioLines, Cloud, FileText, FolderKanban, Laptop, Loader2, Linkedin, Mic, Paperclip, Square, X } from "lucide-react";
 
 import { cn } from "@/lib/utils";
 import { api } from "@/api/client";
@@ -13,6 +13,8 @@ import { api } from "@/api/client";
  *   projects?: Array<{ id: string, name: string }>,
  *   selectedProjectId?: string,
  *   onProjectChange?: (projectId: string) => void,
+ *   computerMode: "laptop" | "biz",
+ *   onComputerModeChange: (mode: "laptop" | "biz") => void,
  *   sending: boolean
  * }} props
  */
@@ -24,6 +26,8 @@ export default function Composer({
   projects = [],
   selectedProjectId = "",
   onProjectChange = () => {},
+  computerMode = "laptop",
+  onComputerModeChange = () => {},
   sending,
 }) {
   const textareaRef = useRef(null);
@@ -227,6 +231,33 @@ export default function Composer({
           >
             <AudioLines className="h-5 w-5" strokeWidth={1.7} />
           </button>
+
+          <div className="ml-1 flex items-center rounded-full border border-border/70 p-0.5" role="group" aria-label="Computer mode">
+            <button
+              type="button"
+              onClick={() => onComputerModeChange("laptop")}
+              aria-pressed={computerMode === "laptop"}
+              title="Use my paired laptop"
+              className={cn(
+                "inline-flex h-8 items-center gap-1 rounded-full px-2 text-[10px] font-medium transition-colors",
+                computerMode === "laptop" ? "bg-primary/[0.12] text-primary" : "text-muted-foreground hover:text-foreground"
+              )}
+            >
+              <Laptop className="h-3.5 w-3.5" /> My Laptop
+            </button>
+            <button
+              type="button"
+              onClick={() => onComputerModeChange("biz")}
+              aria-pressed={computerMode === "biz"}
+              title="Use Biz's isolated browser"
+              className={cn(
+                "inline-flex h-8 items-center gap-1 rounded-full px-2 text-[10px] font-medium transition-colors",
+                computerMode === "biz" ? "bg-primary/[0.12] text-primary" : "text-muted-foreground hover:text-foreground"
+              )}
+            >
+              <Cloud className="h-3.5 w-3.5" /> Biz Computer
+            </button>
+          </div>
 
           <label className="ml-1 flex h-9 max-w-[190px] items-center gap-1.5 rounded-full border border-border/70 px-2 text-[11.5px] text-muted-foreground">
             <FolderKanban className="h-3.5 w-3.5 shrink-0" strokeWidth={1.7} />

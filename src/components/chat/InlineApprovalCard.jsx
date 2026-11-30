@@ -26,6 +26,7 @@ export default function InlineApprovalCard({ approval, onDecide, onEdit }) {
   const [beforeScreenshot, setBeforeScreenshot] = useState(null);
   const computerAgent = useComputerAgent();
   const isComputerAction = approval.tool_id?.startsWith("computer_") && approval.tool_id !== "computer_screenshot";
+  const isCoderPreview = ["coder_build_project", "github_push", "cloudflare_deploy"].includes(approval.tool_id);
   const canEdit = EDITABLE_TOOL_IDS.has(approval.tool_id) && approval.input;
   const decided = approval.status && approval.status !== "pending";
 
@@ -118,6 +119,16 @@ export default function InlineApprovalCard({ approval, onDecide, onEdit }) {
               {computerAgent.status === "connected" ? "Capturing screenshot…" : "Pair the local computer agent in Settings to review and approve this action."}
             </p>
           )}
+        </div>
+      )}
+      {approval.preview?.screenshot && (
+        <div className="border-b border-border/70 px-3.5 py-3">
+          <p className="text-xs font-medium">{isCoderPreview ? "Project preview before this action" : "Biz Computer before this action"}</p>
+          <img
+            src={approval.preview.screenshot}
+            alt={isCoderPreview ? "Static preview of the generated project" : "Biz Computer before opening the requested public webpage"}
+            className="mt-2 max-h-72 w-full rounded-lg border border-border object-contain"
+          />
         </div>
       )}
       {approval.computerAfter?.screenshot_after?.data && (

@@ -64,7 +64,7 @@ export const PLAN_GRAPH_SCHEMA = {
   required: ['tasks'],
 }
 
-export function buildPlanMessages({ message, objective, contextMessages = [], attachmentContext = '', allowedToolIds = null }) {
+export function buildPlanMessages({ message, objective, contextMessages = [], attachmentContext = '', allowedToolIds = null, toolContext = {} }) {
   const allowed = allowedToolIds ? new Set(allowedToolIds) : null
   const tools = listTools()
     .filter(({ id }) => !allowed || allowed.has(id))
@@ -79,7 +79,13 @@ export function buildPlanMessages({ message, objective, contextMessages = [], at
         'Return the whole graph wrapped as {"tasks":[...]}; never return a task object by itself.',
         'Each task must have id, description, type, requiredInputs, dependencies, expectedOutput, acceptanceCriteria, riskClassification, requiredCapability, specialistRole, maxAttempts, and completionConditions. Tool tasks must also include toolInput matching the registered input schema.',
         'Use only the declared task types, capabilities, roles, and supplied tools. acceptanceCriteria and completionConditions must each be JSON arrays of 1-3 short strings, for example ["Draft created", "Approval required before publishing"]; never use a scalar string, null, or an empty array.',
-        'For an explicit external action, return exactly one tool task for the single matching registered tool. Put the complete action inputs in toolInput, use one tool_output input for that tool, set dependencies to [], and do not split drafting and execution into separate tasks. Never omit required tool input or use placeholders.',
+        ...(toolContext.coderWorkflow
+          ? [
+              'For this explicitly requested coder workflow, create a dependency-ordered series of distinct tool tasks: coder_create_project, coder_build_project, github_push, and cloudflare_deploy. Each tool task requires its own separate approval; never combine or bypass approvals.',
+              'Make coder_build_project depend on coder_create_project, github_push depend on a verified coder_build_project, and cloudflare_deploy depend on a verified github_push. Use the same concise project_name in every toolInput. Generate complete, original source files including package.json with a real build script and an index.html entry point; no TODOs, placeholder content, or missing files.',
+              'Every tool task must have exactly one tool_output input referencing its own registered tool. Include task_output inputs and dependencies for the required ordering. Use valid toolInput matching each registered schema.',
+            ]
+          : ['For an explicit external action, return exactly one tool task for the single matching registered tool. Put the complete action inputs in toolInput, use one tool_output input for that tool, set dependencies to [], and do not split drafting and execution into separate tasks. Never omit required tool input or use placeholders.']),
         'Use read-only tools for research or inspection when the objective and request call for them, even when no external side effect is requested. Check the registered tool description and input schema before selecting or calling a tool. Never ask the user to name a tool that is already available.',
         'For creative artifacts, use sensible reversible defaults from the request and supplied context rather than asking about optional style choices. Provide complete toolInput; use a registered tool normalizer only for safe defaults it explicitly supports.',
         ...(tools.some(({ id }) => id === 'motion_graphics_create') ? [
@@ -202,7 +208,7 @@ function normalizePlanGraph(graph, {
   })
 
   const toolTasks = tasks.filter((task) => task.type === 'tool')
-  if (requiresExternalAction && toolTasks.length) {
+  if (requiresExternalAction && toolTasks.length && !toolContext.coderWorkflow) {
     const selected = toolTasks.find((task) => {
       const toolId = task.requiredInputs.find((input) => input.kind === 'tool_output')?.toolId
       return toolId && (!allowedToolIds || allowedToolIds.includes(toolId))
@@ -237,7 +243,55 @@ function normalizePlanGraph(graph, {
       task.requiredInputs = [{ kind: 'user_request', description: 'The current user request.' }]
     }
   }
+  if (toolContext.coderWorkflow) validateCoderWorkflow(tasks)
   return { tasks }
+}
+
+function validateCoderWorkflow(tasks) {
+  const requiredTools = ['coder_create_project', 'coder_build_project', 'github_push', 'cloudflare_deploy']
+  const byToolId = new Map()
+  for (const task of tasks) {
+    if (task.type !== 'tool') continue
+    const toolId = task.requiredInputs.find((input) => input.kind === 'tool_output')?.toolId
+    if (!requiredTools.includes(toolId) || byToolId.has(toolId)) {
+      throw new Error('Coder workflow must contain each required tool exactly once.')
+    }
+    byToolId.set(toolId, task)
+  }
+  if (byToolId.size !== requiredTools.length) {
+    throw new Error('Coder workflow must include project creation, build, GitHub push, and Cloudflare deployment.')
+  }
+  const create = byToolId.get('coder_create_project')
+  const build = byToolId.get('coder_build_project')
+  const push = byToolId.get('github_push')
+  const deploy = byToolId.get('cloudflare_deploy')
+  const projectName = create.toolInput.project_name
+  if (!requiredTools.every((toolId) => byToolId.get(toolId).toolInput.project_name === projectName)) {
+    throw new Error('Coder workflow must use the same project name for each action.')
+  }
+  const files = create.toolInput?.files
+  if (!Array.isArray(files)) {
+    throw new Error('Coder workflow must provide project files.')
+  }
+  const manifestFile = files.find((file) => file.path.toLowerCase() === 'package.json')
+  const entryFile = files.find((file) => file.path.toLowerCase() === 'index.html')
+  let manifest
+  try {
+    manifest = JSON.parse(manifestFile?.content || '')
+  } catch {
+    throw new Error('Coder workflow must create a valid package.json.')
+  }
+  if (typeof manifest?.scripts?.build !== 'string' || !manifest.scripts.build.trim() || !entryFile) {
+    throw new Error('Coder workflow must create a package.json build script and a root index.html entry point.')
+  }
+  const requiresOutputFrom = (task, source) =>
+    task.dependencies.includes(source.id) &&
+    task.requiredInputs.some((input) => input.kind === 'task_output' && input.sourceTaskId === source.id)
+  if (!requiresOutputFrom(build, create) ||
+    !requiresOutputFrom(push, build) ||
+    !requiresOutputFrom(deploy, push)) {
+    throw new Error('Coder workflow actions must wait for verified project creation, build, and GitHub push in order.')
+  }
 }
 
 export function normalizeToolTask(task, {

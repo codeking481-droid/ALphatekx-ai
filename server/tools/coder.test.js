@@ -1,0 +1,134 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises'
+import os from 'node:os'
+import path from 'node:path'
+import { getTool } from './registry.js'
+import { registerCoderTools } from './coder.js'
+import { parsePlanGraph } from '../intelligence/plan-graph.js'
+
+const USER_ID = 'coder-tools-test'
+
+test('coder tool workflow retains four individually approval-gated ordered actions', () => {
+  const unregister = registerCoderTools()
+  try {
+    const allowedToolIds = ['coder_create_project', 'coder_build_project', 'github_push', 'cloudflare_deploy']
+    const tools = allowedToolIds.map((id) => getTool(id))
+    assert.ok(tools.every((tool) => tool.requiresApproval))
+    const toolTask = (id, toolId, toolInput, dependencies = []) => ({
+      id,
+      description: `Run ${toolId}`,
+      type: 'tool',
+      requiredInputs: [
+        { kind: 'tool_output', description: 'Tool result', toolId },
+        ...(dependencies.length ? [{
+          kind: 'task_output',
+          description: 'Verified prerequisite',
+          sourceTaskId: dependencies[0],
+        }] : []),
+      ],
+      dependencies,
+      expectedOutput: 'Verified result',
+      acceptanceCriteria: ['Result verified'],
+      riskClassification: 'medium',
+      requiredCapability: 'tool_execution',
+      specialistRole: 'execution',
+      maxAttempts: 1,
+      completionConditions: ['Tool action completed'],
+      toolInput,
+    })
+    const graph = parsePlanGraph(JSON.stringify({
+      tasks: [
+        toolTask('create-project', 'coder_create_project', {
+          project_name: 'skin-snap',
+          files: [
+            { path: 'package.json', content: '{"scripts":{"build":"vite build"}}' },
+            { path: 'index.html', content: '<main>SkinSnap</main>' },
+          ],
+        }),
+        toolTask('build-project', 'coder_build_project', { project_name: 'skin-snap' }, ['create-project']),
+        toolTask('push-project', 'github_push', { project_name: 'skin-snap' }, ['build-project']),
+        toolTask('deploy-project', 'cloudflare_deploy', { project_name: 'skin-snap' }, ['push-project']),
+      ],
+    }), {
+      allowedToolIds,
+      requiresExternalAction: true,
+      toolContext: { coderWorkflow: true },
+    })
+
+    assert.deepEqual(graph.tasks.map((task) => task.id), [
+      'create-project',
+      'build-project',
+      'push-project',
+      'deploy-project',
+    ])
+    assert.deepEqual(graph.tasks[1].dependencies, ['create-project'])
+    assert.deepEqual(graph.tasks[2].dependencies, ['build-project'])
+    assert.deepEqual(graph.tasks[3].dependencies, ['push-project'])
+  } finally {
+    unregister()
+  }
+})
+
+test('coder creates project files and reports a verified build preview without claiming deployment', async () => {
+  const workspaceDir = await mkdtemp(path.join(os.tmpdir(), 'biz-coder-tool-test-'))
+  const progress = []
+  const unregister = registerCoderTools({
+    workspaceDir,
+    buildProject: async ({ projectPath, onProgress }) => {
+      await onProgress({ stage: 'coder_build', message: 'Build passed.' })
+      await mkdir(path.join(projectPath, 'dist'))
+      await writeFile(path.join(projectPath, 'dist', 'index.html'), '<main>Built</main>')
+      return { status: 'passed', file_count: 1, total_bytes: 18, log: 'build succeeded' }
+    },
+    capturePreview: async () => 'data:image/jpeg;base64,cHJldmlldw==',
+  })
+  try {
+    const createTool = getTool('coder_create_project')
+    const buildTool = getTool('coder_build_project')
+    const created = await createTool.execute({
+      input: {
+        project_name: 'skin-snap',
+        files: [
+          { path: 'package.json', content: '{"scripts":{"build":"vite build"}}' },
+          { path: 'index.html', content: '<main>SkinSnap</main>' },
+        ],
+      },
+      userId: USER_ID,
+      onProgress: async (update) => progress.push(update),
+    })
+    const approvalPreview = await buildTool.prepareApproval({
+      input: { project_name: 'skin-snap' },
+      userId: USER_ID,
+    })
+    const built = await buildTool.execute({
+      input: { project_name: 'skin-snap' },
+      userId: USER_ID,
+      signal: null,
+      onProgress: async (update) => progress.push(update),
+    })
+
+    assert.equal(created.file_count, 2)
+    assert.match(approvalPreview.screenshot, /^data:image\/jpeg;base64,/)
+    assert.equal(buildTool.verifyResult(built), true)
+    assert.equal(progress.at(-1).stage, 'coder_build')
+    assert.match(progress.at(-1).screenshot, /^data:image\/jpeg;base64,/)
+    assert.ok(progress.at(-1).steps.includes('Build ran with network disabled'))
+  } finally {
+    unregister()
+    await rm(workspaceDir, { recursive: true, force: true })
+  }
+})
+
+test('coder publishing approval fails clearly when the GitHub connection is missing', async () => {
+  const unregister = registerCoderTools()
+  try {
+    const tool = getTool('github_push')
+    await assert.rejects(() => tool.prepareApproval({
+      userId: USER_ID,
+      database: { query: async () => ({ rows: [] }) },
+    }), /GitHub not connected/)
+  } finally {
+    unregister()
+  }
+})

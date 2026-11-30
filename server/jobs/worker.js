@@ -88,6 +88,7 @@ export function createJobWorker({
             database,
             signal: controller.signal,
             requestId: input.request_id || job.id,
+            onProgress: update,
           })
           throwIfAborted(controller.signal)
           await resumeApproval({
@@ -109,6 +110,7 @@ export function createJobWorker({
             projectId: input.project_id || null,
             message: input.message,
             timezone: input.timezone ?? null,
+            computerMode: input.computer_mode === 'biz' ? 'biz' : 'laptop',
             automationRunId: input.automation_run_id || null,
             attachments: input.attachments || [],
             clarificationAnswers: input.clarification_answers || [],

@@ -26,7 +26,7 @@ The API owns request validation and authorization; services own application rule
 
 ## Requirements
 
-- Node.js 20+
+- Node.js 20.19+ or 22.12+
 - Docker with Compose, or a PostgreSQL 15+ server
 - npm
 
@@ -65,6 +65,14 @@ Transient provider errors are retried once with a shorter prompt; OpenRouter HTT
 When a provider is unconfigured, it is marked as skipped in the server-side fallback trace instead of implying it was tried. A same-provider retry that recovers is not described as a provider fallback. Groq requests use low reasoning effort to conserve its free-tier token budget, honor a `Retry-After` delay up to 15 seconds, and move on to the next provider rather than retrying a 429 immediately when no usable delay is provided. If the four public providers fail or are unavailable, a configured AI Worker 1 is tried before the local text fallback.
 
 Capability declarations are intentionally conservative. Model discovery is available through the authenticated providers API where the upstream provider exposes it. Image understanding, arbitrary document extraction, embeddings, and complete structured-output support are not enabled in the initial chat path. File uploads are private to the owning account; chat extraction currently supports plain text, Markdown, CSV, and JSON only. The local filesystem upload adapter requires a persistent, access-controlled volume in production.
+
+### Biz Computer and coder workflows
+
+Selecting **Biz Computer** in Chat uses an isolated headless Chromium browser on the API host; it never controls the paired laptop. Browser navigation is approval-gated and limited to public HTTPS destinations. Screenshots are reduced to JPEGs of at most 32 KB. The coder workflow creates project files in the per-user server workspace and runs dependency installation/builds inside Docker or Podman on the Oracle host. Install scripts are disabled during dependency installation; the build phase has no network and receives no application credentials. The generated `dist/` output is previewed with JavaScript disabled, so static HTML/CSS previews are supported; interactive scripts are not executed by the preview.
+
+For coder builds, install and start Docker or Podman on the Oracle API host. GitHub publishing and Cloudflare Pages deployment are optional separate approval-gated actions. Connect their tokens in **Settings → Coder connections**; GitHub needs repository Contents read/write and repository creation permission for new private repositories. Cloudflare needs Account Read and Pages:Edit on the selected account. Tokens are tested and encrypted server-side. No local VS Code window is opened: the project workspace and build run on Oracle.
+
+Apply migration 021 (`approval_requests.preview`) using `npm run db:migrate` before using Biz Computer approval screenshots. Install the dependencies with `npm install`; `playwright-core` uses the packaged `@sparticuz/chromium` binary on supported Linux hosts.
 
 ### MCP connections, BYOK, and plan placeholders
 

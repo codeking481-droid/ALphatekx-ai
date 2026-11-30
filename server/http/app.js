@@ -42,6 +42,8 @@ import { registerFileTools } from '../tools/file-tools.js'
 import { registerMotionGraphicsTool } from '../tools/motion-graphics.js'
 import { registerSkillCreateTool } from '../skills/skill-create.js'
 import { registerComputerTools } from '../computer/tools.js'
+import { registerBizBrowserTool } from '../tools/biz-browser.js'
+import { registerCoderTools } from '../tools/coder.js'
 import {
   claimNextComputerCommand,
   createApprovedComputerCommand,
@@ -105,6 +107,7 @@ import {
   testTavilyConnection,
 } from '../settings/tavily.js'
 import { freeQuotaFailureMessage } from '../providers/fallback-chain.js'
+import { listCoderCredentialStatus, removeCoderCredential, saveCoderCredential } from '../coder/credentials.js'
 import {
   listAutomations,
   getAutomation,
@@ -137,6 +140,8 @@ registerFileTools()
 registerMotionGraphicsTool()
 registerSkillCreateTool()
 registerComputerTools()
+registerBizBrowserTool()
+registerCoderTools()
 
 app.disable('x-powered-by')
 app.use(requestContext)
@@ -714,6 +719,10 @@ app.post('/api/chat', requireUser, chatRateLimit, requireObjectBody, async (req,
   try {
     const message = typeof req.body.message === 'string' ? req.body.message.trim().slice(0, 8000) : ''
     const timezone = req.body.timezone ?? null
+    const computerMode = req.body.computer_mode ?? 'laptop'
+    if (!['laptop', 'biz'].includes(computerMode)) {
+      return res.status(400).json({ error: 'The computer mode must be laptop or biz.' })
+    }
     if (timezone !== null) {
       if (typeof timezone !== 'string' || !timezone.trim() || timezone.length > 100) {
         return res.status(400).json({ error: 'The timezone is invalid.' })
@@ -796,6 +805,7 @@ app.post('/api/chat', requireUser, chatRateLimit, requireObjectBody, async (req,
       clarificationAnswers,
       requestId: req.requestId,
       timezone,
+      computerMode,
     })
     res.status(202).json({
       job_id: job.id,
@@ -1076,6 +1086,44 @@ app.patch('/api/settings', requireUser, requireObjectBody, async (req, res, next
   }
 })
 
+app.get('/api/settings/coder', requireUser, async (req, res, next) => {
+  try {
+    res.json(await listCoderCredentialStatus({ userId: req.user.id, database: pool }))
+  } catch (error) {
+    next(error)
+  }
+})
+
+app.put('/api/settings/coder/:providerId', requireUser, requireObjectBody, async (req, res, next) => {
+  try {
+    if (!['github', 'cloudflare'].includes(req.params.providerId)) {
+      return res.status(400).json({ error: 'Coder credential provider must be GitHub or Cloudflare.' })
+    }
+    res.json(await saveCoderCredential({
+      userId: req.user.id,
+      providerId: req.params.providerId,
+      token: req.body.token,
+      accountId: req.body.account_id,
+      database: pool,
+    }))
+  } catch (error) {
+    next(error)
+  }
+})
+
+app.delete('/api/settings/coder/:providerId', requireUser, async (req, res, next) => {
+  try {
+    await removeCoderCredential({
+      userId: req.user.id,
+      providerId: req.params.providerId,
+      database: pool,
+    })
+    res.status(204).end()
+  } catch (error) {
+    next(error)
+  }
+})
+
 app.get('/api/settings/keys', requireUser, async (req, res, next) => {
   try {
     res.json({
@@ -1269,7 +1317,7 @@ app.get('/api/approvals', requireUser, async (req, res, next) => {
   try {
     await withUserMcpTools({ userId: req.user.id, database: pool }, async () => {
       const { rows } = await pool.query(
-        `SELECT a.id, a.status, a.tool_execution_id, a.description, a.expires_at, a.created_at,
+        `SELECT a.id, a.status, a.tool_execution_id, a.description, a.preview, a.expires_at, a.created_at,
                 e.tool_id, e.input AS tool_input, j.id AS job_id, j.conversation_id
          FROM approval_requests a
          JOIN tool_executions e ON e.id = a.tool_execution_id
@@ -1281,6 +1329,7 @@ app.get('/api/approvals', requireUser, async (req, res, next) => {
       res.json({
         items: rows.map(({ tool_input, ...row }) => ({
           ...row,
+          preview: parseStoredObject(row.preview),
           description: parseApprovalDescription(row.description)?.description || 'This approval record is stale and requires review.',
           tool_name: getTool(row.tool_id)?.name || row.tool_id,
           connector: getTool(row.tool_id)?.connector || 'unknown',

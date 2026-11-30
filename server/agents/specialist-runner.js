@@ -49,6 +49,7 @@ export async function runSpecialistTask({
   signal = null,
   workflowContext = null,
   onAuthorized = () => {},
+  onProgress = async () => {},
 }) {
   const definition = getSpecialistDefinition(task)
   if (attempt > definition.maxAttempts) {
@@ -85,6 +86,7 @@ export async function runSpecialistTask({
       signal,
       workflowContext,
       attempt,
+      onProgress,
     })
   }
 
@@ -349,7 +351,7 @@ function getSpecialistDefinition(task) {
   return definition
 }
 
-async function runToolTask({ task, definition, agentRunId, userId, database, signal, workflowContext, attempt }) {
+async function runToolTask({ task, definition, agentRunId, userId, database, signal, workflowContext, attempt, onProgress }) {
   const toolInput = task.requiredInputs.find((input) => input.kind === 'tool_output')
   const tool = getTool(toolInput?.toolId)
   if (!tool) {
@@ -386,6 +388,7 @@ async function runToolTask({ task, definition, agentRunId, userId, database, sig
       taskId: task.id,
       attempt,
       providerId: workflowContext?.providerId,
+      onProgress,
     })
   } catch (error) {
     await completeAgentTask(agentRunId, {

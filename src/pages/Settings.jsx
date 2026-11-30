@@ -60,6 +60,15 @@ export default function Settings() {
   const [tavilyBusy, setTavilyBusy] = useState(false);
   const [tavilyError, setTavilyError] = useState("");
   const [tavilyNotice, setTavilyNotice] = useState("");
+  const [coderStatus, setCoderStatus] = useState({
+    github: { configured: false, account: null, key_suffix: null },
+    cloudflare: { configured: false, account_id: null, key_suffix: null },
+  });
+  const [coderTokens, setCoderTokens] = useState(/** @type {Record<string, string>} */ ({}));
+  const [cloudflareAccountId, setCloudflareAccountId] = useState("");
+  const [coderBusy, setCoderBusy] = useState("");
+  const [coderError, setCoderError] = useState("");
+  const [coderNotice, setCoderNotice] = useState("");
   const computerAgent = useComputerAgent();
 
   useEffect(() => {
@@ -130,6 +139,12 @@ export default function Settings() {
     api.settings.tavily()
       .then(setTavilySettings)
       .catch((requestError) => setTavilyError(requestError.message || "Tavily settings couldn't be loaded."));
+  }, []);
+
+  useEffect(() => {
+    api.settings.coder()
+      .then(setCoderStatus)
+      .catch((requestError) => setCoderError(requestError.message || "Coder connection status couldn't be loaded."));
   }, []);
 
   const testProvider = async (provider) => {
@@ -333,6 +348,48 @@ export default function Settings() {
       setTavilyError(requestError.message || "The Tavily API key couldn't be removed.");
     } finally {
       setTavilyBusy(false);
+    }
+  };
+
+  const saveCoderConnection = async (provider) => {
+    const token = coderTokens[provider] || "";
+    if (!token.trim() || coderBusy) return;
+    setCoderBusy(provider);
+    setCoderError("");
+    setCoderNotice("");
+    try {
+      const saved = await api.settings.saveCoderCredential({
+        provider,
+        token,
+        accountId: provider === "cloudflare" ? cloudflareAccountId.trim() : undefined,
+      });
+      setCoderStatus((current) => ({ ...current, [provider]: saved }));
+      setCoderTokens((current) => ({ ...current, [provider]: "" }));
+      setCoderNotice(`${provider === "github" ? "GitHub" : "Cloudflare"} token tested and encrypted on the server.`);
+    } catch (requestError) {
+      setCoderError(requestError.message || "Coder credentials couldn't be saved.");
+    } finally {
+      setCoderBusy("");
+    }
+  };
+
+  const removeCoderConnection = async (provider) => {
+    setCoderBusy(provider);
+    setCoderError("");
+    setCoderNotice("");
+    try {
+      await api.settings.removeCoderCredential(provider);
+      setCoderStatus((current) => ({
+        ...current,
+        [provider]: provider === "github"
+          ? { configured: false, account: null, key_suffix: null }
+          : { configured: false, account_id: null, key_suffix: null },
+      }));
+      setCoderNotice(`${provider === "github" ? "GitHub" : "Cloudflare"} credential removed.`);
+    } catch (requestError) {
+      setCoderError(requestError.message || "Coder credentials couldn't be removed.");
+    } finally {
+      setCoderBusy("");
     }
   };
 
@@ -626,6 +683,114 @@ export default function Settings() {
           {!aiProviders.some((provider) => provider.id === "workers_ai") && (
             <p className="text-[12.5px] text-muted-foreground">Workers AI credentials are not configured on the server.</p>
           )}
+        </div>
+      </Section>
+
+      <Section title="Coder connections" description="Tokens are tested and encrypted server-side. Project builds run in an isolated Oracle container; secrets are never mounted into build containers.">
+        <div className="max-w-xl space-y-3">
+          <div className="rounded-xl border border-border/70 p-3.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <p className="text-[13px] font-medium">GitHub</p>
+                <p className="mt-1 text-[11px] text-muted-foreground">
+                  {coderStatus.github.configured
+                    ? `Connected as ${coderStatus.github.account || "account"} · token ending in ${coderStatus.github.key_suffix}`
+                    : "Not connected"}
+                </p>
+              </div>
+              {coderStatus.github.configured && (
+                <button
+                  type="button"
+                  disabled={Boolean(coderBusy)}
+                  onClick={() => removeCoderConnection("github")}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-border px-2.5 py-1.5 text-xs text-muted-foreground disabled:opacity-50"
+                >
+                  {coderBusy === "github" ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Trash2 className="h-3.5 w-3.5" />}
+                  Remove
+                </button>
+              )}
+            </div>
+            <p className="mt-2 text-[11px] text-muted-foreground">
+              Use a fine-grained token with Contents read/write for the target repository. To create a new repository, the token must also allow repository creation; a classic token needs the repo scope.
+            </p>
+            <div className="mt-3 flex flex-col gap-2 sm:flex-row">
+              <input
+                type="password"
+                autoComplete="new-password"
+                value={coderTokens.github || ""}
+                onChange={(event) => setCoderTokens((current) => ({ ...current, github: event.target.value }))}
+                placeholder="Paste GitHub token"
+                aria-label="GitHub token"
+                className="h-10 min-w-0 flex-1 rounded-xl border border-border/80 bg-background px-3 text-sm text-foreground placeholder:text-muted-foreground/70 focus:outline-none focus:ring-2 focus:ring-ring/20"
+              />
+              <button
+                type="button"
+                disabled={!coderTokens.github?.trim() || Boolean(coderBusy)}
+                onClick={() => saveCoderConnection("github")}
+                className="inline-flex h-10 items-center justify-center gap-2 rounded-xl bg-primary px-4 text-xs font-medium text-primary-foreground disabled:opacity-50"
+              >
+                {coderBusy === "github" && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                Test and save
+              </button>
+            </div>
+          </div>
+
+          <div className="rounded-xl border border-border/70 p-3.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <p className="text-[13px] font-medium">Cloudflare Pages</p>
+                <p className="mt-1 text-[11px] text-muted-foreground">
+                  {coderStatus.cloudflare.configured
+                    ? `Connected · account ${coderStatus.cloudflare.account_id} · token ending in ${coderStatus.cloudflare.key_suffix}`
+                    : "Not connected"}
+                </p>
+              </div>
+              {coderStatus.cloudflare.configured && (
+                <button
+                  type="button"
+                  disabled={Boolean(coderBusy)}
+                  onClick={() => removeCoderConnection("cloudflare")}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-border px-2.5 py-1.5 text-xs text-muted-foreground disabled:opacity-50"
+                >
+                  {coderBusy === "cloudflare" ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Trash2 className="h-3.5 w-3.5" />}
+                  Remove
+                </button>
+              )}
+            </div>
+            <p className="mt-2 text-[11px] text-muted-foreground">Create a scoped token with Account Read and Cloudflare Pages:Edit for the selected account.</p>
+            <div className="mt-3 space-y-2 sm:flex sm:items-end sm:gap-2 sm:space-y-0">
+              <label className="block min-w-0 flex-1 text-[11px] text-muted-foreground">
+                Account ID
+                <input
+                  value={cloudflareAccountId}
+                  onChange={(event) => setCloudflareAccountId(event.target.value)}
+                  placeholder="32-character Account ID"
+                  aria-label="Cloudflare Account ID"
+                  className="mt-1 h-10 w-full rounded-xl border border-border/80 bg-background px-3 text-sm text-foreground placeholder:text-muted-foreground/70 focus:outline-none focus:ring-2 focus:ring-ring/20"
+                />
+              </label>
+              <input
+                type="password"
+                autoComplete="new-password"
+                value={coderTokens.cloudflare || ""}
+                onChange={(event) => setCoderTokens((current) => ({ ...current, cloudflare: event.target.value }))}
+                placeholder="Cloudflare API token"
+                aria-label="Cloudflare API token"
+                className="h-10 min-w-0 flex-1 rounded-xl border border-border/80 bg-background px-3 text-sm text-foreground placeholder:text-muted-foreground/70 focus:outline-none focus:ring-2 focus:ring-ring/20"
+              />
+              <button
+                type="button"
+                disabled={!coderTokens.cloudflare?.trim() || !cloudflareAccountId.trim() || Boolean(coderBusy)}
+                onClick={() => saveCoderConnection("cloudflare")}
+                className="inline-flex h-10 items-center justify-center gap-2 rounded-xl bg-primary px-4 text-xs font-medium text-primary-foreground disabled:opacity-50"
+              >
+                {coderBusy === "cloudflare" && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                Test and save
+              </button>
+            </div>
+          </div>
+          {coderError && <p role="alert" className="text-xs text-destructive">{coderError}</p>}
+          {coderNotice && <p role="status" className="text-xs text-muted-foreground">{coderNotice}</p>}
         </div>
       </Section>
 

@@ -226,6 +226,7 @@ export function registerTool(tool) {
     (tool.retrySafe !== undefined && typeof tool.retrySafe !== 'boolean') ||
     (tool.timeoutMs !== undefined && (!Number.isInteger(tool.timeoutMs) || tool.timeoutMs < 1 || tool.timeoutMs > 300000)) ||
     (tool.verifyResult !== undefined && typeof tool.verifyResult !== 'function') ||
+    (tool.prepareApproval !== undefined && typeof tool.prepareApproval !== 'function') ||
     (tool.describeAction !== undefined && typeof tool.describeAction !== 'function') ||
     (tool.auditDetails !== undefined && typeof tool.auditDetails !== 'function') ||
     (tool.validationMessage !== undefined && typeof tool.validationMessage !== 'function') ||
@@ -272,7 +273,7 @@ export function getTool(id) {
 export function listTools() {
   const available = new Map(tools)
   for (const [id, tool] of scopedTools.getStore() || []) available.set(id, tool)
-  return [...available.values()].map(({ execute, validate, verifyResult, describeAction, auditDetails, validationMessage, normalizeInput, approvalScope, ...tool }) => tool)
+  return [...available.values()].map(({ execute, validate, verifyResult, prepareApproval, describeAction, auditDetails, validationMessage, normalizeInput, approvalScope, ...tool }) => tool)
 }
 
 export function withScopedTools(toolsForScope, operation) {
@@ -299,6 +300,7 @@ export function getToolActionFingerprint(tool, input) {
       execute: tool.execute.toString(),
       validate: tool.validate.toString(),
       verifyResult: tool.verifyResult?.toString() || null,
+      prepareApproval: tool.prepareApproval?.toString() || null,
       describeAction: tool.describeAction?.toString() || null,
       auditDetails: tool.auditDetails?.toString() || null,
       validationMessage: tool.validationMessage?.toString() || null,

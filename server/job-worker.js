@@ -15,6 +15,8 @@ import { registerFileTools } from './tools/file-tools.js'
 import { registerMotionGraphicsTool } from './tools/motion-graphics.js'
 import { registerSkillCreateTool } from './skills/skill-create.js'
 import { registerComputerTools } from './computer/tools.js'
+import { registerBizBrowserTool } from './tools/biz-browser.js'
+import { registerCoderTools } from './tools/coder.js'
 import { expireComputerCommands } from './computer/commands.js'
 import { registerLinkedInTools } from './linkedin/tools.js'
 import { initializeSkills } from './skills/service.js'
@@ -37,6 +39,8 @@ registerFileTools()
 registerMotionGraphicsTool()
 registerSkillCreateTool()
 registerComputerTools()
+registerBizBrowserTool()
+registerCoderTools()
 await initializeSkills()
 await pool.query('SELECT 1')
 await syncProviderCatalog(providerRegistry)

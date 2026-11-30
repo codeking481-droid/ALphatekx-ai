@@ -21,7 +21,7 @@ export async function createPlanGraph(registry, provider, {
   toolContext = {},
 }) {
   const request = {
-    messages: buildPlanMessages({ message, objective, contextMessages, attachmentContext, allowedToolIds }),
+    messages: buildPlanMessages({ message, objective, contextMessages, attachmentContext, allowedToolIds, toolContext }),
     ...(provider.capabilities?.structuredOutput ? { jsonSchema: PLAN_GRAPH_SCHEMA } : {}),
   }
   const completion = await invokeWithProviderFallback(registry, provider, request, { userId, requestId, database, signal })
@@ -40,6 +40,9 @@ export async function createPlanGraph(registry, provider, {
       toolContext,
     })
   } catch {
+    const repairInstruction = toolContext.coderWorkflow
+      ? 'Regenerate the complete ordered coder workflow: create files, isolated build, GitHub push, then Cloudflare deployment. Preserve distinct approval-gated tool tasks and valid prerequisites.'
+      : 'For an external action, use exactly one matching registered tool and provide complete valid inputs.'
     const repairMessages = [
       request.messages[0],
       ...request.messages.slice(1, -1),
@@ -48,7 +51,7 @@ export async function createPlanGraph(registry, provider, {
         content: [
           'Regenerate a valid PlanGraph from the original request and ObjectiveSpec because the previous response did not pass validation.',
           'Return only a complete JSON object with a tasks array that follows the PlanGraph instructions exactly.',
-          'Do not invent tools or weaken approval requirements. For an external action, use exactly one matching registered tool and provide complete valid inputs.',
+          `Do not invent tools or weaken approval requirements. ${repairInstruction}`,
         ].join(' '),
       },
       request.messages.at(-1),
@@ -79,7 +82,7 @@ export async function createPlanGraph(registry, provider, {
         toolContext,
       })
     } catch (repairError) {
-      const fallback = requiresExternalAction
+      const fallback = requiresExternalAction && !toolContext.coderWorkflow
         ? createFallbackToolPlan({ message, allowedToolIds, skill })
         : null
       if (!fallback) throw repairError

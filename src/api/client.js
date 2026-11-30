@@ -84,6 +84,12 @@ export const api = {
   },
   settings: {
     get: () => request('/api/settings'),
+    coder: () => request('/api/settings/coder'),
+    saveCoderCredential: ({ provider, token, accountId = undefined }) => request(
+      `/api/settings/coder/${encodeURIComponent(provider)}`,
+      { method: 'PUT', body: { token, ...(accountId ? { account_id: accountId } : {}) } },
+    ),
+    removeCoderCredential: (provider) => request(`/api/settings/coder/${encodeURIComponent(provider)}`, { method: 'DELETE' }),
     update: (preferences) => request('/api/settings', { method: 'PATCH', body: preferences }),
     keys: () => request('/api/settings/keys'),
     saveKey: ({ provider, apiKey }) => request('/api/settings/keys', {

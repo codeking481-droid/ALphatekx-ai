@@ -1,0 +1,65 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import Jimp from 'jimp'
+import { getTool, registerTool } from './registry.js'
+import { registerBizBrowserTool } from './biz-browser.js'
+
+const screenshot = await new Jimp(32, 32, 0x28594aff).getBufferAsync(Jimp.MIME_JPEG)
+
+test('Biz Browser tool gates navigation and sends screenshots only through progress and approval preview', async () => {
+  const unregisterSearch = registerTool({
+    id: 'web_search',
+    name: 'Web Search',
+    description: 'Search for public web pages.',
+    inputSchema: { type: 'object', properties: { query: { type: 'string' } }, required: ['query'] },
+    permissions: ['tool:read'],
+    readOnly: true,
+    requiresApproval: false,
+    validate: (input) => typeof input?.query === 'string',
+    execute: async ({ input }) => ({
+      results: [{ title: 'Example pricing', url: 'https://example.test/pricing', snippet: input.query }],
+    }),
+  })
+  const page = {
+    setViewportSize: async () => {},
+    setDefaultNavigationTimeout: () => {},
+    route: async () => {},
+    screenshot: async () => screenshot,
+    goto: async (url) => { page.currentUrl = url },
+    url: () => page.currentUrl,
+    locator: () => ({ innerText: async () => 'Free plan available.' }),
+  }
+  const browser = {
+    newPage: async () => page,
+    newContext: async () => ({
+      newPage: async () => page,
+      close: async () => {},
+    }),
+    close: async () => {},
+  }
+  const unregisterBrowser = registerBizBrowserTool({
+    launchBrowser: async () => browser,
+    resolveHost: async () => [{ address: '93.184.216.34', family: 4 }],
+  })
+  try {
+    const tool = getTool('biz_browser_browse')
+    assert.equal(tool.requiresApproval, true)
+    const preview = await tool.prepareApproval({})
+    assert.match(preview.screenshot, /^data:image\/jpeg;base64,/)
+    const progress = []
+    const result = await tool.execute({
+      input: { topic: 'Example pricing' },
+      userId: 'biz-browser-test',
+      onProgress: async (item) => progress.push(item),
+    })
+
+    assert.equal(result.free, 'yes')
+    assert.equal(Object.hasOwn(result, 'screenshot'), false)
+    assert.equal(Object.hasOwn(result, 'screenshot_bytes'), false)
+    assert.equal(tool.verifyResult(result), true)
+    assert.ok(progress.some((item) => item.screenshot))
+  } finally {
+    unregisterBrowser()
+    unregisterSearch()
+  }
+})
