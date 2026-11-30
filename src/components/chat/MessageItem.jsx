@@ -84,6 +84,7 @@ export default function MessageItem({ message, onApprovalDecision, onApprovalEdi
           </span>
         )}
         <Markdown content={content} enableCodePreview />
+        {message.isTyping && <span className="reply-typing-cursor" aria-hidden="true">|</span>}
         <BizBrowserScreenshot screenshot={message.screenshot} />
         {message.approval && (
           <InlineApprovalCard

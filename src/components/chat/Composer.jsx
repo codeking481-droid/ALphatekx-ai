@@ -1,8 +1,16 @@
 import React, { useEffect, useRef, useState } from "react";
-import { ArrowUp, AudioLines, Cloud, FileText, FolderKanban, Laptop, Loader2, Linkedin, Mic, Paperclip, Square, X } from "lucide-react";
+import { ArrowUp, AudioLines, Check, Cloud, FileText, FolderKanban, Laptop, Loader2, Linkedin, Mic, Paperclip, Plus, Square, X } from "lucide-react";
 
 import { cn } from "@/lib/utils";
 import { api } from "@/api/client";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 
 /**
  * @param {{
@@ -57,8 +65,10 @@ export default function Composer({
   const resize = () => {
     const el = textareaRef.current;
     if (!el) return;
+    const maxHeight = window.matchMedia("(min-width: 768px)").matches ? 220 : 84;
     el.style.height = "auto";
-    el.style.height = `${Math.min(el.scrollHeight, 220)}px`;
+    el.style.height = `${Math.min(el.scrollHeight, maxHeight)}px`;
+    el.style.overflowY = el.scrollHeight > maxHeight ? "auto" : "hidden";
   };
 
   const handleInput = (event) => {
@@ -134,7 +144,10 @@ export default function Composer({
     if (ok) {
       setAttachments([]);
       setNotice("");
-      if (textareaRef.current) textareaRef.current.style.height = "auto";
+      if (textareaRef.current) {
+        textareaRef.current.style.height = "auto";
+        textareaRef.current.style.overflowY = "hidden";
+      }
     }
   };
 
@@ -152,7 +165,7 @@ export default function Composer({
     <div>
       <div
         className={cn(
-          "rounded-[28px] border border-[#234534] bg-secondary px-3 pb-3 pt-3 shadow-[0_8px_32px_-18px_hsl(var(--foreground)/0.18)] backdrop-blur-xl transition-colors",
+          "rounded-[24px] border border-[#234534] bg-secondary px-3 py-2 shadow-[0_8px_32px_-18px_hsl(var(--foreground)/0.18)] backdrop-blur-xl transition-colors md:rounded-[28px] md:pb-3 md:pt-3",
           "focus-within:border-primary/40 focus-within:bg-secondary",
           listening && "border-primary/40"
         )}
@@ -179,8 +192,65 @@ export default function Composer({
           </div>
         )}
 
-        <div className="flex min-w-0 items-end gap-2">
+        <div className="flex min-w-0 items-center gap-1 md:items-end md:gap-2">
           <input ref={fileRef} type="file" multiple className="hidden" onChange={handleFiles} />
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <button
+                type="button"
+                aria-label="More message options"
+                title="More options"
+                className={cn(iconButton, "h-10 w-10 shrink-0 md:hidden")}
+              >
+                <Plus className="h-5 w-5" strokeWidth={1.8} />
+              </button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="start" side="top" sideOffset={8} className="max-h-[70vh] w-64 overflow-y-auto">
+              <DropdownMenuItem onSelect={() => fileRef.current?.click()}>
+                <Paperclip className="h-4 w-4" />
+                Attach a file
+              </DropdownMenuItem>
+              <DropdownMenuSeparator />
+              <DropdownMenuLabel>Computer</DropdownMenuLabel>
+              <DropdownMenuItem onSelect={() => onComputerModeChange("laptop")}>
+                <Laptop className="h-4 w-4" />
+                My Laptop
+                {computerMode === "laptop" && <Check className="ml-auto h-4 w-4" />}
+              </DropdownMenuItem>
+              <DropdownMenuItem onSelect={() => onComputerModeChange("biz")}>
+                <Cloud className="h-4 w-4" />
+                Biz Computer
+                {computerMode === "biz" && <Check className="ml-auto h-4 w-4" />}
+              </DropdownMenuItem>
+              <DropdownMenuSeparator />
+              <DropdownMenuLabel>Project</DropdownMenuLabel>
+              <DropdownMenuItem onSelect={() => onProjectChange("")}>
+                <FolderKanban className="h-4 w-4" />
+                General
+                {!selectedProjectId && <Check className="ml-auto h-4 w-4" />}
+              </DropdownMenuItem>
+              {projects.map((project) => (
+                <DropdownMenuItem key={project.id} onSelect={() => onProjectChange(project.id)}>
+                  <span className="min-w-0 truncate">{project.name}</span>
+                  {selectedProjectId === project.id && <Check className="ml-auto h-4 w-4" />}
+                </DropdownMenuItem>
+              ))}
+              <DropdownMenuSeparator />
+              <DropdownMenuItem onSelect={onVoice}>
+                <AudioLines className="h-4 w-4" />
+                Voice conversation
+              </DropdownMenuItem>
+              {linkedinConnected && (
+                <DropdownMenuItem
+                  disabled={!value.trim() || !canSend}
+                  onSelect={() => submit(`Post to LinkedIn: ${value.trim()}`)}
+                >
+                  <Linkedin className="h-4 w-4 text-[#0A66C2]" />
+                  LinkedIn
+                </DropdownMenuItem>
+              )}
+            </DropdownMenuContent>
+          </DropdownMenu>
           <textarea
             ref={textareaRef}
             rows={1}
@@ -188,8 +258,25 @@ export default function Composer({
             onChange={handleInput}
             onKeyDown={handleKeyDown}
             placeholder="Message Biz..."
-            className="max-h-[220px] min-h-12 min-w-0 flex-1 resize-none bg-transparent px-1 pb-2 pt-1 text-[16px] leading-[1.6] text-foreground placeholder:text-muted-foreground/70 focus:outline-none"
+            className="max-h-[84px] min-h-11 min-w-0 flex-1 resize-none overflow-y-auto bg-transparent px-1 py-1 text-[16px] leading-[1.5] text-foreground placeholder:text-muted-foreground/70 focus:outline-none md:min-h-12 md:max-h-[220px]"
           />
+          <button
+            type="button"
+            onClick={toggleDictation}
+            aria-label={listening ? "Stop dictation" : "Dictate a message"}
+            title="Dictate a message"
+            className={cn(
+              iconButton,
+              "h-10 w-10 shrink-0 md:hidden",
+              listening && "bg-primary/[0.15] text-primary hover:bg-primary/20 hover:text-primary"
+            )}
+          >
+            {listening ? (
+              <Square className="h-3 w-3" strokeWidth={2} fill="currentColor" />
+            ) : (
+              <Mic className="h-5 w-5" strokeWidth={1.7} />
+            )}
+          </button>
           <button
             type="button"
             onClick={() => submit()}
@@ -197,7 +284,7 @@ export default function Composer({
             aria-label="Send message"
             title="Send"
             className={cn(
-              "flex h-11 w-11 shrink-0 items-center justify-center rounded-full transition-all",
+              "flex h-11 w-11 shrink-0 items-center justify-center rounded-full transition-all md:ml-auto",
               canSend
                 ? "bg-primary text-white hover:opacity-90"
                 : "bg-muted text-muted-foreground/50"
@@ -211,7 +298,7 @@ export default function Composer({
           </button>
         </div>
 
-        <div className="mt-2 flex min-w-0 flex-wrap items-center justify-between gap-2">
+        <div className="mt-2 hidden min-w-0 flex-wrap items-center justify-between gap-2 md:flex">
           <div className="flex shrink-0 items-center gap-2">
             <button
               type="button"

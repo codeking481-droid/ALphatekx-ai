@@ -1,5 +1,5 @@
 const STORAGE_KEY = "alphatekx-biz-buddy-enabled";
-const RESPONDING_STAGES = new Set(["responding", "synthesizing"]);
+const THINKING_STAGES = new Set(["responding", "synthesizing"]);
 
 export function getBizBuddyEnabled() {
   try {
@@ -24,10 +24,13 @@ export function getBizBuddyState({
   sending = false,
   activeJobId = null,
   jobStage = "",
+  replyTyping = false,
+  replyThinking = false,
   done = false,
 } = {}) {
   if (!enabled) return null;
-  if (activeJobId) return RESPONDING_STAGES.has(jobStage) ? "responding" : "working";
+  if (activeJobId) return THINKING_STAGES.has(jobStage) ? "thinking" : "working";
+  if (replyTyping) return replyThinking ? "thinking" : "typing";
   if (sending) return "thinking";
   if (value.trim()) return "typing";
   if (done) return "done";

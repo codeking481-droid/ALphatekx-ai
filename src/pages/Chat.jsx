@@ -13,6 +13,7 @@ import { useComputerAgent } from "@/components/computer/ComputerAgentContext";
 import { api } from "@/api/client";
 import { getBizBuddyEnabled, getBizBuddyState } from "@/lib/biz-buddy";
 import { isUiPreview } from "@/lib/ui-preview";
+import { typeReply } from "@/lib/reply-typewriter";
 
 function userTimezone() {
   try {
@@ -26,9 +27,15 @@ export default function Chat() {
   const { conversationId } = useParams();
   const navigate = useNavigate();
   const scrollRef = useRef(null);
+  const scrollFrameRef = useRef(null);
+  const replyRenderFrameRef = useRef(null);
+  const pendingReplyContentRef = useRef(null);
   const loadedIdRef = useRef(null);
   const activePollRef = useRef(null);
   const buddyDoneTimerRef = useRef(null);
+  const replyControllerRef = useRef(null);
+  const replyMessageIdRef = useRef(null);
+  const replyStartFrameRef = useRef(null);
   const commandMessagesRef = useRef(new Map());
   const connectionNoticeRef = useRef("");
   const computerAgent = useComputerAgent();
@@ -40,6 +47,8 @@ export default function Chat() {
   const [error, setError] = useState("");
   const [voiceOpen, setVoiceOpen] = useState(false);
   const [activeJobId, setActiveJobId] = useState(null);
+  const [replyTyping, setReplyTyping] = useState(false);
+  const [replyThinking, setReplyThinking] = useState(false);
   const [jobProgress, setJobProgress] = useState("");
   const [bizBrowserProgress, setBizBrowserProgress] = useState(null);
   const [coderBuildProgress, setCoderBuildProgress] = useState(null);
@@ -56,6 +65,8 @@ export default function Chat() {
     sending,
     activeJobId,
     jobStage: buddyJobStage,
+    replyTyping,
+    replyThinking,
     done: buddyDone,
   });
   const markBuddyDone = useCallback(() => {
@@ -64,7 +75,138 @@ export default function Chat() {
     buddyDoneTimerRef.current = window.setTimeout(() => setBuddyDone(false), 1800);
   }, []);
 
-  useEffect(() => () => window.clearTimeout(buddyDoneTimerRef.current), []);
+  const stopReplyTyping = useCallback(() => {
+    const controller = replyControllerRef.current;
+    if (!controller) return false;
+
+    controller.abort();
+    replyControllerRef.current = null;
+    if (replyStartFrameRef.current !== null) {
+      window.cancelAnimationFrame(replyStartFrameRef.current);
+      replyStartFrameRef.current = null;
+    }
+    if (replyRenderFrameRef.current !== null) {
+      window.cancelAnimationFrame(replyRenderFrameRef.current);
+      replyRenderFrameRef.current = null;
+    }
+
+    const messageId = replyMessageIdRef.current;
+    replyMessageIdRef.current = null;
+    const pendingContent = pendingReplyContentRef.current;
+    pendingReplyContentRef.current = null;
+    if (messageId) {
+      setMessages((previous) => previous.map((message) =>
+        message.id === messageId
+          ? {
+              ...message,
+              ...(typeof pendingContent === "string" ? { content: pendingContent } : {}),
+              isTyping: false,
+            }
+          : message
+      ));
+    }
+    setReplyTyping(false);
+    setReplyThinking(false);
+    return true;
+  }, []);
+
+  const typeAssistantReply = useCallback((messageId, response) => {
+    stopReplyTyping();
+    const text = String(response || "");
+    const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const shouldAnimate = text.length > 0 && !reducedMotion;
+
+    setMessages((previous) => previous.map((message) =>
+      message.id === messageId
+        ? { ...message, content: shouldAnimate ? "" : text, isTyping: shouldAnimate }
+        : message
+    ));
+
+    if (!shouldAnimate) {
+      markBuddyDone();
+      return;
+    }
+
+    const controller = new AbortController();
+    replyControllerRef.current = controller;
+    replyMessageIdRef.current = messageId;
+    setReplyTyping(true);
+    setReplyThinking(false);
+    replyStartFrameRef.current = window.requestAnimationFrame(() => {
+      replyStartFrameRef.current = null;
+      if (controller.signal.aborted) return;
+
+      typeReply(text, {
+        signal: controller.signal,
+        onUpdate: (content) => {
+          if (replyControllerRef.current !== controller) return;
+          pendingReplyContentRef.current = content;
+          if (replyRenderFrameRef.current !== null) return;
+          replyRenderFrameRef.current = window.requestAnimationFrame(() => {
+            replyRenderFrameRef.current = null;
+            const latestContent = pendingReplyContentRef.current;
+            pendingReplyContentRef.current = null;
+            if (replyControllerRef.current !== controller || typeof latestContent !== "string") return;
+            setMessages((previous) => previous.map((message) =>
+              message.id === messageId ? { ...message, content: latestContent } : message
+            ));
+          });
+        },
+        onThinking: (thinking) => {
+          if (replyControllerRef.current === controller) setReplyThinking(thinking);
+        },
+      }).then((completed) => {
+        if (!completed || replyControllerRef.current !== controller) return;
+        if (replyRenderFrameRef.current !== null) {
+          window.cancelAnimationFrame(replyRenderFrameRef.current);
+          replyRenderFrameRef.current = null;
+        }
+        pendingReplyContentRef.current = null;
+        replyControllerRef.current = null;
+        replyMessageIdRef.current = null;
+        setReplyTyping(false);
+        setReplyThinking(false);
+        setMessages((previous) => previous.map((message) =>
+          message.id === messageId ? { ...message, content: text, isTyping: false } : message
+        ));
+        markBuddyDone();
+      }).catch((typingError) => {
+        if (controller.signal.aborted || replyControllerRef.current !== controller) return;
+        if (replyRenderFrameRef.current !== null) {
+          window.cancelAnimationFrame(replyRenderFrameRef.current);
+          replyRenderFrameRef.current = null;
+        }
+        const pendingContent = pendingReplyContentRef.current;
+        pendingReplyContentRef.current = null;
+        replyControllerRef.current = null;
+        replyMessageIdRef.current = null;
+        setReplyTyping(false);
+        setReplyThinking(false);
+        setMessages((previous) => previous.map((message) =>
+          message.id === messageId
+            ? {
+                ...message,
+                ...(typeof pendingContent === "string" ? { content: pendingContent } : {}),
+                isTyping: false,
+              }
+            : message
+        ));
+        setError(typingError.message || "Biz's reply stopped unexpectedly.");
+      });
+    });
+  }, [markBuddyDone, stopReplyTyping]);
+
+  useEffect(() => () => {
+    window.clearTimeout(buddyDoneTimerRef.current);
+    replyControllerRef.current?.abort();
+    if (replyStartFrameRef.current !== null) window.cancelAnimationFrame(replyStartFrameRef.current);
+    if (replyRenderFrameRef.current !== null) window.cancelAnimationFrame(replyRenderFrameRef.current);
+    if (scrollFrameRef.current !== null) window.cancelAnimationFrame(scrollFrameRef.current);
+  }, []);
+
+  useEffect(() => {
+    if (loadedIdRef.current !== (conversationId || null)) stopReplyTyping();
+  }, [conversationId, stopReplyTyping]);
   const handleBizBrowserStreamEnded = useCallback(() => {
     setBizBrowserProgress((current) => current
       ? { ...current, stream_open: false }
@@ -173,8 +315,21 @@ export default function Chat() {
   useEffect(() => {
     const el = scrollRef.current;
     if (!el) return;
-    el.scrollTo({ top: el.scrollHeight, behavior: messages.length > 1 ? "smooth" : "auto" });
-  }, [messages, sending, loading]);
+    if (scrollFrameRef.current !== null) window.cancelAnimationFrame(scrollFrameRef.current);
+    scrollFrameRef.current = window.requestAnimationFrame(() => {
+      el.scrollTo({
+        top: el.scrollHeight,
+        behavior: replyTyping ? "auto" : messages.length > 1 ? "smooth" : "auto",
+      });
+      scrollFrameRef.current = null;
+    });
+    return () => {
+      if (scrollFrameRef.current !== null) {
+        window.cancelAnimationFrame(scrollFrameRef.current);
+        scrollFrameRef.current = null;
+      }
+    };
+  }, [messages, replyTyping, sending, loading]);
 
   const trackConversation = useCallback((id) => {
     if (!conversationId && id) {
@@ -213,6 +368,9 @@ export default function Chat() {
     } else if (job.status === "cancelled") {
       response = "Task cancelled.";
     }
+    const assistantMessageId = decision
+      ? job.result?.assistant_message_id || `approval-result-${Date.now()}`
+      : job.result?.assistant_message_id || messageId;
     setMessages((previous) => {
       if (decision) {
         const updated = previous.map((message) => message.id === messageId
@@ -228,11 +386,11 @@ export default function Chat() {
                 : null,
             }
           : message);
-        const assistantMessageId = job.result?.assistant_message_id || `approval-result-${Date.now()}`;
         const finalReply = {
           id: assistantMessageId,
           role: "assistant",
-          content: response,
+          content: "",
+          isTyping: false,
           ...(typeof job.result?.screenshot === "string" ? { screenshot: job.result.screenshot } : {}),
           skill: job.result?.skill || null,
           memoriesUsed: job.result?.memoriesUsed || [],
@@ -248,7 +406,8 @@ export default function Chat() {
           ? {
               ...message,
               id: job.result?.assistant_message_id || message.id,
-              content: response,
+              content: "",
+              isTyping: false,
               ...(typeof job.result?.screenshot === "string" ? { screenshot: job.result.screenshot } : {}),
               skill: job.result?.skill || null,
               memoriesUsed: job.result?.memoriesUsed || [],
@@ -258,13 +417,15 @@ export default function Chat() {
           : message
       );
     });
+    typeAssistantReply(assistantMessageId, response);
     trackConversation(job.result?.conversation_id || job.conversation_id);
     if (job.result?.pending_approval_id) {
       void attachPendingApproval(job.result.assistant_message_id || messageId, job.result.pending_approval_id);
     }
-  }, [attachPendingApproval, trackConversation]);
+  }, [attachPendingApproval, trackConversation, typeAssistantReply]);
 
   const cancelActiveJob = async () => {
+    stopReplyTyping();
     if (!activeJobId) return;
     try {
       const job = await api.jobs.cancel(activeJobId);
@@ -276,6 +437,7 @@ export default function Chat() {
 
   const handleSend = useCallback(
     async (text, attachments, clarificationAnswers = []) => {
+      stopReplyTyping();
       if (sending) return false;
       if (isUiPreview()) {
         setError("This UI preview is offline. Connect the local API to send messages.");
@@ -289,7 +451,7 @@ export default function Chat() {
       setCoderBuildProgress(null);
       setBuddyJobStage("");
       setMessages((prev) => [...prev, { id: tempId, role: "user", content: text, attachments }]);
-      setMessages((prev) => [...prev, { id: assistantId, role: "assistant", content: "Queued for the worker…" }]);
+      setMessages((prev) => [...prev, { id: assistantId, role: "assistant", content: "" }]);
       setSending(true);
       setError("");
 
@@ -334,12 +496,8 @@ export default function Chat() {
               build_log: update.progress.build_log || current?.build_log,
             }));
           }
-          setMessages((previous) => previous.map((message) =>
-            message.id === assistantId ? { ...message, content: progress } : message
-          ));
         });
         applyJobResult(assistantId, job);
-        markBuddyDone();
         setActiveJobId(null);
         setBuddyJobStage("");
         setJobProgress("");
@@ -368,7 +526,7 @@ export default function Chat() {
         return true;
       }
     },
-    [applyJobResult, computerMode, conversationId, markBuddyDone, navigate, sending, selectedProjectId]
+    [applyJobResult, computerMode, conversationId, navigate, sending, selectedProjectId, stopReplyTyping]
   );
 
   const handleVoiceAsk = useCallback(
@@ -377,27 +535,34 @@ export default function Chat() {
         ...prev,
         { id: `voice-${Date.now()}`, role: "user", content: text, attachments: [] },
       ]);
-
-      const data = await api.chat({
-        conversation_id: conversationId || null,
-        project_id: selectedProjectId || null,
-        message: text,
-        timezone: userTimezone(),
-        attachments: [],
-      });
-      const assistantId = `voice-reply-${Date.now()}`;
-      setMessages((previous) => [...previous, { id: assistantId, role: "assistant", content: "Queued for the worker…" }]);
-      const controller = new AbortController();
-      activePollRef.current = controller;
-      const job = await pollJob(data.job_id, controller.signal, (update) => {
-        const progress = update.progress?.message || "Working on your task…";
-        setMessages((previous) => previous.map((message) =>
-          message.id === assistantId ? { ...message, content: progress } : message
-        ));
-      });
-      applyJobResult(assistantId, job);
-      activePollRef.current = null;
-      return job.result?.reply || "";
+      setSending(true);
+      setJobProgress("Biz is thinking...");
+      try {
+        const data = await api.chat({
+          conversation_id: conversationId || null,
+          project_id: selectedProjectId || null,
+          message: text,
+          timezone: userTimezone(),
+          attachments: [],
+        });
+        const assistantId = `voice-reply-${Date.now()}`;
+        setMessages((previous) => [...previous, { id: assistantId, role: "assistant", content: "" }]);
+        setActiveJobId(data.job_id);
+        const controller = new AbortController();
+        activePollRef.current = controller;
+        const job = await pollJob(data.job_id, controller.signal, (update) => {
+          setBuddyJobStage(update.progress?.stage || "");
+          setJobProgress(update.progress?.message || "Biz is thinking...");
+        });
+        applyJobResult(assistantId, job);
+        return job.result?.reply || "";
+      } finally {
+        setActiveJobId(null);
+        setBuddyJobStage("");
+        setJobProgress("");
+        activePollRef.current = null;
+        setSending(false);
+      }
     },
     [applyJobResult, conversationId, navigate, selectedProjectId]
   );
@@ -458,7 +623,6 @@ export default function Chat() {
           }
         });
         applyJobResult(message.id, job, decision);
-        markBuddyDone();
         setActiveJobId(null);
         setBuddyJobStage("");
         setJobProgress("");
@@ -477,7 +641,7 @@ export default function Chat() {
         : item));
       throw requestError;
     }
-  }, [applyJobResult, markBuddyDone, messages]);
+  }, [applyJobResult, messages]);
 
   useEffect(() => {
     const onComputerResult = async (event) => {
@@ -510,7 +674,6 @@ export default function Chat() {
             setJobProgress(update.progress?.message || "Biz is recording the local action…");
           });
           applyJobResult(message.id, job, status === "completed" ? "approved" : "computer_failed");
-          if (status === "completed") markBuddyDone();
         } catch (requestError) {
           if (requestError.name !== "AbortError") setError(requestError.message || "The local action result couldn't be refreshed.");
         } finally {
@@ -524,7 +687,7 @@ export default function Chat() {
     };
     window.addEventListener("biz-computer-command-result", onComputerResult);
     return () => window.removeEventListener("biz-computer-command-result", onComputerResult);
-  }, [applyJobResult, markBuddyDone, messages]);
+  }, [applyJobResult, messages]);
 
   const isEmpty = !loading && messages.length === 0;
   const latestAssistant = [...messages].reverse().find((message) => message.role === "assistant");
@@ -574,8 +737,13 @@ export default function Chat() {
   return (
     <div className="flex h-full flex-col">
       {bizBuddyEnabled && (
-        <header className="mx-auto flex h-12 w-full max-w-2xl shrink-0 items-center justify-end px-4 sm:px-8" aria-label="Chat header">
-          <BizBuddy state={buddyState} avatarOnly />
+        <header
+          className={`mx-auto flex w-full max-w-2xl shrink-0 justify-center px-4 sm:px-8 ${
+            isEmpty ? "py-3 sm:py-4" : "h-12 items-center"
+          }`}
+          aria-label="Chat header"
+        >
+          <BizBuddy state={buddyState} size={isEmpty ? "hero" : "compact"} showBrandPill={isEmpty} />
         </header>
       )}
       {isEmpty ? (
@@ -593,11 +761,6 @@ export default function Chat() {
               {error && (
                 <div className="mb-2.5 rounded-xl border border-destructive/25 bg-destructive/[0.06] px-3 py-2 text-[12.5px] text-destructive">
                   {error}
-                </div>
-              )}
-              {bizBuddyEnabled && (
-                <div className="mb-2 flex min-w-0 items-center" aria-label="Biz Buddy status">
-                  <BizBuddy state={buddyState} />
                 </div>
               )}
               {composer}
@@ -669,14 +832,18 @@ export default function Chat() {
 
           <div className="shrink-0 bg-gradient-to-t from-background via-background to-background/0">
             <div className="mx-auto w-full max-w-2xl px-4 pb-[calc(0.75rem+env(safe-area-inset-bottom))] sm:px-8 sm:pb-5">
-              {activeJobId && (
+              {(activeJobId || replyTyping) && (
                 <div className="mb-2 flex items-center justify-between gap-3 rounded-xl border border-border/70 bg-card/70 px-3 py-2 text-xs text-muted-foreground">
                   <span className="flex min-w-0 items-center gap-2">
                     <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
-                    <span className="truncate">{jobProgress || "Working on your task…"}</span>
+                    <span className="truncate">
+                      {replyTyping
+                        ? replyThinking ? "Biz is thinking..." : "Biz is typing..."
+                        : jobProgress || "Working on your task…"}
+                    </span>
                   </span>
                   <button type="button" onClick={cancelActiveJob} className="inline-flex shrink-0 items-center gap-1 rounded-md px-2 py-1 hover:bg-accent hover:text-foreground">
-                    <X className="h-3 w-3" /> Cancel
+                    <X className="h-3 w-3" /> Stop
                   </button>
                 </div>
               )}
@@ -692,11 +859,6 @@ export default function Chat() {
               {error && (
                 <div className="mb-2.5 rounded-xl border border-destructive/25 bg-destructive/[0.06] px-3 py-2 text-[12.5px] text-destructive">
                   {error}
-                </div>
-              )}
-              {bizBuddyEnabled && (
-                <div className="mb-2 flex min-w-0 items-center" aria-label="Biz Buddy status">
-                  <BizBuddy state={buddyState} />
                 </div>
               )}
               {composer}

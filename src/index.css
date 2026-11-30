@@ -144,3 +144,22 @@
   place-items: center;
   border-radius: 50%;
 }
+
+.reply-typing-cursor {
+  display: inline-block;
+  margin-left: 0.125rem;
+  color: hsl(var(--primary));
+  animation: reply-cursor-blink 1s steps(2, start) infinite;
+}
+
+@keyframes reply-cursor-blink {
+  to {
+    visibility: hidden;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .reply-typing-cursor {
+    animation: none;
+  }
+}

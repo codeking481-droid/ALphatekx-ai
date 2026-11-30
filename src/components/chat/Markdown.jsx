@@ -15,7 +15,7 @@ export default function Markdown({ content, className, enableCodePreview = false
   );
 
   return (
-    <div className={cn("text-[16px] leading-[1.6] text-foreground/90", className)}>
+    <div className={cn("break-words text-[16px] leading-[1.6] text-foreground/90", className)}>
       <ReactMarkdown
         components={{
           p: ({ children }) => <p className="mb-3 whitespace-pre-wrap last:mb-0">{children}</p>,

@@ -1,6 +1,5 @@
 import React from "react";
 import { Clapperboard, Linkedin, Search } from "lucide-react";
-import { BrandMark } from "@/components/Brand";
 
 const SUGGESTIONS = [
   {
@@ -33,11 +32,7 @@ function greeting() {
 export default function ChatWelcome({ onPick }) {
   return (
     <div className="flex flex-col items-center text-center">
-      <div className="welcome-avatar" aria-hidden="true">
-        <BrandMark className="h-14 w-14" />
-      </div>
-
-      <h1 className="mt-6 font-heading text-[32px] font-bold leading-[1.05] tracking-[-0.035em] text-foreground sm:mt-8 sm:text-[42px]">
+      <h1 className="font-heading text-[32px] font-bold leading-[1.05] tracking-[-0.035em] text-foreground sm:text-[42px]">
         {greeting()}
       </h1>
       <p className="mt-3 max-w-sm text-[15px] leading-relaxed text-muted-foreground sm:mt-3.5 sm:text-[18px]">
