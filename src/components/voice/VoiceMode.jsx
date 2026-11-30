@@ -28,8 +28,9 @@ export default function VoiceMode({ onAsk, onClose }) {
     onClose();
   };
 
-  const active = status === "listening" || status === "speaking";
+  const active = status === "listening" || status === "thinking" || status === "speaking";
   const canRetry = status === "idle" || status === "error";
+  const canInterrupt = status === "speaking";
 
   return (
     <div className="fixed inset-0 z-50 flex flex-col bg-background">
@@ -87,7 +88,7 @@ export default function VoiceMode({ onAsk, onClose }) {
           )}
         </div>
 
-        {reply && status !== "listening" && (
+        {reply && (
           <p className="mt-6 line-clamp-3 max-w-lg text-[13.5px] leading-relaxed text-muted-foreground">
             {reply}
           </p>
@@ -117,9 +118,9 @@ export default function VoiceMode({ onAsk, onClose }) {
 
         <button
           type="button"
-          onClick={canRetry ? resume : undefined}
-          disabled={!canRetry}
-          aria-label="Speak"
+          onClick={canRetry || canInterrupt ? resume : undefined}
+          disabled={!canRetry && !canInterrupt}
+          aria-label={canInterrupt ? "Interrupt Biz and speak" : "Speak"}
           className={cn(
             "flex h-14 w-14 items-center justify-center rounded-full transition-all",
             canRetry

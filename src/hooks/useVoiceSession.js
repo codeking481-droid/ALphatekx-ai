@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { splitSpeechIntoChunks } from "@/lib/voice-speech";
 
 export default function useVoiceSession({ ask }) {
   const [status, setStatus] = useState("idle");
@@ -10,30 +11,26 @@ export default function useVoiceSession({ ask }) {
   const activeRef = useRef(false);
   const mutedRef = useRef(false);
   const recognitionRef = useRef(null);
+  const listenTimerRef = useRef(null);
+  const speechRunRef = useRef(0);
+  const speakingRef = useRef(false);
   const askRef = useRef(ask);
   askRef.current = ask;
 
   function speak(text) {
-    if (typeof window === "undefined" || !window.speechSynthesis) {
-      setStatus("idle");
+    const runId = speechRunRef.current + 1;
+    speechRunRef.current = runId;
+    const synthesis = typeof window !== "undefined" ? window.speechSynthesis : null;
+    if (synthesis) synthesis.cancel();
+
+    const chunks = splitSpeechIntoChunks(text);
+    if (!chunks.length || mutedRef.current || !synthesis || typeof SpeechSynthesisUtterance === "undefined") {
+      speakingRef.current = false;
+      if (activeRef.current) beginListening();
+      else setStatus("idle");
       return;
     }
 
-    const synthesis = window.speechSynthesis;
-    synthesis.cancel();
-
-    if (!text || mutedRef.current) {
-      setStatus("idle");
-      return;
-    }
-
-    const clean = text
-      .replace(/```[\s\S]*?```/g, " code block ")
-      .replace(/[*_`#>|]/g, " ")
-      .replace(/\s+/g, " ")
-      .trim();
-
-    const utterance = new SpeechSynthesisUtterance(clean.slice(0, 900));
     const voices = typeof synthesis.getVoices === "function" ? synthesis.getVoices() : [];
     const language = (navigator.language || "en").slice(0, 2);
     const preferred =
@@ -43,21 +40,34 @@ export default function useVoiceSession({ ask }) {
       voices.find((voice) => (voice.lang || "").toLowerCase().startsWith(language)) ||
       voices[0];
 
-    if (preferred) {
-      utterance.voice = preferred;
-      utterance.lang = preferred.lang;
-    }
-    utterance.rate = 1;
-    utterance.pitch = 1;
-    utterance.onend = () => {
-      if (activeRef.current) beginListening();
-    };
-    utterance.onerror = () => {
-      if (activeRef.current) beginListening();
+    let chunkIndex = 0;
+    speakingRef.current = true;
+    setStatus("speaking");
+
+    const speakNext = () => {
+      if (runId !== speechRunRef.current || !activeRef.current) return;
+      if (mutedRef.current || chunkIndex >= chunks.length) {
+        speakingRef.current = false;
+        beginListening();
+        return;
+      }
+
+      const utterance = new SpeechSynthesisUtterance(chunks[chunkIndex]);
+      chunkIndex += 1;
+      if (preferred) {
+        utterance.voice = preferred;
+        utterance.lang = preferred.lang;
+      }
+      utterance.rate = 1;
+      utterance.pitch = 1;
+      utterance.onend = speakNext;
+      utterance.onerror = (event) => {
+        if (event.error !== "canceled") speakNext();
+      };
+      synthesis.speak(utterance);
     };
 
-    setStatus("speaking");
-    synthesis.speak(utterance);
+    speakNext();
   }
 
   async function submit(text) {
@@ -82,12 +92,10 @@ export default function useVoiceSession({ ask }) {
       return;
     }
 
-    if (recognitionRef.current) {
-      try {
-        recognitionRef.current.abort();
-      } catch {
-        // already finished
-      }
+    if (recognitionRef.current) return;
+    if (listenTimerRef.current) {
+      clearTimeout(listenTimerRef.current);
+      listenTimerRef.current = null;
     }
 
     setError("");
@@ -113,11 +121,8 @@ export default function useVoiceSession({ ask }) {
     };
 
     recognition.onerror = (event) => {
-      if (event.error === "aborted") return;
-      if (event.error === "no-speech") {
-        setStatus("idle");
-        return;
-      }
+      if (event.error === "aborted" || event.error === "no-speech") return;
+      activeRef.current = false;
       setError(
         event.error === "not-allowed"
           ? "Microphone access is blocked. Allow it in your browser to talk with Biz."
@@ -127,11 +132,15 @@ export default function useVoiceSession({ ask }) {
     };
 
     recognition.onend = () => {
+      if (recognitionRef.current === recognition) recognitionRef.current = null;
       if (!activeRef.current) return;
-      recognitionRef.current = null;
       const text = finalText.trim();
       if (!text) {
-        setStatus("idle");
+        setStatus("listening");
+        listenTimerRef.current = setTimeout(() => {
+          listenTimerRef.current = null;
+          beginListening();
+        }, 650);
         return;
       }
       submit(text);
@@ -141,7 +150,9 @@ export default function useVoiceSession({ ask }) {
       recognition.start();
       setStatus("listening");
     } catch {
-      setStatus("idle");
+      recognitionRef.current = null;
+      setError("The microphone couldn't start. Check its permission and try again.");
+      setStatus("error");
     }
   }
 
@@ -159,6 +170,12 @@ export default function useVoiceSession({ ask }) {
 
   const stop = useCallback(() => {
     activeRef.current = false;
+    speakingRef.current = false;
+    speechRunRef.current += 1;
+    if (listenTimerRef.current) {
+      clearTimeout(listenTimerRef.current);
+      listenTimerRef.current = null;
+    }
     try {
       recognitionRef.current?.abort();
     } catch {
@@ -174,14 +191,24 @@ export default function useVoiceSession({ ask }) {
   function toggleMute() {
     mutedRef.current = !mutedRef.current;
     setMuted(mutedRef.current);
-    if (mutedRef.current && typeof window !== "undefined" && window.speechSynthesis) {
-      window.speechSynthesis.cancel();
-      if (activeRef.current) setStatus("idle");
+    if (mutedRef.current && speakingRef.current) {
+      speakingRef.current = false;
+      speechRunRef.current += 1;
+      if (typeof window !== "undefined" && window.speechSynthesis) {
+        window.speechSynthesis.cancel();
+      }
+      if (activeRef.current) beginListening();
     }
   }
 
   const resume = () => {
     if (!activeRef.current) activeRef.current = true;
+    if (speakingRef.current) {
+      speakingRef.current = false;
+      speechRunRef.current += 1;
+      window.speechSynthesis?.cancel();
+    }
+    setError("");
     beginListening();
   };
 

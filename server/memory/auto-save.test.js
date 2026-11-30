@@ -13,6 +13,14 @@ test('durable preference, project, and business facts are extracted from a chat 
   )
 })
 
+test('explicit remember requests persist recognized durable facts across conversations', () => {
+  assert.deepEqual(
+    extractDurableMemories('Please remember that I prefer concise answers.'),
+    [{ kind: 'preference', content: 'Prefers concise answers' }],
+  )
+  assert.deepEqual(extractDurableMemories('Remember that my API key is abc123.'), [])
+})
+
 test('passwords, credentials, and sensitive personal data are never extracted', () => {
   assert.deepEqual(extractDurableMemories('My password is hunter2. My API key is abc123.'), [])
   assert.deepEqual(extractDurableMemories('My email is alex@example.com.'), [])

@@ -8,7 +8,10 @@ export function extractDurableMemories(message) {
   for (const sentence of sentences) {
     const clauses = sentence.split(/,(?=\s*(?:I\b|my\b|we\b|our\b))/i)
     for (const rawClause of clauses) {
-      const clause = rawClause.trim().replace(/[.!?]+$/, '').trim()
+      const clause = rawClause.trim()
+        .replace(/[.!?]+$/, '')
+        .trim()
+        .replace(/^(?:please\s+)?remember(?:\s+that)?\s+/i, '')
       if (!clause || clause.length > 280 || containsSensitiveMemoryData(clause)) continue
       const preference = /^(?:I|we)\s+(like|prefer|enjoy|dislike|avoid)\s+(.+)$/i.exec(clause)
       const project = /^(?:my|our)\s+(?:business|project)\s+is\s+(.+)$/i.exec(clause) ||

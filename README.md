@@ -171,6 +171,12 @@ Google Calendar uses enabled list, create, and delete tools from the Pipedream M
 
 Automations use migration `012_automations.sql` and the separate `server/automations/` service and database tables. The existing LinkedIn recurring-post scheduler is unchanged. The chat can create a scheduled automation through the approval-gated `automation_create` tool; approving it activates a paused/new automation on the server worker, and rejecting it creates nothing. Daily and weekly schedules use IANA timezones and the existing separate job worker; the frontend is not required to remain open. Conditions and ordered tool steps are stored as JSON. Time-only steps can execute without approval, while write tools remain subject to their normal approval checks. The Automations page lists, pauses, resumes, deletes, and views run history.
 
+### Chat attachments and voice
+
+Chat attachments are private to their owner and are read only as text. Biz extracts UTF-8 text from TXT, Markdown, CSV, and JSON files, selectable text from PDFs (up to 50 pages), and text from DOCX documents. Extracted content is capped at 50,000 characters, with truncation called out to the assistant. Word macros are not executed. Image understanding, scanned-PDF OCR, legacy DOC files, and XLSX parsing are not available; Biz reports unsupported formats instead of pretending it read them. Sending a supported file without a message asks Biz to summarize it.
+
+Voice conversation uses the browser's speech-recognition and speech-synthesis APIs; browser support and microphone permission are required. Biz resumes listening after pauses, speaks long replies in short chunks at sentence boundaries, and lets the user interrupt speech by tapping the microphone. This is browser-assisted turn-taking, not a continuous server-side realtime audio model.
+
 ### Oracle upload volume and backups
 
 The upload adapter writes files beneath `UPLOAD_DIR`. In production, set this to an absolute path on an Oracle Block Volume mounted persistently, for example `/var/lib/alphatekx/uploads`; production startup rejects a relative path. Mount the same volume at that path for the API (read/write) and worker (read-only for attachment processing), and restrict directory ownership/permissions to the AlphaTekx service account. Do not rely on the container writable layer or the repository's local `./uploads` directory.

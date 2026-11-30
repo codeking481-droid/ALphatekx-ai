@@ -139,8 +139,9 @@ export default function Composer({
   };
 
   const submit = async (message = value.trim()) => {
-    if (!canSend || !message) return;
-    const ok = await onSend(message, attachments);
+    if (!canSend || (!message && !attachments.length)) return;
+    const submittedMessage = message || "Please read and summarize the attached file(s).";
+    const ok = await onSend(submittedMessage, attachments);
     if (ok) {
       setAttachments([]);
       setNotice("");
@@ -193,7 +194,14 @@ export default function Composer({
         )}
 
         <div className="flex min-w-0 items-center gap-1 md:items-end md:gap-2">
-          <input ref={fileRef} type="file" multiple className="hidden" onChange={handleFiles} />
+          <input
+            ref={fileRef}
+            type="file"
+            accept=".txt,.md,.csv,.json,.pdf,.docx,text/plain,text/markdown,text/csv,application/json,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+            multiple
+            className="hidden"
+            onChange={handleFiles}
+          />
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
               <button

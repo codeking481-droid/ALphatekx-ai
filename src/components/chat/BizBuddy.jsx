@@ -43,10 +43,10 @@ export default function BizBuddy({ state = "idle", size = "compact", showBrandPi
         className: "biz-buddy__body",
       }),
       h("path", {
-        d: "M13 39c-4 2-5 6-2 9 2 2 5 2 8 0m32-9c4 2 5 6 2 9-2 2-5 2-8 0",
+        d: "M12 38C5 37 2 41 3 46c1 5 6 6 13 3m32-11c7-1 10 3 9 8-1 5-6 6-13 3",
         fill: "none",
-        stroke: "#087f5b",
-        strokeWidth: "3.5",
+        stroke: "#065f46",
+        strokeWidth: "5",
         strokeLinecap: "round",
         className: "biz-buddy__hands",
       }),
