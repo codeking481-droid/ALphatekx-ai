@@ -5,6 +5,7 @@ import { getTool } from '../tools/registry.js'
 import { invokeWithProviderFallback } from '../intelligence/error-recovery.js'
 import { invokeModel } from '../intelligence/model-invocation.js'
 import { evaluateProviderResult, evaluateSpecialistResult, evaluateToolResult } from '../intelligence/result-evaluator.js'
+import { resolveTaskOutputReferences } from '../intelligence/task-output-references.js'
 import { log } from '../observability/logger.js'
 
 export const SPECIALIST_OUTPUT_SCHEMA = {
@@ -85,6 +86,7 @@ export async function runSpecialistTask({
       database,
       signal,
       workflowContext,
+      dependencyOutputs,
       attempt,
       onProgress,
     })
@@ -351,7 +353,18 @@ function getSpecialistDefinition(task) {
   return definition
 }
 
-async function runToolTask({ task, definition, agentRunId, userId, database, signal, workflowContext, attempt, onProgress }) {
+async function runToolTask({
+  task,
+  definition,
+  agentRunId,
+  userId,
+  database,
+  signal,
+  workflowContext,
+  dependencyOutputs,
+  attempt,
+  onProgress,
+}) {
   const toolInput = task.requiredInputs.find((input) => input.kind === 'tool_output')
   const tool = getTool(toolInput?.toolId)
   if (!tool) {
@@ -372,9 +385,13 @@ async function runToolTask({ task, definition, agentRunId, userId, database, sig
 
   let execution
   try {
+    const resolvedToolInput = resolveTaskOutputReferences(task.toolInput, {
+      dependencyOutputs,
+      dependencies: task.dependencies,
+    })
     const executionInput = tool.id === 'time_now' && workflowContext?.timezone
-      ? { ...task.toolInput, timezone: workflowContext.timezone }
-      : task.toolInput
+      ? { ...resolvedToolInput, timezone: workflowContext.timezone }
+      : resolvedToolInput
     execution = await executeTool({
       toolId: tool.id,
       userId,

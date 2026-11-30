@@ -1,5 +1,6 @@
 import { getTool, listTools } from '../tools/registry.js'
 import { validateJsonSchema } from '../tools/schema-validation.js'
+import { collectTaskOutputReferences } from './task-output-references.js'
 
 const TASK_TYPES = ['research', 'analysis', 'drafting', 'calculation', 'review', 'tool', 'decision']
 const CAPABILITIES = ['reasoning', 'research', 'writing', 'calculation', 'review', 'tool_execution']
@@ -97,6 +98,7 @@ export function buildPlanMessages({ message, objective, contextMessages = [], at
         'Create a tool task when a registered tool materially serves the validated objective. Read-only tool use does not require an external-action flag. Create state-changing external action tasks only when the current request explicitly asks for that action; never infer authorization from a plan or a tool being available.',
         'When a requested external action or tool-backed task matches a registered tool, represent it as a tool task using that tool instead of claiming the work or replacing it with analysis.',
         'For task_output inputs, provide sourceTaskId and include that task in dependencies. For tool_output inputs, provide a registered toolId.',
+        'For a read-only tool that needs a value from an earlier task, use the complete string marker {{task-output:<task-id>#<JSON-pointer>}} for that toolInput field. The source must appear in both dependencies and a task_output input. Use # with no pointer for a source task’s whole string output; use an RFC 6901 JSON Pointer such as #/content/0/text for a field. If extraction is needed, add a reasoning task that outputs only the exact value. Markers are data references, never code, and are not allowed for state-changing tools.',
         `Available tools: ${JSON.stringify(tools)}`,
         'Do not invent resources, facts, tools, or capabilities. Include unresolved execution inputs as explicit requiredInputs.',
       ].join('\n'),
@@ -316,7 +318,11 @@ export function normalizeToolTask(task, {
   }
 
   let toolInput = mergeToolInputs(tool, [task.toolInput]) || {}
-  if (tool.normalizeInput) {
+  const outputReferences = collectTaskOutputReferences(toolInput)
+  if (outputReferences.length && (requiresExternalAction || !tool.readOnly)) {
+    throw new Error('Task-output references are supported only for read-only tool tasks.')
+  }
+  if (tool.normalizeInput && !outputReferences.length) {
     toolInput = tool.normalizeInput(toolInput, { ...toolContext, message })
     if (!toolInput || typeof toolInput !== 'object' || Array.isArray(toolInput)) {
       throw new Error(`The ${tool.name} input normalizer returned an invalid object.`)
@@ -324,8 +330,8 @@ export function normalizeToolTask(task, {
   }
   fillMessageInput(tool, toolInput, message)
   const validSchema = validateJsonSchema(tool.inputSchema, toolInput).length === 0
-  let validCustomInput = false
-  if (validSchema) {
+  let validCustomInput = outputReferences.length > 0
+  if (validSchema && !outputReferences.length) {
     try {
       validCustomInput = tool.validate(toolInput) === true
     } catch {
@@ -345,8 +351,8 @@ export function normalizeToolTask(task, {
       kind: 'tool_output',
       description: normalizeText(toolReference?.description, `Result from ${tool.id}.`, 500),
       toolId: tool.id,
-    }],
-    dependencies: [],
+    }, ...(requiresExternalAction ? [] : task.requiredInputs.filter((input) => input.kind === 'task_output'))],
+    dependencies: requiresExternalAction ? [] : task.dependencies,
     expectedOutput: normalizeText(task.expectedOutput, `${tool.name} result.`, 800),
     acceptanceCriteria: normalizeStringList(
       task.acceptanceCriteria,
@@ -664,7 +670,22 @@ export function validatePlanGraph(graph, { toolExists = (id) => Boolean(getTool(
         throw new Error(`PlanGraph tool task "${task.id}" must provide input for a registered tool.`)
       }
       const schemaErrors = validateJsonSchema(tool.inputSchema, task.toolInput)
-      const validCustomInput = tool.validate(task.toolInput)
+      const outputReferences = collectTaskOutputReferences(task.toolInput)
+      for (const reference of outputReferences) {
+        if (!task.dependencies.includes(reference.taskId) ||
+          !task.requiredInputs.some((input) =>
+            input.kind === 'task_output' && input.sourceTaskId === reference.taskId)) {
+          throw new Error(`PlanGraph task "${task.id}" must declare task "${reference.taskId}" as an output dependency.`)
+        }
+        if (!tool.readOnly) {
+          throw new Error(`PlanGraph task "${task.id}" cannot use task-output references with a state-changing tool.`)
+        }
+        const targetSchema = getInputSchemaAtPath(tool.inputSchema, reference.targetPath)
+        if (targetSchema?.type !== 'string' || Array.isArray(targetSchema.enum)) {
+          throw new Error(`PlanGraph task "${task.id}" can only bind task outputs to a non-enum string input.`)
+        }
+      }
+      const validCustomInput = outputReferences.length ? true : tool.validate(task.toolInput)
       if (typeof validCustomInput !== 'boolean' || schemaErrors.length || !validCustomInput) {
         throw new Error(`PlanGraph tool task "${task.id}" has invalid tool input.`)
       }
@@ -675,6 +696,20 @@ export function validatePlanGraph(graph, { toolExists = (id) => Boolean(getTool(
 
   topologicalOrder(graph)
   return { tasks: graph.tasks }
+}
+
+function getInputSchemaAtPath(schema, path) {
+  let current = schema
+  for (const segment of path) {
+    if (current?.type === 'object') {
+      current = current.properties?.[segment]
+    } else if (current?.type === 'array' && /^(0|[1-9]\d*)$/.test(segment)) {
+      current = current.items
+    } else {
+      return null
+    }
+  }
+  return current
 }
 
 export function topologicalOrder(graph) {

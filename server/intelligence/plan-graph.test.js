@@ -64,6 +64,110 @@ test('graph validation rejects invalid types, inputs, and missing acceptance cri
   assert.throws(() => validatePlanGraph({ tasks: [task('bad', { acceptanceCriteria: [] })] }), /acceptanceCriteria/)
 })
 
+test('read-only tool tasks can bind validated dependency outputs into string inputs', () => {
+  const unregister = registerTool({
+    id: 'plan-graph-output-binding',
+    name: 'Output Binding Test',
+    description: 'Read-only test tool whose input validator rejects unresolved markers.',
+    inputSchema: {
+      type: 'object',
+      properties: { libraryId: { type: 'string', minLength: 1 }, query: { type: 'string', minLength: 1 } },
+      required: ['libraryId', 'query'],
+      additionalProperties: false,
+    },
+    permissions: ['tool:read'],
+    readOnly: true,
+    requiresApproval: false,
+    validate: (input) => !input.libraryId.includes('{{task-output:') && Boolean(input.query),
+    execute: async () => ({ ok: true }),
+  })
+  try {
+    const graph = parsePlanGraph(JSON.stringify({
+      tasks: [
+        task('resolve-library', {
+          description: 'Resolve the exact library ID.',
+          expectedOutput: 'A single exact library identifier.',
+          acceptanceCriteria: ['The identifier is present.'],
+        }),
+        task('query-docs', {
+          type: 'tool',
+          requiredInputs: [
+            { kind: 'task_output', description: 'Resolved library ID.', sourceTaskId: 'resolve-library' },
+            { kind: 'tool_output', description: 'Documentation result.', toolId: 'plan-graph-output-binding' },
+          ],
+          dependencies: ['resolve-library'],
+          requiredCapability: 'tool_execution',
+          specialistRole: 'execution',
+          toolInput: {
+            libraryId: '{{task-output:resolve-library#}}',
+            query: 'useState',
+          },
+        }),
+      ],
+    }), { allowedToolIds: ['plan-graph-output-binding'] })
+
+    const [toolTask] = graph.tasks.filter((item) => item.type === 'tool')
+    assert.deepEqual(toolTask.dependencies, ['resolve-library'])
+    assert.ok(toolTask.requiredInputs.some((input) =>
+      input.kind === 'task_output' && input.sourceTaskId === 'resolve-library'))
+    assert.equal(toolTask.toolInput.libraryId, '{{task-output:resolve-library#}}')
+  } finally {
+    unregister()
+  }
+})
+
+test('task-output references must use a declared dependency and are blocked for mutating tools', () => {
+  const unregisterReadOnly = registerTool({
+    id: 'plan-graph-output-binding-read',
+    description: 'Read-only test tool.',
+    inputSchema: { type: 'object', properties: { value: { type: 'string' } }, required: ['value'] },
+    permissions: ['tool:read'],
+    readOnly: true,
+    requiresApproval: false,
+    validate: () => true,
+    execute: async () => ({ ok: true }),
+  })
+  const unregister = registerTool({
+    id: 'plan-graph-output-binding-write',
+    description: 'State-changing test tool.',
+    inputSchema: { type: 'object', properties: { value: { type: 'string' } }, required: ['value'] },
+    permissions: ['tool:approved'],
+    requiresApproval: true,
+    validate: () => true,
+    execute: async () => ({ ok: true }),
+  })
+  try {
+    const buildGraph = ({ dependencies, toolId }) => ({
+      tasks: [
+        task('source'),
+        task('target', {
+          type: 'tool',
+          dependencies,
+          requiredInputs: [
+            { kind: 'task_output', description: 'Source result.', sourceTaskId: 'source' },
+            { kind: 'tool_output', description: 'Tool result.', toolId },
+          ],
+          requiredCapability: 'tool_execution',
+          specialistRole: 'execution',
+          toolInput: { value: '{{task-output:source#}}' },
+        }),
+      ],
+    })
+
+    assert.throws(() => parsePlanGraph(JSON.stringify(buildGraph({
+      dependencies: [],
+      toolId: 'plan-graph-output-binding-read',
+    })), { allowedToolIds: ['plan-graph-output-binding-read'] }), /must declare task "source" as an output dependency/)
+    assert.throws(() => parsePlanGraph(JSON.stringify(buildGraph({
+      dependencies: ['source'],
+      toolId: 'plan-graph-output-binding-write',
+    })), { allowedToolIds: ['plan-graph-output-binding-write'] }), /supported only for read-only tool tasks/)
+  } finally {
+    unregister()
+    unregisterReadOnly()
+  }
+})
+
 test('model PlanGraphs normalize malformed descriptive fields before strict validation', () => {
   const cases = [
     { value: 'draft created', expected: ['draft created'] },
