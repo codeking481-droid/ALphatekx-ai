@@ -14,6 +14,7 @@ import { processDueAutomations } from './automations/service.js'
 import { registerFileTools } from './tools/file-tools.js'
 import { registerMotionGraphicsTool } from './tools/motion-graphics.js'
 import { registerSkillCreateTool } from './skills/skill-create.js'
+import { registerSkillTools } from './skills/tools.js'
 import { registerComputerTools } from './computer/tools.js'
 import { registerBizBrowserTool } from './tools/biz-browser.js'
 import { registerCoderTools } from './tools/coder.js'
@@ -38,6 +39,7 @@ registerLinkedInTools()
 registerFileTools()
 registerMotionGraphicsTool()
 registerSkillCreateTool()
+registerSkillTools()
 registerComputerTools()
 registerBizBrowserTool()
 registerCoderTools()

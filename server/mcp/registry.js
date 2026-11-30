@@ -217,7 +217,7 @@ function createMcpTool(server, tool, callTool) {
       }
     },
     describeAction: (input) => `${server.name} — ${tool.name}:\n${JSON.stringify(input, null, 2)}`,
-    execute: async ({ input, userId, database }) => {
+    execute: async ({ input, userId, database, signal }) => {
       const isGmailSend = /gmail|email/i.test(`${tool.name} ${tool.description || ''}`) &&
         /\b(send|draft|compose|create)\b/i.test(`${tool.name} ${tool.description || ''}`)
       const isSheetsWrite = /\b(?:google[\s_.-]*sheets?|spreadsheets?)\b/i.test(`${tool.name} ${tool.description || ''}`) &&
@@ -256,6 +256,9 @@ function createMcpTool(server, tool, callTool) {
           headers: server.headers,
           toolName: tool.name,
           input,
+          signal,
+          timeoutMs: 30_000,
+          retries: tool.retrySafe ? 1 : 0,
         })
         if (isGmailSend && duplicate) {
           await recordGmailSend({ userId, fingerprint: duplicate.fingerprint, database })
@@ -265,8 +268,16 @@ function createMcpTool(server, tool, callTool) {
         }
         return response
       } catch (cause) {
-        if (/^MCP tool reported an execution error/i.test(cause.message || '')) throw cause
-        throw new Error(`MCP server ${server.name} is offline: ${cause.message || 'the request was rejected'}. Check its status in Connections.`, { cause })
+        const detail = cause.message || 'the request was rejected'
+        const offline = cause.status === 429 || (Number.isInteger(cause.status) && cause.status >= 500) ||
+          ['ECONNABORTED', 'ECONNREFUSED', 'ECONNRESET', 'EAI_AGAIN', 'EHOSTUNREACH', 'ENETUNREACH', 'ENOTFOUND', 'ETIMEDOUT'].includes(cause.code)
+        const message = offline
+          ? `MCP server ${server.name} is offline; tool ${tool.name} failed: ${detail}. Check its status in Connections.`
+          : `MCP server ${server.name} tool ${tool.name} failed: ${detail}.`
+        throw Object.assign(new Error(message, { cause }), {
+          ...(Number.isInteger(cause.status) ? { status: cause.status } : {}),
+          ...(typeof cause.code === 'string' ? { code: cause.code } : {}),
+        })
       }
     },
     verifyResult: (result) => Boolean(result && result.isError !== true),

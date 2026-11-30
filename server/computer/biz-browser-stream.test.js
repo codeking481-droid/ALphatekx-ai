@@ -1,5 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { EventEmitter } from 'node:events'
 import { createServer } from 'node:http'
 import { once } from 'node:events'
 import { WebSocket } from 'ws'
@@ -86,6 +87,7 @@ test('authenticated Biz Browser WebSocket viewers receive live binary frames', a
     assert.equal(publisher.sendFrame(expectedFrame), true)
     assert.deepEqual(await frameReceived, expectedFrame)
     assert.equal(streamServer.getViewerCount(publisher.streamId), 1)
+    assert.equal(streamServer.getActiveStreamCount(), 1)
     const polledFrame = streamServer.getFrame(publisher.streamId)
     assert.deepEqual(polledFrame.frame, expectedFrame)
     assert.equal(polledFrame.jobId, 'job-1')
@@ -95,5 +97,47 @@ test('authenticated Biz Browser WebSocket viewers receive live binary frames', a
     viewer?.close()
     streamServer.close()
     await new Promise((resolve) => server.close(resolve))
+  }
+})
+
+test('Biz Browser publisher exposes its producer endpoint when the API connection fails', async () => {
+  class FailedWebSocket extends EventEmitter {
+    constructor(url) {
+      super()
+      this.url = url
+      this.readyState = WebSocket.CONNECTING
+      setImmediate(() => this.emit('error', Object.assign(
+        new Error('connect ECONNREFUSED 127.0.0.1:3001'),
+        { code: 'ECONNREFUSED' },
+      )))
+    }
+
+    terminate() {
+      this.readyState = WebSocket.CLOSED
+      queueMicrotask(() => this.emit('close', 1006, Buffer.alloc(0)))
+    }
+
+    close() {
+      this.readyState = WebSocket.CLOSED
+      this.emit('close', 1000, Buffer.alloc(0))
+    }
+  }
+  const publisher = await createBizBrowserFramePublisher({
+    userId: 'user-1',
+    jobId: 'job-1',
+    secret,
+    streamId: '123e4567-e89b-42d3-a456-426614174001',
+    apiUrl: 'http://127.0.0.1:3001',
+    WebSocketClass: FailedWebSocket,
+  })
+  const connectionError = new Promise((resolve) => publisher.onError(resolve))
+
+  try {
+    const message = await connectionError
+    assert.match(message, /Could not connect the Biz Browser producer to ws:\/\/127\.0\.0\.1:3001\/api\/computer\/live\//)
+    assert.match(message, /ECONNREFUSED/)
+    assert.equal(publisher.connected, false)
+  } finally {
+    publisher.close()
   }
 })

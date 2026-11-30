@@ -7,7 +7,9 @@ import LiveVideo, {
   BizBrowserPreview,
   BizBrowserScreenshot,
   fetchBizBrowserFrame,
+  getLiveVideoNoFrameError,
   getLiveVideoUrl,
+  LIVE_VIDEO_FRAME_TIMEOUT_MS,
   mergeBizBrowserProgress,
 } from '../../src/components/chat/LiveVideo.js'
 
@@ -107,6 +109,14 @@ test('LiveVideo WebSocket viewer includes the job ID and missing IDs are explici
   assert.throws(() => getLiveVideoUrl('stream-1', null, 'https://biz.test'), /Missing jobId/)
 })
 
+test('LiveVideo reports the exact stream endpoints after two seconds without frames', () => {
+  assert.equal(LIVE_VIDEO_FRAME_TIMEOUT_MS, 2_000)
+  assert.equal(
+    getLiveVideoNoFrameError('stream-1', 'job-1'),
+    'No video frames arrived from /api/computer/live/stream-1 within 2 seconds; polling /api/computer/live/stream-1/frame?jobId=job-1.',
+  )
+})
+
 test('BizBrowserPreview replaces an ended stream with its screenshot', () => {
   const markup = renderToStaticMarkup(React.createElement(BizBrowserPreview, {
     streamId: 'stream-1',
@@ -158,7 +168,15 @@ test('LiveVideo polling distinguishes an active-but-empty stream from a missing 
   await assert.rejects(api.computer.liveFrame('stream-1', async () => ({
     status: 404,
     ok: false,
-  })), /not active on the API yet \(HTTP 404\)/)
+    text: async () => JSON.stringify({
+      error: 'No active producer stream at /api/computer/live/stream-1.',
+    }),
+  })), /No active producer stream at \/api\/computer\/live\/stream-1/)
+  await assert.rejects(api.computer.liveFrame('stream-2', async () => ({
+    status: 503,
+    ok: false,
+    text: async () => 'API stream endpoint is not attached.',
+  })), /API stream endpoint is not attached/)
 
   assert.equal(notStarted, null)
 })

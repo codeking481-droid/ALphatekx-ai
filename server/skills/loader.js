@@ -286,6 +286,11 @@ export function matchSkill(message, skills, {
     const active = skills.find((skill) => skill.enabled && skill.name === activeName)
     if (active) return active
   }
+  const requestedName = extractRequestedSkillName(message)
+  if (requestedName) {
+    const requestedSkill = findSkillByName(requestedName, skills)
+    return requestedSkill?.enabled ? requestedSkill : null
+  }
   const requestTokens = new Set([...tokenize(message)].filter((token) => !MATCH_STOP_WORDS.has(token)))
   if (!requestTokens.size) return null
   const contextTokens = new Set(history
@@ -334,6 +339,68 @@ export function matchSkill(message, skills, {
     }
   }
   return best
+}
+
+export function extractRequestedSkillName(message) {
+  if (typeof message !== 'string') return null
+  const match = /\b(?:use|using|follow|apply|run|with)\s+(?:the\s+)?(.+?)\s+skill\b/i.exec(message)
+  const name = match?.[1]?.replace(/^[`'"]|[`'"]$/g, '').trim()
+  return name || null
+}
+
+export function findSkillByName(query, skills = []) {
+  const normalizedQuery = skillSlug(query)
+  if (!normalizedQuery) return null
+  const exact = skills.find((skill) => skillSlug(skill.name) === normalizedQuery)
+  if (exact) return exact
+
+  const queryTokens = normalizedQuery.split('-')
+  const ranked = skills.map((skill) => {
+    const nameTokens = skillSlug(skill.name).split('-')
+    let score = 0
+    for (const queryToken of queryTokens) {
+      const bestMatch = nameTokens.reduce((best, nameToken) => {
+        if (queryToken === nameToken) return Math.max(best, 2)
+        if (queryToken.length >= 4 &&
+          (nameToken.startsWith(queryToken) || queryToken.startsWith(nameToken))) {
+          return Math.max(best, 1)
+        }
+        if (isOneCharacterApart(queryToken, nameToken)) return Math.max(best, 0.5)
+        return best
+      }, 0)
+      if (!bestMatch) return { skill, score: 0 }
+      score += bestMatch
+    }
+    return { skill, score: score / queryTokens.length }
+  }).filter(({ score }) => score > 0)
+    .sort((left, right) => right.score - left.score)
+
+  if (!ranked.length || (ranked[1] && ranked[0].score === ranked[1].score)) return null
+  return ranked[0].skill
+}
+
+function isOneCharacterApart(left, right) {
+  if (Math.min(left.length, right.length) < 5 || Math.abs(left.length - right.length) > 1) return false
+  let leftIndex = 0
+  let rightIndex = 0
+  let differences = 0
+  while (leftIndex < left.length && rightIndex < right.length) {
+    if (left[leftIndex] === right[rightIndex]) {
+      leftIndex += 1
+      rightIndex += 1
+      continue
+    }
+    differences += 1
+    if (differences > 1) return false
+    if (left.length > right.length) leftIndex += 1
+    else if (right.length > left.length) rightIndex += 1
+    else {
+      leftIndex += 1
+      rightIndex += 1
+    }
+  }
+  if (leftIndex < left.length || rightIndex < right.length) differences += 1
+  return differences === 1
 }
 
 export function getUserSkillsDirectory(userId, skillsDir = config.skillsDir) {

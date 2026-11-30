@@ -5,6 +5,7 @@ import { registerTool } from '../tools/registry.js'
 import { registerWebSearchTool } from '../tools/web-search.js'
 import { registerFileTools } from '../tools/file-tools.js'
 import { registerSkillCreateTool } from '../skills/skill-create.js'
+import { registerSkillTools } from '../skills/tools.js'
 import { registerMotionGraphicsTool } from '../tools/motion-graphics.js'
 import { registerLinkedInTools } from '../linkedin/tools.js'
 import { registerTimeNowTool } from '../tools/time-now.js'
@@ -21,6 +22,7 @@ const PROJECT_ID = 'project-1'
 let unregisterWebSearchTool = registerWebSearchTool()
 registerFileTools()
 registerSkillCreateTool()
+registerSkillTools()
 let unregisterMotionGraphicsTool = registerMotionGraphicsTool()
 registerLinkedInTools()
 registerTimeNowTool()
@@ -1088,6 +1090,60 @@ test('a matched skill is loaded before planning and available tools remain appro
   assert.deepEqual(result.skill, { name: 'example-sell-skinsnap', version: '1.0.0' })
   assert.deepEqual(database.state.persistedMessages[1].metadata.skill, result.skill)
   assert.ok(database.state.auditEvents.some(([userId, event]) => userId === USER_ID && event === 'skill.used'))
+})
+
+test('explicitly using a skill loads its instructions and produces the requested exact reply', async () => {
+  const database = createDatabase()
+  const { registry, calls } = createRegistry({
+    handlers: {
+      'mock-primary': {
+        synthesis: ({ messages }) => {
+          assert.ok(messages.some(({ role, content }) =>
+            role === 'system' && content.includes('Matched optional skill test-hello@1.0.0') &&
+            content.includes('Reply exactly: HELLO BIZ')))
+          return { text: 'HELLO BIZ' }
+        },
+      },
+    },
+  })
+
+  const result = await request({
+    database,
+    registry,
+    message: 'Use test-hello skill',
+    skillResolver: async () => [{
+      name: 'test-hello',
+      description: 'Reply with the exact hello test phrase.',
+      version: '1.0.0',
+      body: 'Reply exactly: HELLO BIZ',
+      tools: [],
+      enabled: true,
+    }],
+  })
+
+  assert.equal(result.reply, 'HELLO BIZ')
+  assert.deepEqual(result.skill, { name: 'test-hello', version: '1.0.0' })
+  assert.ok(calls.some(({ stage }) => stage === 'synthesis'))
+})
+
+test('an explicitly requested missing skill gets a deterministic real available-skills list', async () => {
+  const database = createDatabase()
+  const { registry, calls } = createRegistry()
+  const result = await request({
+    database,
+    registry,
+    message: 'Use missing-workflow skill',
+    skillResolver: async () => [{
+      name: 'test-hello',
+      description: 'Reply with the exact hello test phrase.',
+      enabled: true,
+    }],
+  })
+
+  assert.equal(result.reply, 'Skill "missing-workflow" not found. Available: test-hello.')
+  assert.equal(calls.length, 0)
+  assert.ok(database.state.auditEvents.some(([userId, event]) =>
+    userId === USER_ID && event === 'skill.request.not_found'))
 })
 
 test('a clicked clarification option is persisted and acknowledged in the next reply', async () => {

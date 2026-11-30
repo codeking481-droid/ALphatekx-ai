@@ -59,10 +59,15 @@ export async function browsePublicPage({
     (activeStreamId
       ? `/api/computer/live/${encodeURIComponent(activeStreamId)}/frame${jobId ? `?jobId=${encodeURIComponent(jobId)}` : ''}`
       : null)
+  const activeStreamUrl = activeStreamId
+    ? `/api/computer/live/${encodeURIComponent(activeStreamId)}`
+    : null
   const streamProgress = activeStreamId
     ? {
         stream_id: activeStreamId,
         streamId: activeStreamId,
+        stream_url: activeStreamUrl,
+        streamUrl: activeStreamUrl,
         live_frame_url: activeLiveFrameUrl,
         liveFrameUrl: activeLiveFrameUrl,
       }
@@ -131,6 +136,7 @@ export async function browsePublicPage({
   let context
   let screencast
   let unsubscribeStreamStatus
+  let unsubscribeStreamError
   let abortPage
   let latestScreenshot = null
   let liveSessionRetained = false
@@ -142,6 +148,7 @@ export async function browsePublicPage({
     }
     clearTimeout(liveSessionCleanupTimer)
     unsubscribeStreamStatus?.()
+    unsubscribeStreamError?.()
     signal?.removeEventListener('abort', abortPage)
     try {
       await screencast?.stop()
@@ -194,14 +201,17 @@ export async function browsePublicPage({
           steps,
         })
         let liveStreamFailed = false
-        const captureFallback = async (message) => {
-          if (liveStreamFailed) return
+        let liveStreamError = streamUnavailableReason
+        const captureFallback = async (message, { replaceExisting = false } = {}) => {
+          if (liveStreamFailed && !replaceExisting) return
           liveStreamFailed = true
+          if (message) liveStreamError = message
+          const endpoint = activeStreamUrl || '/api/computer/live/:streamId'
           await emitProgress({
             stage: 'biz_browser',
             message: 'Live video unavailable, showing screenshot.',
             live_stream_unavailable: true,
-            ...(message ? { live_video_error: message.slice(0, 200) } : {}),
+            live_video_error: `${liveStreamError || 'No live-video frames are available.'} Endpoint: ${endpoint}.`.slice(0, 400),
             ...(latestScreenshot
               ? { screenshot: `data:image/jpeg;base64,${latestScreenshot.toString('base64')}` }
               : {}),
@@ -212,6 +222,7 @@ export async function browsePublicPage({
         const resumeLiveVideo = async () => {
           if (!screencast || !liveStreamFailed || !framePublisher?.connected) return
           liveStreamFailed = false
+          liveStreamError = null
           await emitProgress({
             stage: 'biz_browser',
             message: 'Biz Computer Live Video is streaming.',
@@ -229,10 +240,27 @@ export async function browsePublicPage({
               live_video_error: error.message.slice(0, 200),
               current_url: page.url(),
               steps,
+            })).catch((progressError) => log('error', 'computer.biz_browser_stream.progress_failed', {
+              streamId: activeStreamId,
+              jobId,
+              error: { name: progressError.name, message: progressError.message },
             }))
-          } else if (screencast) {
-            void captureFallback('The live video stream disconnected.').catch(() => {})
+          } else if (screencast && !liveStreamError) {
+            void captureFallback('The live video stream disconnected.').catch((error) =>
+              log('error', 'computer.biz_browser_stream.fallback_progress_failed', {
+                streamId: activeStreamId,
+                jobId,
+                error: { name: error.name, message: error.message },
+              }))
           }
+        })
+        unsubscribeStreamError = framePublisher?.onError?.((error) => {
+          void captureFallback(error, { replaceExisting: true }).catch((progressError) =>
+            log('error', 'computer.biz_browser_stream.fallback_progress_failed', {
+              streamId: activeStreamId,
+              jobId,
+              error: { name: progressError.name, message: progressError.message },
+            }))
         })
         if (framePublisher && !streamUnavailable) {
           try {
@@ -307,6 +335,9 @@ export async function browsePublicPage({
           ...((streamUnavailable || !framePublisher || liveStreamFailed)
             ? { live_stream_unavailable: true }
             : { live_stream_unavailable: false }),
+          ...(liveStreamFailed && liveStreamError
+            ? { live_video_error: `${liveStreamError} Endpoint: ${activeStreamUrl || '/api/computer/live/:streamId'}.`.slice(0, 400) }
+            : {}),
           screenshot: `data:image/jpeg;base64,${latestScreenshot.toString('base64')}`,
           current_url: finalUrl,
           steps,
@@ -336,6 +367,9 @@ export async function browsePublicPage({
           stage: 'biz_browser',
           message: `Read ${new URL(finalUrl).hostname}.`,
           ...(liveStreamFailed ? { live_stream_unavailable: true } : {}),
+          ...(liveStreamFailed && liveStreamError
+            ? { live_video_error: `${liveStreamError} Endpoint: ${activeStreamUrl || '/api/computer/live/:streamId'}.`.slice(0, 400) }
+            : {}),
           ...(liveStreamFailed ? { screenshot: response.screenshot } : {}),
           current_url: finalUrl,
           steps,
@@ -390,6 +424,7 @@ export async function browsePublicPage({
       } finally {
         if (!liveSessionRetained) {
           unsubscribeStreamStatus?.()
+          unsubscribeStreamError?.()
           signal?.removeEventListener('abort', abortPage)
           await screencast?.stop()
         }
@@ -951,12 +986,22 @@ export async function getBizBrowserHealth({
     executablePath = getBizChromiumExecutablePath({ chromium, env })
     browser = await launchBrowser()
     await probeBizBrowserScreencast(browser)
-    return { ok: true, executablePath, screencast: true }
+    return {
+      ok: true,
+      executablePath,
+      screencast: true,
+      screencastActive: true,
+      streamUrl: '/api/computer/live/:streamId?role=viewer&jobId=:jobId',
+      frameUrl: '/api/computer/live/:streamId/frame?jobId=:jobId',
+    }
   } catch (error) {
     return {
       ok: false,
       ...(executablePath ? { executablePath } : {}),
       screencast: false,
+      screencastActive: false,
+      streamUrl: '/api/computer/live/:streamId?role=viewer&jobId=:jobId',
+      frameUrl: '/api/computer/live/:streamId/frame?jobId=:jobId',
       error: error instanceof Error ? error.message : String(error),
     }
   } finally {

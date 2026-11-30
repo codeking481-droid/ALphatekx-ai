@@ -7,6 +7,7 @@ import { registerFileTools } from '../tools/file-tools.js'
 import { getTool } from '../tools/registry.js'
 import { registerWebSearchTool } from '../tools/web-search.js'
 import { registerSkillCreateTool } from './skill-create.js'
+import { registerSkillTools } from './tools.js'
 import { registerMotionGraphicsTool } from '../tools/motion-graphics.js'
 import { getAvailableSkills, getUserSkillsDirectory, matchSkill, normalizeSkillUpload } from './loader.js'
 import {
@@ -23,6 +24,17 @@ registerWebSearchTool()
 registerFileTools()
 registerSkillCreateTool()
 registerMotionGraphicsTool()
+
+const helloSkill = `---
+name: test-hello
+description: Reply with the exact hello test phrase.
+version: 1.0.0
+permissions:
+tools:
+---
+
+Reply exactly: HELLO BIZ
+`
 
 const readerSkill = `---
 name: reader-helper
@@ -73,6 +85,41 @@ test('skill installs are isolated per user, enable only after validation, and ca
     assert.deepEqual(await listSkills({ userId: 'owner-a', database, skillsDir }), [])
     await assert.rejects(readFile(path.join(getUserSkillsDirectory('owner-a', skillsDir), 'reader-helper', 'SKILL.md')))
   } finally {
+    await rm(skillsDir, { recursive: true, force: true })
+  }
+})
+
+test('skill tools list, read, and load a real installed test skill for use', async () => {
+  const skillsDir = await mkdtemp(path.join(os.tmpdir(), 'alphatekx-skills-tools-'))
+  const database = createDatabase()
+  const unregisterTools = registerSkillTools({ skillsDir })
+  try {
+    await installSkill({ userId: 'owner-a', markdown: helloSkill, database, skillsDir })
+
+    const listed = await getTool('skill_list').execute({ input: {}, userId: 'owner-a', database })
+    assert.deepEqual(listed.skills.map(({ name, description }) => ({ name, description })), [{
+      name: 'test-hello',
+      description: 'Reply with the exact hello test phrase.',
+    }])
+
+    const read = await getTool('skill_read').execute({
+      input: { name: 'test-hell' },
+      userId: 'owner-a',
+      database,
+    })
+    assert.match(read.markdown, /Reply exactly: HELLO BIZ/)
+
+    const used = await getTool('skill_use').execute({
+      input: { name: 'test-hello' },
+      userId: 'owner-a',
+      database,
+    })
+    assert.equal(used.status, 'ready')
+    assert.match(used.instructions, /Reply exactly: HELLO BIZ/)
+    assert.equal(used.scriptsExecuted, false)
+    assert.deepEqual(used.tools, [])
+  } finally {
+    unregisterTools()
     await rm(skillsDir, { recursive: true, force: true })
   }
 })

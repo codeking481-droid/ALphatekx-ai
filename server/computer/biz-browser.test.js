@@ -124,6 +124,9 @@ test('Biz Browser health checks launchability and returns the resolved executabl
     ok: true,
     executablePath: '/home/ubuntu/.cache/ms-playwright/chromium-1255/chrome-linux/chrome',
     screencast: true,
+    screencastActive: true,
+    streamUrl: '/api/computer/live/:streamId?role=viewer&jobId=:jobId',
+    frameUrl: '/api/computer/live/:streamId/frame?jobId=:jobId',
   })
   assert.equal(closed, true)
 })
@@ -139,6 +142,9 @@ test('Biz Browser health returns the real launch failure', async () => {
     ok: false,
     executablePath: '/custom/chromium',
     screencast: false,
+    screencastActive: false,
+    streamUrl: '/api/computer/live/:streamId?role=viewer&jobId=:jobId',
+    frameUrl: '/api/computer/live/:streamId/frame?jobId=:jobId',
     error: 'missing shared library libnss3.so',
   })
 })

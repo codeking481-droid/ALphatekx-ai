@@ -5,7 +5,9 @@ import net from 'node:net'
 
 const PROTOCOL_VERSION = '2025-03-26'
 const MAX_RESPONSE_BYTES = 1024 * 1024
-const REQUEST_TIMEOUT_MS = 15_000
+export const MCP_OPERATION_TIMEOUT_MS = 30_000
+const REQUEST_TIMEOUT_MS = MCP_OPERATION_TIMEOUT_MS
+const DEFAULT_RETRY_COUNT = 1
 
 export async function validateMcpUrl(value, { lookup = dns.lookup } = {}) {
   if (typeof value !== 'string' || value.length > 2048) throw new Error('Enter a valid MCP server URL.')
@@ -33,46 +35,93 @@ export async function validateMcpUrl(value, { lookup = dns.lookup } = {}) {
   return { url, addresses }
 }
 
-export async function listMcpTools({ url, apiKey = '', headers = {}, requestImpl = requestPinned, lookup = dns.lookup } = {}) {
+export async function listMcpTools({
+  url,
+  apiKey = '',
+  headers = {},
+  requestImpl = requestPinned,
+  lookup = dns.lookup,
+  signal = null,
+  timeoutMs = MCP_OPERATION_TIMEOUT_MS,
+  retries = DEFAULT_RETRY_COUNT,
+} = {}) {
   const safeHeaders = validateMcpHeaders(headers)
   assertCredentialHeaders(apiKey, safeHeaders)
-  const session = await initializeSession({ url, apiKey, headers: safeHeaders, requestImpl, lookup })
-  try {
-    const response = await sendRpc({
-      session,
-      method: 'tools/list',
-      params: {},
+  return withMcpRetries({ retries, timeoutMs, signal }, async (requestSignal) => {
+    const session = await initializeSession({
+      url,
+      apiKey,
+      headers: safeHeaders,
       requestImpl,
       lookup,
+      signal: requestSignal,
     })
-    if (!Array.isArray(response.tools)) throw new Error('MCP server returned an invalid tools list.')
-    return response.tools.map(normalizeRemoteTool)
-  } finally {
-    await closeSession(session, requestImpl, lookup)
-  }
+    try {
+      const response = await sendRpc({
+        session,
+        method: 'tools/list',
+        params: {},
+        requestImpl,
+        lookup,
+        signal: requestSignal,
+      })
+      if (!Array.isArray(response.tools)) throw new Error('MCP server returned an invalid tools list.')
+      return response.tools.map(normalizeRemoteTool)
+    } finally {
+      await closeSession(session, requestImpl, lookup, requestSignal)
+    }
+  })
 }
 
-export async function callMcpTool({ url, apiKey = '', headers = {}, toolName, input, requestImpl = requestPinned, lookup = dns.lookup } = {}) {
+export async function callMcpTool({
+  url,
+  apiKey = '',
+  headers = {},
+  toolName,
+  input,
+  requestImpl = requestPinned,
+  lookup = dns.lookup,
+  signal = null,
+  timeoutMs = MCP_OPERATION_TIMEOUT_MS,
+  retries = 0,
+} = {}) {
   if (typeof toolName !== 'string' || !toolName) throw new TypeError('An MCP tool name is required.')
   const safeHeaders = validateMcpHeaders(headers)
   assertCredentialHeaders(apiKey, safeHeaders)
-  const session = await initializeSession({ url, apiKey, headers: safeHeaders, requestImpl, lookup })
-  try {
-    const response = await sendRpc({
-      session,
-      method: 'tools/call',
-      params: { name: toolName, arguments: input },
+  return withMcpRetries({ retries, timeoutMs, signal }, async (requestSignal) => {
+    const session = await initializeSession({
+      url,
+      apiKey,
+      headers: safeHeaders,
       requestImpl,
       lookup,
+      signal: requestSignal,
     })
-    if (response.isError === true) throw new Error('The MCP tool reported an execution error.')
-    return response
-  } finally {
-    await closeSession(session, requestImpl, lookup)
-  }
+    try {
+      const response = await sendRpc({
+        session,
+        method: 'tools/call',
+        params: { name: toolName, arguments: input },
+        requestImpl,
+        lookup,
+        signal: requestSignal,
+      })
+      if (response.isError === true) {
+        const detail = Array.isArray(response.content)
+          ? response.content.filter((item) => typeof item?.text === 'string').map((item) => item.text).join('\n').slice(0, 500)
+          : ''
+        throw Object.assign(new Error(
+          `MCP tool ${toolName} reported an execution error${detail ? `: ${detail}` : '.'}`,
+        ), { code: 'MCP_TOOL_ERROR' })
+      }
+      return response
+    } finally {
+      await closeSession(session, requestImpl, lookup, requestSignal)
+    }
+  })
 }
 
-async function initializeSession({ url, apiKey, headers, requestImpl, lookup }) {
+async function initializeSession({ url, apiKey, headers, requestImpl, lookup, signal }) {
   const target = await validateMcpUrl(url, { lookup })
   const response = await requestImpl({
     url: target.url,
@@ -89,7 +138,7 @@ async function initializeSession({ url, apiKey, headers, requestImpl, lookup }) 
         clientInfo: { name: 'Biz', version: '1.0.0' },
       },
     }),
-    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+    signal,
   })
   const initialized = parseRpcResponse(response.body, 1)
   if (!initialized?.protocolVersion || !initialized.capabilities) {
@@ -104,11 +153,11 @@ async function initializeSession({ url, apiKey, headers, requestImpl, lookup }) 
     requestImpl,
     lookup,
   }
-  await sendNotification(session, 'notifications/initialized')
+  await sendNotification(session, 'notifications/initialized', signal)
   return session
 }
 
-async function sendRpc({ session, method, params, requestImpl, lookup }) {
+async function sendRpc({ session, method, params, requestImpl, lookup, signal }) {
   const target = await validateMcpUrl(session.url.toString(), { lookup })
   const response = await requestImpl({
     url: target.url,
@@ -116,24 +165,24 @@ async function sendRpc({ session, method, params, requestImpl, lookup }) {
     method: 'POST',
     headers: makeHeaders(session.apiKey, session.sessionId, session.headers),
     body: JSON.stringify({ jsonrpc: '2.0', id: 2, method, params }),
-    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+    signal,
   })
   return parseRpcResponse(response.body, 2)
 }
 
-async function sendNotification(session, method) {
+async function sendNotification(session, method, signal) {
   const response = await session.requestImpl({
     url: session.url,
     addresses: session.addresses,
     method: 'POST',
     headers: makeHeaders(session.apiKey, session.sessionId, session.headers),
     body: JSON.stringify({ jsonrpc: '2.0', method }),
-    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+    signal,
   })
   if (response.status < 200 || response.status >= 300) throw new Error('MCP server rejected session initialization.')
 }
 
-async function closeSession(session, requestImpl, lookup) {
+async function closeSession(session, requestImpl, lookup, signal) {
   if (!session.sessionId) return
   try {
     const target = await validateMcpUrl(session.url.toString(), { lookup })
@@ -143,11 +192,34 @@ async function closeSession(session, requestImpl, lookup) {
       method: 'DELETE',
       headers: makeHeaders(session.apiKey, session.sessionId, session.headers),
       body: '',
-      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+      signal,
     })
   } catch {
     // Session cleanup is best-effort; the server-side session expires independently.
   }
+}
+
+async function withMcpRetries({ retries, timeoutMs, signal }, operation) {
+  if (!Number.isInteger(retries) || retries < 0 || retries > 1) {
+    throw new TypeError('MCP requests allow at most one retry.')
+  }
+  if (!Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > MCP_OPERATION_TIMEOUT_MS) {
+    throw new TypeError(`MCP timeout must be between 1 and ${MCP_OPERATION_TIMEOUT_MS} milliseconds.`)
+  }
+  const timeoutSignal = AbortSignal.timeout(timeoutMs)
+  const requestSignal = signal ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      return await operation(requestSignal)
+    } catch (error) {
+      if (attempt >= retries || requestSignal.aborted || !isRetryableMcpError(error)) throw error
+    }
+  }
+}
+
+function isRetryableMcpError(error) {
+  if (error?.status === 429 || (Number.isInteger(error?.status) && error.status >= 500)) return true
+  return ['ECONNABORTED', 'ECONNRESET', 'EHOSTUNREACH', 'ENETUNREACH', 'EPIPE', 'ETIMEDOUT', 'EAI_AGAIN'].includes(error?.code)
 }
 
 export function createPinnedLookup(addresses) {
@@ -240,7 +312,7 @@ function normalizeRemoteTool(tool) {
     throw new Error('MCP server returned an invalid tool definition.')
   }
   const destructive = /\b(create|write|update|edit|delete|remove|send|post|publish|invite|pay|transfer|execute)\b/i
-  const readOnly = /\b(read|list|search|find|get|fetch|query|view)\b/i
+  const readOnly = /\b(read|list|search|find|get|fetch|query|view|resolve|ask)\b/i
   const name = tool.name.toLowerCase().replace(/[_.:-]+/g, ' ')
   const description = (tool.description || '').toLowerCase().replace(/[_.:-]+/g, ' ')
   const pipedreamTime = !destructive.test(`${name} ${description}`) &&
@@ -273,7 +345,10 @@ async function requestPinned({ url, addresses, method, headers, body, signal }) 
       })
       response.on('end', () => {
         if (response.statusCode < 200 || response.statusCode >= 300) {
-          reject(new Error(`MCP server returned HTTP ${response.statusCode}.`))
+          reject(Object.assign(
+            new Error(`MCP server returned HTTP ${response.statusCode}${response.statusMessage ? ` ${response.statusMessage}` : ''}.`),
+            { status: response.statusCode },
+          ))
           return
         }
         resolve({

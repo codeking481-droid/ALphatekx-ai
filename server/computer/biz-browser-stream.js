@@ -167,6 +167,9 @@ export function attachBizBrowserStreamServer(server, {
         ? { frame: stream.latestFrame, jobId: stream.jobId, timestamp: stream.lastFrameAt }
         : null
     },
+    getActiveStreamCount() {
+      return streams.size
+    },
   }
 }
 
@@ -196,11 +199,24 @@ export async function createBizBrowserFramePublisher({
   let retryDelay = 250
   let connecting = false
   const statusListeners = new Set()
+  const errorListeners = new Set()
   let connected = false
+  let lastConnectionError = null
   const notifyStatus = (nextConnected) => {
     if (connected === nextConnected) return
     connected = nextConnected
     for (const listener of statusListeners) listener(connected)
+  }
+  const notifyError = (error) => {
+    const reason = error instanceof Error ? error.message : String(error || 'Unknown WebSocket error.')
+    lastConnectionError = `Could not connect the Biz Browser producer to ${url.origin}${url.pathname}: ${reason}`
+    log('warn', 'computer.biz_browser_stream.producer_connection_failed', {
+      streamId,
+      jobId,
+      endpoint: `${url.origin}${url.pathname}`,
+      error: { name: error?.name || 'Error', message: reason },
+    })
+    for (const listener of errorListeners) listener(lastConnectionError)
   }
   const scheduleReconnect = (candidate) => {
     clearTimeout(connectTimeout)
@@ -231,9 +247,11 @@ export async function createBizBrowserFramePublisher({
       clearTimeout(connectTimeout)
       connecting = false
       retryDelay = 250
+      lastConnectionError = null
       notifyStatus(true)
     })
-    candidate.once('error', () => {
+    candidate.once('error', (error) => {
+      notifyError(error)
       if (candidate.readyState !== WebSocket.OPEN) candidate.terminate()
     })
     candidate.once('close', () => scheduleReconnect(candidate))
@@ -244,10 +262,18 @@ export async function createBizBrowserFramePublisher({
     get connected() {
       return connected
     },
+    get lastConnectionError() {
+      return lastConnectionError
+    },
     onStatus(listener) {
       statusListeners.add(listener)
       listener(connected)
       return () => statusListeners.delete(listener)
+    },
+    onError(listener) {
+      errorListeners.add(listener)
+      if (lastConnectionError) listener(lastConnectionError)
+      return () => errorListeners.delete(listener)
     },
     sendFrame(frame) {
       if (closed || !socket || socket.readyState !== WebSocket.OPEN || !Buffer.isBuffer(frame) ||
@@ -269,6 +295,7 @@ export async function createBizBrowserFramePublisher({
       signal?.removeEventListener('abort', abort)
       notifyStatus(false)
       statusListeners.clear()
+      errorListeners.clear()
       socket?.close(1000, 'Biz Browser finished')
     },
   }

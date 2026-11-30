@@ -79,16 +79,19 @@ export function registerBizBrowserTool(options = {}) {
       }
       const searchTool = getTool('web_search')
       const streamId = randomUUID()
+      const streamUrl = `/api/computer/live/${encodeURIComponent(streamId)}`
       const liveFrameUrl = getBizBrowserLiveFrameUrl(streamId, jobId)
       let framePublisher
       let streamUnavailable = false
       let streamUnavailableReason = null
-      log('info', 'computer.biz_browser_stream.requested', { userId, jobId, streamId, liveFrameUrl })
+      log('info', 'computer.biz_browser_stream.requested', { userId, jobId, streamId, streamUrl, liveFrameUrl })
       await onProgress({
         stage: 'biz_browser',
         message: 'Preparing Biz Computer Live Video.',
         stream_id: streamId,
         streamId,
+        stream_url: streamUrl,
+        streamUrl,
         live_frame_url: liveFrameUrl,
         liveFrameUrl,
         steps: ['Preparing Biz Computer Live Video'],
@@ -119,6 +122,8 @@ export function registerBizBrowserTool(options = {}) {
           live_video_error: streamUnavailableReason,
           stream_id: streamId,
           streamId,
+          stream_url: streamUrl,
+          streamUrl,
           live_frame_url: liveFrameUrl,
           liveFrameUrl,
         })

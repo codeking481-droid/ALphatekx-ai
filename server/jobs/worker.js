@@ -49,6 +49,7 @@ export function createJobWorker({
             jobId: job.id,
             workerId,
             streamId,
+            streamUrl: progress.streamUrl || progress.stream_url || null,
             liveFrameUrl: progress.liveFrameUrl || progress.live_frame_url || null,
           })
         }

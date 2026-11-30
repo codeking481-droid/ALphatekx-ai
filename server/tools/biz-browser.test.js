@@ -70,6 +70,11 @@ test('Biz Browser tool includes stream metadata in progress and retains the fina
     assert.ok(progress[0].stream_id)
     assert.equal(progress[0].streamId, progress[0].stream_id)
     assert.equal(
+      progress[0].streamUrl,
+      `/api/computer/live/${progress[0].stream_id}`,
+    )
+    assert.equal(progress[0].stream_url, progress[0].streamUrl)
+    assert.equal(
       progress[0].live_frame_url,
       `/api/computer/live/${progress[0].stream_id}/frame?jobId=123e4567-e89b-42d3-a456-426614174001`,
     )

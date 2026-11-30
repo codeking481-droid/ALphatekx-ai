@@ -133,10 +133,19 @@ export const api = {
         },
       )
       if (response.status === 204) return null
-      if (response.status === 404) {
-        throw new Error('The Biz Computer live stream is not active on the API yet (HTTP 404).')
+      if (!response.ok) {
+        const body = await response.text()
+        let errorMessage = `The Biz Computer stream endpoint ${framePath} returned HTTP ${response.status}.`
+        if (body) {
+          try {
+            const data = JSON.parse(body)
+            if (typeof data.error === 'string') errorMessage = data.error
+          } catch {
+            errorMessage += ` ${body.slice(0, 200)}`
+          }
+        }
+        throw new Error(errorMessage)
       }
-      if (!response.ok) throw new Error(`Live frame request failed with HTTP ${response.status}.`)
       const frame = await response.blob()
       return frame.size ? frame : null
     },

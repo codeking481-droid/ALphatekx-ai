@@ -6,6 +6,7 @@ import path from 'node:path'
 import { registerFileTools } from '../tools/file-tools.js'
 import { registerWebSearchTool } from '../tools/web-search.js'
 import { registerSkillCreateTool } from './skill-create.js'
+import { registerSkillTools } from './tools.js'
 import { registerMotionGraphicsTool } from '../tools/motion-graphics.js'
 import {
   getSkillAllowedTools,
@@ -18,6 +19,7 @@ import {
 registerWebSearchTool()
 registerFileTools()
 registerSkillCreateTool()
+registerSkillTools()
 registerMotionGraphicsTool()
 
 const sampleRoot = new URL('../../skills/', import.meta.url)
@@ -47,6 +49,16 @@ test('skill matching chooses the strongest enabled description match and ignores
   assert.equal(matchSkill('Sell SkinSnap to UK companies', skills)?.name, 'example-sell-skinsnap')
   assert.equal(matchSkill('Create hello.html', skills), null)
   assert.equal(matchSkill('Sell SkinSnap to UK companies', skills.map((skill) => ({ ...skill, enabled: false }))), null)
+})
+
+test('explicit skill requests resolve fuzzy names without selecting an unrelated skill', () => {
+  const skills = [
+    { name: 'test-hello', description: 'Reply with a test phrase.', enabled: true },
+    { name: 'manage-linkedin', description: 'Manage LinkedIn posts.', enabled: true },
+  ]
+  assert.equal(matchSkill('Use test-hell skill', skills)?.name, 'test-hello')
+  assert.equal(matchSkill('Do it with LinkedIn skill', skills)?.name, 'manage-linkedin')
+  assert.equal(matchSkill('Use missing-workflow skill', skills), null)
 })
 
 test('a generic reply request does not activate the LinkedIn skill', () => {

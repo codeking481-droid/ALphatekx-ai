@@ -84,11 +84,29 @@ test('per-user MCP tools share the registry and retain generic approval policy',
     const failingTools = await loadUserMcpTools({
       userId: 'user-1',
       database,
-      callTool: async () => { throw new Error('ECONNREFUSED') },
+      callTool: async () => { throw Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' }) },
     })
     await withScopedTools(failingTools, async () => {
       const tool = listTools().find(({ connector }) => connector === 'mcp')
-      await assert.rejects(getTool(tool.id).execute({ input: {} }), /MCP server Workspace is offline: ECONNREFUSED/)
+      await assert.rejects(
+        getTool(tool.id).execute({ input: {} }),
+        /MCP server Workspace is offline; tool search_pages failed: connect ECONNREFUSED/,
+      )
+    })
+
+    const httpFailureTools = await loadUserMcpTools({
+      userId: 'user-1',
+      database,
+      callTool: async () => {
+        throw Object.assign(new Error('MCP server returned HTTP 503 Service Unavailable.'), { status: 503 })
+      },
+    })
+    await withScopedTools(httpFailureTools, async () => {
+      const tool = listTools().find(({ connector }) => connector === 'mcp')
+      await assert.rejects(
+        getTool(tool.id).execute({ input: {} }),
+        /MCP server Workspace is offline; tool search_pages failed: MCP server returned HTTP 503 Service Unavailable/,
+      )
     })
   })
 

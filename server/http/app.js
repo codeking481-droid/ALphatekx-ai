@@ -41,6 +41,7 @@ import { getIntegrationCredentials, storeIntegrationCredentials, revokeIntegrati
 import { registerFileTools } from '../tools/file-tools.js'
 import { registerMotionGraphicsTool } from '../tools/motion-graphics.js'
 import { registerSkillCreateTool } from '../skills/skill-create.js'
+import { registerSkillTools } from '../skills/tools.js'
 import { registerComputerTools } from '../computer/tools.js'
 import { registerBizBrowserTool } from '../tools/biz-browser.js'
 import { getBizBrowserHealth } from '../computer/biz-browser.js'
@@ -140,6 +141,7 @@ registerLinkedInTools()
 registerFileTools()
 registerMotionGraphicsTool()
 registerSkillCreateTool()
+registerSkillTools()
 registerComputerTools()
 registerBizBrowserTool()
 registerCoderTools()
@@ -236,15 +238,90 @@ app.delete('/api/computer/pairings/:pairingId', requireUser, async (req, res, ne
 })
 
 app.get(['/api/computer/biz-browser/health', '/api/biz-browser/health'], async (_req, res) => {
-  res.json(await getBizBrowserHealth())
+  const health = await getBizBrowserHealth()
+  const streamServer = app.get('bizBrowserStreamServer')
+  res.json({
+    ...health,
+    screencastActive: Boolean(health.screencast && streamServer),
+    streamEndpointActive: Boolean(streamServer),
+    activeStreams: streamServer?.getActiveStreamCount?.() || 0,
+  })
+})
+
+app.get('/api/computer/live/:streamId', requireUser, async (req, res, next) => {
+  try {
+    if (!isUuid(req.params.streamId)) return res.status(400).json({ error: 'The live video stream ID is invalid.' })
+    if (!isUuid(req.query.jobId)) return res.status(400).json({ error: 'The chat job ID is invalid.' })
+    const streamServer = app.get('bizBrowserStreamServer')
+    if (!streamServer) {
+      log('error', 'computer.biz_browser_stream.endpoint_unavailable', {
+        streamId: req.params.streamId,
+        endpoint: '/api/computer/live',
+      })
+      return res.status(503).json({
+        error: 'Biz Browser stream endpoint /api/computer/live is not attached to this API process.',
+      })
+    }
+    const stream = streamServer.getFrame(req.params.streamId)
+    if (!stream) {
+      log('warn', 'computer.biz_browser_stream.stream_not_found', {
+        streamId: req.params.streamId,
+        jobId: req.query.jobId,
+        endpoint: `/api/computer/live/${req.params.streamId}`,
+      })
+      return res.status(404).json({
+        error: `No producer is active at /api/computer/live/${req.params.streamId}; the worker has not connected to this API.`,
+      })
+    }
+    if (stream.jobId !== req.query.jobId) {
+      return res.status(404).json({ error: 'The live stream is not associated with this chat job.' })
+    }
+    const ownership = await pool.query(
+      'SELECT 1 FROM jobs WHERE id = $1 AND user_id = $2',
+      [stream.jobId, req.user.id],
+    )
+    if (!ownership.rowCount) return res.status(404).json({ error: 'Live video stream not found.' })
+    res.json({
+      active: true,
+      streamUrl: `/api/computer/live/${req.params.streamId}`,
+      frameUrl: `/api/computer/live/${req.params.streamId}/frame?jobId=${encodeURIComponent(stream.jobId)}`,
+      screencastActive: Boolean(stream.frame),
+      lastFrameAt: stream.timestamp || null,
+    })
+  } catch (error) {
+    next(error)
+  }
 })
 
 app.get('/api/computer/live/:streamId/frame', requireUser, async (req, res, next) => {
   try {
     if (!isUuid(req.params.streamId)) return res.status(400).json({ error: 'The live video stream ID is invalid.' })
     if (!isUuid(req.query.jobId)) return res.status(400).json({ error: 'The chat job ID is invalid.' })
-    const stream = app.get('bizBrowserStreamServer')?.getFrame(req.params.streamId)
-    if (!stream || stream.jobId !== req.query.jobId) return res.status(404).json({ error: 'Live video stream not found.' })
+    const streamServer = app.get('bizBrowserStreamServer')
+    if (!streamServer) {
+      log('error', 'computer.biz_browser_stream.endpoint_unavailable', {
+        streamId: req.params.streamId,
+        jobId: req.query.jobId,
+        endpoint: '/api/computer/live/:streamId/frame',
+      })
+      return res.status(503).json({
+        error: 'Biz Browser frame endpoint /api/computer/live/:streamId/frame is not attached to this API process.',
+      })
+    }
+    const stream = streamServer.getFrame(req.params.streamId)
+    if (!stream) {
+      log('warn', 'computer.biz_browser_stream.frame_not_found', {
+        streamId: req.params.streamId,
+        jobId: req.query.jobId,
+        endpoint: `/api/computer/live/${req.params.streamId}/frame`,
+      })
+      return res.status(404).json({
+        error: `No producer is active at /api/computer/live/${req.params.streamId}; the worker has not connected to this API.`,
+      })
+    }
+    if (stream.jobId !== req.query.jobId) {
+      return res.status(404).json({ error: 'The live stream is not associated with this chat job.' })
+    }
     const ownership = await pool.query(
       'SELECT 1 FROM jobs WHERE id = $1 AND user_id = $2',
       [stream.jobId, req.user.id],

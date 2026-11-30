@@ -2,6 +2,14 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "../../api/client.js";
 
 const h = React.createElement;
+export const LIVE_VIDEO_FRAME_TIMEOUT_MS = 2_000;
+
+export function getLiveVideoNoFrameError(streamId, jobId, liveFrameUrl) {
+  const streamEndpoint = `/api/computer/live/${encodeURIComponent(streamId)}`;
+  const frameEndpoint = liveFrameUrl ||
+    `${streamEndpoint}/frame?jobId=${encodeURIComponent(jobId || "")}`;
+  return `No video frames arrived from ${streamEndpoint} within ${LIVE_VIDEO_FRAME_TIMEOUT_MS / 1_000} seconds; polling ${frameEndpoint}.`;
+}
 
 export function getLiveVideoUrl(streamId, jobId, origin = window.location.origin) {
   if (!jobId) throw new Error("Missing jobId for Biz Computer live video.");
@@ -99,10 +107,10 @@ export default function LiveVideo({
       frameTimeout = setTimeout(() => {
         if (active) {
           setConnectionState("failed");
-          reportError("The live stream connected but sent no video frames within 4 seconds; polling the authenticated frame endpoint.");
+          reportError(getLiveVideoNoFrameError(streamId, jobId, liveFrameUrl));
           startPolling();
         }
-      }, 4_000);
+      }, LIVE_VIDEO_FRAME_TIMEOUT_MS);
     };
     const drawFrame = async (image, { fromPolling = false } = {}) => {
       const bitmap = await createImageBitmap(image);
