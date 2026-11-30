@@ -7,7 +7,7 @@ import MessageList from "@/components/chat/MessageList";
 import Composer from "@/components/chat/Composer";
 import QuestionCard, { getClarificationQuestions } from "@/components/chat/QuestionCard";
 import VoiceMode from "@/components/voice/VoiceMode";
-import LiveVideo from "@/components/chat/LiveVideo.js";
+import { BizBrowserPreview } from "@/components/chat/LiveVideo.js";
 import { useComputerAgent } from "@/components/computer/ComputerAgentContext";
 import { api } from "@/api/client";
 import { isUiPreview } from "@/lib/ui-preview";
@@ -44,6 +44,11 @@ export default function Chat() {
   const [showAds, setShowAds] = useState(false);
   const [projects, setProjects] = useState([]);
   const [selectedProjectId, setSelectedProjectId] = useState("");
+  const handleBizBrowserStreamEnded = useCallback(() => {
+    setBizBrowserProgress((current) => current
+      ? { ...current, stream_open: false }
+      : current);
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -578,10 +583,13 @@ export default function Chat() {
                 />
               )}
               {bizBrowserProgress && (
-                <LiveVideo
+                <BizBrowserPreview
                   streamId={bizBrowserProgress.stream_id}
+                  streamOpen={bizBrowserProgress.stream_open !== false}
+                  liveStreamUnavailable={Boolean(bizBrowserProgress.live_stream_unavailable)}
                   fallbackScreenshot={bizBrowserProgress.screenshot}
                   steps={bizBrowserProgress.steps}
+                  onStreamEnded={handleBizBrowserStreamEnded}
                 />
               )}
               {coderBuildProgress && (

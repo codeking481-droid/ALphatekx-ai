@@ -158,7 +158,7 @@ export async function processChatRequest({
     },
     ...(computerMode === 'biz' ? [{
       role: 'system',
-      content: 'Computer mode is Biz Computer: it is an isolated headless public-web browser, not a desktop and not the paired laptop. Do not use any computer_* tool in this mode. If the user asks for an app or local desktop action, explain briefly that they should switch to My Laptop.',
+      content: 'Computer mode is Biz Computer, an isolated headless browser for public-web browsing. You CAN browse the public web using biz_browser_browse. For requests to search, open, visit, or browse a public website, use biz_browser_browse; never refuse browsing and never tell the user to switch to My Laptop for browsing. Do not use computer_* tools in this mode. My Laptop is only for paired-laptop or local desktop actions.',
     }] : []),
     ...(context.project ? [{
       role: 'system',

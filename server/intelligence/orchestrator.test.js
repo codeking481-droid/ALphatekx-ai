@@ -555,11 +555,11 @@ test('Biz Computer browser requests route directly to the approval-gated browser
   })
   try {
     const database = createDatabase()
-    const { registry } = createRegistry()
+    const mockRegistry = createRegistry()
 
     const result = await request({
       database,
-      registry,
+      registry: mockRegistry.registry,
       computerMode: 'biz',
       message: 'Open browser and browse Dreamina AI',
     })
@@ -567,6 +567,13 @@ test('Biz Computer browser requests route directly to the approval-gated browser
     assert.equal(result.execution.status, 'awaiting_approval')
     assert.equal(database.state.toolExecutions[0].toolId, 'biz_browser_browse')
     assert.equal(database.state.toolExecutions[0].input.topic, 'Dreamina AI')
+    assert.doesNotMatch(result.reply, /My Laptop|does not support desktop-type browsing/i)
+    const bizComputerInstruction = mockRegistry.calls
+      .flatMap(({ messages }) => messages)
+      .find(({ role, content }) => role === 'system' && content.includes('Computer mode is Biz Computer'))
+    assert.match(bizComputerInstruction.content, /You CAN browse the public web using biz_browser_browse/)
+    assert.match(bizComputerInstruction.content, /never refuse browsing/i)
+    assert.doesNotMatch(bizComputerInstruction.content, /should switch to My Laptop|requires the My Laptop mode/i)
     assert.equal(executions, 0)
   } finally {
     unregisterBrowser()

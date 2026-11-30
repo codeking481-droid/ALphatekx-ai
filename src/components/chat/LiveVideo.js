@@ -13,7 +13,7 @@ export function fetchBizBrowserFrame(streamId, requestFrame = api.computer.liveF
   return requestFrame(streamId);
 }
 
-export default function LiveVideo({ streamId, fallbackScreenshot, steps = [] }) {
+export default function LiveVideo({ streamId, fallbackScreenshot, steps = [], onStreamEnded }) {
   const canvasRef = useRef(null);
   const [connectionState, setConnectionState] = useState(streamId ? "connecting" : "failed");
   const [viewerCount, setViewerCount] = useState(0);
@@ -105,6 +105,7 @@ export default function LiveVideo({ streamId, fallbackScreenshot, steps = [] }) 
               streamEnded = true;
               stopPolling();
               setConnectionState("ended");
+              onStreamEnded?.();
             }
           } catch {
             setConnectionState("failed");
@@ -142,7 +143,7 @@ export default function LiveVideo({ streamId, fallbackScreenshot, steps = [] }) 
       stopPolling();
       socket?.close();
     };
-  }, [streamId, retryVersion]);
+  }, [onStreamEnded, streamId, retryVersion]);
 
   const retryLive = useCallback(() => {
     setConnectionState("connecting");
@@ -193,6 +194,36 @@ export default function LiveVideo({ streamId, fallbackScreenshot, steps = [] }) 
         "Live session ended",
       ),
     ),
+    Array.isArray(steps) && steps.length > 0 && h(
+      "ol",
+      { className: "space-y-1 px-3 py-2 text-[11px] text-muted-foreground" },
+      steps.map((step, index) => h("li", { key: `${index}-${step}` }, step)),
+    ),
+  );
+}
+
+export function BizBrowserPreview({
+  streamId,
+  streamOpen = true,
+  liveStreamUnavailable = false,
+  fallbackScreenshot,
+  steps = [],
+  onStreamEnded,
+}) {
+  if (streamId && streamOpen && !liveStreamUnavailable) {
+    return h(LiveVideo, { streamId, fallbackScreenshot, steps, onStreamEnded });
+  }
+  if (!fallbackScreenshot) return null;
+
+  return h(
+    "section",
+    { "aria-label": "Biz Computer screenshot", className: "mt-4 overflow-hidden rounded-xl border border-primary/25 bg-card/80" },
+    h("div", { className: "border-b border-border/70 px-3 py-2 text-xs font-semibold" }, "Biz Computer"),
+    h("img", {
+      src: fallbackScreenshot,
+      alt: "Screenshot of Biz Computer",
+      className: "max-h-96 w-full bg-black object-contain",
+    }),
     Array.isArray(steps) && steps.length > 0 && h(
       "ol",
       { className: "space-y-1 px-3 py-2 text-[11px] text-muted-foreground" },
