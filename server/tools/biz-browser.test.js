@@ -63,3 +63,46 @@ test('Biz Browser tool gates navigation and sends screenshots only through progr
     unregisterSearch()
   }
 })
+
+test('Biz Browser tool continues with DuckDuckGo when no web-search connector is configured', async () => {
+  const screenshot = await new Jimp(32, 32, 0x28594aff).getBufferAsync(Jimp.MIME_JPEG)
+  let pageUrl
+  let fallbackQuery
+  const page = {
+    setViewportSize: async () => {},
+    setDefaultNavigationTimeout: () => {},
+    route: async () => {},
+    goto: async (url) => { pageUrl = url; page.currentUrl = url },
+    url: () => page.currentUrl,
+    locator: () => ({ innerText: async () => 'Public pricing details.' }),
+    screenshot: async () => screenshot,
+  }
+  const browser = {
+    newContext: async () => ({ newPage: async () => page, close: async () => {} }),
+    close: async () => {},
+  }
+  const unregisterBrowser = registerBizBrowserTool({
+    launchBrowser: async () => browser,
+    resolveHost: async () => [{ address: '93.184.216.34', family: 4 }],
+    createFramePublisher: async () => null,
+    fallbackSearch: async (query) => {
+      fallbackQuery = query
+      return { results: [{ title: 'Example pricing', url: 'https://example.test/pricing' }] }
+    },
+  })
+
+  try {
+    const tool = getTool('biz_browser_browse')
+    const result = await tool.execute({
+      input: { topic: 'Example pricing' },
+      userId: 'biz-browser-no-tavily-test',
+      onProgress: async () => {},
+    })
+
+    assert.equal(fallbackQuery, 'Example pricing')
+    assert.equal(pageUrl, 'https://example.test/pricing')
+    assert.equal(result.url, pageUrl)
+  } finally {
+    unregisterBrowser()
+  }
+})

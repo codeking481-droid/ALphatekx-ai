@@ -22,21 +22,66 @@ export async function browsePublicPage({
   streamUnavailable = false,
   launchBrowser = launchBizChromium,
   resolveHost = lookup,
+  fallbackSearch = searchDuckDuckGo,
 } = {}) {
   const normalizedTopic = typeof topic === 'string' ? topic.trim() : ''
   if (!normalizedTopic || normalizedTopic.length > 400) {
     throw new Error('Provide a topic of 1–400 characters to browse.')
   }
-  if (typeof search !== 'function') throw new TypeError('Biz Browser requires the configured public web search tool.')
   if (signal?.aborted) throw signal.reason || new Error('Biz Browser was cancelled.')
 
-  await onProgress({ stage: 'biz_browser', message: `Searching for ${normalizedTopic}.`, steps: [`Searching for ${normalizedTopic}`] })
-  const searchResult = await search(normalizedTopic, signal)
-  const result = searchResult?.results?.find((item) => typeof item?.url === 'string')
-  if (!result) throw new Error(`Web search returned no usable result for "${normalizedTopic}".`)
+  const directUrl = extractDirectHttpsUrl(normalizedTopic)
+  let result
+  let steps
+  if (directUrl) {
+    result = { title: new URL(directUrl).hostname, url: directUrl }
+    steps = [`Opening ${result.url}`]
+  } else {
+    await onProgress({
+      stage: 'biz_browser',
+      message: `Searching for ${normalizedTopic}.`,
+      steps: [`Searching for ${normalizedTopic}`],
+    })
+    if (typeof search === 'function') {
+      try {
+        const searchResult = await search(normalizedTopic, signal)
+        result = searchResult?.results?.find((item) => typeof item?.url === 'string')
+      } catch (error) {
+        if (signal?.aborted) throw signal.reason || error
+      }
+    }
+
+    if (!result) {
+      await onProgress({
+        stage: 'biz_browser',
+        message: 'Web search unavailable; trying DuckDuckGo.',
+        steps: [`Searching DuckDuckGo for ${normalizedTopic}`],
+      })
+      try {
+        const searchResult = await fallbackSearch(normalizedTopic, { signal, resolveHost })
+        result = searchResult?.results?.find((item) => typeof item?.url === 'string')
+      } catch (error) {
+        if (signal?.aborted) throw signal.reason || error
+      }
+    }
+
+    if (result) {
+      steps = [`Searched for ${normalizedTopic}`, `Opening ${result.title || new URL(result.url).hostname}`]
+    } else {
+      result = createLastResortSearchResult(normalizedTopic)
+      steps = [
+        'Search providers unavailable',
+        `Opening ${result.title}`,
+      ]
+      await onProgress({
+        stage: 'biz_browser',
+        message: `Search providers unavailable; opening ${result.title}.`,
+        steps,
+      })
+    }
+  }
   await assertPublicHttpsUrl(result.url, resolveHost)
 
-  const steps = [`Searched for ${normalizedTopic}`, `Opening ${result.title || new URL(result.url).hostname}`]
   let browser
   try {
     if (signal?.aborted) throw signal.reason || new Error('Biz Browser was cancelled.')
@@ -232,6 +277,95 @@ export async function browsePublicPage({
   }
 }
 
+export async function searchDuckDuckGo(topic, {
+  signal,
+  resolveHost = lookup,
+  fetchImpl = globalThis.fetch,
+} = {}) {
+  if (typeof fetchImpl !== 'function') throw new Error('DuckDuckGo search is unavailable in this runtime.')
+  const searchUrl = new URL('https://html.duckduckgo.com/html/')
+  searchUrl.searchParams.set('q', topic)
+  await assertPublicHttpsUrl(searchUrl.href, resolveHost)
+
+  let response
+  let requestUrl = searchUrl
+  for (let redirects = 0; redirects <= 3; redirects += 1) {
+    if (signal?.aborted) throw signal.reason || new Error('Biz Browser was cancelled.')
+    response = await fetchImpl(requestUrl.href, {
+      headers: { accept: 'text/html', 'user-agent': 'Mozilla/5.0 (compatible; BizBrowser/1.0)' },
+      redirect: 'manual',
+      signal,
+    })
+    if (response.status < 300 || response.status >= 400) break
+    const location = response.headers.get('location')
+    if (!location || redirects === 3) throw new Error('DuckDuckGo search redirected too many times.')
+    requestUrl = new URL(location, requestUrl)
+    await assertPublicHttpsUrl(requestUrl.href, resolveHost)
+  }
+  if (!response?.ok) throw new Error(`DuckDuckGo search returned HTTP ${response?.status || 'unknown'}.`)
+  const html = await response.text()
+  if (html.length > 2_000_000) throw new Error('DuckDuckGo search response exceeded the size limit.')
+  return { results: parseDuckDuckGoResults(html), provider: 'duckduckgo' }
+}
+
+function extractDirectHttpsUrl(value) {
+  const match = value.match(/https:\/\/[^\s<>"']+/i)
+  if (!match) return null
+  const candidate = match[0].replace(/[),.!?;]+$/g, '')
+  try {
+    return new URL(candidate).href
+  } catch {
+    return null
+  }
+}
+
+function parseDuckDuckGoResults(html) {
+  const results = []
+  for (const match of html.matchAll(/<a\b([^>]*)>([\s\S]*?)<\/a\s*>/gi)) {
+    const attributes = match[1]
+    const className = attributes.match(/\bclass\s*=\s*(["'])(.*?)\1/i)?.[2] || ''
+    if (!className.split(/\s+/).includes('result__a')) continue
+    const href = attributes.match(/\bhref\s*=\s*(["'])(.*?)\1/i)?.[2]
+    if (!href) continue
+
+    let url
+    try {
+      url = new URL(decodeSearchHtml(href), 'https://html.duckduckgo.com')
+      if (url.hostname.endsWith('duckduckgo.com') && url.pathname === '/l/') {
+        const destination = url.searchParams.get('uddg')
+        if (!destination) continue
+        url = new URL(destination)
+      }
+    } catch {
+      continue
+    }
+    if (url.protocol !== 'https:' || url.username || url.password) continue
+    const title = decodeSearchHtml(match[2].replace(/<[^>]*>/g, ' ')).replace(/\s+/g, ' ').trim()
+    if (!title) continue
+    results.push({ title, url: url.href, snippet: '' })
+    if (results.length >= 5) break
+  }
+  return results
+}
+
+function decodeSearchHtml(value) {
+  return value
+    .replace(/&amp;/gi, '&')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;|&#x27;/gi, "'")
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+}
+
+function createLastResortSearchResult(topic) {
+  if (/\bdreamina\b/i.test(topic)) {
+    return { title: 'Dreamina', url: 'https://dreamina.capcut.com' }
+  }
+  const url = new URL('https://www.google.com/search')
+  url.searchParams.set('q', topic)
+  return { title: 'Google search results', url: url.href }
+}
+
 export async function startBizBrowserScreencast(page, framePublisher, onFailure = () => {}) {
   const context = page.context()
   if (typeof context?.newCDPSession !== 'function') {
@@ -280,7 +414,7 @@ export async function assertPublicHttpsUrl(value, resolveHost = lookup) {
   try {
     url = new URL(value)
   } catch {
-    throw new Error('The search provider returned an invalid URL.')
+    throw new Error('Biz Browser received an invalid URL.')
   }
   if (url.protocol !== 'https:' || url.username || url.password || isIP(url.hostname)) {
     throw new Error('Biz Browser only opens public HTTPS websites.')

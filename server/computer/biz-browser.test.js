@@ -9,6 +9,7 @@ import {
   getBizBrowserHealth,
   launchBizChromium,
   MAX_BIZ_BROWSER_SCREENSHOT_BYTES,
+  searchDuckDuckGo,
   startBizBrowserScreencast,
 } from './biz-browser.js'
 
@@ -166,6 +167,108 @@ test('Biz Browser searches, reads, and reports bounded evidence without enabling
   assert.equal(contextClosed, true)
   assert.ok(progress.length >= 4)
   assert.ok(progress.every((item) => item.stage === 'biz_browser'))
+})
+
+test('Biz Browser opens a direct HTTPS URL without invoking web search', async () => {
+  let searchCalls = 0
+  let openedUrl
+  const page = {
+    setViewportSize: async () => {},
+    setDefaultNavigationTimeout: () => {},
+    route: async () => {},
+    goto: async (url) => { openedUrl = url; page.currentUrl = url },
+    url: () => page.currentUrl,
+    locator: () => ({ innerText: async () => 'Dreamina offers a free plan.' }),
+    screenshot: async () => screenshot,
+  }
+  const browser = {
+    newContext: async () => ({ newPage: async () => page, close: async () => {} }),
+    close: async () => {},
+  }
+
+  const result = await browsePublicPage({
+    topic: 'Open https://dreamina.capcut.com/pricing',
+    search: async () => { searchCalls += 1; throw new Error('TAVILY_API_KEY is missing') },
+    resolveHost: publicDns,
+    launchBrowser: async () => browser,
+  })
+
+  assert.equal(searchCalls, 0)
+  assert.equal(openedUrl, 'https://dreamina.capcut.com/pricing')
+  assert.equal(result.url, openedUrl)
+  assert.equal(result.free, 'yes')
+})
+
+test('Biz Browser falls back to DuckDuckGo HTML when Tavily is unavailable', async () => {
+  let requestedUrl
+  let openedUrl
+  const page = {
+    setViewportSize: async () => {},
+    setDefaultNavigationTimeout: () => {},
+    route: async () => {},
+    goto: async (url) => { openedUrl = url; page.currentUrl = url },
+    url: () => page.currentUrl,
+    locator: () => ({ innerText: async () => 'Pricing information.' }),
+    screenshot: async () => screenshot,
+  }
+  const browser = {
+    newContext: async () => ({ newPage: async () => page, close: async () => {} }),
+    close: async () => {},
+  }
+  const fallbackSearch = (query, options) => searchDuckDuckGo(query, {
+    ...options,
+    fetchImpl: async (url, fetchOptions) => {
+      requestedUrl = url
+      assert.equal(fetchOptions.redirect, 'manual')
+      return {
+        ok: true,
+        status: 200,
+        text: async () => '<a class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fdreamina.capcut.com%2Fpricing">Dreamina &amp; Pricing</a>',
+      }
+    },
+  })
+
+  const result = await browsePublicPage({
+    topic: 'Dreamina AI',
+    search: async () => { throw new Error('Web search needs TAVILY_API_KEY in Connections / .env') },
+    fallbackSearch,
+    resolveHost: publicDns,
+    launchBrowser: async () => browser,
+  })
+
+  assert.equal(requestedUrl, 'https://html.duckduckgo.com/html/?q=Dreamina+AI')
+  assert.equal(openedUrl, 'https://dreamina.capcut.com/pricing')
+  assert.equal(result.url, openedUrl)
+  assert.ok(result.steps.some((step) => step.includes('Searched for Dreamina AI')))
+})
+
+test('Biz Browser uses Google search as the last resort when DuckDuckGo is unavailable', async () => {
+  let openedUrl
+  const page = {
+    setViewportSize: async () => {},
+    setDefaultNavigationTimeout: () => {},
+    route: async () => {},
+    goto: async (url) => { openedUrl = url; page.currentUrl = url },
+    url: () => page.currentUrl,
+    locator: () => ({ innerText: async () => 'Search results for a product.' }),
+    screenshot: async () => screenshot,
+  }
+  const browser = {
+    newContext: async () => ({ newPage: async () => page, close: async () => {} }),
+    close: async () => {},
+  }
+
+  const result = await browsePublicPage({
+    topic: 'a unique product',
+    search: async () => { throw new Error('Tavily is not configured') },
+    fallbackSearch: async () => { throw new Error('DuckDuckGo is unavailable') },
+    resolveHost: publicDns,
+    launchBrowser: async () => browser,
+  })
+
+  assert.equal(openedUrl, 'https://www.google.com/search?q=a+unique+product')
+  assert.equal(result.url, openedUrl)
+  assert.doesNotMatch(result.steps.join(' '), /Tavily_API_KEY/i)
 })
 
 test('Biz Browser blocks non-public DNS results before launching Chromium', async () => {
