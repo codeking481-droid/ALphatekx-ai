@@ -9,13 +9,39 @@ function getLiveVideoUrl(streamId) {
   return url.toString();
 }
 
-export function fetchBizBrowserFrame(streamId, requestFrame = api.computer.liveFrame) {
-  return requestFrame(streamId);
+export function fetchBizBrowserFrame(streamId, requestFrame = api.computer.liveFrame, liveFrameUrl) {
+  return requestFrame(streamId, undefined, liveFrameUrl);
 }
 
-export default function LiveVideo({ streamId, fallbackScreenshot, steps = [], onStreamEnded }) {
+export function mergeBizBrowserProgress(current, update) {
+  const streamId = update.streamId || update.stream_id || current?.streamId || current?.stream_id;
+  const liveFrameUrl = update.liveFrameUrl || update.live_frame_url ||
+    current?.liveFrameUrl || current?.live_frame_url;
+  const merged = {
+    ...current,
+    ...update,
+    ...(streamId ? { streamId, stream_id: streamId } : {}),
+    ...(liveFrameUrl ? { liveFrameUrl, live_frame_url: liveFrameUrl } : {}),
+    screenshot: update.screenshot || current?.screenshot,
+    steps: update.steps || current?.steps,
+  };
+  if (update.live_stream_unavailable === false) delete merged.live_video_error;
+  return merged;
+}
+
+export function BizBrowserScreenshot({ screenshot }) {
+  if (!screenshot) return null;
+  return h("img", {
+    src: screenshot,
+    alt: "Screenshot of Biz Computer",
+    className: "mt-4 max-h-96 w-full rounded-xl border border-primary/25 bg-black object-contain",
+  });
+}
+
+export default function LiveVideo({ streamId, liveFrameUrl, fallbackScreenshot, steps = [], onStreamEnded }) {
   const canvasRef = useRef(null);
   const [connectionState, setConnectionState] = useState(streamId ? "connecting" : "failed");
+  const [connectionError, setConnectionError] = useState("");
   const [viewerCount, setViewerCount] = useState(0);
   const [retryVersion, setRetryVersion] = useState(0);
 
@@ -32,6 +58,15 @@ export default function LiveVideo({ streamId, fallbackScreenshot, steps = [], on
     let pollTimer;
     let pollInFlight = false;
     let streamEnded = false;
+    let lastReportedError = "";
+    console.info("[Biz Computer] Connecting live viewer.", { streamId, liveFrameUrl });
+    const reportError = (reason) => {
+      setConnectionError(reason);
+      if (reason !== lastReportedError) {
+        console.warn("[Biz Computer] Live video connection issue.", { streamId, liveFrameUrl, reason });
+        lastReportedError = reason;
+      }
+    };
     const stopPolling = () => {
       clearInterval(pollTimer);
       pollTimer = null;
@@ -41,6 +76,7 @@ export default function LiveVideo({ streamId, fallbackScreenshot, steps = [], on
       frameTimeout = setTimeout(() => {
         if (active) {
           setConnectionState("failed");
+          reportError("No video frames arrived within 4 seconds; polling the frame endpoint.");
           startPolling();
         }
       }, 4_000);
@@ -56,6 +92,8 @@ export default function LiveVideo({ streamId, fallbackScreenshot, steps = [], on
           canvas.height = bitmap.height;
           context.drawImage(bitmap, 0, 0);
           setConnectionState("live");
+          setConnectionError("");
+          lastReportedError = "";
           resetFrameTimeout();
           if (!fromPolling) stopPolling();
         }
@@ -67,10 +105,13 @@ export default function LiveVideo({ streamId, fallbackScreenshot, steps = [], on
       if (!active || pollInFlight || streamEnded) return;
       pollInFlight = true;
       try {
-        const frame = await fetchBizBrowserFrame(streamId);
+        const frame = await fetchBizBrowserFrame(streamId, api.computer.liveFrame, liveFrameUrl);
         if (frame) await drawFrame(frame, { fromPolling: true });
-      } catch {
-        if (active && !streamEnded) setConnectionState("failed");
+      } catch (error) {
+        if (active && !streamEnded) {
+          setConnectionState("failed");
+          reportError(error.message || "The frame polling request failed.");
+        }
       } finally {
         pollInFlight = false;
       }
@@ -86,8 +127,9 @@ export default function LiveVideo({ streamId, fallbackScreenshot, steps = [], on
       setConnectionState("connecting");
       try {
         socket = new WebSocket(getLiveVideoUrl(streamId));
-      } catch {
+      } catch (error) {
         setConnectionState("failed");
+        reportError(error.message || "The live video WebSocket could not be opened.");
         startPolling();
         retryTimer = setTimeout(connect, 1_000);
         return;
@@ -109,6 +151,7 @@ export default function LiveVideo({ streamId, fallbackScreenshot, steps = [], on
             }
           } catch {
             setConnectionState("failed");
+            reportError("The live video server sent an unreadable status message.");
             startPolling();
           }
           return;
@@ -116,20 +159,23 @@ export default function LiveVideo({ streamId, fallbackScreenshot, steps = [], on
 
         try {
           await drawFrame(event.data);
-        } catch {
+        } catch (error) {
           setConnectionState("failed");
+          reportError(error.message || "A live video frame could not be decoded.");
           startPolling();
         }
       };
       socket.onerror = () => {
         if (active) {
           setConnectionState("failed");
+          reportError("The live video WebSocket connection failed; checking the polling endpoint.");
           startPolling();
         }
       };
-      socket.onclose = () => {
+      socket.onclose = (event) => {
         if (!active || streamEnded) return;
         setConnectionState("reconnecting");
+        reportError(`The live video WebSocket closed (code ${event.code}${event.reason ? `: ${event.reason}` : ""}).`);
         startPolling();
         retryTimer = setTimeout(connect, 1_000);
       };
@@ -143,7 +189,7 @@ export default function LiveVideo({ streamId, fallbackScreenshot, steps = [], on
       stopPolling();
       socket?.close();
     };
-  }, [onStreamEnded, streamId, retryVersion]);
+  }, [liveFrameUrl, onStreamEnded, streamId, retryVersion]);
 
   const retryLive = useCallback(() => {
     setConnectionState("connecting");
@@ -161,6 +207,7 @@ export default function LiveVideo({ streamId, fallbackScreenshot, steps = [], on
       className: "max-h-64 w-full object-contain",
     }),
     h("p", null, "Live video unavailable, showing screenshot."),
+    connectionError && h("p", { role: "status", className: "max-w-full break-words opacity-80" }, connectionError),
     streamId && h("button", {
       type: "button",
       onClick: retryLive,
@@ -204,26 +251,30 @@ export default function LiveVideo({ streamId, fallbackScreenshot, steps = [], on
 
 export function BizBrowserPreview({
   streamId,
+  liveFrameUrl,
   streamOpen = true,
   liveStreamUnavailable = false,
   fallbackScreenshot,
+  connectionError,
   steps = [],
   onStreamEnded,
 }) {
   if (streamId && streamOpen && !liveStreamUnavailable) {
-    return h(LiveVideo, { streamId, fallbackScreenshot, steps, onStreamEnded });
+    return h(LiveVideo, { streamId, liveFrameUrl, fallbackScreenshot, steps, onStreamEnded });
   }
-  if (!fallbackScreenshot) return null;
+  if (!fallbackScreenshot && !connectionError) return null;
 
   return h(
     "section",
     { "aria-label": "Biz Computer screenshot", className: "mt-4 overflow-hidden rounded-xl border border-primary/25 bg-card/80" },
     h("div", { className: "border-b border-border/70 px-3 py-2 text-xs font-semibold" }, "Biz Computer"),
-    h("img", {
+    fallbackScreenshot && h("img", {
       src: fallbackScreenshot,
       alt: "Screenshot of Biz Computer",
       className: "max-h-96 w-full bg-black object-contain",
     }),
+    connectionError && h("p", { role: "status", className: "px-3 py-2 text-xs text-muted-foreground" },
+      `Live video unavailable: ${connectionError}`),
     Array.isArray(steps) && steps.length > 0 && h(
       "ol",
       { className: "space-y-1 px-3 py-2 text-[11px] text-muted-foreground" },

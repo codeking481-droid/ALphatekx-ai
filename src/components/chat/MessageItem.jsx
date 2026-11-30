@@ -2,6 +2,7 @@ import React, { useState } from "react";
 import { Check, Copy, Download, FileText, Sparkles } from "lucide-react";
 import Markdown from "@/components/chat/Markdown";
 import InlineApprovalCard from "@/components/chat/InlineApprovalCard";
+import { BizBrowserScreenshot } from "./LiveVideo.js";
 
 function displayContent(content) {
   return String(content || "")
@@ -83,6 +84,7 @@ export default function MessageItem({ message, onApprovalDecision, onApprovalEdi
           </span>
         )}
         <Markdown content={content} enableCodePreview />
+        <BizBrowserScreenshot screenshot={message.screenshot} />
         {message.approval && (
           <InlineApprovalCard
             approval={message.approval}

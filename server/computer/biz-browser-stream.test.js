@@ -23,14 +23,17 @@ test('authenticated Biz Browser WebSocket viewers receive live binary frames', a
   const apiUrl = `http://127.0.0.1:${address.port}`
   let publisher
   let viewer
+  const expectedStreamId = '123e4567-e89b-42d3-a456-426614174000'
 
   try {
     publisher = await createBizBrowserFramePublisher({
       userId: 'user-1',
       jobId: 'job-1',
       secret,
+      streamId: expectedStreamId,
       apiUrl,
     })
+    assert.equal(publisher.streamId, expectedStreamId)
     await new Promise((resolve, reject) => {
       const deadline = setTimeout(() => {
         clearInterval(check)

@@ -19,7 +19,10 @@ export async function browsePublicPage({
   signal,
   onProgress = async () => {},
   framePublisher = null,
+  streamId = null,
+  liveFrameUrl = null,
   streamUnavailable = false,
+  streamUnavailableReason = null,
   launchBrowser = launchBizChromium,
   resolveHost = lookup,
   fallbackSearch = searchDuckDuckGo,
@@ -27,6 +30,18 @@ export async function browsePublicPage({
   onLiveSessionRetained = () => {},
 } = {}) {
   const normalizedTopic = typeof topic === 'string' ? topic.trim() : ''
+  const activeStreamId = framePublisher?.streamId || streamId
+  const activeLiveFrameUrl = liveFrameUrl ||
+    (activeStreamId ? `/api/computer/live/${encodeURIComponent(activeStreamId)}/frame` : null)
+  const streamProgress = activeStreamId
+    ? {
+        stream_id: activeStreamId,
+        streamId: activeStreamId,
+        live_frame_url: activeLiveFrameUrl,
+        liveFrameUrl: activeLiveFrameUrl,
+      }
+    : {}
+  const emitProgress = (progress) => onProgress({ ...streamProgress, ...progress })
   if (!normalizedTopic || normalizedTopic.length > 400) {
     throw new Error('Provide a topic of 1–400 characters to browse.')
   }
@@ -39,7 +54,7 @@ export async function browsePublicPage({
     result = { title: new URL(directUrl).hostname, url: directUrl }
     steps = [`Opening ${result.url}`]
   } else {
-    await onProgress({
+    await emitProgress({
       stage: 'biz_browser',
       message: `Searching for ${normalizedTopic}.`,
       steps: [`Searching for ${normalizedTopic}`],
@@ -54,7 +69,7 @@ export async function browsePublicPage({
     }
 
     if (!result) {
-      await onProgress({
+      await emitProgress({
         stage: 'biz_browser',
         message: 'Web search unavailable; trying DuckDuckGo.',
         steps: [`Searching DuckDuckGo for ${normalizedTopic}`],
@@ -75,7 +90,7 @@ export async function browsePublicPage({
         'Search providers unavailable',
         `Opening ${result.title}`,
       ]
-      await onProgress({
+      await emitProgress({
         stage: 'biz_browser',
         message: `Search providers unavailable; opening ${result.title}.`,
         steps,
@@ -142,10 +157,9 @@ export async function browsePublicPage({
       abortPage = () => { void page.close().catch(() => {}) }
       signal?.addEventListener('abort', abortPage, { once: true })
       try {
-        await onProgress({
+        await emitProgress({
           stage: 'biz_browser',
           message: framePublisher ? 'Starting Biz Computer Live Video.' : 'Opening Biz Computer.',
-          ...(framePublisher?.streamId ? { stream_id: framePublisher.streamId } : {}),
           ...(streamUnavailable || !framePublisher ? { live_stream_unavailable: true } : {}),
           steps,
         })
@@ -155,11 +169,10 @@ export async function browsePublicPage({
         const captureFallback = async (message) => {
           if (liveStreamFailed) return
           liveStreamFailed = true
-          await onProgress({
+          await emitProgress({
             stage: 'biz_browser',
             message: 'Live video unavailable, showing screenshot.',
             live_stream_unavailable: true,
-            ...(framePublisher?.streamId ? { stream_id: framePublisher.streamId } : {}),
             ...(message ? { live_video_error: message.slice(0, 200) } : {}),
             ...(latestScreenshot
               ? { screenshot: `data:image/jpeg;base64,${latestScreenshot.toString('base64')}` }
@@ -172,16 +185,15 @@ export async function browsePublicPage({
             if (!pageReady || fallbackCaptureBusy || signal?.aborted) return
             fallbackCaptureBusy = true
             fallbackCapture = captureSmallScreenshot(page)
-              .then((image) => onProgress({
+              .then((image) => emitProgress({
                 stage: 'biz_browser',
                 message: 'Live video unavailable, showing screenshot.',
                 live_stream_unavailable: true,
-                ...(framePublisher?.streamId ? { stream_id: framePublisher.streamId } : {}),
                 screenshot: `data:image/jpeg;base64,${image.toString('base64')}`,
                 current_url: page.url(),
                 steps,
               }))
-              .catch((error) => onProgress({
+              .catch((error) => emitProgress({
                 stage: 'biz_browser',
                 message: 'Live video unavailable, and the fallback screenshot could not be refreshed.',
                 live_stream_unavailable: true,
@@ -201,10 +213,9 @@ export async function browsePublicPage({
             fallbackTimer = null
             await fallbackCapture
           }
-          await onProgress({
+          await emitProgress({
             stage: 'biz_browser',
             message: 'Biz Computer Live Video is streaming.',
-            stream_id: framePublisher.streamId,
             live_stream_unavailable: false,
             current_url: page.url(),
             steps,
@@ -212,12 +223,11 @@ export async function browsePublicPage({
         }
         unsubscribeStreamStatus = framePublisher?.onStatus?.((connected) => {
           if (connected) {
-            void resumeLiveVideo().catch((error) => onProgress({
+            void resumeLiveVideo().catch((error) => emitProgress({
               stage: 'biz_browser',
               message: 'Live video unavailable, showing screenshot.',
               live_stream_unavailable: true,
               live_video_error: error.message.slice(0, 200),
-              stream_id: framePublisher.streamId,
               current_url: page.url(),
               steps,
             }))
@@ -230,10 +240,9 @@ export async function browsePublicPage({
             screencast = await startBizBrowserScreencast(page, framePublisher, (error) =>
               captureFallback(error.message))
             if (framePublisher.connected) {
-              await onProgress({
+              await emitProgress({
                 stage: 'biz_browser',
                 message: 'Biz Computer Live Video is streaming.',
-                stream_id: framePublisher.streamId,
                 live_stream_unavailable: false,
                 current_url: page.url(),
                 steps,
@@ -245,7 +254,7 @@ export async function browsePublicPage({
             await captureFallback(error.message)
           }
         } else {
-          await captureFallback()
+          await captureFallback(streamUnavailableReason || 'Biz Browser live video is not configured.')
         }
         await resumeLiveVideo()
         await page.goto(result.url, { waitUntil: 'domcontentloaded', timeout: PAGE_TIMEOUT_MS })
@@ -265,10 +274,9 @@ export async function browsePublicPage({
         const finalUrl = page.url()
         await assertPublicHttpsUrl(finalUrl, resolveHost)
         steps.push(`Opened ${new URL(finalUrl).hostname}`, 'Reading page content')
-        await onProgress({
+        await emitProgress({
           stage: 'biz_browser',
           message: liveStreamFailed ? 'Page loaded; showing screenshot fallback.' : 'Page loaded in Biz Computer.',
-          ...(framePublisher?.streamId ? { stream_id: framePublisher.streamId } : {}),
           ...((streamUnavailable || !framePublisher || liveStreamFailed)
             ? { live_stream_unavailable: true }
             : { live_stream_unavailable: false }),
@@ -298,10 +306,9 @@ export async function browsePublicPage({
           free_evidence: freeEvidence.evidence,
           steps,
         }
-        await onProgress({
+        await emitProgress({
           stage: 'biz_browser',
           message: `Read ${new URL(finalUrl).hostname}.`,
-          ...(framePublisher?.streamId ? { stream_id: framePublisher.streamId } : {}),
           ...(liveStreamFailed ? { live_stream_unavailable: true } : {}),
           ...(liveStreamFailed ? { screenshot: response.screenshot } : {}),
           current_url: finalUrl,

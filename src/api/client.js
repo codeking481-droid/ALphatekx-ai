@@ -119,16 +119,21 @@ export const api = {
     cancel: (id) => request(`/api/jobs/${encodeURIComponent(id)}/cancel`, { method: 'POST', body: {} }),
   },
   computer: {
-    liveFrame: async (streamId, fetchImpl = fetch) => {
+    liveFrame: async (streamId, fetchImpl = fetch, liveFrameUrl = null) => {
+      const expectedPath = `/api/computer/live/${encodeURIComponent(streamId)}/frame`
+      const framePath = liveFrameUrl === expectedPath ? liveFrameUrl : expectedPath
       const response = await fetchImpl(
-        `${API_BASE_URL}/api/computer/live/${encodeURIComponent(streamId)}/frame`,
+        `${API_BASE_URL}${framePath}`,
         {
           cache: 'no-store',
           credentials: 'include',
           headers: { accept: 'image/jpeg' },
         },
       )
-      if (response.status === 204 || response.status === 404) return null
+      if (response.status === 204) return null
+      if (response.status === 404) {
+        throw new Error('The Biz Computer live stream is not active on the API yet (HTTP 404).')
+      }
       if (!response.ok) throw new Error(`Live frame request failed with HTTP ${response.status}.`)
       const frame = await response.blob()
       return frame.size ? frame : null

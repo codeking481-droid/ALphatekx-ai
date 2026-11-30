@@ -747,6 +747,7 @@ export async function processChatRequest({
     ? renderWebSearchResults(webSearchOutput)
     : null
   const bizBrowserOutput = getBizBrowserOutput(planGraph, executionReport)
+  const bizBrowserScreenshot = getBizBrowserScreenshot(bizBrowserOutput)
   const bizBrowserReply = bizBrowserIntent?.topic && executionReport?.complete
     ? renderBizBrowserResult(bizBrowserOutput)
     : null
@@ -861,6 +862,7 @@ export async function processChatRequest({
          memoriesUsed,
          activeTask: activeTaskState,
          approvalId: executionReport?.tasks.find((task) => task.status === 'awaiting_approval')?.approvalId || null,
+         ...(bizBrowserScreenshot ? { screenshot: bizBrowserScreenshot } : {}),
          turnSequence: turnSequence + 2,
        })],
     )
@@ -974,6 +976,7 @@ export async function processChatRequest({
         execution: executionReport,
         skill: skillMetadata,
         memoriesUsed,
+        ...(bizBrowserScreenshot ? { screenshot: bizBrowserScreenshot } : {}),
         assistant_message_id: assistantMessageId,
         pending_approval_id: pendingApproval?.approvalId || null,
         ...(automationRunId ? { automation_run_id: automationRunId } : {}),
@@ -1018,6 +1021,7 @@ export async function processChatRequest({
     execution: executionReport,
     skill: skillMetadata,
     memoriesUsed,
+    ...(bizBrowserScreenshot ? { screenshot: bizBrowserScreenshot } : {}),
     assistant_message_id: assistantMessageId,
   }
 }
@@ -1229,6 +1233,9 @@ export async function resumeExecutionAfterApproval({
   })
   throwIfAborted(signal)
 
+  const bizBrowserScreenshot = getBizBrowserScreenshot(
+    getBizBrowserOutput(continuation.planGraph, executionReport),
+  )
   const verifiedExternalAction = hasVerifiedExternalAction(executionReport)
   const seriesDay = /\bDay\s+\d+\/\d+\b/i.exec(continuation.request)?.[0]
   let reply = executionReport.complete && !(continuation.objective.requiresExternalAction && !verifiedExternalAction)
@@ -1298,6 +1305,7 @@ export async function resumeExecutionAfterApproval({
         executionStatus: executionReport.status,
         activeTask: null,
         approvalId: executionReport.tasks.find((task) => task.status === 'awaiting_approval')?.approvalId || null,
+        ...(bizBrowserScreenshot ? { screenshot: bizBrowserScreenshot } : {}),
         turnSequence: Math.max(0, Number(conversation.rows[0].message_count) || 0) + 1,
       })],
     )
@@ -1391,6 +1399,7 @@ export async function resumeExecutionAfterApproval({
         execution: executionReport,
         skill: continuation.skill || null,
         memoriesUsed: continuation.memoriesUsed || [],
+        ...(bizBrowserScreenshot ? { screenshot: bizBrowserScreenshot } : {}),
         assistant_message_id: assistantMessageId,
         pending_approval_id: pendingTask?.approvalId || null,
         ...(continuation.automationRunId ? { automation_run_id: continuation.automationRunId } : {}),
@@ -1432,6 +1441,7 @@ export async function resumeExecutionAfterApproval({
     execution: executionReport,
     skill: continuation.skill || null,
     memoriesUsed: continuation.memoriesUsed || [],
+    ...(bizBrowserScreenshot ? { screenshot: bizBrowserScreenshot } : {}),
     assistant_message_id: assistantMessageId,
   }
 }
@@ -1580,6 +1590,15 @@ function getBizBrowserOutput(planGraph, executionReport) {
     task.requiredInputs.some((input) => input.kind === 'tool_output' && input.toolId === 'biz_browser_browse'))
   const execution = toolTask && executionReport?.tasks.find((task) => task.taskId === toolTask.id)
   return execution?.status === 'verified' ? execution.output : null
+}
+
+function getBizBrowserScreenshot(result) {
+  const match = typeof result?.screenshot === 'string'
+    ? /^data:image\/jpeg;base64,([A-Za-z0-9+/]+={0,2})$/.exec(result.screenshot)
+    : null
+  if (!match) return null
+  const bytes = Buffer.from(match[1], 'base64')
+  return bytes.length > 0 && bytes.length <= 32 * 1024 ? result.screenshot : null
 }
 
 function renderBizBrowserResult(result) {

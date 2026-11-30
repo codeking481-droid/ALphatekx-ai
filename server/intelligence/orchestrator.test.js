@@ -106,6 +106,7 @@ function createDatabase({ history = [], memories = [], pendingApprovalContext = 
     persistedTasks: [],
     toolExecutions: [],
     approvals: [],
+    completedJobs: [],
     pendingApprovalContext,
     trace: [],
   }
@@ -324,6 +325,10 @@ function createDatabase({ history = [], memories = [], pendingApprovalContext = 
           pending.messages.push({ id, role: 'assistant', content: values[2], metadata: JSON.parse(values[3]) })
           return { rowCount: 1, rows: [{ id }] }
         }
+        if (sql.includes('UPDATE jobs SET status = $3, conversation_id')) {
+          state.completedJobs.push(JSON.parse(values[6]))
+          return { rowCount: 1, rows: [{ id: values[0] }] }
+        }
         if (sql.includes("UPDATE agent_runs SET status = 'cancelled'")) {
           const run = state.agentRuns.find(({ id }) => id === values[0])
           if (!run || run.status !== 'waiting_approval') return { rowCount: 0, rows: [] }
@@ -507,6 +512,8 @@ async function request({
   now = new Date(),
   timezone = 'UTC',
   signal = null,
+  jobId = null,
+  workerId = null,
   skillResolver,
 }) {
   const previousReviews = process.env.AI_REVIEW_PROVIDERS
@@ -525,6 +532,8 @@ async function request({
       database,
       registry,
       signal,
+      jobId,
+      workerId,
       skillResolver,
     })
   } finally {
@@ -575,6 +584,52 @@ test('Biz Computer browser requests route directly to the approval-gated browser
     assert.match(bizComputerInstruction.content, /never refuse browsing/i)
     assert.doesNotMatch(bizComputerInstruction.content, /should switch to My Laptop|requires the My Laptop mode/i)
     assert.equal(executions, 0)
+  } finally {
+    unregisterBrowser()
+  }
+})
+
+test('completed Biz Browser result persists its screenshot in the assistant message', async () => {
+  const screenshot = 'data:image/jpeg;base64,/9j/2Q=='
+  const unregisterBrowser = registerTool({
+    id: 'biz_browser_browse',
+    name: 'Browse with Biz Computer',
+    description: 'Browse public websites in Biz Computer.',
+    inputSchema: {
+      type: 'object',
+      properties: { topic: { type: 'string' } },
+      required: ['topic'],
+      additionalProperties: false,
+    },
+    permissions: ['tool:read'],
+    readOnly: true,
+    requiresApproval: false,
+    validate: (input) => typeof input?.topic === 'string',
+    execute: async () => ({
+      url: 'https://example.test/',
+      title: 'Example',
+      text: 'Example page text.',
+      free: 'unclear',
+      screenshot,
+    }),
+    verifyResult: (result) => Boolean(result?.screenshot),
+  })
+  try {
+    const database = createDatabase()
+    const { registry } = createRegistry()
+    const result = await request({
+      database,
+      registry,
+      computerMode: 'biz',
+      message: 'Open browser and browse Example',
+      jobId: 'job-1',
+      workerId: 'worker-1',
+    })
+    const assistantMessage = database.state.persistedMessages.find((item) => item.role === 'assistant')
+
+    assert.equal(result.screenshot, screenshot)
+    assert.equal(assistantMessage.metadata.screenshot, screenshot)
+    assert.equal(database.state.completedJobs[0].screenshot, screenshot)
   } finally {
     unregisterBrowser()
   }

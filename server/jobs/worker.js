@@ -41,7 +41,20 @@ export function createJobWorker({
     let cancelRequested = false
     let leaseLost = false
     let heartbeatBusy = false
-    const update = (progress) => updateProgress({ jobId: job.id, workerId, progress, database })
+    const update = (progress) => {
+      if (progress?.stage === 'biz_browser') {
+        const streamId = progress.streamId || progress.stream_id
+        if (streamId) {
+          log('info', 'job.biz_browser_stream.progress', {
+            jobId: job.id,
+            workerId,
+            streamId,
+            liveFrameUrl: progress.liveFrameUrl || progress.live_frame_url || null,
+          })
+        }
+      }
+      return updateProgress({ jobId: job.id, workerId, progress, database })
+    }
     const heartbeatTimer = setInterval(async () => {
       if (heartbeatBusy) return
       heartbeatBusy = true

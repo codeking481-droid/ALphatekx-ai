@@ -3,7 +3,12 @@ import assert from 'node:assert/strict'
 import React from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { api } from '../../src/api/client.js'
-import LiveVideo, { BizBrowserPreview, fetchBizBrowserFrame } from '../../src/components/chat/LiveVideo.js'
+import LiveVideo, {
+  BizBrowserPreview,
+  BizBrowserScreenshot,
+  fetchBizBrowserFrame,
+  mergeBizBrowserProgress,
+} from '../../src/components/chat/LiveVideo.js'
 
 test('LiveVideo renders a canvas stream surface instead of a static image by default', () => {
   const markup = renderToStaticMarkup(React.createElement(LiveVideo, {
@@ -30,6 +35,17 @@ test('BizBrowserPreview shows the captured screenshot without a live stream', ()
   assert.doesNotMatch(markup, /<canvas\b|Connecting Live Video|Live video unavailable/)
 })
 
+test('BizBrowserPreview exposes the publisher failure reason with the screenshot fallback', () => {
+  const reason = 'The worker could not connect to the API live-video service.'
+  const markup = renderToStaticMarkup(React.createElement(BizBrowserPreview, {
+    liveStreamUnavailable: true,
+    fallbackScreenshot: 'data:image/jpeg;base64,abc',
+    connectionError: reason,
+  }))
+
+  assert.match(markup, /Live video unavailable: The worker could not connect to the API live-video service\./)
+})
+
 test('BizBrowserPreview renders live video for an open stream', () => {
   const markup = renderToStaticMarkup(React.createElement(BizBrowserPreview, {
     streamId: 'stream-1',
@@ -39,6 +55,28 @@ test('BizBrowserPreview renders live video for an open stream', () => {
 
   assert.match(markup, /<canvas[^>]*aria-label="Biz Computer live video"/)
   assert.doesNotMatch(markup, /aria-label="Biz Computer screenshot"/)
+})
+
+test('Biz Browser stream metadata flows from progress into the Chat viewer', async () => {
+  const progress = mergeBizBrowserProgress(null, {
+    stage: 'biz_browser',
+    streamId: 'stream-123',
+    liveFrameUrl: '/api/computer/live/stream-123/frame',
+    screenshot: 'data:image/jpeg;base64,abc',
+  })
+  const markup = renderToStaticMarkup(React.createElement(BizBrowserPreview, {
+    streamId: progress.streamId,
+    liveFrameUrl: progress.liveFrameUrl,
+    fallbackScreenshot: progress.screenshot,
+  }))
+  let frameRequest
+  await fetchBizBrowserFrame(progress.streamId, (...args) => {
+    frameRequest = args
+    return null
+  }, progress.liveFrameUrl)
+
+  assert.match(markup, /aria-label="Biz Computer live video"/)
+  assert.deepEqual(frameRequest, ['stream-123', undefined, '/api/computer/live/stream-123/frame'])
 })
 
 test('BizBrowserPreview replaces an ended stream with its screenshot', () => {
@@ -52,13 +90,21 @@ test('BizBrowserPreview replaces an ended stream with its screenshot', () => {
   assert.doesNotMatch(markup, /<canvas\b/)
 })
 
+test('BizBrowserScreenshot renders the persisted final screenshot', () => {
+  const screenshot = 'data:image/jpeg;base64,/9j/2Q=='
+  const markup = renderToStaticMarkup(React.createElement(BizBrowserScreenshot, { screenshot }))
+
+  assert.match(markup, /src="data:image\/jpeg;base64,\/9j\/2Q=="/)
+  assert.match(markup, /alt="Screenshot of Biz Computer"/)
+})
+
 test('LiveVideo polling fetches private JPEG frames without caching', async () => {
   let request
   const expectedFrame = new Blob([Buffer.from([0xff, 0xd8, 0xff, 0xd9])], { type: 'image/jpeg' })
   const frame = await api.computer.liveFrame('stream-1', async (...args) => {
     request = args
     return { status: 200, ok: true, blob: async () => expectedFrame }
-  })
+  }, '/api/computer/live/stream-1/frame')
 
   assert.equal(request[0], '/api/computer/live/stream-1/frame')
   assert.equal(request[1].credentials, 'include')
@@ -76,16 +122,15 @@ test('LiveVideo polling waits for frames while a stream is connecting', async ()
   assert.equal(frame, null)
 })
 
-test('LiveVideo polling treats not-yet-started and expired frames as absent', async () => {
+test('LiveVideo polling distinguishes an active-but-empty stream from a missing stream', async () => {
   const notStarted = await api.computer.liveFrame('stream-1', async () => ({
     status: 204,
     ok: false,
   }))
-  const expired = await api.computer.liveFrame('stream-1', async () => ({
+  await assert.rejects(api.computer.liveFrame('stream-1', async () => ({
     status: 404,
     ok: false,
-  }))
+  })), /not active on the API yet \(HTTP 404\)/)
 
   assert.equal(notStarted, null)
-  assert.equal(expired, null)
 })

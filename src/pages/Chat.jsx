@@ -7,7 +7,7 @@ import MessageList from "@/components/chat/MessageList";
 import Composer from "@/components/chat/Composer";
 import QuestionCard, { getClarificationQuestions } from "@/components/chat/QuestionCard";
 import VoiceMode from "@/components/voice/VoiceMode";
-import { BizBrowserPreview } from "@/components/chat/LiveVideo.js";
+import { BizBrowserPreview, mergeBizBrowserProgress } from "@/components/chat/LiveVideo.js";
 import { useComputerAgent } from "@/components/computer/ComputerAgentContext";
 import { api } from "@/api/client";
 import { isUiPreview } from "@/lib/ui-preview";
@@ -212,6 +212,7 @@ export default function Chat() {
           id: assistantMessageId,
           role: "assistant",
           content: response,
+          ...(typeof job.result?.screenshot === "string" ? { screenshot: job.result.screenshot } : {}),
           skill: job.result?.skill || null,
           memoriesUsed: job.result?.memoriesUsed || [],
           approvalId: job.result?.pending_approval_id || null,
@@ -227,6 +228,7 @@ export default function Chat() {
               ...message,
               id: job.result?.assistant_message_id || message.id,
               content: response,
+              ...(typeof job.result?.screenshot === "string" ? { screenshot: job.result.screenshot } : {}),
               skill: job.result?.skill || null,
               memoriesUsed: job.result?.memoriesUsed || [],
               approvalId: job.result?.pending_approval_id || null,
@@ -295,12 +297,7 @@ export default function Chat() {
           const progress = update.progress?.message || "Working on your task…";
           setJobProgress(progress);
           if (update.progress?.stage === "biz_browser") {
-            setBizBrowserProgress((current) => ({
-              ...current,
-              ...update.progress,
-              screenshot: update.progress.screenshot || current?.screenshot,
-              steps: update.progress.steps || current?.steps,
-            }));
+            setBizBrowserProgress((current) => mergeBizBrowserProgress(current, update.progress));
           }
           if (update.progress?.stage?.startsWith("coder_")) {
             setCoderBuildProgress((current) => ({
@@ -414,12 +411,7 @@ export default function Chat() {
         const job = await pollJob(result.job_id, controller.signal, (update) => {
           setJobProgress(update.progress?.message || "Continuing the approved task…");
           if (update.progress?.stage === "biz_browser") {
-            setBizBrowserProgress((current) => ({
-              ...current,
-              ...update.progress,
-              screenshot: update.progress.screenshot || current?.screenshot,
-              steps: update.progress.steps || current?.steps,
-            }));
+            setBizBrowserProgress((current) => mergeBizBrowserProgress(current, update.progress));
           }
           if (update.progress?.stage?.startsWith("coder_")) {
             setCoderBuildProgress((current) => ({
@@ -584,10 +576,12 @@ export default function Chat() {
               )}
               {bizBrowserProgress && (
                 <BizBrowserPreview
-                  streamId={bizBrowserProgress.stream_id}
+                  streamId={bizBrowserProgress.streamId || bizBrowserProgress.stream_id}
+                  liveFrameUrl={bizBrowserProgress.liveFrameUrl || bizBrowserProgress.live_frame_url}
                   streamOpen={bizBrowserProgress.stream_open !== false}
                   liveStreamUnavailable={Boolean(bizBrowserProgress.live_stream_unavailable)}
                   fallbackScreenshot={bizBrowserProgress.screenshot}
+                  connectionError={bizBrowserProgress.live_video_error}
                   steps={bizBrowserProgress.steps}
                   onStreamEnded={handleBizBrowserStreamEnded}
                 />

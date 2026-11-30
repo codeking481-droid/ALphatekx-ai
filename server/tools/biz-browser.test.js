@@ -6,7 +6,7 @@ import { registerBizBrowserTool } from './biz-browser.js'
 
 const screenshot = await new Jimp(32, 32, 0x28594aff).getBufferAsync(Jimp.MIME_JPEG)
 
-test('Biz Browser tool gates navigation and sends screenshots only through progress and approval preview', async () => {
+test('Biz Browser tool includes stream metadata in progress and retains the final screenshot', async () => {
   const unregisterSearch = registerTool({
     id: 'web_search',
     name: 'Web Search',
@@ -40,6 +40,14 @@ test('Biz Browser tool gates navigation and sends screenshots only through progr
   }
   const unregisterBrowser = registerBizBrowserTool({
     launchBrowser: async () => browser,
+    createFramePublisher: async ({ streamId }) => ({
+      streamId,
+      connected: false,
+      onStatus: () => () => {},
+      sendFrame: () => false,
+      close: () => {},
+    }),
+    liveSessionDurationMs: 0,
     resolveHost: async () => [{ address: '93.184.216.34', family: 4 }],
   })
   try {
@@ -55,9 +63,13 @@ test('Biz Browser tool gates navigation and sends screenshots only through progr
     })
 
     assert.equal(result.free, 'yes')
-    assert.equal(Object.hasOwn(result, 'screenshot'), false)
+    assert.match(result.screenshot, /^data:image\/jpeg;base64,/)
     assert.equal(Object.hasOwn(result, 'screenshot_bytes'), false)
     assert.equal(tool.verifyResult(result), true)
+    assert.ok(progress[0].stream_id)
+    assert.equal(progress[0].streamId, progress[0].stream_id)
+    assert.equal(progress[0].live_frame_url, `/api/computer/live/${progress[0].stream_id}/frame`)
+    assert.equal(progress[0].liveFrameUrl, progress[0].live_frame_url)
     assert.ok(progress.some((item) => item.screenshot))
   } finally {
     unregisterBrowser()

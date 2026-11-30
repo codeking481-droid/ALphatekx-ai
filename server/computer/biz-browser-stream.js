@@ -7,6 +7,10 @@ const TOKEN_TTL_MS = 15 * 60_000
 const MAX_FRAME_BYTES = 128 * 1024
 const MIN_FRAME_INTERVAL_MS = 100
 
+export function getBizBrowserLiveFrameUrl(streamId) {
+  return `/api/computer/live/${encodeURIComponent(streamId)}/frame`
+}
+
 export function attachBizBrowserStreamServer(server, {
   secret,
   authorizeViewer,
@@ -39,6 +43,7 @@ export function attachBizBrowserStreamServer(server, {
     socket.on('error', () => {})
     void authorizeUpgrade({ request, socket, head, url, streamId: match[1] }).catch((error) => {
       log('error', 'computer.biz_browser_stream.upgrade_failed', {
+        streamId: match[1],
         error: { name: error.name || 'Error', message: error.message || 'Stream upgrade failed.' },
       })
       rejectUpgrade(socket, 500, 'Live video service error')
@@ -66,6 +71,10 @@ export function attachBizBrowserStreamServer(server, {
           latestFrame: null,
         }
         streams.set(streamId, stream)
+        log('info', 'computer.biz_browser_stream.producer_connected', {
+          streamId,
+          jobId: identity.jobId,
+        })
         connection.on('message', (data, isBinary) => {
           if (!isBinary) {
             connection.close(1008, 'Only video frames are accepted')
@@ -161,6 +170,7 @@ export async function createBizBrowserFramePublisher({
   userId,
   jobId,
   secret,
+  streamId = randomUUID(),
   apiUrl = 'http://127.0.0.1:3001',
   signal,
   WebSocketClass = WebSocket,
@@ -169,7 +179,6 @@ export async function createBizBrowserFramePublisher({
   if (typeof userId !== 'string' || !userId || typeof jobId !== 'string' || !jobId) {
     throw new Error('Biz Browser live video requires an authenticated chat job.')
   }
-  const streamId = randomUUID()
   const expiresAt = Date.now() + TOKEN_TTL_MS
   const token = signPublisherToken({ streamId, userId, jobId, expiresAt }, secret)
   const url = new URL(`${STREAM_PATH}/${streamId}`, apiUrl)
