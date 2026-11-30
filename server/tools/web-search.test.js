@@ -42,6 +42,11 @@ test('web search asks for a topic instead of inventing an empty-query search', (
     query: 'SkinSnap competitors',
     clarificationQuestion: null,
   })
+  assert.deepEqual(parseWebSearchRequest('Search AI competitors'), {
+    query: 'AI competitors',
+    clarificationQuestion: null,
+  })
+  assert.equal(parseWebSearchRequest('fresh news about AI')?.query, 'fresh news about AI')
   assert.deepEqual(parseWebSearchRequest('SkinSnap competitors', {
     context: {
       pendingQuestion: {
@@ -180,7 +185,7 @@ test('connected read-only Pipedream web search is tried before Tavily', async ()
   assert.equal(tavilyCalls, 0)
 })
 
-test('no search provider returns a clear configuration error and no fabricated results', async () => {
+test('missing Tavily falls back to DuckDuckGo instead of fabricating results', async () => {
   const previousKey = process.env.TAVILY_API_KEY
   delete process.env.TAVILY_API_KEY
   try {
@@ -189,7 +194,29 @@ test('no search provider returns a clear configuration error and no fabricated r
       userId: 'no-provider-user',
       now: 70_000,
       tavilySearch: async () => assert.fail('Tavily must not run without its key'),
-    }), /Web search needs TAVILY_API_KEY in Connections \/ \.env/)
+      duckDuckGoSearch: async () => { throw new Error('offline') },
+    }), /Tavily is not configured; DuckDuckGo fallback failed\. No results were invented/)
+  } finally {
+    if (previousKey === undefined) delete process.env.TAVILY_API_KEY
+    else process.env.TAVILY_API_KEY = previousKey
+  }
+})
+
+test('missing Tavily uses real DuckDuckGo result data when available', async () => {
+  const previousKey = process.env.TAVILY_API_KEY
+  delete process.env.TAVILY_API_KEY
+  try {
+    const result = await executeWebSearch({
+      input: { query: 'unique DDG fallback query' },
+      userId: 'ddg-fallback-user',
+      now: 71_000,
+      tavilySearch: async () => assert.fail('Tavily must not run without its key'),
+      duckDuckGoSearch: async (query) => ({
+        results: [{ title: 'Search result', url: 'https://example.com/result', snippet: `Found for ${query}` }],
+      }),
+    })
+    assert.equal(result.provider, 'duckduckgo')
+    assert.equal(result.results[0].snippet, 'Found for unique DDG fallback query')
   } finally {
     if (previousKey === undefined) delete process.env.TAVILY_API_KEY
     else process.env.TAVILY_API_KEY = previousKey
@@ -236,7 +263,8 @@ test('provider failures return a plain next step instead of fabricated results',
       userId: 'network-failure-user',
       now: 75_000,
       tavilySearch: async () => { throw new Error('network unreachable') },
-    }), /Web search failed\. Next step: connect Tavily \/ check API key/)
+      duckDuckGoSearch: async () => { throw new Error('network unreachable') },
+    }), /Tavily search failed; DuckDuckGo fallback failed\. No results were invented/)
   } finally {
     if (previousKey === undefined) delete process.env.TAVILY_API_KEY
     else process.env.TAVILY_API_KEY = previousKey
@@ -258,7 +286,8 @@ test('web search rejects empty input and refuses non-HTTPS or credential-bearing
           { title: 'Secret URL', url: 'https://example.com/?access_token=secret', content: 'No' },
         ],
       }),
-    }), /Web search failed\. Next step: connect Tavily \/ check API key/)
+      duckDuckGoSearch: async () => { throw new Error('offline') },
+    }), /Tavily search failed; DuckDuckGo fallback failed\. No results were invented/)
   } finally {
     if (previousKey === undefined) delete process.env.TAVILY_API_KEY
     else process.env.TAVILY_API_KEY = previousKey

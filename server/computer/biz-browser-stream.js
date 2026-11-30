@@ -4,7 +4,7 @@ import { log } from '../observability/logger.js'
 
 const STREAM_PATH = '/api/computer/live'
 const TOKEN_TTL_MS = 15 * 60_000
-const MAX_FRAME_BYTES = 128 * 1024
+export const MAX_BIZ_BROWSER_FRAME_BYTES = 512 * 1024
 const MIN_FRAME_INTERVAL_MS = 100
 
 export function getBizBrowserLiveFrameUrl(streamId, jobId) {
@@ -27,7 +27,7 @@ export function attachBizBrowserStreamServer(server, {
   const streams = new Map()
   const webSocketServer = new WebSocketServer({
     noServer: true,
-    maxPayload: MAX_FRAME_BYTES,
+    maxPayload: MAX_BIZ_BROWSER_FRAME_BYTES,
     perMessageDeflate: false,
   })
 
@@ -127,13 +127,13 @@ export function attachBizBrowserStreamServer(server, {
 
   function publishFrame(streamId, frame) {
     const stream = streams.get(streamId)
-    if (!stream || !Buffer.isBuffer(frame) || frame.length === 0 || frame.length > MAX_FRAME_BYTES) return false
+    if (!stream || !Buffer.isBuffer(frame) || frame.length === 0 || frame.length > MAX_BIZ_BROWSER_FRAME_BYTES) return false
     const now = Date.now()
     if (now - stream.lastFrameAt < MIN_FRAME_INTERVAL_MS) return false
     stream.lastFrameAt = now
     stream.latestFrame = Buffer.from(frame)
     for (const viewer of stream.viewers) {
-      if (viewer.readyState === WebSocket.OPEN && viewer.bufferedAmount <= MAX_FRAME_BYTES) {
+      if (viewer.readyState === WebSocket.OPEN && viewer.bufferedAmount <= MAX_BIZ_BROWSER_FRAME_BYTES) {
         viewer.send(frame, { binary: true })
       }
     }
@@ -251,10 +251,10 @@ export async function createBizBrowserFramePublisher({
     },
     sendFrame(frame) {
       if (closed || !socket || socket.readyState !== WebSocket.OPEN || !Buffer.isBuffer(frame) ||
-        frame.length === 0 || frame.length > MAX_FRAME_BYTES) {
+        frame.length === 0 || frame.length > MAX_BIZ_BROWSER_FRAME_BYTES) {
         return false
       }
-      if (socket.bufferedAmount > MAX_FRAME_BYTES) return true
+      if (socket.bufferedAmount > MAX_BIZ_BROWSER_FRAME_BYTES) return true
       const now = Date.now()
       if (now - lastFrameAt < MIN_FRAME_INTERVAL_MS) return true
       lastFrameAt = now

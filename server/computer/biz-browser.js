@@ -4,17 +4,26 @@ import { isIP } from 'node:net'
 import { chromium as playwrightChromium } from 'playwright-core'
 import Jimp from 'jimp'
 import { promisify } from 'node:util'
+import { MAX_BIZ_BROWSER_FRAME_BYTES as MAX_FRAME_BYTES } from './biz-browser-stream.js'
 import { log } from '../observability/logger.js'
 
 export const MAX_BIZ_BROWSER_SCREENSHOT_BYTES = 32 * 1024
+export { MAX_BIZ_BROWSER_FRAME_BYTES } from './biz-browser-stream.js'
 export const MAX_BIZ_BROWSER_TEXT_CHARS = 12_000
 const MAX_PAGE_REQUESTS = 40
 const MAX_REDIRECTS = 8
 const PAGE_TIMEOUT_MS = 15_000
 const execFileAsync = promisify(execFile)
+const sessionsByUser = new Map()
 
 export async function browsePublicPage({
   topic,
+  url,
+  action = 'open',
+  target,
+  text: inputText,
+  direction = 'down',
+  userId = null,
   search,
   signal,
   onProgress = async () => {},
@@ -30,7 +39,21 @@ export async function browsePublicPage({
   liveSessionDurationMs = 60_000,
   onLiveSessionRetained = () => {},
 } = {}) {
-  const normalizedTopic = typeof topic === 'string' ? topic.trim() : ''
+  if (action !== 'open') {
+    return performBizBrowserAction({
+      userId,
+      action,
+      target,
+      text: inputText,
+      direction,
+      signal,
+      onProgress,
+    })
+  }
+  if (userId) await closeBizBrowserSession(userId)
+  const normalizedTopic = typeof topic === 'string' && topic.trim()
+    ? topic.trim()
+    : typeof url === 'string' ? url.trim() : ''
   const activeStreamId = framePublisher?.streamId || streamId
   const activeLiveFrameUrl = liveFrameUrl ||
     (activeStreamId
@@ -50,7 +73,7 @@ export async function browsePublicPage({
   }
   if (signal?.aborted) throw signal.reason || new Error('Biz Browser was cancelled.')
 
-  const directUrl = extractDirectHttpsUrl(normalizedTopic)
+  const directUrl = normalizeBizBrowserUrl(url || normalizedTopic)
   let result
   let steps
   if (directUrl) {
@@ -63,12 +86,13 @@ export async function browsePublicPage({
       steps: [`Searching for ${normalizedTopic}`],
     })
     if (typeof search === 'function') {
+      let searchResult = null
       try {
-        const searchResult = await search(normalizedTopic, signal)
-        result = searchResult?.results?.find((item) => typeof item?.url === 'string')
+        searchResult = await search(normalizedTopic, signal)
       } catch (error) {
         if (signal?.aborted) throw signal.reason || error
       }
+      if (searchResult?.results?.length) result = selectSearchResult(normalizedTopic, searchResult.results)
     }
 
     if (!result) {
@@ -77,12 +101,13 @@ export async function browsePublicPage({
         message: 'Web search unavailable; trying DuckDuckGo.',
         steps: [`Searching DuckDuckGo for ${normalizedTopic}`],
       })
+      let searchResult = null
       try {
-        const searchResult = await fallbackSearch(normalizedTopic, { signal, resolveHost })
-        result = searchResult?.results?.find((item) => typeof item?.url === 'string')
+        searchResult = await fallbackSearch(normalizedTopic, { signal, resolveHost })
       } catch (error) {
         if (signal?.aborted) throw signal.reason || error
       }
+      if (searchResult?.results?.length) result = selectSearchResult(normalizedTopic, searchResult.results)
     }
 
     if (result) {
@@ -105,15 +130,17 @@ export async function browsePublicPage({
   let browser
   let context
   let screencast
-  let fallbackTimer = null
   let unsubscribeStreamStatus
   let abortPage
   let latestScreenshot = null
-  let pageReady = false
   let liveSessionRetained = false
   let liveSessionCleanupTimer
+  let retainedSessionRecord = null
   const closeRetainedSession = async () => {
-    clearInterval(fallbackTimer)
+    if (userId && sessionsByUser.get(userId) === retainedSessionRecord) {
+      sessionsByUser.delete(userId)
+    }
+    clearTimeout(liveSessionCleanupTimer)
     unsubscribeStreamStatus?.()
     signal?.removeEventListener('abort', abortPage)
     try {
@@ -166,8 +193,6 @@ export async function browsePublicPage({
           ...(streamUnavailable || !framePublisher ? { live_stream_unavailable: true } : {}),
           steps,
         })
-        let fallbackCaptureBusy = false
-        let fallbackCapture = Promise.resolve()
         let liveStreamFailed = false
         const captureFallback = async (message) => {
           if (liveStreamFailed) return
@@ -183,39 +208,10 @@ export async function browsePublicPage({
             current_url: page.url(),
             steps,
           })
-          if (fallbackTimer) return
-          fallbackTimer = setInterval(() => {
-            if (!pageReady || fallbackCaptureBusy || signal?.aborted) return
-            fallbackCaptureBusy = true
-            fallbackCapture = captureSmallScreenshot(page)
-              .then((image) => emitProgress({
-                stage: 'biz_browser',
-                message: 'Live video unavailable, showing screenshot.',
-                live_stream_unavailable: true,
-                screenshot: `data:image/jpeg;base64,${image.toString('base64')}`,
-                current_url: page.url(),
-                steps,
-              }))
-              .catch((error) => emitProgress({
-                stage: 'biz_browser',
-                message: 'Live video unavailable, and the fallback screenshot could not be refreshed.',
-                live_stream_unavailable: true,
-                live_video_error: error.message.slice(0, 200),
-                current_url: page.url(),
-                steps,
-              }))
-              .finally(() => { fallbackCaptureBusy = false })
-          }, 2_000)
-          fallbackTimer.unref?.()
         }
         const resumeLiveVideo = async () => {
           if (!screencast || !liveStreamFailed || !framePublisher?.connected) return
           liveStreamFailed = false
-          if (fallbackTimer) {
-            clearInterval(fallbackTimer)
-            fallbackTimer = null
-            await fallbackCapture
-          }
           await emitProgress({
             stage: 'biz_browser',
             message: 'Biz Computer Live Video is streaming.',
@@ -272,10 +268,38 @@ export async function browsePublicPage({
         if (typeof page.waitForTimeout === 'function') await page.waitForTimeout(2_000)
         else await new Promise((resolve) => setTimeout(resolve, 2_000))
         if (signal?.aborted) throw signal.reason || new Error('Biz Browser was cancelled.')
-        latestScreenshot = await captureSmallScreenshot(page)
-        pageReady = true
-        const finalUrl = page.url()
+        let finalUrl = page.url()
         await assertPublicHttpsUrl(finalUrl, resolveHost)
+        const expectedHost = new URL(result.url).hostname
+        let pageTitle = await getPageTitle(page, result.title || finalUrl)
+        const matchesExpected = matchesExpectedHost(finalUrl, expectedHost) &&
+          (!directUrl || String(pageTitle).toLowerCase().includes(expectedHost.replace(/^www\./i, '').split('.')[0]))
+        if (directUrl && !matchesExpected) {
+          await emitProgress({
+            stage: 'biz_browser',
+            message: `The page resolved to ${new URL(finalUrl).hostname}, not ${expectedHost}; wrong site, fixing.`,
+            current_url: finalUrl,
+            steps,
+          })
+          await page.goto(directUrl, { waitUntil: 'domcontentloaded', timeout: PAGE_TIMEOUT_MS })
+          if (typeof page.waitForLoadState === 'function') {
+            try {
+              await page.waitForLoadState('networkidle', { timeout: 5_000 })
+            } catch (error) {
+              if (signal?.aborted) throw signal.reason || error
+            }
+          }
+          finalUrl = page.url()
+          await assertPublicHttpsUrl(finalUrl, resolveHost)
+          pageTitle = await getPageTitle(page, result.title || finalUrl)
+          if (!matchesExpectedHost(finalUrl, expectedHost) ||
+            !String(pageTitle).toLowerCase().includes(expectedHost.replace(/^www\./i, '').split('.')[0])) {
+            throw new Error(`Biz Browser could not verify ${expectedHost}: the page URL or title did not match the requested site.`)
+          }
+        } else if (!matchesExpectedHost(finalUrl, expectedHost)) {
+          throw new Error(`Biz Browser refused to open a search result that redirected from ${expectedHost} to ${new URL(finalUrl).hostname}.`)
+        }
+        latestScreenshot = await captureSmallScreenshot(page)
         steps.push(`Opened ${new URL(finalUrl).hostname}`, 'Reading page content')
         await emitProgress({
           stage: 'biz_browser',
@@ -287,7 +311,6 @@ export async function browsePublicPage({
           current_url: finalUrl,
           steps,
         })
-        await fallbackCapture
         const text = await page.locator('body').innerText({ timeout: 5_000 }).catch((error) => {
           if (signal?.aborted) throw signal.reason || error
           throw new Error(`Could not read the public page: ${error.message}`)
@@ -300,7 +323,7 @@ export async function browsePublicPage({
           : `Found: ${freeEvidence.status === 'yes' ? 'free plan' : 'paid-only evidence'}`)
         const response = {
           topic: normalizedTopic,
-          title: result.title || finalUrl,
+          title: pageTitle,
           url: finalUrl,
           screenshot: `data:image/jpeg;base64,${screenshot.toString('base64')}`,
           screenshot_bytes: screenshot.length,
@@ -317,23 +340,55 @@ export async function browsePublicPage({
           current_url: finalUrl,
           steps,
         })
-        if (framePublisher && liveSessionDurationMs > 0) {
-          clearInterval(fallbackTimer)
-          unsubscribeStreamStatus?.()
+        if (liveSessionDurationMs > 0 && (userId || framePublisher)) {
           signal?.removeEventListener('abort', abortPage)
           liveSessionRetained = true
+          retainedSessionRecord = {
+            page,
+            browser,
+            context,
+            screencast,
+            framePublisher,
+            streamId: activeStreamId,
+            jobId,
+            liveFrameUrl: activeLiveFrameUrl,
+            streamUnavailableReason,
+            latestScreenshot,
+            title: pageTitle,
+            url: finalUrl,
+            text: boundedText,
+            steps: [...steps],
+            close: closeRetainedSession,
+            get busy() { return this._busy === true },
+            set busy(value) { this._busy = value },
+            resolveHost,
+          }
+          if (userId) {
+            sessionsByUser.set(userId, retainedSessionRecord)
+            const expire = () => {
+              void closeRetainedSession().catch((error) => log('error', 'computer.biz_browser_session.cleanup_failed', {
+                error: { name: error.name || 'Error', message: error.message || 'Biz Browser session cleanup failed.' },
+              }))
+            }
+            retainedSessionRecord.refreshExpiry = () => {
+              clearTimeout(liveSessionCleanupTimer)
+              liveSessionCleanupTimer = setTimeout(expire, liveSessionDurationMs)
+              liveSessionCleanupTimer.unref?.()
+            }
+            retainedSessionRecord.refreshExpiry()
+          } else {
+            liveSessionCleanupTimer = setTimeout(() => {
+              void closeRetainedSession().catch((error) => log('error', 'computer.biz_browser_session.cleanup_failed', {
+                error: { name: error.name || 'Error', message: error.message || 'Biz Browser session cleanup failed.' },
+              }))
+            }, liveSessionDurationMs)
+            liveSessionCleanupTimer.unref?.()
+          }
           onLiveSessionRetained()
-          liveSessionCleanupTimer = setTimeout(() => {
-            void closeRetainedSession().catch((error) => log('error', 'computer.biz_browser_session.cleanup_failed', {
-              error: { name: error.name || 'Error', message: error.message || 'Biz Browser session cleanup failed.' },
-            }))
-          }, liveSessionDurationMs)
-          liveSessionCleanupTimer.unref?.()
         }
         return response
       } finally {
         if (!liveSessionRetained) {
-          clearInterval(fallbackTimer)
           unsubscribeStreamStatus?.()
           signal?.removeEventListener('abort', abortPage)
           await screencast?.stop()
@@ -348,6 +403,217 @@ export async function browsePublicPage({
       await browser?.close()
     }
   }
+}
+
+export async function performBizBrowserAction({
+  userId,
+  action,
+  target,
+  text,
+  direction = 'down',
+  signal,
+  onProgress = async () => {},
+} = {}) {
+  const session = typeof userId === 'string' ? sessionsByUser.get(userId) : null
+  if (!session) {
+    throw new Error('No active Biz Browser page is available for this account. Open a public website first.')
+  }
+  if (session.busy) throw new Error('Biz Browser is already handling an action on the current page.')
+  if (!['click', 'type', 'scroll', 'screenshot'].includes(action)) {
+    throw new Error(`Unsupported Biz Browser action: ${String(action)}.`)
+  }
+  if (action === 'click' && !isValidActionText(target)) {
+    throw new Error('Name the visible button or link you want Biz Browser to click.')
+  }
+  if (action === 'type' && (!isValidActionText(target) || typeof text !== 'string' || !text.trim() || text.length > 2_000)) {
+    throw new Error('For typing, provide a visible field name and text of 1–2,000 characters.')
+  }
+  if (signal?.aborted) throw signal.reason || new Error('Biz Browser was cancelled.')
+
+  session.busy = true
+  try {
+    session.refreshExpiry?.()
+    if (action === 'click') await clickVisibleControl(session.page, target)
+    if (action === 'type') await fillVisibleField(session.page, target, text)
+    if (action === 'scroll') {
+      if (!['up', 'down'].includes(direction)) throw new Error('Scroll direction must be up or down.')
+      await session.page.mouse.wheel(0, direction === 'up' ? -600 : 600)
+    }
+    if (action !== 'screenshot' && typeof session.page.waitForTimeout === 'function') {
+      await session.page.waitForTimeout(300)
+    }
+    if (signal?.aborted) throw signal.reason || new Error('Biz Browser was cancelled.')
+
+    const url = session.page.url()
+    await assertPublicHttpsUrl(url, session.resolveHost)
+    const title = await getPageTitle(session.page, url)
+    const screenshot = await captureSmallScreenshot(session.page)
+    const pageText = await session.page.locator('body').innerText({ timeout: 5_000 })
+    const boundedText = redactPageText(pageText).slice(0, MAX_BIZ_BROWSER_TEXT_CHARS)
+    const freeEvidence = getFreeEvidence(boundedText)
+    const actionDescription = action === 'click'
+      ? `Clicked "${target}"`
+      : action === 'type'
+        ? `Typed into "${target}"`
+        : action === 'scroll'
+          ? `Scrolled ${direction}`
+          : 'Captured a screenshot'
+    session.latestScreenshot = screenshot
+    session.title = title
+    session.url = url
+    session.text = boundedText
+    session.steps = [...session.steps, actionDescription, `Current page: ${new URL(url).hostname}`].slice(-12)
+    session.refreshExpiry?.()
+    const streamId = session.streamId
+    const liveFrameUrl = session.liveFrameUrl
+    const liveStreamUnavailable = !session.framePublisher?.connected
+    const streamMetadata = streamId
+      ? {
+          stream_id: streamId,
+          streamId,
+          job_id: session.jobId,
+          jobId: session.jobId,
+          live_frame_url: liveFrameUrl,
+          liveFrameUrl,
+          stream_open: true,
+        }
+      : {}
+    await onProgress({
+      stage: 'biz_browser',
+      message: liveStreamUnavailable ? 'Action completed; live video is unavailable.' : `${actionDescription}.`,
+      ...streamMetadata,
+      live_stream_unavailable: liveStreamUnavailable,
+      ...(liveStreamUnavailable
+        ? { live_video_error: session.streamUnavailableReason || 'The live video stream is not connected.' }
+        : {}),
+      screenshot: `data:image/jpeg;base64,${screenshot.toString('base64')}`,
+      current_url: url,
+      steps: session.steps,
+    })
+    return {
+      action,
+      title,
+      url,
+      screenshot: `data:image/jpeg;base64,${screenshot.toString('base64')}`,
+      screenshot_bytes: screenshot.length,
+      text: boundedText,
+      free: freeEvidence.status,
+      free_evidence: freeEvidence.evidence,
+      steps: session.steps,
+    }
+  } finally {
+    session.busy = false
+  }
+}
+
+export async function getBizBrowserSessionPreview(userId) {
+  const session = sessionsByUser.get(userId)
+  if (!session) {
+    throw new Error('No active Biz Browser page is available for this account. Open a public website first.')
+  }
+  if (!session.latestScreenshot) return null
+  return `data:image/jpeg;base64,${session.latestScreenshot.toString('base64')}`
+}
+
+export async function closeBizBrowserSession(userId) {
+  const session = sessionsByUser.get(userId)
+  if (!session) return
+  if (session.busy) throw new Error('Biz Browser is still handling an action on the current page.')
+  await session.close()
+}
+
+async function clickVisibleControl(page, target) {
+  const matches = []
+  for (const role of ['button', 'link', 'menuitem']) {
+    const locator = page.getByRole(role, { name: target })
+    const count = await locator.count()
+    for (let index = 0; index < count; index += 1) {
+      const item = locator.nth(index)
+      if (await item.isVisible()) matches.push({ role, item })
+    }
+  }
+  if (matches.length === 0) {
+    throw new Error(`Biz Browser could not find a visible button or link named "${target}".`)
+  }
+  if (matches.length > 1) {
+    throw new Error(`Biz Browser found multiple visible controls named "${target}". Use a more specific label.`)
+  }
+  await matches[0].item.click({ timeout: 5_000 })
+}
+
+async function fillVisibleField(page, target, text) {
+  const byLabel = page.getByLabel(target)
+  const labelCount = await byLabel.count()
+  if (labelCount > 1) throw new Error(`Biz Browser found multiple fields labeled "${target}". Use a more specific label.`)
+  if (labelCount === 1 && await byLabel.isVisible()) {
+    await byLabel.fill(text, { timeout: 5_000 })
+    return
+  }
+  const byPlaceholder = page.getByPlaceholder(target)
+  const placeholderCount = await byPlaceholder.count()
+  if (placeholderCount > 1) throw new Error(`Biz Browser found multiple fields with placeholder "${target}". Use a more specific label.`)
+  if (placeholderCount === 1 && await byPlaceholder.isVisible()) {
+    await byPlaceholder.fill(text, { timeout: 5_000 })
+    return
+  }
+  throw new Error(`Biz Browser could not find a visible field labeled or placeholdered "${target}".`)
+}
+
+function isValidActionText(value) {
+  return typeof value === 'string' && value.trim().length > 0 && value.length <= 200
+}
+
+function selectSearchResult(topic, results) {
+  const candidates = (Array.isArray(results) ? results : [])
+    .filter((item) => typeof item?.url === 'string')
+    .map((item) => {
+      let parsedUrl
+      try {
+        parsedUrl = new URL(item.url)
+      } catch {
+        return null
+      }
+      const queryTokens = getSiteTokens(topic)
+      const titleTokens = getSiteTokens(item.title || '')
+      const hostTokens = getSiteTokens(parsedUrl.hostname.replace(/^www\./i, ''))
+      const score = queryTokens.reduce((total, token) =>
+        total + (titleTokens.includes(token) || hostTokens.includes(token) ? 1 : 0), 0)
+      return { item, score, hostname: parsedUrl.hostname }
+    })
+    .filter(Boolean)
+  if (!candidates.length) return null
+  const bestScore = Math.max(...candidates.map(({ score }) => score))
+  const bestMatches = candidates.filter(({ score }) => score === bestScore)
+  if (bestScore === 0 || bestMatches.length !== 1) {
+    const suggestions = candidates.slice(0, 3)
+      .map(({ item, hostname }) => `${item.title || hostname} (${hostname})`)
+    throw new Error(`Biz Browser could not identify one exact site for "${topic}". Possible matches: ${suggestions.join('; ')}. Please provide the website URL or choose a specific name.`)
+  }
+  return bestMatches[0].item
+}
+
+function getSiteTokens(value) {
+  return String(value || '')
+    .toLowerCase()
+    .replace(/https?:\/\//g, '')
+    .split(/[^a-z0-9]+/)
+    .filter((token) => token && !['open', 'visit', 'go', 'to', 'the', 'www', 'com', 'org', 'net', 'ai', 'app', 'site', 'website'].includes(token))
+}
+
+function getPageTitle(page, fallback) {
+  if (typeof page.title !== 'function') return fallback
+  return Promise.resolve(page.title()).then((title) => String(title || '').trim() || fallback)
+}
+
+function matchesExpectedHost(urlValue, expectedHost) {
+  const expected = String(expectedHost || '').toLowerCase().replace(/^www\./, '')
+  let actualHost
+  try {
+    actualHost = new URL(urlValue).hostname.toLowerCase().replace(/^www\./, '')
+  } catch {
+    return false
+  }
+  return actualHost === expected || actualHost.endsWith(`.${expected}`)
 }
 
 export async function searchDuckDuckGo(topic, {
@@ -381,12 +647,21 @@ export async function searchDuckDuckGo(topic, {
   return { results: parseDuckDuckGoResults(html), provider: 'duckduckgo' }
 }
 
-function extractDirectHttpsUrl(value) {
-  const match = value.match(/https:\/\/[^\s<>"']+/i)
-  if (!match) return null
-  const candidate = match[0].replace(/[),.!?;]+$/g, '')
+export function normalizeBizBrowserUrl(value) {
+  if (typeof value !== 'string') return null
+  const raw = value.trim()
+  const explicit = raw.match(/https:\/\/[^\s<>"']+/i)
+  let candidate = explicit?.[0] || raw
+  if (!explicit) {
+    candidate = candidate.replace(/^(?:please\s+)?(?:(?:open|go\s+to|visit|browse|navigate\s+to)\s+)/i, '')
+  }
+  candidate = candidate.replace(/[),.!?;]+$/g, '')
   try {
-    return new URL(candidate).href
+    if (/^https:\/\//i.test(candidate)) return new URL(candidate).href
+    if (/^(?:www\.)?[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+(?:\/[^\s]*)?$/i.test(candidate)) {
+      return new URL(`https://${candidate}`).href
+    }
+    return null
   } catch {
     return null
   }
@@ -431,9 +706,6 @@ function decodeSearchHtml(value) {
 }
 
 function createLastResortSearchResult(topic) {
-  if (/\bdreamina\b/i.test(topic)) {
-    return { title: 'Dreamina', url: 'https://dreamina.capcut.com' }
-  }
   const url = new URL('https://www.google.com/search')
   url.searchParams.set('q', topic)
   return { title: 'Google search results', url: url.href }
@@ -451,7 +723,7 @@ export async function startBizBrowserScreencast(page, framePublisher, onFailure 
     void session.send('Page.screencastFrameAck', { sessionId }).catch(() => {})
     if (stopped || typeof data !== 'string') return
     const frame = Buffer.from(data, 'base64')
-    if (!frame.length || frame.length > 128 * 1024) return
+    if (!frame.length || frame.length > MAX_FRAME_BYTES) return
     if (!framePublisher.sendFrame(frame) && !reportedFailure) {
       reportedFailure = true
       void Promise.resolve(onFailure(new Error('The live video stream disconnected.'))).catch(() => {})
@@ -674,16 +946,57 @@ export async function getBizBrowserHealth({
   launchBrowser = launchBizChromium,
 } = {}) {
   let executablePath = null
+  let browser = null
   try {
     executablePath = getBizChromiumExecutablePath({ chromium, env })
-    const browser = await launchBrowser()
-    await browser.close()
-    return { ok: true, executablePath }
+    browser = await launchBrowser()
+    await probeBizBrowserScreencast(browser)
+    return { ok: true, executablePath, screencast: true }
   } catch (error) {
     return {
       ok: false,
       ...(executablePath ? { executablePath } : {}),
+      screencast: false,
       error: error instanceof Error ? error.message : String(error),
     }
+  } finally {
+    await browser?.close()
+  }
+}
+
+async function probeBizBrowserScreencast(browser) {
+  const page = await browser.newPage({ viewport: { width: 320, height: 240 } })
+  const context = page.context()
+  if (typeof context?.newCDPSession !== 'function') {
+    throw new Error('Chromium does not support Biz Browser live video streaming.')
+  }
+  const session = await context.newCDPSession(page)
+  let timeout
+  const frame = new Promise((resolve, reject) => {
+    timeout = setTimeout(() => reject(new Error('Chromium screencast probe timed out without a frame.')), 2_500)
+    const onFrame = ({ data, sessionId }) => {
+      void session.send('Page.screencastFrameAck', { sessionId }).catch(() => {})
+      const bytes = typeof data === 'string' ? Buffer.from(data, 'base64') : Buffer.alloc(0)
+      if (bytes.length > 0 && bytes.length <= MAX_FRAME_BYTES) {
+        session.removeListener('Page.screencastFrame', onFrame)
+        resolve()
+      }
+    }
+    session.on('Page.screencastFrame', onFrame)
+  })
+  try {
+    await page.setContent('<!doctype html><title>Biz Browser health</title><body>Live video probe</body>')
+    await session.send('Page.startScreencast', {
+      format: 'jpeg',
+      quality: 40,
+      maxWidth: 320,
+      maxHeight: 240,
+      everyNthFrame: 1,
+    })
+    await frame
+  } finally {
+    clearTimeout(timeout)
+    await session.send('Page.stopScreencast').catch(() => {})
+    await session.detach().catch(() => {})
   }
 }

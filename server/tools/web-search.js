@@ -1,6 +1,7 @@
 import { getTool, listTools, registerTool } from './registry.js'
 import { runIsolatedWebSearch } from './isolated-web-search.js'
 import { getIntegrationCredentials } from '../integrations/service.js'
+import { searchDuckDuckGo } from '../computer/biz-browser.js'
 
 const DEFAULT_RESULTS = 5
 const MAX_RESULTS = 10
@@ -56,19 +57,20 @@ export function parseWebSearchRequest(message, { context = {} } = {}) {
       return makeWebSearchIntent(message)
     }
   }
-  const command = /^\s*(?:please\s+)?(?:(?:web|internet)\s+search|search(?:\s+(?:the\s+)?(?:web|internet|online))?|look\s+up|google)\b/i.exec(message)
-  if (!command) return null
-  let query = message.slice(command[0].length)
-    .replace(/^\s*(?:for|about)\b/i, '')
-    .replace(/^\s*[:,-]+\s*/, '')
-    .replace(/\s+\b(?:online|on the web|from the web)\s*$/i, '')
-    .trim()
-  const intent = makeWebSearchIntent(query)
-  const topicless = !intent.query
-  const explicitlyWebSearch = /\b(?:web|internet|online|brave|tavily)\b/i.test(message) ||
-    /^\s*(?:please\s+)?google\b/i.test(message)
-  if (!explicitlyWebSearch && !topicless) return null
-  return intent
+  const command = /^\s*(?:please\s+)?(?:(?:web|internet)\s+search|search(?:\s+(?:the\s+)?(?:web|internet|online))?|google)\b/i.exec(message) ||
+    /^\s*(?:please\s+)?look\s+up\s+(?:(?:the\s+)?(?:web|internet|online)|on\s+the\s+(?:web|internet))\b/i.exec(message)
+  if (command) {
+    const query = message.slice(command[0].length)
+      .replace(/^\s*(?:for|about)\b/i, '')
+      .replace(/^\s*[:,-]+\s*/, '')
+      .replace(/\s+\b(?:online|on the web|from the web)\s*$/i, '')
+      .trim()
+    return makeWebSearchIntent(query)
+  }
+  if (/^\s*(?:please\s+)?(?:(?:what(?:'s| is)\s+)?(?:the\s+)?(?:latest|current|fresh|recent)\s+(?:news|updates|information|developments)|what happened (?:today|this week))\b/i.test(message)) {
+    return makeWebSearchIntent(message.trim())
+  }
+  return null
 }
 
 function makeWebSearchIntent(value) {
@@ -100,6 +102,7 @@ export async function executeWebSearch({
   signal,
   now = Date.now(),
   tavilySearch = runIsolatedWebSearch,
+  duckDuckGoSearch = searchDuckDuckGo,
 } = {}) {
   const query = typeof input?.query === 'string' ? input.query.trim() : ''
   const maxResults = Number.isInteger(input?.max_results)
@@ -146,10 +149,15 @@ export async function executeWebSearch({
     : null
   const apiKey = userCredentials?.apiKey || process.env.TAVILY_API_KEY
   if (!apiKey) {
-    const pipedreamNote = pipedreamTool
-      ? ' The connected Pipedream search did not return usable results.'
-      : ''
-    throw new Error(`Web search needs TAVILY_API_KEY in Connections / .env, or a connected read-only Pipedream Brave/Web Search tool.${pipedreamNote} Next step: configure Tavily or check the Pipedream search tool in Connections.`)
+    return fallbackToDuckDuckGo({
+      query,
+      maxResults,
+      cacheKey,
+      now,
+      signal,
+      duckDuckGoSearch,
+      reason: 'Tavily is not configured',
+    })
   }
 
   try {
@@ -159,7 +167,35 @@ export async function executeWebSearch({
     return cacheSearchResult(cacheKey, query, maxResults, 'tavily', normalized, now)
   } catch (error) {
     if (signal?.aborted) throw signal.reason || error
-    throw new Error('Web search failed. Next step: connect Tavily / check API key, or enable the Pipedream search tool in Connections.')
+    return fallbackToDuckDuckGo({
+      query,
+      maxResults,
+      cacheKey,
+      now,
+      signal,
+      duckDuckGoSearch,
+      reason: 'Tavily search failed',
+    })
+  }
+}
+
+async function fallbackToDuckDuckGo({
+  query,
+  maxResults,
+  cacheKey,
+  now,
+  signal,
+  duckDuckGoSearch,
+  reason,
+}) {
+  try {
+    const response = await duckDuckGoSearch(query, { signal })
+    const normalized = normalizeSearchResults(response, 'duckduckgo')
+    if (!normalized.length) throw new Error('No usable results were returned.')
+    return cacheSearchResult(cacheKey, query, maxResults, 'duckduckgo', normalized, now)
+  } catch (error) {
+    if (signal?.aborted) throw signal.reason || error
+    throw new Error(`Live web search failed: ${reason}; DuckDuckGo fallback failed. No results were invented. Next step: check internet access or configure Tavily.`)
   }
 }
 

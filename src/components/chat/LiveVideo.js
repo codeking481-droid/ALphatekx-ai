@@ -90,12 +90,16 @@ export default function LiveVideo({
       clearInterval(pollTimer);
       pollTimer = null;
     };
-    const resetFrameTimeout = () => {
+    const clearFrameTimeout = () => {
       clearTimeout(frameTimeout);
+      frameTimeout = null;
+    };
+    const resetFrameTimeout = () => {
+      clearFrameTimeout();
       frameTimeout = setTimeout(() => {
         if (active) {
           setConnectionState("failed");
-          reportError("No video frames arrived within 4 seconds; polling the frame endpoint.");
+          reportError("The live stream connected but sent no video frames within 4 seconds; polling the authenticated frame endpoint.");
           startPolling();
         }
       }, 4_000);
@@ -154,7 +158,6 @@ export default function LiveVideo({
         return;
       }
       socket.binaryType = "blob";
-      resetFrameTimeout();
       socket.onmessage = async (event) => {
         if (typeof event.data === "string") {
           try {
@@ -162,8 +165,10 @@ export default function LiveVideo({
             if (message.type === "viewer_count" || message.type === "stream_started") {
               setViewerCount(message.viewer_count || 0);
             }
+            if (message.type === "stream_started") resetFrameTimeout();
             if (message.type === "stream_ended") {
               streamEnded = true;
+              clearFrameTimeout();
               stopPolling();
               setConnectionState("ended");
               onStreamEnded?.();
@@ -186,6 +191,7 @@ export default function LiveVideo({
       };
       socket.onerror = () => {
         if (active) {
+          clearFrameTimeout();
           setConnectionState("failed");
           reportError("The live video WebSocket connection failed; checking the polling endpoint.");
           startPolling();
@@ -193,6 +199,7 @@ export default function LiveVideo({
       };
       socket.onclose = (event) => {
         if (!active || streamEnded) return;
+        clearFrameTimeout();
         setConnectionState("reconnecting");
         reportError(`The live video WebSocket closed (code ${event.code}${event.reason ? `: ${event.reason}` : ""}).`);
         startPolling();

@@ -1,7 +1,14 @@
 import { randomUUID } from 'node:crypto'
 import { getTool, registerTool } from './registry.js'
 import { config } from '../config.js'
-import { browsePublicPage, captureBizBrowserPreview, searchDuckDuckGo } from '../computer/biz-browser.js'
+import {
+  browsePublicPage,
+  captureBizBrowserPreview,
+  getBizBrowserSessionPreview,
+  normalizeBizBrowserUrl,
+  performBizBrowserAction,
+  searchDuckDuckGo,
+} from '../computer/biz-browser.js'
 import { createBizBrowserFramePublisher, getBizBrowserLiveFrameUrl } from '../computer/biz-browser-stream.js'
 import { log } from '../observability/logger.js'
 
@@ -9,24 +16,67 @@ export function registerBizBrowserTool(options = {}) {
   return registerTool({
     id: 'biz_browser_browse',
     name: 'Browse with Biz Computer',
-    description: 'Open a supplied public HTTPS URL directly, or search for a topic and open a public HTTPS result in Biz’s isolated headless browser. Tavily is optional; DuckDuckGo and a public search-page fallback are available. Read page text and evidence, then stream Biz Computer Live Video in Chat after approval.',
+    description: 'Open a supplied public HTTPS URL directly, search for a site by name, or click, type, scroll, and capture a screenshot on the last-opened public page. Exact URLs are never searched or replaced by similar-name sites. Browser actions are approval-gated and remain limited to public HTTPS.',
     inputSchema: {
       type: 'object',
       properties: {
         topic: { type: 'string', minLength: 1, maxLength: 400 },
+        url: { type: 'string', minLength: 1, maxLength: 2_000 },
+        action: { type: 'string', enum: ['open', 'click', 'type', 'scroll', 'screenshot'] },
+        target: { type: 'string', minLength: 1, maxLength: 200 },
+        text: { type: 'string', minLength: 1, maxLength: 2_000 },
+        direction: { type: 'string', enum: ['up', 'down'] },
       },
-      required: ['topic'],
       additionalProperties: false,
     },
     permissions: ['tool:approved'],
     requiresApproval: true,
     retrySafe: false,
     timeoutMs: 60_000,
-    describeAction: ({ topic }) => `Biz Computer will open the supplied HTTPS URL or search the public web for "${topic}" and open a result. Tavily is optional; no laptop or external account will be used.`,
-    prepareApproval: async () => ({ screenshot: await captureBizBrowserPreview(options.launchBrowser) }),
-    auditDetails: ({ topic }) => ({ topic }),
-    validate: (input) => typeof input?.topic === 'string' && input.topic.trim().length > 0 && input.topic.length <= 400,
+    describeAction: (input) => {
+      const action = input.action || 'open'
+      if (action === 'open') return `Biz Computer will open ${input.url || input.topic} in an isolated browser.`
+      if (action === 'click') return `Biz Computer will click the visible control named "${input.target}" on the last-opened page.`
+      if (action === 'type') return `Biz Computer will type ${JSON.stringify(input.text)} into the visible field "${input.target}" on the last-opened page.`
+      if (action === 'scroll') return `Biz Computer will scroll ${input.direction || 'down'} on the last-opened page.`
+      return 'Biz Computer will capture a screenshot of the last-opened page.'
+    },
+    prepareApproval: async ({ input, userId }) => ({
+      screenshot: (input?.action && input.action !== 'open')
+        ? await getBizBrowserSessionPreview(userId)
+        : await captureBizBrowserPreview(options.launchBrowser),
+    }),
+    auditDetails: ({ action = 'open', topic, url, target }) => ({ action, topic, url, target }),
+    validate: (input) => {
+      const action = input?.action || 'open'
+      if (!['open', 'click', 'type', 'scroll', 'screenshot'].includes(action)) return false
+      if (action === 'open') {
+        return (typeof input.topic === 'string' && input.topic.trim().length > 0 && input.topic.length <= 400) ||
+          (typeof input.url === 'string' && normalizeBizBrowserUrl(input.url) && input.url.length <= 2_000)
+      }
+      if (action === 'click') return typeof input.target === 'string' && input.target.trim().length > 0 && input.target.length <= 200
+      if (action === 'type') return typeof input.target === 'string' && input.target.trim().length > 0 &&
+        typeof input.text === 'string' && input.text.trim().length > 0 && input.text.length <= 2_000
+      if (action === 'scroll') return input.direction === undefined || ['up', 'down'].includes(input.direction)
+      return true
+    },
     execute: async ({ input, userId, database, signal, onProgress, jobId }) => {
+      const action = input.action || 'open'
+      if (action !== 'open') {
+        const result = await performBizBrowserAction({
+          userId,
+          action,
+          target: input.target,
+          text: input.text,
+          direction: input.direction,
+          signal,
+          onProgress,
+        })
+        if (typeof result.screenshot !== 'string' || result.screenshot_bytes > 32 * 1024) {
+          throw new Error('Biz Browser returned an invalid screenshot.')
+        }
+        return result
+      }
       const searchTool = getTool('web_search')
       const streamId = randomUUID()
       const liveFrameUrl = getBizBrowserLiveFrameUrl(streamId, jobId)
@@ -77,6 +127,8 @@ export function registerBizBrowserTool(options = {}) {
       try {
         const { screenshot_bytes, ...result } = await browsePublicPage({
           topic: input.topic,
+          url: input.url,
+          userId,
           signal,
           onProgress,
           framePublisher,
@@ -109,6 +161,7 @@ export function registerBizBrowserTool(options = {}) {
     },
     verifyResult: (result) => Boolean(result &&
       typeof result.url === 'string' &&
+      typeof result.title === 'string' &&
       typeof result.text === 'string' &&
       typeof result.screenshot === 'string' &&
       /^data:image\/jpeg;base64,[A-Za-z0-9+/]+=*$/.test(result.screenshot) &&

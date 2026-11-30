@@ -5,10 +5,14 @@ import Jimp from 'jimp'
 import {
   assertPublicHttpsUrl,
   browsePublicPage,
+  closeBizBrowserSession,
   getBizChromiumExecutablePath,
   getBizBrowserHealth,
   launchBizChromium,
+  MAX_BIZ_BROWSER_FRAME_BYTES,
   MAX_BIZ_BROWSER_SCREENSHOT_BYTES,
+  normalizeBizBrowserUrl,
+  performBizBrowserAction,
   searchDuckDuckGo,
   startBizBrowserScreencast,
 } from './biz-browser.js'
@@ -93,15 +97,33 @@ test('Biz Browser surfaces missing Chromium libraries before attempting browser 
 
 test('Biz Browser health checks launchability and returns the resolved executable path', async () => {
   let closed = false
+  const session = new EventEmitter()
+  session.send = async (command) => {
+    if (command === 'Page.startScreencast') {
+      queueMicrotask(() => session.emit('Page.screencastFrame', {
+        data: Buffer.from([0xff, 0xd8, 0xff, 0xd9]).toString('base64'),
+        sessionId: 1,
+      }))
+    }
+  }
+  session.detach = async () => {}
+  const page = {
+    context: () => ({ newCDPSession: async () => session }),
+    setContent: async () => {},
+  }
   const health = await getBizBrowserHealth({
     chromium: { executablePath: () => '/home/ubuntu/.cache/ms-playwright/chromium-1255/chrome-linux/chrome' },
     env: {},
-    launchBrowser: async () => ({ close: async () => { closed = true } }),
+    launchBrowser: async () => ({
+      newPage: async () => page,
+      close: async () => { closed = true },
+    }),
   })
 
   assert.deepEqual(health, {
     ok: true,
     executablePath: '/home/ubuntu/.cache/ms-playwright/chromium-1255/chrome-linux/chrome',
+    screencast: true,
   })
   assert.equal(closed, true)
 })
@@ -116,8 +138,16 @@ test('Biz Browser health returns the real launch failure', async () => {
   assert.deepEqual(health, {
     ok: false,
     executablePath: '/custom/chromium',
+    screencast: false,
     error: 'missing shared library libnss3.so',
   })
+})
+
+test('Biz Browser normalizes bare domains to HTTPS without matching similar names', () => {
+  assert.equal(normalizeBizBrowserUrl('open muse.ai'), 'https://muse.ai/')
+  assert.equal(normalizeBizBrowserUrl('https://example.com'), 'https://example.com/')
+  assert.equal(normalizeBizBrowserUrl('openmuse.ai'), 'https://openmuse.ai/')
+  assert.equal(normalizeBizBrowserUrl('Muse AI'), null)
 })
 
 test('Biz Browser searches, reads, and reports bounded evidence without enabling JavaScript', async () => {
@@ -193,12 +223,61 @@ test('Biz Browser opens a direct HTTPS URL without invoking web search', async (
     search: async () => { searchCalls += 1; throw new Error('TAVILY_API_KEY is missing') },
     resolveHost: publicDns,
     launchBrowser: async () => browser,
+    liveSessionDurationMs: 0,
   })
 
   assert.equal(searchCalls, 0)
   assert.equal(openedUrl, 'https://dreamina.capcut.com/pricing')
   assert.equal(result.url, openedUrl)
   assert.equal(result.free, 'yes')
+})
+
+test('Biz Browser opens bare domains directly and verifies the actual title and URL', async () => {
+  let searchCalls = 0
+  const page = {
+    setViewportSize: async () => {},
+    setDefaultNavigationTimeout: () => {},
+    route: async () => {},
+    goto: async (url) => { page.currentUrl = url },
+    waitForTimeout: async () => {},
+    url: () => page.currentUrl,
+    title: async () => 'Muse | Create and share videos',
+    locator: () => ({ innerText: async () => 'Muse video platform.' }),
+    screenshot: async () => screenshot,
+  }
+  const browser = {
+    newContext: async () => ({ newPage: async () => page, close: async () => {} }),
+    close: async () => {},
+  }
+
+  const result = await browsePublicPage({
+    topic: 'Open muse.ai',
+    search: async () => { searchCalls += 1; return { results: [] } },
+    resolveHost: publicDns,
+    launchBrowser: async () => browser,
+    liveSessionDurationMs: 0,
+  })
+
+  assert.equal(searchCalls, 0)
+  assert.equal(result.title, 'Muse | Create and share videos')
+  assert.equal(new URL(result.url).hostname, 'muse.ai')
+  assert.match(result.screenshot, /^data:image\/jpeg;base64,/)
+})
+
+test('Biz Browser refuses similar-name results rather than opening the first result', async () => {
+  let launched = false
+  await assert.rejects(() => browsePublicPage({
+    topic: 'Muse',
+    search: async () => ({
+      results: [
+        { title: 'OpenMuse', url: 'https://openmuse.example/' },
+        { title: 'Museum of Modern Art', url: 'https://museum.example/' },
+      ],
+    }),
+    resolveHost: publicDns,
+    launchBrowser: async () => { launched = true },
+  }), /could not identify one exact site for "Muse"/)
+  assert.equal(launched, false)
 })
 
 test('Biz Browser falls back to DuckDuckGo HTML when Tavily is unavailable', async () => {
@@ -350,6 +429,11 @@ test('Biz Browser streams CDP screencast frames as quality-60 JPEGs capped at 80
   assert.equal(start.payload.maxWidth, 800)
   assert.equal(start.payload.maxHeight, 600)
   assert.equal(commands.find(({ command }) => command === 'Page.screencastFrameAck').payload.sessionId, 7)
+  session.emit('Page.screencastFrame', {
+    data: Buffer.alloc(MAX_BIZ_BROWSER_FRAME_BYTES + 1, 0x01).toString('base64'),
+    sessionId: 8,
+  })
+  await new Promise((resolve) => setImmediate(resolve))
   assert.deepEqual(frames, [Buffer.from([0xff, 0xd8, 0x01, 0xff, 0xd9])])
   assert.ok(commands.some(({ command }) => command === 'Page.stopScreencast'))
 })
@@ -491,4 +575,64 @@ test('Biz Browser keeps the page and CDP frames alive for over five seconds, the
   assert.equal(browserClosed, true)
   assert.equal(contextClosed, true)
   assert.equal(publisherClosed, true)
+})
+
+test('Biz Browser follow-up actions reuse the same user page and stream identity', async () => {
+  const userId = 'biz-browser-follow-up-test'
+  let clicked = false
+  let scrollDelta = 0
+  const progress = []
+  const page = {
+    setViewportSize: async () => {},
+    setDefaultNavigationTimeout: () => {},
+    route: async () => {},
+    goto: async (url) => { page.currentUrl = url },
+    waitForTimeout: async () => {},
+    url: () => page.currentUrl,
+    title: async () => 'Example Domain',
+    locator: () => ({ innerText: async () => 'Example page with Login.' }),
+    screenshot: async () => screenshot,
+    mouse: { wheel: async (_x, y) => { scrollDelta = y } },
+    getByRole: (role, { name }) => ({
+      count: async () => role === 'button' && name === 'Login' ? 1 : 0,
+      nth: () => ({
+        isVisible: async () => true,
+        click: async () => { clicked = true },
+      }),
+    }),
+  }
+  const browser = {
+    newContext: async () => ({ newPage: async () => page, close: async () => {} }),
+    close: async () => {},
+  }
+
+  await browsePublicPage({
+    topic: 'https://example.com',
+    userId,
+    streamId: 'original-stream',
+    jobId: 'original-job',
+    resolveHost: publicDns,
+    launchBrowser: async () => browser,
+    onProgress: async () => {},
+  })
+  const result = await performBizBrowserAction({
+    userId,
+    action: 'click',
+    target: 'Login',
+    onProgress: async (update) => progress.push(update),
+  })
+  await performBizBrowserAction({
+    userId,
+    action: 'scroll',
+    direction: 'down',
+    onProgress: async () => {},
+  })
+
+  assert.equal(clicked, true)
+  assert.equal(scrollDelta, 600)
+  assert.equal(result.url, 'https://example.com/')
+  assert.equal(progress[0].streamId, 'original-stream')
+  assert.equal(progress[0].jobId, 'original-job')
+  assert.equal(progress[0].stream_open, true)
+  await closeBizBrowserSession(userId)
 })

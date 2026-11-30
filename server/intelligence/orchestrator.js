@@ -31,6 +31,7 @@ import { parseGmailReadRequest, parseGmailSendRequest, isValidEmail } from '../t
 import { parseSheetsRequest } from '../tools/sheets.js'
 import { parseCalendarRequest } from '../tools/calendar.js'
 import { parseWebSearchRequest, renderWebSearchResults } from '../tools/web-search.js'
+import { normalizeBizBrowserUrl } from '../computer/biz-browser.js'
 import { formatRecentMessages, parseRecentMessagesRequest } from './conversation-history.js'
 
 const SYSTEM_PROMPT = `You are Biz, an AI assistant built for serious work.
@@ -158,7 +159,7 @@ export async function processChatRequest({
     },
     ...(computerMode === 'biz' ? [{
       role: 'system',
-      content: 'Computer mode is Biz Computer, an isolated headless browser for public-web browsing. You CAN browse the public web using biz_browser_browse. For requests to search, open, visit, or browse a public website, use biz_browser_browse; never refuse browsing and never tell the user to switch to My Laptop for browsing. Do not use computer_* tools in this mode. My Laptop is only for paired-laptop or local desktop actions.',
+      content: 'Computer mode is Biz Computer, an isolated headless browser for public-web browsing. You CAN browse the public web using biz_browser_browse. For requests to search, open, visit, or browse a public website, use biz_browser_browse; exact domains must be opened directly, not searched. For follow-up click, type, scroll, or screenshot requests, use the last-opened Biz Browser page rather than searching again. Never choose a similar-name site when the match is uncertain; show the candidate names and ask which one. Never refuse browsing or tell the user to switch to My Laptop for browsing. Do not use computer_* tools in this mode. My Laptop is only for paired-laptop or local desktop actions.',
     }] : []),
     ...(context.project ? [{
       role: 'system',
@@ -1465,20 +1466,52 @@ function isLinkedInScheduleCorrection(message) {
 }
 
 function parseBizBrowserRequest(message) {
-  if (typeof message !== 'string' || !/\b(?:browse|visit|open (?:the )?browser|search and open|check (?:out )?)\b/i.test(message)) {
-    return null
+  if (typeof message !== 'string') return null
+  const cleaned = message.trim()
+  const click = /^(?:please\s+)?click\s+(?:on\s+)?(.+?)\s*[.!?]*$/i.exec(cleaned)
+  if (click) return { action: 'click', topic: cleaned, target: cleanBrowserTarget(click[1]) }
+  const type = /^(?:please\s+)?type\s+(.+?)\s+into\s+(?:the\s+)?(.+?)\s*[.!?]*$/i.exec(cleaned)
+  if (type) {
+    return {
+      action: 'type',
+      topic: cleaned,
+      text: type[1].trim().replace(/^["']|["']$/g, ''),
+      target: cleanBrowserTarget(type[2]),
+    }
   }
-  if (/^\s*(?:please\s+)?open (?:the )?browser[.!?\s]*$/i.test(message)) return { topic: null }
-  const topic = message
-    .replace(/^\s*(?:please\s+)?(?:open (?:the )?browser(?:\s+and)?\s+)?(?:browse|visit|search(?:\s+and\s+open)?|check(?:\s+out)?)\s*/i, '')
-    .replace(/,\s*(?:and\s+)?check\b[\s\S]*$/i, '')
-    .replace(/\b(?:and\s+)?check\s+(?:if|whether)\b[\s\S]*$/i, '')
-    .replace(/^\s*(?:for|about)\s+/i, '')
+  const scroll = /^(?:please\s+)?scroll(?:\s+(up|down))?\s*[.!?]*$/i.exec(cleaned)
+  if (scroll) return { action: 'scroll', topic: cleaned, direction: (scroll[1] || 'down').toLowerCase() }
+  if (/^(?:please\s+)?(?:take|capture)(?:\s+a)?\s+screenshot\s*[.!?]*$/i.test(cleaned)) {
+    return { action: 'screenshot', topic: cleaned }
+  }
+  const browserBrowse = /^(?:please\s+)?open\s+(?:the\s+)?browser(?:\s+and)?\s+(?:browse|visit|search\s+and\s+open|check(?:\s+out)?)\s+(.+?)\s*[.!?]*$/i.exec(cleaned)
+  if (browserBrowse) {
+    const topic = browserBrowse[1].trim()
+    return {
+      action: 'open',
+      topic: topic.slice(0, 400),
+      ...(normalizeBizBrowserUrl(topic) ? { url: normalizeBizBrowserUrl(topic) } : {}),
+    }
+  }
+  const openBrowser = /^(?:please\s+)?open\s+(?:the\s+)?browser\s*[.!?]*$/i.test(cleaned)
+  if (openBrowser) return { action: 'open', topic: null, url: null }
+  const open = /^(?:please\s+)?(?:open|go\s+to|visit|navigate\s+to|browse|search\s+and\s+open|check\s+(?:out\s+)?)\s+(.+?)\s*[.!?]*$/i.exec(cleaned)
+  if (!open) return null
+  const topic = open[1]
+    .replace(/^\s*(?:the\s+)?(?:website|site|page)\s+/i, '')
     .replace(/[.!?;,\s]+$/g, '')
     .trim()
-  return { topic: topic ? topic.slice(0, 400) : null }
+  if (!topic) return { action: 'open', topic: null, url: null }
+  return {
+    action: 'open',
+    topic: topic.slice(0, 400),
+    ...(normalizeBizBrowserUrl(topic) ? { url: normalizeBizBrowserUrl(topic) } : {}),
+  }
 }
 
+function cleanBrowserTarget(value) {
+  return String(value || '').trim().replace(/^["']|["']$/g, '').replace(/[.!?]+$/g, '')
+}
 function parseCoderWorkflowRequest(message) {
   if (typeof message !== 'string') return false
   const targetsProject = /\b(?:website|web\s+app|app|application|project|site)\b/i.test(message)
@@ -1512,10 +1545,20 @@ function createWebSearchPlan(intent) {
 }
 
 function createBizBrowserPlan(intent) {
+  const action = intent.action || 'open'
+  const actionDescription = action === 'open'
+    ? `Open ${intent.url || intent.topic} directly if it is a URL; otherwise search for the site, then verify the actual page URL and title.`
+    : action === 'click'
+      ? `Click the exact visible control named "${intent.target}" on the last-opened Biz Browser page.`
+      : action === 'type'
+        ? `Type the user-provided text into the visible field "${intent.target}" on the last-opened Biz Browser page.`
+        : action === 'scroll'
+          ? `Scroll ${intent.direction || 'down'} on the last-opened Biz Browser page.`
+          : 'Capture a screenshot of the last-opened Biz Browser page.'
   return validatePlanGraph({
     tasks: [{
       id: 'browse-public-site',
-      description: 'Search for the requested topic, open the first public HTTPS result in Biz Computer, and return page text plus screenshot evidence.',
+      description: actionDescription,
       type: 'tool',
       requiredInputs: [{
         kind: 'tool_output',
@@ -1530,7 +1573,14 @@ function createBizBrowserPlan(intent) {
       specialistRole: 'execution',
       maxAttempts: 1,
       completionConditions: ['The requested public page was opened and its evidence was returned.'],
-      toolInput: { topic: intent.topic },
+      toolInput: {
+        ...(action !== 'open' ? { action } : {}),
+        ...(intent.topic ? { topic: intent.topic } : {}),
+        ...(intent.url ? { url: intent.url } : {}),
+        ...(intent.target ? { target: intent.target } : {}),
+        ...(intent.text ? { text: intent.text } : {}),
+        ...(intent.direction ? { direction: intent.direction } : {}),
+      },
     }],
   }, { allowedToolIds: ['biz_browser_browse'], requiresExternalAction: true })
 }

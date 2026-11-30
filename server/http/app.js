@@ -235,7 +235,7 @@ app.delete('/api/computer/pairings/:pairingId', requireUser, async (req, res, ne
   }
 })
 
-app.get('/api/computer/biz-browser/health', async (_req, res) => {
+app.get(['/api/computer/biz-browser/health', '/api/biz-browser/health'], async (_req, res) => {
   res.json(await getBizBrowserHealth())
 })
 

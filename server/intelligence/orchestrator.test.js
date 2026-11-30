@@ -604,6 +604,61 @@ test('Biz Computer browser requests route directly to the approval-gated browser
   }
 })
 
+test('Biz Computer sends bare domains directly to the browser and routes follow-up clicks to the current page', async () => {
+  const unregisterBrowser = registerTool({
+    id: 'biz_browser_browse',
+    name: 'Browse with Biz Computer',
+    description: 'Browse and interact with public websites in Biz Computer.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        topic: { type: 'string' },
+        url: { type: 'string' },
+        action: { type: 'string' },
+        target: { type: 'string' },
+        text: { type: 'string' },
+        direction: { type: 'string' },
+      },
+      additionalProperties: false,
+    },
+    permissions: ['tool:approved'],
+    requiresApproval: true,
+    validate: (input) => typeof input?.topic === 'string' &&
+      (!input.action || ['open', 'click', 'type', 'scroll', 'screenshot'].includes(input.action)),
+    execute: async () => ({ accepted: true }),
+  })
+  try {
+    const directDatabase = createDatabase()
+    const { registry: directRegistry } = createRegistry()
+    const direct = await request({
+      database: directDatabase,
+      registry: directRegistry,
+      computerMode: 'biz',
+      message: 'Open muse.ai',
+    })
+
+    assert.equal(direct.execution.status, 'awaiting_approval')
+    assert.equal(directDatabase.state.toolExecutions[0].input.topic, 'muse.ai')
+    assert.equal(directDatabase.state.toolExecutions[0].input.url, 'https://muse.ai/')
+    assert.equal(directDatabase.state.toolExecutions[0].input.action, undefined)
+
+    const actionDatabase = createDatabase()
+    const { registry: actionRegistry } = createRegistry()
+    const followUp = await request({
+      database: actionDatabase,
+      registry: actionRegistry,
+      computerMode: 'biz',
+      message: 'Click login',
+    })
+
+    assert.equal(followUp.execution.status, 'awaiting_approval')
+    assert.equal(actionDatabase.state.toolExecutions[0].input.action, 'click')
+    assert.equal(actionDatabase.state.toolExecutions[0].input.target, 'login')
+  } finally {
+    unregisterBrowser()
+  }
+})
+
 test('completed Biz Browser result persists its screenshot in the assistant message', async () => {
   const screenshot = 'data:image/jpeg;base64,/9j/2Q=='
   const unregisterBrowser = registerTool({
