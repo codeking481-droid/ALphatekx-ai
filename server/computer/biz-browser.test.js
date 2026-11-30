@@ -134,6 +134,7 @@ test('Biz Browser searches, reads, and reports bounded evidence without enabling
       page.currentUrl = url
       await new Promise((resolve) => setTimeout(resolve, 2_050))
     },
+    waitForTimeout: async () => {},
     url: () => page.currentUrl,
     locator: () => ({ innerText: async () => 'Pricing\nFree plan available for personal projects.' }),
   }
@@ -177,6 +178,7 @@ test('Biz Browser opens a direct HTTPS URL without invoking web search', async (
     setDefaultNavigationTimeout: () => {},
     route: async () => {},
     goto: async (url) => { openedUrl = url; page.currentUrl = url },
+    waitForTimeout: async () => {},
     url: () => page.currentUrl,
     locator: () => ({ innerText: async () => 'Dreamina offers a free plan.' }),
     screenshot: async () => screenshot,
@@ -207,6 +209,7 @@ test('Biz Browser falls back to DuckDuckGo HTML when Tavily is unavailable', asy
     setDefaultNavigationTimeout: () => {},
     route: async () => {},
     goto: async (url) => { openedUrl = url; page.currentUrl = url },
+    waitForTimeout: async () => {},
     url: () => page.currentUrl,
     locator: () => ({ innerText: async () => 'Pricing information.' }),
     screenshot: async () => screenshot,
@@ -249,6 +252,7 @@ test('Biz Browser uses Google search as the last resort when DuckDuckGo is unava
     setDefaultNavigationTimeout: () => {},
     route: async () => {},
     goto: async (url) => { openedUrl = url; page.currentUrl = url },
+    waitForTimeout: async () => {},
     url: () => page.currentUrl,
     locator: () => ({ innerText: async () => 'Search results for a product.' }),
     screenshot: async () => screenshot,
@@ -370,6 +374,7 @@ test('Biz Browser sends live CDP frames without falling back to screenshot progr
     screenshot: async () => screenshot,
     context: () => ({ newCDPSession: async () => session }),
     goto: async (url) => { page.currentUrl = url },
+    waitForTimeout: async () => {},
     url: () => page.currentUrl,
     locator: () => ({ innerText: async () => 'Pricing information.' }),
   }
@@ -389,10 +394,101 @@ test('Biz Browser sends live CDP frames without falling back to screenshot progr
       onStatus: (listener) => { listener(true); return () => {} },
       sendFrame: (frame) => { frames.push(frame); return true },
     },
+    liveSessionDurationMs: 0,
     onProgress: async (update) => progress.push(update),
   })
 
   assert.deepEqual(frames, [Buffer.from([0xff, 0xd8, 0x02, 0xff, 0xd9])])
   assert.ok(progress.some((update) => update.message === 'Biz Computer Live Video is streaming.'))
-  assert.ok(progress.every((update) => !update.screenshot && !update.live_stream_unavailable))
+  const afterLoad = progress.find((update) => update.screenshot)
+  assert.ok(afterLoad)
+  assert.match(afterLoad.current_url, /^https:\/\/example\.test\//)
+  assert.ok(progress.every((update) => !update.live_stream_unavailable))
+})
+
+test('Biz Browser keeps the page and CDP frames alive for over five seconds, then closes the session', async () => {
+  let browserClosed = false
+  let contextClosed = false
+  let publisherClosed = false
+  let pageUrl = null
+  let screenshotAfterNavigation = false
+  let requestedWaitMs
+  let frameCount = 0
+  let frameTimer
+  class Session extends EventEmitter {
+    async send(command) {
+      if (command === 'Page.startScreencast') {
+        frameTimer = setInterval(() => {
+          this.emit('Page.screencastFrame', {
+            data: Buffer.from([0xff, 0xd8, 0x31, 0xff, 0xd9]).toString('base64'),
+            sessionId: 1,
+          })
+        }, 100)
+      } else if (command === 'Page.stopScreencast') {
+        clearInterval(frameTimer)
+      }
+    }
+
+    async detach() {
+      clearInterval(frameTimer)
+    }
+  }
+  const session = new Session()
+  const page = {
+    setViewportSize: async () => {},
+    setDefaultNavigationTimeout: () => {},
+    setDefaultTimeout: () => {},
+    route: async () => {},
+    context: () => ({ newCDPSession: async () => session }),
+    goto: async (url) => { pageUrl = url; page.currentUrl = url },
+    waitForLoadState: async (state) => { assert.equal(state, 'networkidle') },
+    waitForTimeout: async (milliseconds) => { requestedWaitMs = milliseconds },
+    url: () => page.currentUrl,
+    locator: () => ({ innerText: async () => 'Page content after navigation.' }),
+    screenshot: async () => {
+      screenshotAfterNavigation = Boolean(page.currentUrl)
+      return screenshot
+    },
+  }
+  const browser = {
+    newContext: async () => ({
+      newPage: async () => page,
+      close: async () => { contextClosed = true },
+    }),
+    close: async () => { browserClosed = true },
+  }
+  const publisher = {
+    streamId: 'live-session-stream',
+    connected: true,
+    onStatus: (listener) => { listener(true); return () => {} },
+    sendFrame: () => { frameCount += 1; return true },
+    close: () => { publisherClosed = true },
+  }
+
+  const result = await browsePublicPage({
+    topic: 'https://example.test/',
+    resolveHost: publicDns,
+    launchBrowser: async () => browser,
+    framePublisher: publisher,
+    liveSessionDurationMs: 5_300,
+    onProgress: async () => {},
+  })
+
+  assert.equal(result.url, 'https://example.test/')
+  assert.equal(requestedWaitMs, 2_000)
+  assert.equal(screenshotAfterNavigation, true)
+  assert.equal(browserClosed, false)
+  assert.equal(contextClosed, false)
+  assert.equal(publisherClosed, false)
+
+  await new Promise((resolve) => setTimeout(resolve, 5_050))
+  assert.ok(frameCount > 5)
+  assert.equal(browserClosed, false)
+  assert.equal(contextClosed, false)
+  assert.equal(publisherClosed, false)
+
+  await new Promise((resolve) => setTimeout(resolve, 400))
+  assert.equal(browserClosed, true)
+  assert.equal(contextClosed, true)
+  assert.equal(publisherClosed, true)
 })

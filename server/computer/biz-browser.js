@@ -23,6 +23,8 @@ export async function browsePublicPage({
   launchBrowser = launchBizChromium,
   resolveHost = lookup,
   fallbackSearch = searchDuckDuckGo,
+  liveSessionDurationMs = 60_000,
+  onLiveSessionRetained = () => {},
 } = {}) {
   const normalizedTopic = typeof topic === 'string' ? topic.trim() : ''
   if (!normalizedTopic || normalizedTopic.length > 400) {
@@ -83,10 +85,37 @@ export async function browsePublicPage({
   await assertPublicHttpsUrl(result.url, resolveHost)
 
   let browser
+  let context
+  let screencast
+  let fallbackTimer = null
+  let unsubscribeStreamStatus
+  let abortPage
+  let latestScreenshot = null
+  let pageReady = false
+  let liveSessionRetained = false
+  let liveSessionCleanupTimer
+  const closeRetainedSession = async () => {
+    clearInterval(fallbackTimer)
+    unsubscribeStreamStatus?.()
+    signal?.removeEventListener('abort', abortPage)
+    try {
+      await screencast?.stop()
+    } finally {
+      try {
+        await context?.close()
+      } finally {
+        try {
+          await browser?.close()
+        } finally {
+          framePublisher?.close()
+        }
+      }
+    }
+  }
   try {
     if (signal?.aborted) throw signal.reason || new Error('Biz Browser was cancelled.')
     browser = await launchBrowser()
-    const context = await browser.newContext({
+    context = await browser.newContext({
       viewport: { width: 800, height: 600 },
       javaScriptEnabled: false,
       acceptDownloads: false,
@@ -110,22 +139,16 @@ export async function browsePublicPage({
         }
       })
       page.setDefaultNavigationTimeout(PAGE_TIMEOUT_MS)
-      const abortPage = () => { void page.close().catch(() => {}) }
+      abortPage = () => { void page.close().catch(() => {}) }
       signal?.addEventListener('abort', abortPage, { once: true })
-      let screencast
       try {
-        const beforeScreenshot = await captureSmallScreenshot(page)
         await onProgress({
           stage: 'biz_browser',
-          message: framePublisher ? 'Starting Biz Computer Live Video.' : 'Live video unavailable, showing screenshot.',
+          message: framePublisher ? 'Starting Biz Computer Live Video.' : 'Opening Biz Computer.',
           ...(framePublisher?.streamId ? { stream_id: framePublisher.streamId } : {}),
           ...(streamUnavailable || !framePublisher ? { live_stream_unavailable: true } : {}),
-          ...(streamUnavailable || !framePublisher
-            ? { screenshot: `data:image/jpeg;base64,${beforeScreenshot.toString('base64')}` }
-            : {}),
           steps,
         })
-        let fallbackTimer = null
         let fallbackCaptureBusy = false
         let fallbackCapture = Promise.resolve()
         let liveStreamFailed = false
@@ -138,13 +161,15 @@ export async function browsePublicPage({
             live_stream_unavailable: true,
             ...(framePublisher?.streamId ? { stream_id: framePublisher.streamId } : {}),
             ...(message ? { live_video_error: message.slice(0, 200) } : {}),
-            screenshot: `data:image/jpeg;base64,${beforeScreenshot.toString('base64')}`,
+            ...(latestScreenshot
+              ? { screenshot: `data:image/jpeg;base64,${latestScreenshot.toString('base64')}` }
+              : {}),
             current_url: page.url(),
             steps,
           })
           if (fallbackTimer) return
           fallbackTimer = setInterval(() => {
-            if (fallbackCaptureBusy || signal?.aborted) return
+            if (!pageReady || fallbackCaptureBusy || signal?.aborted) return
             fallbackCaptureBusy = true
             fallbackCapture = captureSmallScreenshot(page)
               .then((image) => onProgress({
@@ -185,7 +210,7 @@ export async function browsePublicPage({
             steps,
           })
         }
-        const unsubscribeStreamStatus = framePublisher?.onStatus?.((connected) => {
+        unsubscribeStreamStatus = framePublisher?.onStatus?.((connected) => {
           if (connected) {
             void resumeLiveVideo().catch((error) => onProgress({
               stage: 'biz_browser',
@@ -223,24 +248,42 @@ export async function browsePublicPage({
           await captureFallback()
         }
         await resumeLiveVideo()
-        try {
-          await page.goto(result.url, { waitUntil: 'domcontentloaded', timeout: PAGE_TIMEOUT_MS })
-        } finally {
-          if (fallbackTimer) clearInterval(fallbackTimer)
-          await fallbackCapture
-          unsubscribeStreamStatus?.()
+        await page.goto(result.url, { waitUntil: 'domcontentloaded', timeout: PAGE_TIMEOUT_MS })
+        if (typeof page.waitForLoadState === 'function') {
+          try {
+            await page.waitForLoadState('networkidle', { timeout: 5_000 })
+          } catch (error) {
+            if (signal?.aborted) throw signal.reason || error
+          }
         }
         if (signal?.aborted) throw signal.reason || new Error('Biz Browser was cancelled.')
+        if (typeof page.waitForTimeout === 'function') await page.waitForTimeout(2_000)
+        else await new Promise((resolve) => setTimeout(resolve, 2_000))
+        if (signal?.aborted) throw signal.reason || new Error('Biz Browser was cancelled.')
+        latestScreenshot = await captureSmallScreenshot(page)
+        pageReady = true
         const finalUrl = page.url()
         await assertPublicHttpsUrl(finalUrl, resolveHost)
         steps.push(`Opened ${new URL(finalUrl).hostname}`, 'Reading page content')
+        await onProgress({
+          stage: 'biz_browser',
+          message: liveStreamFailed ? 'Page loaded; showing screenshot fallback.' : 'Page loaded in Biz Computer.',
+          ...(framePublisher?.streamId ? { stream_id: framePublisher.streamId } : {}),
+          ...((streamUnavailable || !framePublisher || liveStreamFailed)
+            ? { live_stream_unavailable: true }
+            : { live_stream_unavailable: false }),
+          screenshot: `data:image/jpeg;base64,${latestScreenshot.toString('base64')}`,
+          current_url: finalUrl,
+          steps,
+        })
+        await fallbackCapture
         const text = await page.locator('body').innerText({ timeout: 5_000 }).catch((error) => {
           if (signal?.aborted) throw signal.reason || error
           throw new Error(`Could not read the public page: ${error.message}`)
         })
         const boundedText = redactPageText(text).slice(0, MAX_BIZ_BROWSER_TEXT_CHARS)
         const freeEvidence = getFreeEvidence(boundedText)
-        const screenshot = await captureSmallScreenshot(page)
+        const screenshot = latestScreenshot
         steps.push(freeEvidence.status === 'unclear'
           ? 'No clear free-plan evidence found'
           : `Found: ${freeEvidence.status === 'yes' ? 'free plan' : 'paid-only evidence'}`)
@@ -264,16 +307,36 @@ export async function browsePublicPage({
           current_url: finalUrl,
           steps,
         })
+        if (framePublisher && liveSessionDurationMs > 0) {
+          clearInterval(fallbackTimer)
+          unsubscribeStreamStatus?.()
+          signal?.removeEventListener('abort', abortPage)
+          liveSessionRetained = true
+          onLiveSessionRetained()
+          liveSessionCleanupTimer = setTimeout(() => {
+            void closeRetainedSession().catch((error) => log('error', 'computer.biz_browser_session.cleanup_failed', {
+              error: { name: error.name || 'Error', message: error.message || 'Biz Browser session cleanup failed.' },
+            }))
+          }, liveSessionDurationMs)
+          liveSessionCleanupTimer.unref?.()
+        }
         return response
       } finally {
-        signal?.removeEventListener('abort', abortPage)
-        await screencast?.stop()
+        if (!liveSessionRetained) {
+          clearInterval(fallbackTimer)
+          unsubscribeStreamStatus?.()
+          signal?.removeEventListener('abort', abortPage)
+          await screencast?.stop()
+        }
       }
     } finally {
-      await context.close()
+      if (!liveSessionRetained) await context.close()
     }
   } finally {
-    await browser?.close()
+    if (!liveSessionRetained) {
+      clearTimeout(liveSessionCleanupTimer)
+      await browser?.close()
+    }
   }
 }
 

@@ -29,7 +29,7 @@ try {
   await syncAgentDefinitions()
   await syncToolDefinitions()
   const server = createServer(app)
-  attachBizBrowserStreamServer(server, {
+  const bizBrowserStreamServer = attachBizBrowserStreamServer(server, {
     secret: config.authSecret,
     allowedOrigins: config.trustedOrigins,
     authorizeViewer: async (request, jobId) => {
@@ -43,6 +43,7 @@ try {
       return ownership.rowCount ? userId : null
     },
   })
+  app.set('bizBrowserStreamServer', bizBrowserStreamServer)
   server.listen(config.port, '0.0.0.0', () => {
     log('info', 'api.started', { port: config.port, nodeEnv: config.nodeEnv })
   })

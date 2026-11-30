@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
+import { api } from "../../api/client.js";
 
 const h = React.createElement;
 
@@ -6,6 +7,10 @@ function getLiveVideoUrl(streamId) {
   const url = new URL(`/api/computer/live/${encodeURIComponent(streamId)}?role=viewer`, window.location.origin);
   url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
   return url.toString();
+}
+
+export function fetchBizBrowserFrame(streamId, requestFrame = api.computer.liveFrame) {
+  return requestFrame(streamId);
 }
 
 export default function LiveVideo({ streamId, fallbackScreenshot, steps = [] }) {
@@ -24,18 +29,69 @@ export default function LiveVideo({ streamId, fallbackScreenshot, steps = [] }) 
     let socket;
     let retryTimer;
     let frameTimeout;
+    let pollTimer;
+    let pollInFlight = false;
     let streamEnded = false;
+    const stopPolling = () => {
+      clearInterval(pollTimer);
+      pollTimer = null;
+    };
     const resetFrameTimeout = () => {
       clearTimeout(frameTimeout);
       frameTimeout = setTimeout(() => {
-        if (active) setConnectionState("failed");
+        if (active) {
+          setConnectionState("failed");
+          startPolling();
+        }
       }, 4_000);
+    };
+    const drawFrame = async (image, { fromPolling = false } = {}) => {
+      const bitmap = await createImageBitmap(image);
+      try {
+        if (!active) return;
+        const canvas = canvasRef.current;
+        const context = canvas?.getContext("2d");
+        if (canvas && context) {
+          canvas.width = bitmap.width;
+          canvas.height = bitmap.height;
+          context.drawImage(bitmap, 0, 0);
+          setConnectionState("live");
+          resetFrameTimeout();
+          if (!fromPolling) stopPolling();
+        }
+      } finally {
+        bitmap.close();
+      }
+    };
+    const pollFrame = async () => {
+      if (!active || pollInFlight || streamEnded) return;
+      pollInFlight = true;
+      try {
+        const frame = await fetchBizBrowserFrame(streamId);
+        if (frame) await drawFrame(frame, { fromPolling: true });
+      } catch {
+        if (active && !streamEnded) setConnectionState("failed");
+      } finally {
+        pollInFlight = false;
+      }
+    };
+    const startPolling = () => {
+      if (!active || pollTimer || streamEnded) return;
+      void pollFrame();
+      pollTimer = setInterval(() => void pollFrame(), 1_000);
     };
 
     const connect = () => {
       if (!active) return;
       setConnectionState("connecting");
-      socket = new WebSocket(getLiveVideoUrl(streamId));
+      try {
+        socket = new WebSocket(getLiveVideoUrl(streamId));
+      } catch {
+        setConnectionState("failed");
+        startPolling();
+        retryTimer = setTimeout(connect, 1_000);
+        return;
+      }
       socket.binaryType = "blob";
       resetFrameTimeout();
       socket.onmessage = async (event) => {
@@ -47,40 +103,33 @@ export default function LiveVideo({ streamId, fallbackScreenshot, steps = [] }) 
             }
             if (message.type === "stream_ended") {
               streamEnded = true;
+              stopPolling();
               setConnectionState("ended");
             }
           } catch {
             setConnectionState("failed");
+            startPolling();
           }
           return;
         }
 
         try {
-          const bitmap = await createImageBitmap(event.data);
-          if (!active) {
-            bitmap.close();
-            return;
-          }
-          const canvas = canvasRef.current;
-          const context = canvas?.getContext("2d");
-          if (canvas && context) {
-            canvas.width = bitmap.width;
-            canvas.height = bitmap.height;
-            context.drawImage(bitmap, 0, 0);
-            setConnectionState("live");
-            resetFrameTimeout();
-          }
-          bitmap.close();
+          await drawFrame(event.data);
         } catch {
           setConnectionState("failed");
+          startPolling();
         }
       };
       socket.onerror = () => {
-        if (active) setConnectionState("failed");
+        if (active) {
+          setConnectionState("failed");
+          startPolling();
+        }
       };
       socket.onclose = () => {
         if (!active || streamEnded) return;
         setConnectionState("reconnecting");
+        startPolling();
         retryTimer = setTimeout(connect, 1_000);
       };
     };
@@ -90,6 +139,7 @@ export default function LiveVideo({ streamId, fallbackScreenshot, steps = [] }) 
       active = false;
       clearTimeout(retryTimer);
       clearTimeout(frameTimeout);
+      stopPolling();
       socket?.close();
     };
   }, [streamId, retryVersion]);

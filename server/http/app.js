@@ -239,6 +239,31 @@ app.get('/api/computer/biz-browser/health', async (_req, res) => {
   res.json(await getBizBrowserHealth())
 })
 
+app.get('/api/computer/live/:streamId/frame', requireUser, async (req, res, next) => {
+  try {
+    if (!isUuid(req.params.streamId)) return res.status(400).json({ error: 'The live video stream ID is invalid.' })
+    const stream = app.get('bizBrowserStreamServer')?.getFrame(req.params.streamId)
+    if (!stream) return res.status(404).json({ error: 'Live video stream not found.' })
+    const ownership = await pool.query(
+      'SELECT 1 FROM jobs WHERE id = $1 AND user_id = $2',
+      [stream.jobId, req.user.id],
+    )
+    if (!ownership.rowCount) return res.status(404).json({ error: 'Live video stream not found.' })
+    res.set({
+      'Cache-Control': 'private, no-store, max-age=0',
+      'X-Content-Type-Options': 'nosniff',
+    })
+    if (!stream.frame) return res.status(204).end()
+    res.set({
+      'Content-Type': 'image/jpeg',
+      'X-Frame-Timestamp': String(stream.timestamp),
+    })
+    res.send(stream.frame)
+  } catch (error) {
+    next(error)
+  }
+})
+
 app.get('/api/health', async (_req, res, next) => {
   try {
     await pool.query('SELECT 1')

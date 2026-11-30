@@ -44,6 +44,7 @@ export function registerBizBrowserTool(options = {}) {
           live_stream_unavailable: true,
         })
       }
+      let liveSessionRetained = false
       try {
         const { screenshot, screenshot_bytes, ...result } = await browsePublicPage({
           topic: input.topic,
@@ -62,11 +63,13 @@ export function registerBizBrowserTool(options = {}) {
               })
             : undefined,
           fallbackSearch: options.fallbackSearch || searchDuckDuckGo,
+          liveSessionDurationMs: options.liveSessionDurationMs,
+          onLiveSessionRetained: () => { liveSessionRetained = true },
         })
         if (!screenshot || screenshot_bytes > 32 * 1024) throw new Error('Biz Browser returned an invalid screenshot.')
         return result
       } finally {
-        framePublisher?.close()
+        if (!liveSessionRetained) framePublisher?.close()
       }
     },
     verifyResult: (result) => Boolean(result &&

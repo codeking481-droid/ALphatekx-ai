@@ -1,6 +1,6 @@
-const API_BASE_URL = import.meta.env.PROD
+const API_BASE_URL = import.meta.env?.PROD
   ? ''
-  : (import.meta.env.VITE_API_URL || '').replace(/\/+$/, '')
+  : (import.meta.env?.VITE_API_URL || '').replace(/\/+$/, '')
 
 async function request(path, options = {}) {
   const headers = new Headers(options.headers || {})
@@ -119,6 +119,20 @@ export const api = {
     cancel: (id) => request(`/api/jobs/${encodeURIComponent(id)}/cancel`, { method: 'POST', body: {} }),
   },
   computer: {
+    liveFrame: async (streamId, fetchImpl = fetch) => {
+      const response = await fetchImpl(
+        `${API_BASE_URL}/api/computer/live/${encodeURIComponent(streamId)}/frame`,
+        {
+          cache: 'no-store',
+          credentials: 'include',
+          headers: { accept: 'image/jpeg' },
+        },
+      )
+      if (response.status === 204 || response.status === 404) return null
+      if (!response.ok) throw new Error(`Live frame request failed with HTTP ${response.status}.`)
+      const frame = await response.blob()
+      return frame.size ? frame : null
+    },
     createPairing: () => request('/api/computer/pairings', { method: 'POST', body: {} }),
     pairingStatus: (id) => request(`/api/computer/pairings/${encodeURIComponent(id)}`),
     authorizePairing: ({ code, laptopName }) => request('/api/computer/pairings/authorize', {

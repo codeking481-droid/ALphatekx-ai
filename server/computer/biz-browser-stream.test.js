@@ -60,6 +60,10 @@ test('authenticated Biz Browser WebSocket viewers receive live binary frames', a
     assert.equal(publisher.sendFrame(expectedFrame), true)
     assert.deepEqual(await frameReceived, expectedFrame)
     assert.equal(streamServer.getViewerCount(publisher.streamId), 1)
+    const polledFrame = streamServer.getFrame(publisher.streamId)
+    assert.deepEqual(polledFrame.frame, expectedFrame)
+    assert.equal(polledFrame.jobId, 'job-1')
+    assert.ok(polledFrame.timestamp > 0)
   } finally {
     publisher?.close()
     viewer?.close()

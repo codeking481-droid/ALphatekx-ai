@@ -63,6 +63,7 @@ export function attachBizBrowserStreamServer(server, {
           producer: connection,
           viewers: new Set(),
           lastFrameAt: 0,
+          latestFrame: null,
         }
         streams.set(streamId, stream)
         connection.on('message', (data, isBinary) => {
@@ -117,6 +118,7 @@ export function attachBizBrowserStreamServer(server, {
     const now = Date.now()
     if (now - stream.lastFrameAt < MIN_FRAME_INTERVAL_MS) return false
     stream.lastFrameAt = now
+    stream.latestFrame = Buffer.from(frame)
     for (const viewer of stream.viewers) {
       if (viewer.readyState === WebSocket.OPEN && viewer.bufferedAmount <= MAX_FRAME_BYTES) {
         viewer.send(frame, { binary: true })
@@ -145,6 +147,12 @@ export function attachBizBrowserStreamServer(server, {
     },
     getViewerCount(streamId) {
       return streams.get(streamId)?.viewers.size || 0
+    },
+    getFrame(streamId) {
+      const stream = streams.get(streamId)
+      return stream
+        ? { frame: stream.latestFrame, jobId: stream.jobId, timestamp: stream.lastFrameAt }
+        : null
     },
   }
 }

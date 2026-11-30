@@ -26,6 +26,7 @@ test('Biz Browser tool gates navigation and sends screenshots only through progr
     route: async () => {},
     screenshot: async () => screenshot,
     goto: async (url) => { page.currentUrl = url },
+    waitForTimeout: async () => {},
     url: () => page.currentUrl,
     locator: () => ({ innerText: async () => 'Free plan available.' }),
   }
@@ -73,6 +74,7 @@ test('Biz Browser tool continues with DuckDuckGo when no web-search connector is
     setDefaultNavigationTimeout: () => {},
     route: async () => {},
     goto: async (url) => { pageUrl = url; page.currentUrl = url },
+    waitForTimeout: async () => {},
     url: () => page.currentUrl,
     locator: () => ({ innerText: async () => 'Public pricing details.' }),
     screenshot: async () => screenshot,
