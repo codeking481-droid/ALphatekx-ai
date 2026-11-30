@@ -183,6 +183,64 @@ test('tool execution requires an agent run', async () => {
   }
 })
 
+test('tool execution forwards the durable chat job ID to the tool', async () => {
+  let observedJobId
+  const unregister = registerTool({
+    id: 'test-chat-job-context',
+    description: 'Read the active chat job context.',
+    inputSchema: { type: 'object', properties: { value: { type: 'string' } } },
+    permissions: ['tool:read'],
+    readOnly: true,
+    requiresApproval: false,
+    validate: () => true,
+    execute: async ({ jobId }) => {
+      observedJobId = jobId
+      return { jobId }
+    },
+  })
+  const database = {
+    async connect() {
+      return {
+        async query(sql) {
+          if (['BEGIN', 'COMMIT', 'ROLLBACK'].includes(sql)) return { rowCount: 0, rows: [] }
+          if (sql.includes('FROM agent_runs')) {
+            return { rowCount: 1, rows: [{ status: 'running', permissions: ['tool:read'] }] }
+          }
+          if (sql.includes('SELECT id, status FROM tool_executions')) return { rowCount: 0, rows: [] }
+          if (sql.includes('INSERT INTO tool_executions')) return { rowCount: 1, rows: [{ id: 'job-context-execution' }] }
+          if (sql.includes('INSERT INTO audit_logs')) return { rowCount: 1, rows: [] }
+          assert.fail(`Unexpected transaction query: ${sql}`)
+        },
+        release() {},
+      }
+    },
+    async query(sql) {
+      if (sql.includes('UPDATE tool_executions SET status') && sql.includes('started_at')) {
+        return { rowCount: 1, rows: [] }
+      }
+      if (sql.includes('UPDATE tool_executions SET status') && sql.includes('result =')) {
+        return { rowCount: 1, rows: [] }
+      }
+      assert.fail(`Unexpected database query: ${sql}`)
+    },
+  }
+
+  try {
+    const execution = await executeTool({
+      toolId: 'test-chat-job-context',
+      userId: 'user-1',
+      agentRunId: 'run-1',
+      input: { value: 'test' },
+      jobId: 'chat-job-1',
+      database,
+    })
+    assert.equal(execution.status, 'completed')
+    assert.equal(observedJobId, 'chat-job-1')
+  } finally {
+    unregister()
+  }
+})
+
 test('editing a pending approval updates both its tool input and saved continuation', async () => {
   const unregister = registerEditableApprovalTool()
   try {

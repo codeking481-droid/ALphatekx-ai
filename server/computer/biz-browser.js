@@ -1,20 +1,25 @@
+import { execFile } from 'node:child_process'
 import { lookup } from 'node:dns/promises'
 import { isIP } from 'node:net'
 import { chromium as playwrightChromium } from 'playwright-core'
-import sparticuzChromium from '@sparticuz/chromium'
 import Jimp from 'jimp'
+import { promisify } from 'node:util'
+import { log } from '../observability/logger.js'
 
 export const MAX_BIZ_BROWSER_SCREENSHOT_BYTES = 32 * 1024
 export const MAX_BIZ_BROWSER_TEXT_CHARS = 12_000
 const MAX_PAGE_REQUESTS = 40
 const MAX_REDIRECTS = 8
 const PAGE_TIMEOUT_MS = 15_000
+const execFileAsync = promisify(execFile)
 
 export async function browsePublicPage({
   topic,
   search,
   signal,
   onProgress = async () => {},
+  framePublisher = null,
+  streamUnavailable = false,
   launchBrowser = launchBizChromium,
   resolveHost = lookup,
 } = {}) {
@@ -62,41 +67,123 @@ export async function browsePublicPage({
       page.setDefaultNavigationTimeout(PAGE_TIMEOUT_MS)
       const abortPage = () => { void page.close().catch(() => {}) }
       signal?.addEventListener('abort', abortPage, { once: true })
+      let screencast
       try {
         const beforeScreenshot = await captureSmallScreenshot(page)
         await onProgress({
           stage: 'biz_browser',
-          message: 'Biz Computer captured the screen before opening the result.',
-          screenshot: `data:image/jpeg;base64,${beforeScreenshot.toString('base64')}`,
+          message: framePublisher ? 'Starting Biz Computer Live Video.' : 'Live video unavailable, showing screenshot.',
+          ...(framePublisher?.streamId ? { stream_id: framePublisher.streamId } : {}),
+          ...(streamUnavailable || !framePublisher ? { live_stream_unavailable: true } : {}),
+          ...(streamUnavailable || !framePublisher
+            ? { screenshot: `data:image/jpeg;base64,${beforeScreenshot.toString('base64')}` }
+            : {}),
           steps,
         })
-        let liveCaptureBusy = false
-        let liveCapture = Promise.resolve()
-        const liveTimer = setInterval(() => {
-          if (liveCaptureBusy || signal?.aborted) return
-          liveCaptureBusy = true
-          liveCapture = captureSmallScreenshot(page)
-            .then((image) => onProgress({
+        let fallbackTimer = null
+        let fallbackCaptureBusy = false
+        let fallbackCapture = Promise.resolve()
+        let liveStreamFailed = false
+        const captureFallback = async (message) => {
+          if (liveStreamFailed) return
+          liveStreamFailed = true
+          await onProgress({
+            stage: 'biz_browser',
+            message: 'Live video unavailable, showing screenshot.',
+            live_stream_unavailable: true,
+            ...(framePublisher?.streamId ? { stream_id: framePublisher.streamId } : {}),
+            ...(message ? { live_video_error: message.slice(0, 200) } : {}),
+            screenshot: `data:image/jpeg;base64,${beforeScreenshot.toString('base64')}`,
+            current_url: page.url(),
+            steps,
+          })
+          if (fallbackTimer) return
+          fallbackTimer = setInterval(() => {
+            if (fallbackCaptureBusy || signal?.aborted) return
+            fallbackCaptureBusy = true
+            fallbackCapture = captureSmallScreenshot(page)
+              .then((image) => onProgress({
+                stage: 'biz_browser',
+                message: 'Live video unavailable, showing screenshot.',
+                live_stream_unavailable: true,
+                ...(framePublisher?.streamId ? { stream_id: framePublisher.streamId } : {}),
+                screenshot: `data:image/jpeg;base64,${image.toString('base64')}`,
+                current_url: page.url(),
+                steps,
+              }))
+              .catch((error) => onProgress({
+                stage: 'biz_browser',
+                message: 'Live video unavailable, and the fallback screenshot could not be refreshed.',
+                live_stream_unavailable: true,
+                live_video_error: error.message.slice(0, 200),
+                current_url: page.url(),
+                steps,
+              }))
+              .finally(() => { fallbackCaptureBusy = false })
+          }, 2_000)
+          fallbackTimer.unref?.()
+        }
+        const resumeLiveVideo = async () => {
+          if (!screencast || !liveStreamFailed || !framePublisher?.connected) return
+          liveStreamFailed = false
+          if (fallbackTimer) {
+            clearInterval(fallbackTimer)
+            fallbackTimer = null
+            await fallbackCapture
+          }
+          await onProgress({
+            stage: 'biz_browser',
+            message: 'Biz Computer Live Video is streaming.',
+            stream_id: framePublisher.streamId,
+            live_stream_unavailable: false,
+            current_url: page.url(),
+            steps,
+          })
+        }
+        const unsubscribeStreamStatus = framePublisher?.onStatus?.((connected) => {
+          if (connected) {
+            void resumeLiveVideo().catch((error) => onProgress({
               stage: 'biz_browser',
-              message: 'Biz Computer is opening and reading the public page.',
-              screenshot: `data:image/jpeg;base64,${image.toString('base64')}`,
+              message: 'Live video unavailable, showing screenshot.',
+              live_stream_unavailable: true,
+              live_video_error: error.message.slice(0, 200),
+              stream_id: framePublisher.streamId,
               current_url: page.url(),
               steps,
             }))
-            .catch((error) => onProgress({
-              stage: 'biz_browser',
-              message: `Live screenshot temporarily unavailable: ${error.message}`,
-              current_url: page.url(),
-              steps,
-            }))
-            .finally(() => { liveCaptureBusy = false })
-        }, 2_000)
-        liveTimer.unref?.()
+          } else if (screencast) {
+            void captureFallback('The live video stream disconnected.').catch(() => {})
+          }
+        })
+        if (framePublisher && !streamUnavailable) {
+          try {
+            screencast = await startBizBrowserScreencast(page, framePublisher, (error) =>
+              captureFallback(error.message))
+            if (framePublisher.connected) {
+              await onProgress({
+                stage: 'biz_browser',
+                message: 'Biz Computer Live Video is streaming.',
+                stream_id: framePublisher.streamId,
+                live_stream_unavailable: false,
+                current_url: page.url(),
+                steps,
+              })
+            } else {
+              await captureFallback('Connecting to the live video service.')
+            }
+          } catch (error) {
+            await captureFallback(error.message)
+          }
+        } else {
+          await captureFallback()
+        }
+        await resumeLiveVideo()
         try {
           await page.goto(result.url, { waitUntil: 'domcontentloaded', timeout: PAGE_TIMEOUT_MS })
         } finally {
-          clearInterval(liveTimer)
-          await liveCapture
+          if (fallbackTimer) clearInterval(fallbackTimer)
+          await fallbackCapture
+          unsubscribeStreamStatus?.()
         }
         if (signal?.aborted) throw signal.reason || new Error('Biz Browser was cancelled.')
         const finalUrl = page.url()
@@ -126,19 +213,65 @@ export async function browsePublicPage({
         await onProgress({
           stage: 'biz_browser',
           message: `Read ${new URL(finalUrl).hostname}.`,
-          screenshot: response.screenshot,
+          ...(framePublisher?.streamId ? { stream_id: framePublisher.streamId } : {}),
+          ...(liveStreamFailed ? { live_stream_unavailable: true } : {}),
+          ...(liveStreamFailed ? { screenshot: response.screenshot } : {}),
           current_url: finalUrl,
           steps,
         })
         return response
       } finally {
         signal?.removeEventListener('abort', abortPage)
+        await screencast?.stop()
       }
     } finally {
       await context.close()
     }
   } finally {
     await browser?.close()
+  }
+}
+
+export async function startBizBrowserScreencast(page, framePublisher, onFailure = () => {}) {
+  const context = page.context()
+  if (typeof context?.newCDPSession !== 'function') {
+    throw new Error('Chromium does not support Biz Browser live video streaming.')
+  }
+  const session = await context.newCDPSession(page)
+  let stopped = false
+  let reportedFailure = false
+  const onFrame = ({ data, sessionId }) => {
+    void session.send('Page.screencastFrameAck', { sessionId }).catch(() => {})
+    if (stopped || typeof data !== 'string') return
+    const frame = Buffer.from(data, 'base64')
+    if (!frame.length || frame.length > 128 * 1024) return
+    if (!framePublisher.sendFrame(frame) && !reportedFailure) {
+      reportedFailure = true
+      void Promise.resolve(onFailure(new Error('The live video stream disconnected.'))).catch(() => {})
+    }
+  }
+  session.on('Page.screencastFrame', onFrame)
+  try {
+    await session.send('Page.startScreencast', {
+      format: 'jpeg',
+      quality: 60,
+      maxWidth: 800,
+      maxHeight: 600,
+      everyNthFrame: 1,
+    })
+  } catch (error) {
+    session.removeListener('Page.screencastFrame', onFrame)
+    await session.detach().catch(() => {})
+    throw error
+  }
+  return {
+    async stop() {
+      if (stopped) return
+      stopped = true
+      session.removeListener('Page.screencastFrame', onFrame)
+      await session.send('Page.stopScreencast').catch(() => {})
+      await session.detach().catch(() => {})
+    },
   }
 }
 
@@ -263,11 +396,87 @@ function getRedirectCount(request) {
   return count
 }
 
-export async function launchBizChromium() {
-  const executablePath = await sparticuzChromium.executablePath()
-  return playwrightChromium.launch({
-    args: sparticuzChromium.args,
-    executablePath,
-    headless: true,
+export function getBizChromiumExecutablePath({
+  chromium = playwrightChromium,
+  env = process.env,
+} = {}) {
+  return env.PLAYWRIGHT_CHROMIUM_PATH?.trim() || chromium.executablePath()
+}
+
+export async function launchBizChromium({
+  chromium = playwrightChromium,
+  env = process.env,
+  reportError = log,
+  inspectExecutable = inspectChromiumExecutable,
+} = {}) {
+  const launchOutput = []
+  let executablePath = null
+  const logger = {
+    isEnabled: () => true,
+    log: (name, severity, message, args = []) => {
+      if (launchOutput.length >= 50) return
+      const details = [message instanceof Error ? message.stack : String(message), ...args.map(String)]
+      launchOutput.push(`${name} ${severity}: ${details.join(' ')}`.slice(0, 2_000))
+    },
+  }
+
+  try {
+    const overridePath = env.PLAYWRIGHT_CHROMIUM_PATH?.trim()
+    executablePath = overridePath || chromium.executablePath()
+    const executableDiagnostics = await inspectExecutable(executablePath)
+    if (executableDiagnostics.stderr?.trim()) {
+      launchOutput.push(`Chromium stderr: ${executableDiagnostics.stderr.trim()}`)
+    }
+    return await chromium.launch({
+      ...(overridePath ? { executablePath: overridePath } : {}),
+      headless: true,
+      logger,
+    })
+  } catch (error) {
+    const stderr = typeof error?.stderr === 'string' ? error.stderr.trim() : ''
+    const chromiumOutput = [
+      stderr ? `Chromium stderr: ${stderr}` : '',
+      ...launchOutput,
+    ].filter(Boolean).join('\n')
+    const message = error instanceof Error ? error.message : String(error)
+    reportError('error', 'biz_browser.chromium_launch_failed', {
+      executablePath,
+      error: error instanceof Error ? error.stack || message : message,
+      chromiumOutput: chromiumOutput || undefined,
+    })
+    throw new Error(
+      `Failed to launch Chromium${executablePath ? ` at ${executablePath}` : ''}: ${message}` +
+        (chromiumOutput ? `\nChromium output:\n${chromiumOutput}` : ''),
+      { cause: error },
+    )
+  }
+}
+
+async function inspectChromiumExecutable(executablePath) {
+  const { stdout, stderr } = await execFileAsync(executablePath, ['--version'], {
+    timeout: 5_000,
+    maxBuffer: 16 * 1024,
+    windowsHide: true,
   })
+  return { stdout, stderr }
+}
+
+export async function getBizBrowserHealth({
+  chromium = playwrightChromium,
+  env = process.env,
+  launchBrowser = launchBizChromium,
+} = {}) {
+  let executablePath = null
+  try {
+    executablePath = getBizChromiumExecutablePath({ chromium, env })
+    const browser = await launchBrowser()
+    await browser.close()
+    return { ok: true, executablePath }
+  } catch (error) {
+    return {
+      ok: false,
+      ...(executablePath ? { executablePath } : {}),
+      error: error instanceof Error ? error.message : String(error),
+    }
+  }
 }

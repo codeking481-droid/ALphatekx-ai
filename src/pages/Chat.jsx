@@ -7,6 +7,7 @@ import MessageList from "@/components/chat/MessageList";
 import Composer from "@/components/chat/Composer";
 import QuestionCard, { getClarificationQuestions } from "@/components/chat/QuestionCard";
 import VoiceMode from "@/components/voice/VoiceMode";
+import LiveVideo from "@/components/chat/LiveVideo.js";
 import { useComputerAgent } from "@/components/computer/ComputerAgentContext";
 import { api } from "@/api/client";
 import { isUiPreview } from "@/lib/ui-preview";
@@ -289,7 +290,12 @@ export default function Chat() {
           const progress = update.progress?.message || "Working on your task…";
           setJobProgress(progress);
           if (update.progress?.stage === "biz_browser") {
-            setBizBrowserProgress((current) => ({ ...current, ...update.progress, screenshot: update.progress.screenshot || current?.screenshot }));
+            setBizBrowserProgress((current) => ({
+              ...current,
+              ...update.progress,
+              screenshot: update.progress.screenshot || current?.screenshot,
+              steps: update.progress.steps || current?.steps,
+            }));
           }
           if (update.progress?.stage?.startsWith("coder_")) {
             setCoderBuildProgress((current) => ({
@@ -403,7 +409,12 @@ export default function Chat() {
         const job = await pollJob(result.job_id, controller.signal, (update) => {
           setJobProgress(update.progress?.message || "Continuing the approved task…");
           if (update.progress?.stage === "biz_browser") {
-            setBizBrowserProgress((current) => ({ ...current, ...update.progress, screenshot: update.progress.screenshot || current?.screenshot }));
+            setBizBrowserProgress((current) => ({
+              ...current,
+              ...update.progress,
+              screenshot: update.progress.screenshot || current?.screenshot,
+              steps: update.progress.steps || current?.steps,
+            }));
           }
           if (update.progress?.stage?.startsWith("coder_")) {
             setCoderBuildProgress((current) => ({
@@ -567,24 +578,11 @@ export default function Chat() {
                 />
               )}
               {bizBrowserProgress && (
-                <section aria-label="Biz Computer live view" className="mt-4 overflow-hidden rounded-xl border border-primary/25 bg-card/80">
-                  <div className="flex items-center justify-between border-b border-border/70 px-3 py-2">
-                    <span className="text-xs font-semibold">Biz Computer</span>
-                    <span className="text-[10px] font-medium uppercase tracking-wide text-emerald-600">Live</span>
-                  </div>
-                  {bizBrowserProgress.screenshot && (
-                    <img
-                      src={bizBrowserProgress.screenshot}
-                      alt="Current Biz Computer browser screen"
-                      className="max-h-64 w-full bg-black object-contain"
-                    />
-                  )}
-                  {Array.isArray(bizBrowserProgress.steps) && (
-                    <ol className="space-y-1 px-3 py-2 text-[11px] text-muted-foreground">
-                      {bizBrowserProgress.steps.map((step, index) => <li key={`${index}-${step}`}>{step}</li>)}
-                    </ol>
-                  )}
-                </section>
+                <LiveVideo
+                  streamId={bizBrowserProgress.stream_id}
+                  fallbackScreenshot={bizBrowserProgress.screenshot}
+                  steps={bizBrowserProgress.steps}
+                />
               )}
               {coderBuildProgress && (
                 <section aria-label="Biz Coder workflow progress" className="mt-4 overflow-hidden rounded-xl border border-primary/25 bg-card/80">
@@ -662,6 +660,7 @@ const TERMINAL_JOB_STATES = new Set(["completed", "failed", "cancelled", "waitin
 
 async function pollJob(jobId, signal, onUpdate) {
   let retryDelay = 1000;
+  let pollInterval = 1000;
   while (true) {
     if (signal.aborted) throw signal.reason || new DOMException("Polling was cancelled.", "AbortError");
     try {
@@ -669,7 +668,8 @@ async function pollJob(jobId, signal, onUpdate) {
       onUpdate(job);
       if (TERMINAL_JOB_STATES.has(job.status)) return job;
       retryDelay = 1000;
-      await new Promise((resolve) => setTimeout(resolve, 1000));
+      pollInterval = ["biz_browser", "tool_call"].includes(job.progress?.stage) ? 250 : 1000;
+      await new Promise((resolve) => setTimeout(resolve, pollInterval));
     } catch (error) {
       if (signal.aborted || error.name === "AbortError") throw error;
       if (error.status && error.status < 500) throw error;

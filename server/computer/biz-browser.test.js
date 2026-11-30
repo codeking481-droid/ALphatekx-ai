@@ -1,10 +1,123 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { EventEmitter } from 'node:events'
 import Jimp from 'jimp'
-import { assertPublicHttpsUrl, browsePublicPage, MAX_BIZ_BROWSER_SCREENSHOT_BYTES } from './biz-browser.js'
+import {
+  assertPublicHttpsUrl,
+  browsePublicPage,
+  getBizChromiumExecutablePath,
+  getBizBrowserHealth,
+  launchBizChromium,
+  MAX_BIZ_BROWSER_SCREENSHOT_BYTES,
+  startBizBrowserScreencast,
+} from './biz-browser.js'
 
 const screenshot = await new Jimp(32, 32, 0x28594aff).getBufferAsync(Jimp.MIME_JPEG)
 const publicDns = async () => [{ address: '93.184.216.34', family: 4 }]
+
+test('Biz Browser uses Playwright Chromium by default and honors PLAYWRIGHT_CHROMIUM_PATH', () => {
+  const chromium = {
+    executablePath: () => '/home/ubuntu/.cache/ms-playwright/chromium-1255/chrome-linux/chrome',
+  }
+
+  assert.equal(
+    getBizChromiumExecutablePath({ chromium, env: {} }),
+    '/home/ubuntu/.cache/ms-playwright/chromium-1255/chrome-linux/chrome',
+  )
+  assert.equal(
+    getBizChromiumExecutablePath({ chromium, env: { PLAYWRIGHT_CHROMIUM_PATH: ' /custom/chromium ' } }),
+    '/custom/chromium',
+  )
+})
+
+test('Biz Browser reports the executable and Chromium launch diagnostics', async () => {
+  const launchError = new Error('Target page, context or browser has been closed')
+  let options
+  const diagnostics = []
+  const chromium = {
+    executablePath: () => '/home/ubuntu/.cache/ms-playwright/chromium-1255/chrome-linux/chrome',
+    launch: async (launchOptions) => {
+      options = launchOptions
+      launchOptions.logger.log(
+        'browser',
+        'error',
+        'error while loading shared libraries: libnss3.so',
+        [],
+        {},
+      )
+      throw launchError
+    },
+  }
+
+  await assert.rejects(
+    launchBizChromium({
+      chromium,
+      env: { PLAYWRIGHT_CHROMIUM_PATH: '/custom/chromium' },
+      inspectExecutable: async () => ({ stdout: 'Chromium 143', stderr: '' }),
+      reportError: (...entry) => diagnostics.push(entry),
+    }),
+    /Failed to launch Chromium at \/custom\/chromium:[\s\S]*libnss3\.so/,
+  )
+
+  assert.equal(options.executablePath, '/custom/chromium')
+  assert.equal(options.headless, true)
+  assert.equal(diagnostics[0][0], 'error')
+  assert.equal(diagnostics[0][1], 'biz_browser.chromium_launch_failed')
+  assert.match(diagnostics[0][2].chromiumOutput, /libnss3\.so/)
+})
+
+test('Biz Browser surfaces missing Chromium libraries before attempting browser launch', async () => {
+  let launched = false
+  const diagnostics = []
+  const missingLibrary = Object.assign(new Error('Chromium --version failed'), {
+    stderr: 'error while loading shared libraries: libnss3.so: cannot open shared object file',
+  })
+
+  await assert.rejects(
+    launchBizChromium({
+      chromium: {
+        executablePath: () => '/home/ubuntu/.cache/ms-playwright/chromium-1255/chrome-linux/chrome',
+        launch: async () => { launched = true },
+      },
+      env: {},
+      inspectExecutable: async () => { throw missingLibrary },
+      reportError: (...entry) => diagnostics.push(entry),
+    }),
+    /Chromium stderr: error while loading shared libraries: libnss3\.so/,
+  )
+
+  assert.equal(launched, false)
+  assert.match(diagnostics[0][2].chromiumOutput, /libnss3\.so/)
+})
+
+test('Biz Browser health checks launchability and returns the resolved executable path', async () => {
+  let closed = false
+  const health = await getBizBrowserHealth({
+    chromium: { executablePath: () => '/home/ubuntu/.cache/ms-playwright/chromium-1255/chrome-linux/chrome' },
+    env: {},
+    launchBrowser: async () => ({ close: async () => { closed = true } }),
+  })
+
+  assert.deepEqual(health, {
+    ok: true,
+    executablePath: '/home/ubuntu/.cache/ms-playwright/chromium-1255/chrome-linux/chrome',
+  })
+  assert.equal(closed, true)
+})
+
+test('Biz Browser health returns the real launch failure', async () => {
+  const health = await getBizBrowserHealth({
+    chromium: { executablePath: () => '/custom/chromium' },
+    env: {},
+    launchBrowser: async () => { throw new Error('missing shared library libnss3.so') },
+  })
+
+  assert.deepEqual(health, {
+    ok: false,
+    executablePath: '/custom/chromium',
+    error: 'missing shared library libnss3.so',
+  })
+})
 
 test('Biz Browser searches, reads, and reports bounded evidence without enabling JavaScript', async () => {
   const progress = []
@@ -99,4 +212,84 @@ test('Biz Browser blocks reserved and documentation IPv6 ranges', async () => {
   await assert.doesNotReject(() => assertPublicHttpsUrl('https://example.test', async () => [
     { address: '2001:4860:4860::8888', family: 6 },
   ]))
+})
+
+test('Biz Browser streams CDP screencast frames as quality-60 JPEGs capped at 800px wide', async () => {
+  const commands = []
+  const frames = []
+  class MockCdpSession extends EventEmitter {
+    async send(command, payload) {
+      commands.push({ command, payload })
+      if (command === 'Page.startScreencast') {
+        queueMicrotask(() => this.emit('Page.screencastFrame', {
+          data: Buffer.from([0xff, 0xd8, 0x01, 0xff, 0xd9]).toString('base64'),
+          sessionId: 7,
+        }))
+      }
+    }
+
+    async detach() {}
+  }
+  const session = new MockCdpSession()
+  const page = { context: () => ({ newCDPSession: async () => session }) }
+  const publisher = { sendFrame: (frame) => { frames.push(frame); return true } }
+
+  const stream = await startBizBrowserScreencast(page, publisher)
+  await new Promise((resolve) => setImmediate(resolve))
+  await stream.stop()
+
+  const start = commands.find(({ command }) => command === 'Page.startScreencast')
+  assert.equal(start.payload.quality, 60)
+  assert.equal(start.payload.maxWidth, 800)
+  assert.equal(start.payload.maxHeight, 600)
+  assert.equal(commands.find(({ command }) => command === 'Page.screencastFrameAck').payload.sessionId, 7)
+  assert.deepEqual(frames, [Buffer.from([0xff, 0xd8, 0x01, 0xff, 0xd9])])
+  assert.ok(commands.some(({ command }) => command === 'Page.stopScreencast'))
+})
+
+test('Biz Browser sends live CDP frames without falling back to screenshot progress', async () => {
+  const progress = []
+  const frames = []
+  const session = new EventEmitter()
+  session.send = async (command) => {
+    if (command === 'Page.startScreencast') {
+      queueMicrotask(() => session.emit('Page.screencastFrame', {
+        data: Buffer.from([0xff, 0xd8, 0x02, 0xff, 0xd9]).toString('base64'),
+        sessionId: 1,
+      }))
+    }
+  }
+  session.detach = async () => {}
+  const page = {
+    setViewportSize: async () => {},
+    setDefaultNavigationTimeout: () => {},
+    route: async () => {},
+    screenshot: async () => screenshot,
+    context: () => ({ newCDPSession: async () => session }),
+    goto: async (url) => { page.currentUrl = url },
+    url: () => page.currentUrl,
+    locator: () => ({ innerText: async () => 'Pricing information.' }),
+  }
+  const browser = {
+    newContext: async () => ({ newPage: async () => page, close: async () => {} }),
+    close: async () => {},
+  }
+
+  await browsePublicPage({
+    topic: 'Example',
+    search: async () => ({ results: [{ url: 'https://example.test/' }] }),
+    resolveHost: publicDns,
+    launchBrowser: async () => browser,
+    framePublisher: {
+      streamId: 'live-stream-1',
+      connected: true,
+      onStatus: (listener) => { listener(true); return () => {} },
+      sendFrame: (frame) => { frames.push(frame); return true },
+    },
+    onProgress: async (update) => progress.push(update),
+  })
+
+  assert.deepEqual(frames, [Buffer.from([0xff, 0xd8, 0x02, 0xff, 0xd9])])
+  assert.ok(progress.some((update) => update.message === 'Biz Computer Live Video is streaming.'))
+  assert.ok(progress.every((update) => !update.screenshot && !update.live_stream_unavailable))
 })

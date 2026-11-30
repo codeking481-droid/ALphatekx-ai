@@ -502,6 +502,7 @@ async function request({
   message,
   conversationId = CONVERSATION_ID,
   projectId = PROJECT_ID,
+  computerMode = 'laptop',
   clarificationAnswers = [],
   now = new Date(),
   timezone = 'UTC',
@@ -517,6 +518,7 @@ async function request({
       conversationId,
       projectId,
       message,
+      computerMode,
       clarificationAnswers,
       now,
       timezone,
@@ -530,6 +532,46 @@ async function request({
     else process.env.AI_REVIEW_PROVIDERS = previousReviews
   }
 }
+
+test('Biz Computer browser requests route directly to the approval-gated browser tool', async () => {
+  let executions = 0
+  const unregisterBrowser = registerTool({
+    id: 'biz_browser_browse',
+    name: 'Browse with Biz Computer',
+    description: 'Browse public websites in Biz Computer.',
+    inputSchema: {
+      type: 'object',
+      properties: { topic: { type: 'string' } },
+      required: ['topic'],
+      additionalProperties: false,
+    },
+    permissions: ['tool:approved'],
+    requiresApproval: true,
+    validate: (input) => typeof input?.topic === 'string',
+    execute: async () => {
+      executions += 1
+      return { accepted: true }
+    },
+  })
+  try {
+    const database = createDatabase()
+    const { registry } = createRegistry()
+
+    const result = await request({
+      database,
+      registry,
+      computerMode: 'biz',
+      message: 'Open browser and browse Dreamina AI',
+    })
+
+    assert.equal(result.execution.status, 'awaiting_approval')
+    assert.equal(database.state.toolExecutions[0].toolId, 'biz_browser_browse')
+    assert.equal(database.state.toolExecutions[0].input.topic, 'Dreamina AI')
+    assert.equal(executions, 0)
+  } finally {
+    unregisterBrowser()
+  }
+})
 
 function allowListedToolSkill(toolId) {
   return async ({ message }) => [{

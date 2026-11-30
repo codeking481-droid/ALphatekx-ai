@@ -382,6 +382,7 @@ async function runToolTask({ task, definition, agentRunId, userId, database, sig
       agentRunId,
       database,
       signal,
+      jobId: workflowContext?.jobId,
       requestId: workflowContext?.requestId,
       objectiveId: workflowContext?.objectiveId,
       planId: workflowContext?.planId,

@@ -1,0 +1,69 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { createServer } from 'node:http'
+import { once } from 'node:events'
+import { WebSocket } from 'ws'
+import {
+  attachBizBrowserStreamServer,
+  createBizBrowserFramePublisher,
+} from './biz-browser-stream.js'
+
+const secret = 'live-video-test-secret-that-is-long-enough'
+
+test('authenticated Biz Browser WebSocket viewers receive live binary frames', async () => {
+  const server = createServer()
+  const streamServer = attachBizBrowserStreamServer(server, {
+    secret,
+    allowedOrigins: ['https://biz.test'],
+    authorizeViewer: async (_request, jobId) => jobId === 'job-1' ? 'user-1' : null,
+  })
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  const address = server.address()
+  const apiUrl = `http://127.0.0.1:${address.port}`
+  let publisher
+  let viewer
+
+  try {
+    publisher = await createBizBrowserFramePublisher({
+      userId: 'user-1',
+      jobId: 'job-1',
+      secret,
+      apiUrl,
+    })
+    await new Promise((resolve, reject) => {
+      const deadline = setTimeout(() => {
+        clearInterval(check)
+        reject(new Error('Timed out waiting for the producer connection.'))
+      }, 2_000)
+      const check = setInterval(() => {
+        if (!publisher.connected) return
+        clearTimeout(deadline)
+        clearInterval(check)
+        resolve()
+      }, 10)
+    })
+    const viewerUrl = new URL(`/api/computer/live/${publisher.streamId}?role=viewer`, apiUrl)
+    viewerUrl.protocol = 'ws:'
+    viewer = new WebSocket(viewerUrl, { origin: 'https://biz.test' })
+    const frameReceived = new Promise((resolve, reject) => {
+      const timeout = setTimeout(() => reject(new Error('Timed out waiting for a live frame.')), 2_000)
+      viewer.on('message', (data, isBinary) => {
+        if (!isBinary) return
+        clearTimeout(timeout)
+        resolve(data)
+      })
+    })
+    await once(viewer, 'open')
+
+    const expectedFrame = Buffer.from([0xff, 0xd8, 0x10, 0x20, 0xff, 0xd9])
+    assert.equal(publisher.sendFrame(expectedFrame), true)
+    assert.deepEqual(await frameReceived, expectedFrame)
+    assert.equal(streamServer.getViewerCount(publisher.streamId), 1)
+  } finally {
+    publisher?.close()
+    viewer?.close()
+    streamServer.close()
+    await new Promise((resolve) => server.close(resolve))
+  }
+})

@@ -43,6 +43,7 @@ import { registerMotionGraphicsTool } from '../tools/motion-graphics.js'
 import { registerSkillCreateTool } from '../skills/skill-create.js'
 import { registerComputerTools } from '../computer/tools.js'
 import { registerBizBrowserTool } from '../tools/biz-browser.js'
+import { getBizBrowserHealth } from '../computer/biz-browser.js'
 import { registerCoderTools } from '../tools/coder.js'
 import {
   claimNextComputerCommand,
@@ -232,6 +233,10 @@ app.delete('/api/computer/pairings/:pairingId', requireUser, async (req, res, ne
   } catch (error) {
     next(error)
   }
+})
+
+app.get('/api/computer/biz-browser/health', async (_req, res) => {
+  res.json(await getBizBrowserHealth())
 })
 
 app.get('/api/health', async (_req, res, next) => {

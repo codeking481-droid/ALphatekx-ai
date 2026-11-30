@@ -1,4 +1,8 @@
 import { validateConfig, config } from './config.js'
+import { createServer } from 'node:http'
+import { fromNodeHeaders } from 'better-auth/node'
+import { auth } from './auth/auth.js'
+import { attachBizBrowserStreamServer } from './computer/biz-browser-stream.js'
 
 validateConfig()
 const [
@@ -24,7 +28,22 @@ try {
   await syncProviderCatalog(providerRegistry)
   await syncAgentDefinitions()
   await syncToolDefinitions()
-  app.listen(config.port, '0.0.0.0', () => {
+  const server = createServer(app)
+  attachBizBrowserStreamServer(server, {
+    secret: config.authSecret,
+    allowedOrigins: config.trustedOrigins,
+    authorizeViewer: async (request, jobId) => {
+      const session = await auth.api.getSession({ headers: fromNodeHeaders(request.headers) })
+      const userId = session?.user?.id
+      if (!userId) return null
+      const ownership = await pool.query(
+        'SELECT 1 FROM jobs WHERE id = $1 AND user_id = $2',
+        [jobId, userId],
+      )
+      return ownership.rowCount ? userId : null
+    },
+  })
+  server.listen(config.port, '0.0.0.0', () => {
     log('info', 'api.started', { port: config.port, nodeEnv: config.nodeEnv })
   })
 } catch (error) {

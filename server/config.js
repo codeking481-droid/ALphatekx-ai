@@ -18,6 +18,7 @@ export const config = {
   databaseUrl: process.env.DATABASE_URL,
   authSecret: process.env.BETTER_AUTH_SECRET,
   authUrl,
+  bizBrowserStreamApiUrl: process.env.BIZ_BROWSER_STREAM_API_URL || `http://127.0.0.1:${process.env.PORT || 3001}`,
   uploadDir: process.env.UPLOAD_DIR || './uploads',
   workspaceDir: path.resolve(projectRoot, process.env.WORKSPACE_DIR || 'workspace'),
   skillsDir: path.resolve(projectRoot, 'skills'),

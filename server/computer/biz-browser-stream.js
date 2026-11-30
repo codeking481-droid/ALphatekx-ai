@@ -1,0 +1,313 @@
+import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto'
+import { WebSocket, WebSocketServer } from 'ws'
+import { log } from '../observability/logger.js'
+
+const STREAM_PATH = '/api/computer/live'
+const TOKEN_TTL_MS = 15 * 60_000
+const MAX_FRAME_BYTES = 128 * 1024
+const MIN_FRAME_INTERVAL_MS = 100
+
+export function attachBizBrowserStreamServer(server, {
+  secret,
+  authorizeViewer,
+  allowedOrigins = [],
+} = {}) {
+  if (typeof secret !== 'string' || secret.length < 32) {
+    throw new TypeError('Biz Browser live streaming requires a signing secret.')
+  }
+  if (typeof authorizeViewer !== 'function') {
+    throw new TypeError('Biz Browser live streaming requires a viewer authorization function.')
+  }
+
+  const streams = new Map()
+  const webSocketServer = new WebSocketServer({
+    noServer: true,
+    maxPayload: MAX_FRAME_BYTES,
+    perMessageDeflate: false,
+  })
+
+  const onUpgrade = (request, socket, head) => {
+    let url
+    try {
+      url = new URL(request.url, 'http://localhost')
+    } catch {
+      return
+    }
+    const match = url.pathname.match(/^\/api\/computer\/live\/([a-f0-9-]{36})$/i)
+    if (!match) return
+
+    socket.on('error', () => {})
+    void authorizeUpgrade({ request, socket, head, url, streamId: match[1] }).catch((error) => {
+      log('error', 'computer.biz_browser_stream.upgrade_failed', {
+        error: { name: error.name || 'Error', message: error.message || 'Stream upgrade failed.' },
+      })
+      rejectUpgrade(socket, 500, 'Live video service error')
+    })
+  }
+
+  async function authorizeUpgrade({ request, socket, head, url, streamId }) {
+    const role = url.searchParams.get('role')
+    if (role === 'producer') {
+      const authorization = request.headers.authorization
+      const token = typeof authorization === 'string' && authorization.startsWith('Bearer ')
+        ? authorization.slice('Bearer '.length)
+        : null
+      const identity = verifyPublisherToken(token, secret)
+      if (!identity || identity.streamId !== streamId) return rejectUpgrade(socket, 401, 'Unauthorized')
+      if (streams.has(streamId)) return rejectUpgrade(socket, 409, 'Stream already exists')
+      return webSocketServer.handleUpgrade(request, socket, head, (connection) => {
+        const stream = {
+          id: streamId,
+          userId: identity.userId,
+          jobId: identity.jobId,
+          producer: connection,
+          viewers: new Set(),
+          lastFrameAt: 0,
+        }
+        streams.set(streamId, stream)
+        connection.on('message', (data, isBinary) => {
+          if (!isBinary) {
+            connection.close(1008, 'Only video frames are accepted')
+            return
+          }
+          publishFrame(streamId, Buffer.isBuffer(data) ? data : Buffer.from(data))
+        })
+        connection.on('close', () => finishStream(stream))
+        connection.on('error', () => finishStream(stream))
+        sendJson(connection, { type: 'stream_started', viewer_count: 0 })
+      })
+    }
+
+    if (role !== 'viewer' || !isAllowedOrigin(request.headers.origin, allowedOrigins)) {
+      return rejectUpgrade(socket, 403, 'Forbidden')
+    }
+    const stream = streams.get(streamId)
+    if (!stream || stream.producer.readyState !== WebSocket.OPEN) {
+      return rejectUpgrade(socket, 404, 'Live video stream not found')
+    }
+    let userId
+    try {
+      userId = await authorizeViewer(request, stream.jobId)
+    } catch (error) {
+      log('error', 'computer.biz_browser_stream.viewer_authorization_failed', {
+        error: { name: error.name || 'Error', message: error.message || 'Viewer authorization failed.' },
+      })
+      return rejectUpgrade(socket, 500, 'Authorization service unavailable')
+    }
+    if (!userId || userId !== stream.userId) return rejectUpgrade(socket, 403, 'Forbidden')
+
+    webSocketServer.handleUpgrade(request, socket, head, (connection) => {
+      stream.viewers.add(connection)
+      connection.on('close', () => {
+        stream.viewers.delete(connection)
+        publishViewerCount(stream)
+      })
+      connection.on('error', () => {
+        stream.viewers.delete(connection)
+        publishViewerCount(stream)
+      })
+      sendJson(connection, { type: 'stream_started', viewer_count: stream.viewers.size })
+      publishViewerCount(stream)
+    })
+  }
+
+  function publishFrame(streamId, frame) {
+    const stream = streams.get(streamId)
+    if (!stream || !Buffer.isBuffer(frame) || frame.length === 0 || frame.length > MAX_FRAME_BYTES) return false
+    const now = Date.now()
+    if (now - stream.lastFrameAt < MIN_FRAME_INTERVAL_MS) return false
+    stream.lastFrameAt = now
+    for (const viewer of stream.viewers) {
+      if (viewer.readyState === WebSocket.OPEN && viewer.bufferedAmount <= MAX_FRAME_BYTES) {
+        viewer.send(frame, { binary: true })
+      }
+    }
+    return true
+  }
+
+  function finishStream(stream) {
+    if (streams.get(stream.id) !== stream) return
+    streams.delete(stream.id)
+    for (const viewer of stream.viewers) {
+      sendJson(viewer, { type: 'stream_ended' })
+      viewer.close(1000, 'Live video ended')
+    }
+    stream.viewers.clear()
+  }
+
+  server.on('upgrade', onUpgrade)
+  return {
+    publishFrame,
+    close() {
+      server.off('upgrade', onUpgrade)
+      for (const stream of streams.values()) finishStream(stream)
+      webSocketServer.close()
+    },
+    getViewerCount(streamId) {
+      return streams.get(streamId)?.viewers.size || 0
+    },
+  }
+}
+
+export async function createBizBrowserFramePublisher({
+  userId,
+  jobId,
+  secret,
+  apiUrl = 'http://127.0.0.1:3001',
+  signal,
+  WebSocketClass = WebSocket,
+  connectTimeoutMs = 5_000,
+} = {}) {
+  if (typeof userId !== 'string' || !userId || typeof jobId !== 'string' || !jobId) {
+    throw new Error('Biz Browser live video requires an authenticated chat job.')
+  }
+  const streamId = randomUUID()
+  const expiresAt = Date.now() + TOKEN_TTL_MS
+  const token = signPublisherToken({ streamId, userId, jobId, expiresAt }, secret)
+  const url = new URL(`${STREAM_PATH}/${streamId}`, apiUrl)
+  url.protocol = url.protocol === 'https:' || url.protocol === 'wss:' ? 'wss:' : 'ws:'
+  url.searchParams.set('role', 'producer')
+  let socket = null
+  let closed = false
+  let lastFrameAt = 0
+  let reconnectTimer = null
+  let connectTimeout = null
+  let retryDelay = 250
+  let connecting = false
+  const statusListeners = new Set()
+  let connected = false
+  const notifyStatus = (nextConnected) => {
+    if (connected === nextConnected) return
+    connected = nextConnected
+    for (const listener of statusListeners) listener(connected)
+  }
+  const scheduleReconnect = (candidate) => {
+    clearTimeout(connectTimeout)
+    if (socket === candidate) socket = null
+    connecting = false
+    notifyStatus(false)
+    if (closed || reconnectTimer) return
+    reconnectTimer = setTimeout(() => {
+      reconnectTimer = null
+      connect()
+    }, retryDelay)
+    retryDelay = Math.min(5_000, retryDelay * 2)
+    reconnectTimer.unref?.()
+  }
+  const connect = () => {
+    if (closed || connecting || socket?.readyState === WebSocket.OPEN) return
+    connecting = true
+    const candidate = new WebSocketClass(url, {
+      perMessageDeflate: false,
+      headers: { authorization: `Bearer ${token}` },
+    })
+    socket = candidate
+    connectTimeout = setTimeout(() => {
+      if (candidate.readyState !== WebSocket.OPEN) candidate.terminate()
+    }, connectTimeoutMs)
+    connectTimeout.unref?.()
+    candidate.once('open', () => {
+      clearTimeout(connectTimeout)
+      connecting = false
+      retryDelay = 250
+      notifyStatus(true)
+    })
+    candidate.once('error', () => {
+      if (candidate.readyState !== WebSocket.OPEN) candidate.terminate()
+    })
+    candidate.once('close', () => scheduleReconnect(candidate))
+  }
+  const abort = () => publisher.close()
+  const publisher = {
+    streamId,
+    get connected() {
+      return connected
+    },
+    onStatus(listener) {
+      statusListeners.add(listener)
+      listener(connected)
+      return () => statusListeners.delete(listener)
+    },
+    sendFrame(frame) {
+      if (closed || !socket || socket.readyState !== WebSocket.OPEN || !Buffer.isBuffer(frame) ||
+        frame.length === 0 || frame.length > MAX_FRAME_BYTES) {
+        return false
+      }
+      if (socket.bufferedAmount > MAX_FRAME_BYTES) return true
+      const now = Date.now()
+      if (now - lastFrameAt < MIN_FRAME_INTERVAL_MS) return true
+      lastFrameAt = now
+      socket.send(frame, { binary: true })
+      return true
+    },
+    close() {
+      if (closed) return
+      closed = true
+      clearTimeout(reconnectTimer)
+      clearTimeout(connectTimeout)
+      signal?.removeEventListener('abort', abort)
+      notifyStatus(false)
+      statusListeners.clear()
+      socket?.close(1000, 'Biz Browser finished')
+    },
+  }
+  signal?.addEventListener('abort', abort, { once: true })
+  if (signal?.aborted) abort()
+  else connect()
+  return publisher
+}
+
+function signPublisherToken(payload, secret) {
+  if (typeof secret !== 'string' || secret.length < 32) {
+    throw new TypeError('Biz Browser live video requires a signing secret.')
+  }
+  const encoded = Buffer.from(JSON.stringify(payload)).toString('base64url')
+  const signature = createHmac('sha256', secret).update(encoded).digest('base64url')
+  return `${encoded}.${signature}`
+}
+
+function verifyPublisherToken(token, secret) {
+  if (typeof token !== 'string' || token.length > 2048) return null
+  const [encoded, suppliedSignature, ...extra] = token.split('.')
+  if (!encoded || !suppliedSignature || extra.length) return null
+  const expectedSignature = createHmac('sha256', secret).update(encoded).digest()
+  let receivedSignature
+  try {
+    receivedSignature = Buffer.from(suppliedSignature, 'base64url')
+  } catch {
+    return null
+  }
+  if (expectedSignature.length !== receivedSignature.length ||
+    !timingSafeEqual(expectedSignature, receivedSignature)) return null
+  try {
+    const payload = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8'))
+    if (typeof payload.streamId !== 'string' || typeof payload.userId !== 'string' ||
+      typeof payload.jobId !== 'string' || !Number.isSafeInteger(payload.expiresAt) ||
+      payload.expiresAt <= Date.now()) return null
+    return payload
+  } catch {
+    return null
+  }
+}
+
+function isAllowedOrigin(origin, allowedOrigins) {
+  return typeof origin === 'string' && allowedOrigins.includes(origin)
+}
+
+function publishViewerCount(stream) {
+  const payload = JSON.stringify({ type: 'viewer_count', viewer_count: stream.viewers.size })
+  if (stream.producer.readyState === WebSocket.OPEN) stream.producer.send(payload)
+  for (const viewer of stream.viewers) {
+    if (viewer.readyState === WebSocket.OPEN) viewer.send(payload)
+  }
+}
+
+function sendJson(socket, value) {
+  if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify(value))
+}
+
+function rejectUpgrade(socket, status, message) {
+  if (socket.destroyed) return
+  socket.write(`HTTP/1.1 ${status} ${message}\r\nConnection: close\r\n\r\n`)
+  socket.destroy()
+}

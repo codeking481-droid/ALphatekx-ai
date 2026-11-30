@@ -20,6 +20,7 @@ export async function executeTool({
   taskId = null,
   attempt = null,
   providerId = null,
+  jobId = null,
   forceApproval = false,
   onProgress = async () => {},
 }) {
@@ -129,6 +130,7 @@ export async function executeTool({
     userId, input: executionInput, executionId: execution.id, database, signal,
     requestId, objectiveId, planId, taskId, attempt, providerId,
     agentRunId,
+    jobId,
     onProgress,
   })
 }
@@ -658,6 +660,7 @@ export async function executeApprovedTool({
   database = pool,
   signal = null,
   requestId = null,
+  jobId = null,
   onProgress = async () => {},
 }) {
   const { rows } = await database.query(
@@ -758,6 +761,7 @@ export async function executeApprovedTool({
       attempt: agentInput?.attempt || null,
       providerId: workflowContext.providerId,
       agentRunId: approval.agent_run_id,
+      jobId,
       onProgress,
     })
     const evaluation = evaluateToolResult(tool, execution.result)
@@ -814,6 +818,7 @@ async function runTool(tool, {
   attempt = null,
   providerId = null,
   agentRunId = null,
+  jobId = null,
   onProgress = async () => {},
 }) {
   const started = await database.query(
@@ -843,6 +848,7 @@ async function runTool(tool, {
       signal: controller.signal,
       executionId,
       database,
+      jobId,
       onProgress,
     }))
     const timeoutPromise = new Promise((resolve, reject) => {
