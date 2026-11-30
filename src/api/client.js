@@ -119,8 +119,10 @@ export const api = {
     cancel: (id) => request(`/api/jobs/${encodeURIComponent(id)}/cancel`, { method: 'POST', body: {} }),
   },
   computer: {
-    liveFrame: async (streamId, fetchImpl = fetch, liveFrameUrl = null) => {
-      const expectedPath = `/api/computer/live/${encodeURIComponent(streamId)}/frame`
+    liveFrame: async (streamId, fetchImpl = fetch, liveFrameUrl = null, jobId = null) => {
+      const expectedPath = `/api/computer/live/${encodeURIComponent(streamId)}/frame${
+        jobId ? `?jobId=${encodeURIComponent(jobId)}` : ''
+      }`
       const framePath = liveFrameUrl === expectedPath ? liveFrameUrl : expectedPath
       const response = await fetchImpl(
         `${API_BASE_URL}${framePath}`,

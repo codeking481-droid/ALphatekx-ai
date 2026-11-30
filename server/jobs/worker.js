@@ -101,6 +101,7 @@ export function createJobWorker({
             database,
             signal: controller.signal,
             requestId: input.request_id || job.id,
+            jobId: job.id,
             onProgress: update,
           })
           throwIfAborted(controller.signal)

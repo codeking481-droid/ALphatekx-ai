@@ -297,7 +297,10 @@ export default function Chat() {
           const progress = update.progress?.message || "Working on your task…";
           setJobProgress(progress);
           if (update.progress?.stage === "biz_browser") {
-            setBizBrowserProgress((current) => mergeBizBrowserProgress(current, update.progress));
+            setBizBrowserProgress((current) => mergeBizBrowserProgress(current, {
+              ...update.progress,
+              jobId: update.progress.jobId || update.progress.job_id || update.id || submittedJobId,
+            }));
           }
           if (update.progress?.stage?.startsWith("coder_")) {
             setCoderBuildProgress((current) => ({
@@ -411,7 +414,10 @@ export default function Chat() {
         const job = await pollJob(result.job_id, controller.signal, (update) => {
           setJobProgress(update.progress?.message || "Continuing the approved task…");
           if (update.progress?.stage === "biz_browser") {
-            setBizBrowserProgress((current) => mergeBizBrowserProgress(current, update.progress));
+            setBizBrowserProgress((current) => mergeBizBrowserProgress(current, {
+              ...update.progress,
+              jobId: update.progress.jobId || update.progress.job_id || update.id || result.job_id,
+            }));
           }
           if (update.progress?.stage?.startsWith("coder_")) {
             setCoderBuildProgress((current) => ({
@@ -577,6 +583,7 @@ export default function Chat() {
               {bizBrowserProgress && (
                 <BizBrowserPreview
                   streamId={bizBrowserProgress.streamId || bizBrowserProgress.stream_id}
+                  jobId={bizBrowserProgress.jobId || bizBrowserProgress.job_id}
                   liveFrameUrl={bizBrowserProgress.liveFrameUrl || bizBrowserProgress.live_frame_url}
                   streamOpen={bizBrowserProgress.stream_open !== false}
                   liveStreamUnavailable={Boolean(bizBrowserProgress.live_stream_unavailable)}

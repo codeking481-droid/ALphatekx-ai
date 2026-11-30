@@ -1233,18 +1233,22 @@ export async function resumeExecutionAfterApproval({
   })
   throwIfAborted(signal)
 
-  const bizBrowserScreenshot = getBizBrowserScreenshot(
-    getBizBrowserOutput(continuation.planGraph, executionReport),
-  )
+  const bizBrowserOutput = getBizBrowserOutput(continuation.planGraph, executionReport)
+  const bizBrowserScreenshot = getBizBrowserScreenshot(bizBrowserOutput)
+  const bizBrowserReply = executionReport.complete
+    ? renderBizBrowserResult(bizBrowserOutput)
+    : null
   const verifiedExternalAction = hasVerifiedExternalAction(executionReport)
   const seriesDay = /\bDay\s+\d+\/\d+\b/i.exec(continuation.request)?.[0]
-  let reply = executionReport.complete && !(continuation.objective.requiresExternalAction && !verifiedExternalAction)
-    ? null
-    : renderIncompleteExecution(
-        executionReport,
-        continuation.planGraph,
-        continuation.objective.requiresExternalAction && !verifiedExternalAction,
-      )
+  let reply = bizBrowserReply || (
+    executionReport.complete && !(continuation.objective.requiresExternalAction && !verifiedExternalAction)
+      ? null
+      : renderIncompleteExecution(
+          executionReport,
+          continuation.planGraph,
+          continuation.objective.requiresExternalAction && !verifiedExternalAction,
+        )
+  )
   if (continuation.automationRunId && denied) {
       reply = `${seriesDay ? `${seriesDay} was rejected. ` : 'This draft was rejected. '}Want me to rewrite it? The next scheduled draft will still run.`
   }

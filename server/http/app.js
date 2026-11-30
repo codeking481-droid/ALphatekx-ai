@@ -242,8 +242,9 @@ app.get('/api/computer/biz-browser/health', async (_req, res) => {
 app.get('/api/computer/live/:streamId/frame', requireUser, async (req, res, next) => {
   try {
     if (!isUuid(req.params.streamId)) return res.status(400).json({ error: 'The live video stream ID is invalid.' })
+    if (!isUuid(req.query.jobId)) return res.status(400).json({ error: 'The chat job ID is invalid.' })
     const stream = app.get('bizBrowserStreamServer')?.getFrame(req.params.streamId)
-    if (!stream) return res.status(404).json({ error: 'Live video stream not found.' })
+    if (!stream || stream.jobId !== req.query.jobId) return res.status(404).json({ error: 'Live video stream not found.' })
     const ownership = await pool.query(
       'SELECT 1 FROM jobs WHERE id = $1 AND user_id = $2',
       [stream.jobId, req.user.id],

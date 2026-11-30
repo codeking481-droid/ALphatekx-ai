@@ -15,7 +15,10 @@ test('authenticated Biz Browser WebSocket viewers receive live binary frames', a
   const streamServer = attachBizBrowserStreamServer(server, {
     secret,
     allowedOrigins: ['https://biz.test'],
-    authorizeViewer: async (_request, jobId) => jobId === 'job-1' ? 'user-1' : null,
+    authorizeViewer: async (request, jobId) => {
+      assert.equal(request.headers.cookie, 'biz_session=valid')
+      return jobId === 'job-1' ? 'user-1' : null
+    },
   })
   server.listen(0, '127.0.0.1')
   await once(server, 'listening')
@@ -46,9 +49,29 @@ test('authenticated Biz Browser WebSocket viewers receive live binary frames', a
         resolve()
       }, 10)
     })
-    const viewerUrl = new URL(`/api/computer/live/${publisher.streamId}?role=viewer`, apiUrl)
+    const missingJobUrl = new URL(`/api/computer/live/${publisher.streamId}?role=viewer`, apiUrl)
+    missingJobUrl.protocol = 'ws:'
+    const missingJobViewer = new WebSocket(missingJobUrl, {
+      origin: 'https://biz.test',
+      headers: { cookie: 'biz_session=valid' },
+    })
+    missingJobViewer.on('error', () => {})
+    const missingJobStatus = await new Promise((resolve, reject) => {
+      const timeout = setTimeout(() => reject(new Error('Timed out waiting for the missing-job rejection.')), 2_000)
+      missingJobViewer.once('unexpected-response', (_request, response) => {
+        clearTimeout(timeout)
+        response.resume()
+        resolve(response.statusCode)
+      })
+    })
+    assert.equal(missingJobStatus, 403)
+
+    const viewerUrl = new URL(`/api/computer/live/${publisher.streamId}?role=viewer&jobId=job-1`, apiUrl)
     viewerUrl.protocol = 'ws:'
-    viewer = new WebSocket(viewerUrl, { origin: 'https://biz.test' })
+    viewer = new WebSocket(viewerUrl, {
+      origin: 'https://biz.test',
+      headers: { cookie: 'biz_session=valid' },
+    })
     const frameReceived = new Promise((resolve, reject) => {
       const timeout = setTimeout(() => reject(new Error('Timed out waiting for a live frame.')), 2_000)
       viewer.on('message', (data, isBinary) => {

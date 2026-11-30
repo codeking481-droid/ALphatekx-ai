@@ -3,24 +3,29 @@ import { api } from "../../api/client.js";
 
 const h = React.createElement;
 
-function getLiveVideoUrl(streamId) {
-  const url = new URL(`/api/computer/live/${encodeURIComponent(streamId)}?role=viewer`, window.location.origin);
+export function getLiveVideoUrl(streamId, jobId, origin = window.location.origin) {
+  if (!jobId) throw new Error("Missing jobId for Biz Computer live video.");
+  const url = new URL(`/api/computer/live/${encodeURIComponent(streamId)}`, origin);
   url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
+  url.searchParams.set("role", "viewer");
+  url.searchParams.set("jobId", jobId);
   return url.toString();
 }
 
-export function fetchBizBrowserFrame(streamId, requestFrame = api.computer.liveFrame, liveFrameUrl) {
-  return requestFrame(streamId, undefined, liveFrameUrl);
+export function fetchBizBrowserFrame(streamId, requestFrame = api.computer.liveFrame, liveFrameUrl, jobId) {
+  return requestFrame(streamId, undefined, liveFrameUrl, jobId);
 }
 
 export function mergeBizBrowserProgress(current, update) {
   const streamId = update.streamId || update.stream_id || current?.streamId || current?.stream_id;
+  const jobId = update.jobId || update.job_id || current?.jobId || current?.job_id;
   const liveFrameUrl = update.liveFrameUrl || update.live_frame_url ||
     current?.liveFrameUrl || current?.live_frame_url;
   const merged = {
     ...current,
     ...update,
     ...(streamId ? { streamId, stream_id: streamId } : {}),
+    ...(jobId ? { jobId, job_id: jobId } : {}),
     ...(liveFrameUrl ? { liveFrameUrl, live_frame_url: liveFrameUrl } : {}),
     screenshot: update.screenshot || current?.screenshot,
     steps: update.steps || current?.steps,
@@ -38,16 +43,30 @@ export function BizBrowserScreenshot({ screenshot }) {
   });
 }
 
-export default function LiveVideo({ streamId, liveFrameUrl, fallbackScreenshot, steps = [], onStreamEnded }) {
+export default function LiveVideo({
+  streamId,
+  jobId,
+  liveFrameUrl,
+  fallbackScreenshot,
+  steps = [],
+  onStreamEnded,
+}) {
   const canvasRef = useRef(null);
-  const [connectionState, setConnectionState] = useState(streamId ? "connecting" : "failed");
-  const [connectionError, setConnectionError] = useState("");
+  const [connectionState, setConnectionState] = useState(streamId && jobId ? "connecting" : "failed");
+  const [connectionError, setConnectionError] = useState(
+    !jobId ? "Missing jobId; the viewer cannot be authenticated to this chat job." : "",
+  );
   const [viewerCount, setViewerCount] = useState(0);
   const [retryVersion, setRetryVersion] = useState(0);
 
   useEffect(() => {
-    if (!streamId) {
+    if (!streamId || !jobId) {
       setConnectionState("failed");
+      const reason = !jobId
+        ? "Missing jobId; the viewer cannot be authenticated to this chat job."
+        : "Missing streamId; there is no Biz Computer stream to connect to.";
+      setConnectionError(reason);
+      console.error("[Biz Computer] Live video cannot connect.", { streamId, jobId, reason });
       return undefined;
     }
 
@@ -59,11 +78,11 @@ export default function LiveVideo({ streamId, liveFrameUrl, fallbackScreenshot, 
     let pollInFlight = false;
     let streamEnded = false;
     let lastReportedError = "";
-    console.info("[Biz Computer] Connecting live viewer.", { streamId, liveFrameUrl });
+    console.info("[Biz Computer] Connecting live viewer.", { streamId, jobId, liveFrameUrl });
     const reportError = (reason) => {
       setConnectionError(reason);
       if (reason !== lastReportedError) {
-        console.warn("[Biz Computer] Live video connection issue.", { streamId, liveFrameUrl, reason });
+        console.warn("[Biz Computer] Live video connection issue.", { streamId, jobId, liveFrameUrl, reason });
         lastReportedError = reason;
       }
     };
@@ -105,7 +124,7 @@ export default function LiveVideo({ streamId, liveFrameUrl, fallbackScreenshot, 
       if (!active || pollInFlight || streamEnded) return;
       pollInFlight = true;
       try {
-        const frame = await fetchBizBrowserFrame(streamId, api.computer.liveFrame, liveFrameUrl);
+        const frame = await fetchBizBrowserFrame(streamId, api.computer.liveFrame, liveFrameUrl, jobId);
         if (frame) await drawFrame(frame, { fromPolling: true });
       } catch (error) {
         if (active && !streamEnded) {
@@ -126,7 +145,7 @@ export default function LiveVideo({ streamId, liveFrameUrl, fallbackScreenshot, 
       if (!active) return;
       setConnectionState("connecting");
       try {
-        socket = new WebSocket(getLiveVideoUrl(streamId));
+        socket = new WebSocket(getLiveVideoUrl(streamId, jobId));
       } catch (error) {
         setConnectionState("failed");
         reportError(error.message || "The live video WebSocket could not be opened.");
@@ -189,7 +208,7 @@ export default function LiveVideo({ streamId, liveFrameUrl, fallbackScreenshot, 
       stopPolling();
       socket?.close();
     };
-  }, [liveFrameUrl, onStreamEnded, streamId, retryVersion]);
+  }, [jobId, liveFrameUrl, onStreamEnded, streamId, retryVersion]);
 
   const retryLive = useCallback(() => {
     setConnectionState("connecting");
@@ -251,6 +270,7 @@ export default function LiveVideo({ streamId, liveFrameUrl, fallbackScreenshot, 
 
 export function BizBrowserPreview({
   streamId,
+  jobId,
   liveFrameUrl,
   streamOpen = true,
   liveStreamUnavailable = false,
@@ -259,10 +279,13 @@ export function BizBrowserPreview({
   steps = [],
   onStreamEnded,
 }) {
-  if (streamId && streamOpen && !liveStreamUnavailable) {
-    return h(LiveVideo, { streamId, liveFrameUrl, fallbackScreenshot, steps, onStreamEnded });
+  if (streamId && streamOpen && jobId && !liveStreamUnavailable) {
+    return h(LiveVideo, { streamId, jobId, liveFrameUrl, fallbackScreenshot, steps, onStreamEnded });
   }
-  if (!fallbackScreenshot && !connectionError) return null;
+  const fallbackError = connectionError || (streamId && streamOpen && !jobId
+    ? "Missing jobId; the live viewer cannot be authenticated to this chat job."
+    : null);
+  if (!fallbackScreenshot && !fallbackError) return null;
 
   return h(
     "section",
@@ -273,8 +296,8 @@ export function BizBrowserPreview({
       alt: "Screenshot of Biz Computer",
       className: "max-h-96 w-full bg-black object-contain",
     }),
-    connectionError && h("p", { role: "status", className: "px-3 py-2 text-xs text-muted-foreground" },
-      `Live video unavailable: ${connectionError}`),
+    fallbackError && h("p", { role: "status", className: "px-3 py-2 text-xs text-muted-foreground" },
+      `Live video unavailable: ${fallbackError}`),
     Array.isArray(steps) && steps.length > 0 && h(
       "ol",
       { className: "space-y-1 px-3 py-2 text-[11px] text-muted-foreground" },

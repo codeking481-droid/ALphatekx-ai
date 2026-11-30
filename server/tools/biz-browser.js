@@ -29,7 +29,7 @@ export function registerBizBrowserTool(options = {}) {
     execute: async ({ input, userId, database, signal, onProgress, jobId }) => {
       const searchTool = getTool('web_search')
       const streamId = randomUUID()
-      const liveFrameUrl = getBizBrowserLiveFrameUrl(streamId)
+      const liveFrameUrl = getBizBrowserLiveFrameUrl(streamId, jobId)
       let framePublisher
       let streamUnavailable = false
       let streamUnavailableReason = null
@@ -81,6 +81,7 @@ export function registerBizBrowserTool(options = {}) {
           onProgress,
           framePublisher,
           streamId,
+          jobId,
           liveFrameUrl,
           streamUnavailable,
           streamUnavailableReason,

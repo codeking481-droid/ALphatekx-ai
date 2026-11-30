@@ -7,8 +7,9 @@ const TOKEN_TTL_MS = 15 * 60_000
 const MAX_FRAME_BYTES = 128 * 1024
 const MIN_FRAME_INTERVAL_MS = 100
 
-export function getBizBrowserLiveFrameUrl(streamId) {
-  return `/api/computer/live/${encodeURIComponent(streamId)}/frame`
+export function getBizBrowserLiveFrameUrl(streamId, jobId) {
+  const path = `/api/computer/live/${encodeURIComponent(streamId)}/frame`
+  return jobId ? `${path}?jobId=${encodeURIComponent(jobId)}` : path
 }
 
 export function attachBizBrowserStreamServer(server, {
@@ -94,6 +95,9 @@ export function attachBizBrowserStreamServer(server, {
     const stream = streams.get(streamId)
     if (!stream || stream.producer.readyState !== WebSocket.OPEN) {
       return rejectUpgrade(socket, 404, 'Live video stream not found')
+    }
+    if (url.searchParams.get('jobId') !== stream.jobId) {
+      return rejectUpgrade(socket, 403, 'Chat job mismatch')
     }
     let userId
     try {

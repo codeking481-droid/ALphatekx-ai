@@ -7,12 +7,14 @@ import LiveVideo, {
   BizBrowserPreview,
   BizBrowserScreenshot,
   fetchBizBrowserFrame,
+  getLiveVideoUrl,
   mergeBizBrowserProgress,
 } from '../../src/components/chat/LiveVideo.js'
 
 test('LiveVideo renders a canvas stream surface instead of a static image by default', () => {
   const markup = renderToStaticMarkup(React.createElement(LiveVideo, {
     streamId: 'stream-1',
+    jobId: 'job-1',
     fallbackScreenshot: 'data:image/jpeg;base64,abc',
     steps: ['Opened browser'],
   }))
@@ -49,6 +51,7 @@ test('BizBrowserPreview exposes the publisher failure reason with the screenshot
 test('BizBrowserPreview renders live video for an open stream', () => {
   const markup = renderToStaticMarkup(React.createElement(BizBrowserPreview, {
     streamId: 'stream-1',
+    jobId: 'job-1',
     streamOpen: true,
     fallbackScreenshot: 'data:image/jpeg;base64,abc',
   }))
@@ -61,11 +64,13 @@ test('Biz Browser stream metadata flows from progress into the Chat viewer', asy
   const progress = mergeBizBrowserProgress(null, {
     stage: 'biz_browser',
     streamId: 'stream-123',
-    liveFrameUrl: '/api/computer/live/stream-123/frame',
+    jobId: 'job-456',
+    liveFrameUrl: '/api/computer/live/stream-123/frame?jobId=job-456',
     screenshot: 'data:image/jpeg;base64,abc',
   })
   const markup = renderToStaticMarkup(React.createElement(BizBrowserPreview, {
     streamId: progress.streamId,
+    jobId: progress.jobId,
     liveFrameUrl: progress.liveFrameUrl,
     fallbackScreenshot: progress.screenshot,
   }))
@@ -73,10 +78,33 @@ test('Biz Browser stream metadata flows from progress into the Chat viewer', asy
   await fetchBizBrowserFrame(progress.streamId, (...args) => {
     frameRequest = args
     return null
-  }, progress.liveFrameUrl)
+  }, progress.liveFrameUrl, progress.jobId)
 
   assert.match(markup, /aria-label="Biz Computer live video"/)
-  assert.deepEqual(frameRequest, ['stream-123', undefined, '/api/computer/live/stream-123/frame'])
+  assert.deepEqual(frameRequest, [
+    'stream-123',
+    undefined,
+    '/api/computer/live/stream-123/frame?jobId=job-456',
+    'job-456',
+  ])
+})
+
+test('LiveVideo WebSocket viewer includes the job ID and missing IDs are explicit', () => {
+  const viewerUrl = new URL(getLiveVideoUrl(
+    '123e4567-e89b-42d3-a456-426614174000',
+    '123e4567-e89b-42d3-a456-426614174001',
+    'https://biz.test',
+  ))
+  const missingJobMarkup = renderToStaticMarkup(React.createElement(LiveVideo, {
+    streamId: '123e4567-e89b-42d3-a456-426614174000',
+    fallbackScreenshot: 'data:image/jpeg;base64,abc',
+  }))
+
+  assert.equal(viewerUrl.protocol, 'wss:')
+  assert.equal(viewerUrl.searchParams.get('role'), 'viewer')
+  assert.equal(viewerUrl.searchParams.get('jobId'), '123e4567-e89b-42d3-a456-426614174001')
+  assert.match(missingJobMarkup, /Missing jobId; the viewer cannot be authenticated to this chat job\./)
+  assert.throws(() => getLiveVideoUrl('stream-1', null, 'https://biz.test'), /Missing jobId/)
 })
 
 test('BizBrowserPreview replaces an ended stream with its screenshot', () => {
@@ -104,9 +132,9 @@ test('LiveVideo polling fetches private JPEG frames without caching', async () =
   const frame = await api.computer.liveFrame('stream-1', async (...args) => {
     request = args
     return { status: 200, ok: true, blob: async () => expectedFrame }
-  }, '/api/computer/live/stream-1/frame')
+  }, '/api/computer/live/stream-1/frame?jobId=job-1', 'job-1')
 
-  assert.equal(request[0], '/api/computer/live/stream-1/frame')
+  assert.equal(request[0], '/api/computer/live/stream-1/frame?jobId=job-1')
   assert.equal(request[1].credentials, 'include')
   assert.equal(request[1].cache, 'no-store')
   assert.equal(request[1].headers.accept, 'image/jpeg')

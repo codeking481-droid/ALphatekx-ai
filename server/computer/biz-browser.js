@@ -20,6 +20,7 @@ export async function browsePublicPage({
   onProgress = async () => {},
   framePublisher = null,
   streamId = null,
+  jobId = null,
   liveFrameUrl = null,
   streamUnavailable = false,
   streamUnavailableReason = null,
@@ -32,7 +33,9 @@ export async function browsePublicPage({
   const normalizedTopic = typeof topic === 'string' ? topic.trim() : ''
   const activeStreamId = framePublisher?.streamId || streamId
   const activeLiveFrameUrl = liveFrameUrl ||
-    (activeStreamId ? `/api/computer/live/${encodeURIComponent(activeStreamId)}/frame` : null)
+    (activeStreamId
+      ? `/api/computer/live/${encodeURIComponent(activeStreamId)}/frame${jobId ? `?jobId=${encodeURIComponent(jobId)}` : ''}`
+      : null)
   const streamProgress = activeStreamId
     ? {
         stream_id: activeStreamId,

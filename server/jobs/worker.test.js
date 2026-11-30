@@ -54,8 +54,8 @@ test('approval continuation executes and resumes in the worker process', async (
       input: { message: 'Search for current AI news', attachments: [] },
     }),
     heartbeat: async () => ({ cancelRequested: false }),
-    runApprovedTool: async ({ approvalId }) => {
-      calls.push(`tool:${approvalId}`)
+    runApprovedTool: async ({ approvalId, jobId }) => {
+      calls.push(`tool:${approvalId}:${jobId}`)
       return { status: 'verified', result: { results: [] } }
     },
     resumeApproval: async ({ approvalId, approvalResult, jobId, workerId }) => {
@@ -64,7 +64,7 @@ test('approval continuation executes and resumes in the worker process', async (
   })
 
   assert.equal(await worker.runNext(), true)
-  assert.deepEqual(calls, ['tool:approval-1', 'resume:approval-1:verified:job-2:worker-2'])
+  assert.deepEqual(calls, ['tool:approval-1:job-2', 'resume:approval-1:verified:job-2:worker-2'])
 })
 
 test('worker restart recovery requeues only expired running jobs and fails exhausted attempts', async () => {

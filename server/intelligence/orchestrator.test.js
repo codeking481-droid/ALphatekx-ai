@@ -12,7 +12,7 @@ import { registerSheetsTools } from '../tools/sheets.js'
 import { registerCalendarTools } from '../tools/calendar.js'
 import { registerGmailTools } from '../tools/gmail.js'
 import { registerAutomationTool } from '../automations/service.js'
-import { processChatRequest } from './orchestrator.js'
+import { processChatRequest, resumeExecutionAfterApproval } from './orchestrator.js'
 
 const USER_ID = 'user-1'
 const CONVERSATION_ID = 'conversation-1'
@@ -123,7 +123,10 @@ function createDatabase({ history = [], memories = [], pendingApprovalContext = 
       return { rows: [...history, ...state.persistedMessages].slice(-24).reverse() }
     }
     if (sql.includes('FROM jobs j')) {
-      return { rows: pendingApprovalContext ? [pendingApprovalContext] : [] }
+      return { rows: state.pendingApprovalContext ? [state.pendingApprovalContext] : [] }
+    }
+    if (sql.includes('FROM approval_requests a')) {
+      return { rows: state.pendingApprovalContext ? [state.pendingApprovalContext] : [] }
     }
     if (sql.includes('FROM memory_records')) return { rows: memories }
     if (sql.includes('FROM oauth_tokens') || sql.includes('FROM integration_accounts')) return { rows: [] }
@@ -236,6 +239,9 @@ function createDatabase({ history = [], memories = [], pendingApprovalContext = 
             }],
           }
         }
+        if (sql.includes('SELECT id, message_count FROM conversations')) {
+          return { rowCount: 1, rows: [{ id: CONVERSATION_ID, message_count: state.persistedMessages.length }] }
+        }
         if (sql.includes('SELECT id FROM memory_records')) {
           const exists = state.persistedMemories.some((memory) =>
             memory.userId === values[0] && memory.projectId === values[1] &&
@@ -254,6 +260,15 @@ function createDatabase({ history = [], memories = [], pendingApprovalContext = 
           return { rowCount: 1, rows: [memory] }
         }
         if (sql.includes('FROM projects')) return { rowCount: 1, rows: [{ id: PROJECT_ID }] }
+        if (sql.includes("metadata->>'taskId' AS plan_task_id FROM tasks")) {
+          return {
+            rows: state.persistedTasks.map(({ id, values: taskValues }) => ({
+              id,
+              plan_task_id: JSON.parse(taskValues[6]).taskId,
+            })),
+          }
+        }
+        if (sql.includes('UPDATE tasks SET status')) return { rowCount: 1, rows: [] }
         if (sql.includes('FROM agent_runs r JOIN agent_definitions')) {
           const run = state.agentRuns.find(({ id }) => id === values[0])
           return run
@@ -630,6 +645,89 @@ test('completed Biz Browser result persists its screenshot in the assistant mess
     assert.equal(result.screenshot, screenshot)
     assert.equal(assistantMessage.metadata.screenshot, screenshot)
     assert.equal(database.state.completedJobs[0].screenshot, screenshot)
+  } finally {
+    unregisterBrowser()
+  }
+})
+
+test('Biz Browser approval resume returns verified browsing evidence when synthesis fails', async () => {
+  const screenshot = 'data:image/jpeg;base64,/9j/2Q=='
+  const unregisterBrowser = registerTool({
+    id: 'biz_browser_browse',
+    name: 'Browse with Biz Computer',
+    description: 'Browse public websites in Biz Computer.',
+    inputSchema: {
+      type: 'object',
+      properties: { topic: { type: 'string' } },
+      required: ['topic'],
+      additionalProperties: false,
+    },
+    permissions: ['tool:approved'],
+    requiresApproval: true,
+    validate: (input) => typeof input?.topic === 'string',
+    execute: async () => ({ accepted: true }),
+  })
+
+  try {
+    const database = createDatabase()
+    const { registry, calls } = createRegistry({
+      handlers: {
+        'mock-primary': {
+          synthesis: () => {
+            throw new Error('Provider synthesis failed after browsing.')
+          },
+        },
+      },
+    })
+    const paused = await request({
+      database,
+      registry,
+      computerMode: 'biz',
+      message: 'Open browser and browse Dreamina AI',
+    })
+    const approval = database.state.approvals[0]
+    const execution = database.state.toolExecutions[0]
+    const agentRun = database.state.agentRuns[0]
+    assert.equal(paused.execution.status, 'awaiting_approval')
+    assert.ok(agentRun.input.continuation)
+
+    database.state.pendingApprovalContext = {
+      approval_status: 'approved',
+      tool_status: 'completed',
+      tool_id: execution.toolId,
+      tool_input: execution.input,
+      agent_run_id: agentRun.id,
+      agent_status: 'running',
+      input: agentRun.input,
+    }
+
+    const resumed = await resumeExecutionAfterApproval({
+      userId: USER_ID,
+      approvalId: approval.id,
+      approvalResult: {
+        status: 'verified',
+        result: {
+          url: 'https://dreamina.capcut.com/',
+          title: 'Dreamina',
+          free: 'yes',
+          free_evidence: ['The page advertises a free plan.'],
+          screenshot,
+        },
+        verification: { method: 'Browser result verified.' },
+        evidence: [{ kind: 'tool_execution', toolId: execution.toolId, status: 'verified' }],
+        agentRunId: agentRun.id,
+      },
+      registry,
+      database,
+    })
+
+    assert.match(resumed.reply, /Biz Computer opened \[Dreamina\]/)
+    assert.match(resumed.reply, /The page advertises a free plan/)
+    assert.equal(resumed.screenshot, screenshot)
+    assert.equal(calls.some(({ stage }) => stage === 'synthesis'), false)
+    const finalMessage = database.state.persistedMessages.filter(({ role }) => role === 'assistant').at(-1)
+    assert.equal(finalMessage.content, resumed.reply)
+    assert.equal(finalMessage.metadata.screenshot, screenshot)
   } finally {
     unregisterBrowser()
   }
