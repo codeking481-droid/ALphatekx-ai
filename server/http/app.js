@@ -8,7 +8,7 @@ import { config } from '../config.js'
 import { providerRegistry } from '../providers/registry.js'
 import { deleteConversation, getConversation, getMessages, listConversations } from '../conversations/repository.js'
 import { getOwnedFile, MAX_FILE_BYTES, saveUpload } from '../files/service.js'
-import { cancelOwnedJob, getOwnedJob, submitChatJob } from '../jobs/service.js'
+import { cancelOwnedJob, getOwnedJob, getRecentJobNotifications, submitChatJob } from '../jobs/service.js'
 import { createMemory, deleteAllMemories, deleteMemory, listMemories, updateMemory } from '../memory/service.js'
 import {
   createProject,
@@ -970,6 +970,16 @@ app.post('/api/chat', requireUser, chatRateLimit, requireObjectBody, async (req,
       status: job.status,
       progress: job.progress,
       project_id: projectId,
+    })
+  } catch (error) {
+    next(error)
+  }
+})
+
+app.get('/api/jobs/recent-notifications', requireUser, async (req, res, next) => {
+  try {
+    res.json({
+      items: await getRecentJobNotifications({ userId: req.user.id, database: pool }),
     })
   } catch (error) {
     next(error)

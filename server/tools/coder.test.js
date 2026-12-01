@@ -9,7 +9,7 @@ import { parsePlanGraph } from '../intelligence/plan-graph.js'
 
 const USER_ID = 'coder-tools-test'
 
-test('coder tool workflow retains four individually approval-gated ordered actions', () => {
+test('explicit publish and deploy workflows retain separately approved ordered actions', () => {
   const unregister = registerCoderTools()
   try {
     const allowedToolIds = ['coder_create_project', 'coder_build_project', 'github_push', 'cloudflare_deploy']
@@ -48,12 +48,12 @@ test('coder tool workflow retains four individually approval-gated ordered actio
         }),
         toolTask('build-project', 'coder_build_project', { project_name: 'skin-snap' }, ['create-project']),
         toolTask('push-project', 'github_push', { project_name: 'skin-snap' }, ['build-project']),
-        toolTask('deploy-project', 'cloudflare_deploy', { project_name: 'skin-snap' }, ['push-project']),
+        toolTask('deploy-project', 'cloudflare_deploy', { project_name: 'skin-snap' }, ['build-project']),
       ],
     }), {
       allowedToolIds,
       requiresExternalAction: true,
-      toolContext: { coderWorkflow: true },
+      toolContext: { coderWorkflow: { pushToGithub: true, deployToCloudflare: true } },
     })
 
     assert.deepEqual(graph.tasks.map((task) => task.id), [
@@ -64,7 +64,62 @@ test('coder tool workflow retains four individually approval-gated ordered actio
     ])
     assert.deepEqual(graph.tasks[1].dependencies, ['create-project'])
     assert.deepEqual(graph.tasks[2].dependencies, ['build-project'])
-    assert.deepEqual(graph.tasks[3].dependencies, ['push-project'])
+    assert.deepEqual(graph.tasks[3].dependencies, ['build-project'])
+  } finally {
+    unregister()
+  }
+})
+
+test('a project request needs only creation and build unless publication is requested', () => {
+  const unregister = registerCoderTools()
+  try {
+    const allowedToolIds = ['coder_create_project', 'coder_build_project']
+    const createTask = {
+      id: 'create-project',
+      description: 'Create a portfolio project.',
+      type: 'tool',
+      requiredInputs: [{ kind: 'tool_output', description: 'Created project', toolId: 'coder_create_project' }],
+      dependencies: [],
+      expectedOutput: 'Project files created',
+      acceptanceCriteria: ['Project files created'],
+      riskClassification: 'medium',
+      requiredCapability: 'tool_execution',
+      specialistRole: 'execution',
+      maxAttempts: 1,
+      completionConditions: ['Files created'],
+      toolInput: {
+        project_name: 'portfolio',
+        files: [
+          { path: 'package.json', content: '{"scripts":{"build":"vite build"}}' },
+          { path: 'index.html', content: '<main>Portfolio</main>' },
+        ],
+      },
+    }
+    const buildTask = {
+      id: 'build-project',
+      description: 'Build the portfolio.',
+      type: 'tool',
+      requiredInputs: [
+        { kind: 'tool_output', description: 'Built project', toolId: 'coder_build_project' },
+        { kind: 'task_output', description: 'Created project', sourceTaskId: 'create-project' },
+      ],
+      dependencies: ['create-project'],
+      expectedOutput: 'Build passed',
+      acceptanceCriteria: ['Build passed'],
+      riskClassification: 'medium',
+      requiredCapability: 'tool_execution',
+      specialistRole: 'execution',
+      maxAttempts: 1,
+      completionConditions: ['Build passed'],
+      toolInput: { project_name: 'portfolio' },
+    }
+    const graph = parsePlanGraph(JSON.stringify({ tasks: [createTask, buildTask] }), {
+      allowedToolIds,
+      requiresExternalAction: true,
+      toolContext: { coderWorkflow: { pushToGithub: false, deployToCloudflare: false } },
+    })
+
+    assert.deepEqual(graph.tasks.map((task) => task.requiredInputs[0].toolId), allowedToolIds)
   } finally {
     unregister()
   }

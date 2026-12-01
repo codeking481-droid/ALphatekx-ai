@@ -6,7 +6,7 @@ import { recoverStaleExecutions } from './tools/executor.js'
 import { syncToolDefinitions } from './tools/sync.js'
 import { registerWebSearchTool } from './tools/web-search.js'
 import { registerTimeNowTool } from './tools/time-now.js'
-import { registerAutomationTool } from './automations/service.js'
+import { executeAutomationStep, registerAutomationTool } from './automations/service.js'
 import { registerGmailTools } from './tools/gmail.js'
 import { registerSheetsTools } from './tools/sheets.js'
 import { registerCalendarTools } from './tools/calendar.js'
@@ -82,7 +82,13 @@ const processAutomations = async () => {
   if (automationsBusy || stopping) return
   automationsBusy = true
   try {
-    const result = await processDueAutomations({ database: pool })
+    const result = await processDueAutomations({
+      database: pool,
+      runStep: ({ automation, ...stepContext }) => withUserMcpTools(
+        { userId: automation.user_id, database: pool },
+        () => executeAutomationStep({ ...stepContext, automation, database: pool }),
+      ),
+    })
     if (result.length) log('info', 'automations.processed', { count: result.length, success: result.filter((item) => item.status === 'success').length })
   } catch (error) {
     log('error', 'automations.failed', { message: error.message })

@@ -21,18 +21,28 @@ export function parseAutomationRequest(message, timezone = null, now = new Date(
 
   const zone = validTimezone(timezone)
   const isTimeOnly = /\btell (?:me )?(?:the )?time\b/i.test(text) || /\btime_now\b/i.test(text)
-  const linkedin = /\blinkedin\b/i.test(text)
   let steps = isTimeOnly
     ? [{ toolId: 'time_now', input: { timezone: zone }, description: 'Tell me the current time.' }]
-    : linkedin
-      ? [{ toolId: 'linkedin_post', input: { text: extractAutomationText(text) }, description: 'Create a LinkedIn post for approval.' }]
-      : [{ toolId: 'time_now', input: { timezone: zone }, description: 'Tell me the current time.' }]
+    : [{
+        toolId: 'biz_chat_task',
+        input: { prompt: extractAutomationPrompt(text, timeMatch) },
+        description: 'Run the scheduled request through Biz tools and approval flow.',
+      }]
+  if (!isTimeOnly && !steps[0].input.prompt) return null
   if (monday && /\belse\b/i.test(text)) {
     const skinMatch = /\bpost\s+(.+?)\s+else\b/i.exec(text)
     const bizMatch = /\belse\s+(?:post\s+)?(.+)$/i.exec(text)
     steps = [
-      { toolId: 'linkedin_post', input: { text: (skinMatch?.[1] || 'SkinSnap').replace(/if it is monday/i, '').trim().slice(0, 3000) }, description: 'Post SkinSnap on Monday for approval.' },
-      { toolId: 'linkedin_post', input: { text: (bizMatch?.[1] || 'Biz').trim().slice(0, 3000) }, description: 'Post Biz outside Monday for approval.' },
+      {
+        toolId: 'biz_chat_task',
+        input: { prompt: `Post ${(skinMatch?.[1] || 'SkinSnap').replace(/if it is monday/i, '').trim()} on LinkedIn.` },
+        description: 'Prepare the Monday LinkedIn post and request approval.',
+      },
+      {
+        toolId: 'biz_chat_task',
+        input: { prompt: `Post ${(bizMatch?.[1] || 'Biz').trim()} on LinkedIn.` },
+        description: 'Prepare the alternate LinkedIn post and request approval.',
+      },
     ]
   }
 
@@ -217,12 +227,14 @@ export async function processDueAutomations({
     )
     try {
       const whatWasDone = await runAutomationSteps({ automation, now, runStep, runId: run.rows[0].id, runNumber, database })
+      const awaitingChatJobs = whatWasDone.some((item) => item.result?.queued === true)
       await database.query(
-        `UPDATE automation_runs SET status='success', what_was_done=$3::jsonb,
-         completed_at=now() WHERE id=$1 AND user_id=$2 AND status='running'`,
-        [run.rows[0].id, automation.user_id, JSON.stringify(whatWasDone)],
+        `UPDATE automation_runs SET status=$4, what_was_done=$3::jsonb,
+         completed_at=CASE WHEN $4='success' THEN now() ELSE NULL END
+         WHERE id=$1 AND user_id=$2 AND status='running'`,
+        [run.rows[0].id, automation.user_id, JSON.stringify(whatWasDone), awaitingChatJobs ? 'running' : 'success'],
       )
-      results.push({ id: automation.id, status: 'success' })
+      results.push({ id: automation.id, status: awaitingChatJobs ? 'running' : 'success' })
     } catch (error) {
       await database.query(
         `UPDATE automation_runs SET status='failed', error=$3, completed_at=now()
@@ -260,6 +272,28 @@ async function runAutomationSteps({ automation, now, runStep, runId, runNumber, 
 }
 
 export async function executeAutomationStep({ automation, step, runId, runNumber, database }) {
+  if (step.toolId === 'biz_chat_task') {
+    const prompt = typeof step.input?.prompt === 'string' ? step.input.prompt.trim() : ''
+    if (!prompt || prompt.length > 2000) throw new Error('The scheduled Biz task prompt is missing or too long.')
+    const conversationId = typeof step.input.conversation_id === 'string'
+      ? step.input.conversation_id
+      : null
+    const job = await submitChatJob({
+      userId: automation.user_id,
+      conversationId,
+      projectId: automation.project_id || null,
+      timezone: automation.timezone,
+      requestId: `automation-${runId}`,
+      automationRunId: runId,
+      database,
+      message: [
+        `Scheduled automation "${automation.name}" is running its approved step.`,
+        `User's scheduled request: ${prompt}`,
+        'Use the connected read-only or approval-gated tools that are relevant. Any external side effect must create a normal approval and wait for the user to click Approve; never bypass approval.',
+      ].join('\n'),
+    })
+    return { queued: true, jobId: job.id }
+  }
   if (step.toolId === 'linkedin_series_draft') {
     const topic = typeof step.input?.topic === 'string' ? step.input.topic.trim() : ''
     const totalRuns = Number(step.input?.totalRuns)
@@ -298,9 +332,11 @@ export async function executeAutomationStep({ automation, step, runId, runNumber
   }
   const tool = getTool(step.toolId)
   if (!tool) throw new Error(`Tool ${step.toolId} is not registered.`)
-  if (tool.requiresApproval) throw new Error(`${step.toolId} requires approval and cannot run automatically without an approved automation step.`)
+  if (tool.requiresApproval || tool.readOnly !== true) {
+    throw new Error(`${step.toolId} is not a read-only automation step. Route it through Biz so it can request approval before acting.`)
+  }
   if (!tool.validate(step.input || {})) throw new Error(`Automation step ${step.toolId} has invalid input.`)
-  return tool.execute({ input: step.input || {}, userId: null })
+  return tool.execute({ input: step.input || {}, userId: automation.user_id, database })
 }
 
 export function nextScheduledRun(schedule, timezone, now = new Date()) {
@@ -364,10 +400,17 @@ function validTimezone(timezone) {
   }
 }
 
-function extractAutomationText(text) {
-  const postMatch = /\b(?:post|publish)\s+(.+?)\s+to\s+linkedin/i.exec(text)
-  if (postMatch) return postMatch[1].trim().slice(0, 3000)
-  return text.replace(/\b(?:every day|daily|every monday|at\s+\d{1,2}(?::\d{2})?\s*(?:am|pm))\b/gi, '').trim().slice(0, 3000) || 'Scheduled Biz update'
+function extractAutomationPrompt(text, timeMatch) {
+  const afterTime = text.slice(timeMatch.index + timeMatch[0].length)
+    .replace(/^[\s,.:;-]+/, '')
+    .trim()
+  if (afterTime) return afterTime.slice(0, 2000)
+  return text
+    .replace(/^\s*(?:every day|daily|every monday|every week|weekly)\b/i, '')
+    .replace(/\b(?:at\s*)?\d{1,2}(?::\d{2})?\s*(?:am|pm)\b/i, '')
+    .replace(/^[\s,.:;-]+/, '')
+    .trim()
+    .slice(0, 2000)
 }
 
 function validateAutomation({ name, triggerType, schedule, timezone, steps, conditions }) {

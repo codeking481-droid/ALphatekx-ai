@@ -12,10 +12,12 @@ export function applyMotionGraphicsCsp(html) {
       `${tag}<head><meta http-equiv="Content-Security-Policy" content="${MOTION_GRAPHIC_CSP}"></head>`)
 }
 
-
 function getMotionTitle(message) {
   const subject = /\b(?:for|about|featuring|called|named)\s+["“]?([^.!?\n,"”]+)["”]?/i.exec(message)?.[1]
-  const title = (subject || 'Biz').replace(/\b(?:using|with|in|on|as)\b.*$/i, '').trim()
+  const title = (subject || 'Biz')
+    .replace(/\b(?:using|with|in|on|as)\b.*$/i, '')
+    .replace(/^(?:a|an|the)\s+/i, '')
+    .trim()
   return title.slice(0, 80) || 'Biz'
 }
 
@@ -78,10 +80,7 @@ export function registerMotionGraphicsTool() {
       /^[a-z0-9][a-z0-9-]{0,80}\.html$/i.test(input.filename) &&
       isSafeMotionHtml(input.html) && isAnimatedMotionHtml(input.html),
     execute: async ({ input, userId }) => {
-      const html = input.html.replace(/<head\b[^>]*>/i, (head) =>
-        `${head}<meta http-equiv="Content-Security-Policy" content="${MOTION_GRAPHIC_CSP}">`)
-        .replace(/<html\b[^>]*>(?![\s\S]*<head\b)/i, (tag) =>
-          `${tag}<head><meta http-equiv="Content-Security-Policy" content="${MOTION_GRAPHIC_CSP}"></head>`)
+      const html = applyMotionGraphicsCsp(input.html)
       const file = Buffer.from(html, 'utf8')
       const artifact = await saveUpload({
         userId,

@@ -43,7 +43,9 @@ export async function createPlanGraph(registry, provider, {
     })
   } catch {
     const repairInstruction = toolContext.coderWorkflow
-      ? 'Regenerate the complete ordered coder workflow: create files, isolated build, GitHub push, then Cloudflare deployment. Preserve distinct approval-gated tool tasks and valid prerequisites.'
+      ? `Regenerate the requested coder workflow with coder_create_project then coder_build_project${toolContext.coderWorkflow.pushToGithub ? ', then github_push' : ''}${toolContext.coderWorkflow.deployToCloudflare ? ', and cloudflare_deploy' : ''}. Never add GitHub or deployment tasks unless explicitly requested. Preserve separate approvals and valid prerequisites.`
+      : toolContext.scheduleIntent?.mode === 'recurring' && toolContext.scheduleIntent.sameText === false
+        ? `Regenerate the LinkedIn recurring-post task with exactly ${toolContext.scheduleIntent.count} distinct publish-ready strings in toolInput.schedule.texts, along with the parsed schedule.`
       : 'For an external action, use exactly one matching registered tool and provide complete valid inputs.'
     const repairMessages = [
       request.messages[0],
@@ -84,7 +86,8 @@ export async function createPlanGraph(registry, provider, {
         toolContext,
       })
     } catch (repairError) {
-      const fallback = requiresExternalAction && !toolContext.coderWorkflow
+      const fallback = requiresExternalAction && !toolContext.coderWorkflow &&
+        !(toolContext.scheduleIntent?.mode === 'recurring' && toolContext.scheduleIntent.sameText === false)
         ? createFallbackToolPlan({ message, allowedToolIds, skill })
         : null
       if (!fallback) throw repairError

@@ -2,6 +2,7 @@ export function parseScheduleIntent(message, {
   timezone = null,
   now = new Date(),
   latestMessage = message,
+  defaultSameText = false,
 } = {}) {
   if (typeof message !== 'string' || !/\b(post|publish|linkedin)\b/i.test(message)) return null
   const text = message.toLowerCase()
@@ -9,9 +10,11 @@ export function parseScheduleIntent(message, {
   if (/\b(only now|right now|immediately)\b/i.test(latestMessage || '')) {
     return { mode: 'now', timezone: zone }
   }
-  if (!zone && /\b(?:schedule|scheduled|tomorrow|today|in \d+ hours?|in \d+ minutes?|every day|daily|weekly|every week|next week|for one week|for a week|for \d+ days?|posts?\s+total)\b/i.test(text)) {
+  const recurringSchedule = /\b(?:every day|daily|weekly|every week|recurring|for (?:one|a|1) week|for \d+ (?:days?|weeks?)|posts?\s+total)\b/i
+  const scheduleNeedsTimezone = /\b(?:schedule|scheduled|tomorrow|today|in \d+ hours?|in \d+ minutes?|next week|every day|daily|weekly|every week|recurring|for (?:one|a|1) week|for \d+ (?:days?|weeks?)|posts?\s+total)\b/i
+  if (!zone && scheduleNeedsTimezone.test(text)) {
     return {
-      mode: /\b(?:every day|daily|weekly|every week|for one week|for a week|for \d+ days?|posts?\s+total)\b/i.test(text) ? 'recurring' : 'scheduled',
+      mode: recurringSchedule.test(text) ? 'recurring' : 'scheduled',
       timezone: null,
       clarificationQuestion: 'What timezone should I use?',
     }
@@ -21,18 +24,13 @@ export function parseScheduleIntent(message, {
   const dailyCadence = /\b(every day|daily)\b/.test(text)
   const explicitDateRange = parseExplicitDateRange(message, now, zone)
   const recurring = dailyCadence ||
-    /\b(every week|weekly|recurring|next week|for one week|for a week|for \d+ days?)\b/i.test(text) ||
+    /\b(every week|weekly|recurring|next week|for (?:one|a|1) week|for \d+ days?)\b/i.test(text) ||
     Boolean(requestedCount || explicitDateRange?.count)
+  const defaultDailySeries = dailyCadence || /\bfor (?:one|a|1) week\b|\bfor 7 days?\b/i.test(text)
 
   if (recurring) {
-    if (durationDays && !dailyCadence && !requestedCount) {
-      return {
-        mode: 'recurring',
-        timezone: zone,
-        clarificationQuestion: 'How many posts per week, and what time each day? Example: 1 per day at 9am, or 3 posts total?',
-      }
-    }
-    const count = requestedCount || (dailyCadence ? durationDays || explicitDateRange?.count || 0 : explicitDateRange?.count || null)
+    const count = requestedCount || (dailyCadence ? durationDays || explicitDateRange?.count || 0 :
+      explicitDateRange?.count || (defaultDailySeries ? durationDays || 7 : null))
     if (!count) {
       return {
         mode: 'recurring',
@@ -59,7 +57,7 @@ export function parseScheduleIntent(message, {
     const intervalMinutes = durationDays && requestedCount && !dailyCadence
       ? Math.max(1, Math.round((durationDays - 1) / (requestedCount - 1))) * 1440
       : 1440
-    const time = parseClockTime(latestMessage) || parseClockTime(text)
+    const time = parseClockTime(latestMessage) || parseClockTime(text) || (defaultDailySeries ? '09:00' : null)
     if (!time) {
       return {
         mode: 'recurring',
@@ -69,7 +67,8 @@ export function parseScheduleIntent(message, {
         clarificationQuestion: 'What time should I schedule each post?',
       }
     }
-    if (!/\b(same text(?:\s+\d+\s+times?)?|reuse (?:the )?same|repeat (?:the )?same|different versions|different posts|unique posts)\b/i.test(text)) {
+    const textReuseChoice = getLastTextReuseChoice(text)
+    if (textReuseChoice === null && !defaultDailySeries) {
       return {
         mode: 'recurring',
         count,
@@ -92,7 +91,7 @@ export function parseScheduleIntent(message, {
       time,
       timezone: zone,
       scheduledAt,
-      sameText: getLastTextReuseChoice(text) !== 'different',
+      sameText: textReuseChoice === 'same' || (textReuseChoice === null && defaultSameText),
     }
   }
 
@@ -142,7 +141,9 @@ function parseDurationDays(text) {
   if (/\b(this week|next week)\b/.test(text)) return 7
   const numeric = /\bfor (\d+) days?\b/.exec(text)
   if (numeric) return Math.min(30, Math.max(1, Number(numeric[1])))
-  if (/\bfor (one|a) week\b/.test(text)) return 7
+  const numericWeeks = /\bfor ([1-4]) weeks?\b/.exec(text)
+  if (numericWeeks) return Number(numericWeeks[1]) * 7
+  if (/\bfor (one|a|1) week\b/.test(text)) return 7
   if (/\bfor two weeks\b/.test(text)) return 14
   return null
 }
@@ -208,10 +209,11 @@ function parseClockTime(text) {
 }
 
 function getLastTextReuseChoice(text) {
-  const sameTextMatches = [...text.matchAll(/\b(?:same text(?:\s+\d+\s+times?)?|reuse (?:the )?same|repeat (?:the )?same)\b/gi)]
+  const sameTextMatches = [...text.matchAll(/\b(?:same (?:post )?text(?:\s+\d+\s+times?)?|reuse (?:the )?same|repeat (?:the )?same)\b/gi)]
   const differentTextMatches = [...text.matchAll(/\b(?:different versions|different posts|unique posts)\b/gi)]
   const lastSame = sameTextMatches.at(-1)?.index ?? -1
   const lastDifferent = differentTextMatches.at(-1)?.index ?? -1
+  if (lastSame < 0 && lastDifferent < 0) return null
   return lastDifferent > lastSame ? 'different' : 'same'
 }
 

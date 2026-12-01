@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { buildPlanMessages, createFallbackToolPlan, parsePlanGraph } from '../intelligence/plan-graph.js'
 import { getTool } from './registry.js'
 import {
+  isAnimatedMotionHtml,
   isSafeMotionHtml,
   registerMotionGraphicsTool,
 } from './motion-graphics.js'
@@ -11,13 +12,18 @@ test('motion graphic output permits isolated inline animation scripts and reject
   const unregister = registerMotionGraphicsTool()
   try {
     const tool = getTool('motion_graphics_create')
-    const safeHtml = '<!doctype html><html><head><style>@keyframes intro { from {opacity:0} to {opacity:1} }</style></head><body><h1>Biz</h1></body></html>'
+    const safeHtml = '<!doctype html><html><head><style>@keyframes intro { from {opacity:0} to {opacity:1} } h1 { animation: intro 2s ease }</style></head><body><h1>Biz</h1></body></html>'
     assert.equal(isSafeMotionHtml(safeHtml), true)
+    assert.equal(isAnimatedMotionHtml(safeHtml), true)
     assert.equal(tool.validate({ filename: 'biz-intro.html', html: safeHtml }), true)
     assert.equal(tool.normalizeInput({ filename: 'biz-intro.html', html: safeHtml }).html, safeHtml)
     const inlineScriptHtml = safeHtml.replace('</body>', '<script>document.body.dataset.ready = "true"</script></body>')
     assert.equal(isSafeMotionHtml(inlineScriptHtml), true)
     assert.equal(tool.validate({ filename: 'biz-intro.html', html: inlineScriptHtml }), true)
+    const staticHtml = '<!doctype html><html><head><style>h1 { color: green }</style></head><body><h1>Biz</h1></body></html>'
+    assert.equal(isSafeMotionHtml(staticHtml), true)
+    assert.equal(isAnimatedMotionHtml(staticHtml), false)
+    assert.equal(tool.validate({ filename: 'biz-intro.html', html: staticHtml }), false)
     assert.equal(isSafeMotionHtml(safeHtml.replace('</body>', '<script src="/app.js"></script></body>')), false)
     assert.equal(isSafeMotionHtml(safeHtml.replace('</body>', '<img src=x onerror=alert(1)></body>')), false)
     assert.equal(isSafeMotionHtml(safeHtml.replace('</body>', '<img src=https://example.com/a.png></body>')), false)
@@ -64,7 +70,7 @@ test('motion plans reject missing or unsafe generated HTML rather than silently 
     assert.equal(tool.validate(emptyInput), false)
 
     const inlineScriptInput = tool.normalizeInput({
-      html: '<!doctype html><html><head></head><body><script>document.body.dataset.ready = "true"</script></body></html>',
+      html: '<!doctype html><html><head></head><body><script>document.body.dataset.ready = "true"; document.querySelector("h1").animate([{opacity: 0}, {opacity: 1}], {duration: 1000})</script><h1>Biz</h1></body></html>',
     }, { message: 'Make an intro for Biz.' })
     assert.equal(tool.validate(inlineScriptInput), true)
   } finally {
@@ -75,7 +81,7 @@ test('motion plans reject missing or unsafe generated HTML rather than silently 
 test('a provider-generated motion plan can still call the motion graphics tool', () => {
   const unregister = registerMotionGraphicsTool()
   try {
-    const generatedHtml = '<!doctype html><html><head><style>body { background: #6320ee; }</style></head><body><h1>Coffee launch</h1></body></html>'
+    const generatedHtml = '<!doctype html><html><head><style>@keyframes intro { from {opacity:0} to {opacity:1} } h1 { animation: intro 2s ease }</style></head><body><h1>Coffee launch</h1></body></html>'
     const graph = parsePlanGraph(JSON.stringify({
       tasks: [{
         id: 'make-intro',

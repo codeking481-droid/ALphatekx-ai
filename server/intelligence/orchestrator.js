@@ -5,7 +5,7 @@ import { getSpecialistAttemptLimit, runSpecialistTask } from '../agents/speciali
 import { getAttachmentText } from '../files/service.js'
 import { retrieveContext } from './context.js'
 import { createLinkedInPostObjective, understandObjective } from './objective.js'
-import { createPlanGraph } from './planner.js'
+import { createMotionGraphicsPlan, createPlanGraph } from './planner.js'
 import { selectProvider } from './provider-selector.js'
 import { evaluateProviderResult } from './result-evaluator.js'
 import { invokeWithProviderFallback } from './error-recovery.js'
@@ -232,15 +232,38 @@ export async function processChatRequest({
   const scheduleRequest = linkedinPostIntent?.kind === 'post' && !/\blinkedin\b/i.test(scheduleSource)
     ? `Post to LinkedIn: ${linkedinPostIntent.text}\n${scheduleSource}`
     : scheduleSource
-  const automationIntent = parseAutomationRequest(message, timezone, now)
+  const parsedAutomationIntent = parseAutomationRequest(message, timezone, now)
+  const explicitAutomationRequest = /\b(?:automate|automation|workflow)\b/i.test(message)
+  const automationIntent = linkedinPostIntent &&
+    parsedAutomationIntent &&
+    !explicitAutomationRequest
+    ? null
+    : parsedAutomationIntent
   const automationCreateRequest = Boolean(automationIntent)
-  let scheduleIntent = parseScheduleIntent(scheduleRequest, { timezone, latestMessage: message, now })
+  let scheduleIntent = parseScheduleIntent(scheduleRequest, {
+    timezone,
+    latestMessage: message,
+    now,
+    defaultSameText: linkedinPostIntent?.kind === 'post',
+  })
   if (automationIntent?.series) scheduleIntent = null
   const scheduleCorrection = continuingLinkedInTask &&
     context.activeTask.status === 'awaiting_approval' &&
     isLinkedInScheduleCorrection(message) &&
     scheduleIntent?.mode === 'recurring' &&
     typeof scheduleIntent.scheduledAt === 'string'
+  const generatedAnimationRequest = isMotionGraphicsRequest(message, context.messages)
+  const embeddedBrowserIntent = parseEmbeddedBizBrowserRequest(message)
+  const compositeBizTaskRequested = Boolean(
+    generatedAnimationRequest &&
+    linkedinPostIntent?.kind === 'compose' &&
+    scheduleIntent?.mode === 'recurring' &&
+    scheduleIntent.count === 7 &&
+    embeddedBrowserIntent?.url,
+  )
+  const bizBrowserIntent = computerMode === 'biz'
+    ? parseBizBrowserRequest(message) || (compositeBizTaskRequested ? embeddedBrowserIntent : null)
+    : compositeBizTaskRequested ? embeddedBrowserIntent : null
   if (scheduleIntent) {
     contextMessages.push({
       role: 'system',
@@ -362,13 +385,21 @@ export async function processChatRequest({
         /\b(?:time|clock|timezone)\b/i.test(`${tool.id} ${tool.name} ${tool.description}`))
     : []
   const mcpTimeUnavailable = pipedreamTimeRequest && pipedreamTimeTools.length === 0
-  const bizBrowserIntent = computerMode === 'biz' ? parseBizBrowserRequest(message) : null
   const coderWorkflow = parseCoderWorkflowRequest(message)
+  const coderToolIds = coderWorkflow
+    ? [
+        'coder_create_project',
+        'coder_build_project',
+        ...(coderWorkflow.pushToGithub ? ['github_push'] : []),
+        ...(coderWorkflow.deployToCloudflare ? ['cloudflare_deploy'] : []),
+      ]
+    : []
   const webSearchIntent = bizBrowserIntent ? null : parseWebSearchRequest(message, { context })
   const gmailIntent = webSearchIntent ? null : parseGmailSendRequest(message)
   const gmailReadIntent = webSearchIntent || gmailIntent ? null : parseGmailReadRequest(message)
   const sheetsIntent = webSearchIntent ? null : parseSheetsRequest(message, context)
   const calendarIntent = webSearchIntent ? null : parseCalendarRequest(message, { context, timezone, now })
+  const compositeBizTask = compositeBizTaskRequested && Boolean(bizBrowserIntent?.url)
   if (timeNowRequest) {
     understanding.objective.clarificationRequired = !timezone
     understanding.objective.clarificationQuestions = timezone ? [] : ['What timezone should I use?']
@@ -488,19 +519,27 @@ export async function processChatRequest({
       content: [
         'The current request is to build a real website or application. Use the coder tools, not prose-only instructions or placeholder files.',
         'Generate complete project files with a package.json build script, create them with coder_create_project, then run coder_build_project only after project creation is verified.',
-        'After a successful build, prepare the GitHub push and Cloudflare Pages deployment as separate approval-gated tool actions. Each must wait for its own Approve click; never claim it completed before verification.',
+        coderWorkflow.pushToGithub
+          ? 'The user explicitly requested GitHub publishing; prepare github_push only after the build is verified, and require its own Approve click.'
+          : 'Do not create a GitHub repository or push files unless the user explicitly requested it.',
+        coderWorkflow.deployToCloudflare
+          ? 'The user explicitly requested deployment; prepare cloudflare_deploy only after the build is verified, and require its own Approve click.'
+          : 'Do not deploy or publish the site unless the user explicitly requested it.',
+        'Never claim an action completed before the relevant tool verifies it.',
         'Use a concise project name derived from the request and sensible design defaults. Do not ask optional questions or invent a GitHub repository, credential, or deployment result.',
         'The isolated Oracle workspace and container are the coder environment; do not claim that VS Code was opened on the paired laptop.',
       ].join(' '),
     })
   }
   const objective = understanding.objective
-  if (bizBrowserIntent?.topic) {
+  if (compositeBizTask) {
+    allowedToolIds = ['motion_graphics_create', 'biz_browser_browse', 'linkedin_post']
+  } else if (bizBrowserIntent?.topic) {
     allowedToolIds = ['biz_browser_browse']
   } else if (bizBrowserIntent) {
     allowedToolIds = []
   } else if (coderWorkflow) {
-    allowedToolIds = ['coder_create_project', 'coder_build_project', 'github_push', 'cloudflare_deploy']
+    allowedToolIds = coderToolIds
   } else if (linkedinPostIntent?.kind === 'post' || linkedinPostIntent?.kind === 'compose') {
     objective.clarificationRequired = false
     objective.clarificationQuestions = []
@@ -518,7 +557,6 @@ export async function processChatRequest({
     objective.requiresExternalAction = false
   }
   const motionGraphicsRegeneration = isMotionGraphicsRegeneration(message, context.messages)
-  const generatedAnimationRequest = isMotionGraphicsRequest(message, context.messages)
   let motionGenerationUnavailable = false
   let motionGenerationFailureMessage = null
   if (motionGraphicsRegeneration) {
@@ -527,13 +565,21 @@ export async function processChatRequest({
       content: 'This is a motion-graphics regeneration request. Create a new animation from the original brief in conversation history, but make the visual direction clearly different: change the composition, palette, typography, shapes, and movement. Do not reuse the previous HTML or create a generic substitute if AI generation is unavailable.',
     })
   }
-  if (generatedAnimationRequest) {
+  if (generatedAnimationRequest && !compositeBizTask) {
     objective.clarificationRequired = false
     objective.clarificationQuestions = []
     objective.executionQuestions = []
     objective.planningRequired = true
     objective.requiresExternalAction = false
     objective.riskClassification = 'low'
+  }
+  if (compositeBizTask) {
+    objective.clarificationRequired = false
+    objective.clarificationQuestions = []
+    objective.executionQuestions = []
+    objective.planningRequired = true
+    objective.requiresExternalAction = true
+    objective.riskClassification = 'medium'
   }
   if (coderWorkflow) {
     objective.clarificationRequired = false
@@ -555,12 +601,14 @@ export async function processChatRequest({
       content: 'Write original, publish-ready LinkedIn copy rather than repeating the request. Start with a specific hook, give a substantive lesson or story, include relevant hashtags and a clear call to action. Keep the requested topic and do not include scheduling instructions in the post body.',
     })
   }
-  if (bizBrowserIntent?.topic) {
+  if (compositeBizTask) {
+    allowedToolIds = ['motion_graphics_create', 'biz_browser_browse', 'linkedin_post']
+  } else if (bizBrowserIntent?.topic) {
     allowedToolIds = ['biz_browser_browse']
   } else if (bizBrowserIntent) {
     allowedToolIds = []
   } else if (coderWorkflow) {
-    allowedToolIds = ['coder_create_project', 'coder_build_project', 'github_push', 'cloudflare_deploy']
+    allowedToolIds = coderToolIds
   } else if (linkedinPostIntent?.kind === 'post' || linkedinPostIntent?.kind === 'compose') {
     allowedToolIds = ['linkedin_post']
   } else if (generatedAnimationRequest) {
@@ -605,7 +653,22 @@ export async function processChatRequest({
   if (objective.planningRequired && !objective.clarificationRequired) {
     await onProgress({ stage: 'planning', message: 'Planning the task.' })
     throwIfAborted(signal)
-    const planning = bizBrowserIntent?.topic
+    const planning = compositeBizTask
+      ? await createCompositeBizTaskPlan({
+          registry,
+          provider: activeProvider,
+          message,
+          objective,
+          contextMessages,
+          attachmentContext,
+          scheduleIntent,
+          browserIntent: bizBrowserIntent,
+          userId,
+          requestId,
+          database,
+          signal,
+        })
+      : bizBrowserIntent?.topic
       ? {
           planGraph: createBizBrowserPlan(bizBrowserIntent),
           provider: activeProvider,
@@ -640,6 +703,17 @@ export async function processChatRequest({
               model: activeProvider.model,
               fallbackUsed: false,
             }
+        : generatedAnimationRequest
+          ? await createMotionGraphicsPlan(registry, activeProvider, {
+              message,
+              objective,
+              contextMessages,
+              attachmentContext,
+              userId,
+              requestId,
+              database,
+              signal,
+            })
         : await createPlanGraph(registry, activeProvider, {
       message: linkedinPostIntent?.kind === 'post' && !/\blinkedin\b/i.test(message)
         ? `Post this to LinkedIn: ${linkedinPostIntent.text}`
@@ -655,7 +729,7 @@ export async function processChatRequest({
       requiresExternalAction: objective.requiresExternalAction,
       skill: selectedSkill,
       toolContext: {
-        ...(coderWorkflow ? { coderWorkflow: true } : {}),
+        ...(coderWorkflow ? { coderWorkflow } : {}),
         timezone,
         scheduleIntent,
         ...(webSearchIntent?.query ? { webSearchIntent } : {}),
@@ -667,12 +741,18 @@ export async function processChatRequest({
     planGraph = planning.planGraph
     activeProvider = planning.provider
     responseModel = planning.model
-    if (generatedAnimationRequest) {
-      const hasMotionToolTask = planGraph.tasks.some((task) =>
+    if (compositeBizTask && planning.generationFailure) {
+      motionGenerationUnavailable = true
+      motionGenerationFailureMessage = `${planning.generationFailure} No LinkedIn approval was created.`
+    } else if (generatedAnimationRequest && !compositeBizTask) {
+      const hasMotionToolTask = (planGraph?.tasks || []).some((task) =>
         task.type === 'tool' && task.requiredInputs.some((input) =>
           input.kind === 'tool_output' && input.toolId === 'motion_graphics_create'))
-      motionGenerationUnavailable = planning.provider.id === 'local-fallback' || !hasMotionToolTask
-      motionGenerationFailureMessage = planning.provider.id === 'local-fallback'
+      motionGenerationUnavailable = planning.provider.id === 'local-fallback' ||
+        !hasMotionToolTask || Boolean(planning.generationFailure)
+      motionGenerationFailureMessage = planning.generationFailure
+        ? `${planning.generationFailure} No animation file or template was created. Please retry when an AI provider is available.`
+        : planning.provider.id === 'local-fallback'
         ? 'No AI provider returned a usable response for motion generation. No animation file or template was created. Check the provider errors above and retry when one is available.'
         : 'The AI responded but did not provide a usable motion-graphics tool plan. No animation file or template was created. Please retry the request.'
     }
@@ -788,6 +868,9 @@ export async function processChatRequest({
   const bizBrowserReply = bizBrowserIntent?.topic && executionReport?.complete
     ? renderBizBrowserResult(bizBrowserOutput)
     : null
+  const compositeReply = compositeBizTask
+    ? renderCompositeBizProgress(planGraph, executionReport, scheduleIntent)
+    : null
   const gmailConnectionReply = gmailReadIntent && executionReport?.tasks.some((task) =>
     task.status === 'failed' && /Connect Gmail in Connections first/i.test(task.error || ''))
     ? 'Connect Gmail in Connections first. No email data was returned.'
@@ -797,7 +880,7 @@ export async function processChatRequest({
     ? 'Pipedream Time MCP is not connected or its Time tool is disabled. Add the Pipedream MCP URL in Connections, enable the Time tool, then retry.'
     : motionGenerationUnavailable
       ? motionGenerationFailureMessage
-    : gmailConnectionReply || bizBrowserReply || webSearchReply || scheduleUpdateReply || clarificationReply || (executionReport && !executionReport.complete
+    : compositeReply || gmailConnectionReply || bizBrowserReply || webSearchReply || scheduleUpdateReply || clarificationReply || (executionReport && !executionReport.complete
     ? renderIncompleteExecution(executionReport, planGraph, objective.requiresExternalAction && !verifiedExternalAction)
     : objective.requiresExternalAction && !verifiedExternalAction
       ? renderUnverifiedExternalAction(executionReport)
@@ -996,6 +1079,21 @@ export async function processChatRequest({
       await client.query(
         'UPDATE automation_runs SET approval_id = $2 WHERE id = $1 AND user_id = $3',
         [automationRunId, pendingApproval.approvalId, userId],
+      )
+    } else if (automationRunId) {
+      const automationStatus = executionReport?.complete ? 'success' : 'failed'
+      await client.query(
+        `UPDATE automation_runs
+         SET status=$2,
+             what_was_done=what_was_done || jsonb_build_array(jsonb_build_object('description',$3)),
+             completed_at=now()
+         WHERE id=$1 AND user_id=$4 AND status='running'`,
+        [
+          automationRunId,
+          automationStatus,
+          responseForAutomationRun(reply, automationStatus),
+          userId,
+        ],
       )
     }
     if (!pendingApproval) {
@@ -1278,12 +1376,13 @@ export async function resumeExecutionAfterApproval({
 
   const bizBrowserOutput = getBizBrowserOutput(continuation.planGraph, executionReport)
   const bizBrowserScreenshot = getBizBrowserScreenshot(bizBrowserOutput)
+  const compositeReply = renderCompositeBizProgress(continuation.planGraph, executionReport)
   const bizBrowserReply = executionReport.complete
     ? renderBizBrowserResult(bizBrowserOutput)
     : null
   const verifiedExternalAction = hasVerifiedExternalAction(executionReport)
   const seriesDay = /\bDay\s+\d+\/\d+\b/i.exec(continuation.request)?.[0]
-  let reply = bizBrowserReply || (
+  let reply = compositeReply || bizBrowserReply || (
     executionReport.complete && !(continuation.objective.requiresExternalAction && !verifiedExternalAction)
       ? null
       : renderIncompleteExecution(
@@ -1401,10 +1500,10 @@ export async function resumeExecutionAfterApproval({
     if (continuation.automationRunId && !pendingTask) {
       const runStatus = denied ? 'cancelled' : executionReport.complete ? 'success' : 'failed'
       const summary = denied
-        ? `${seriesDay ? `${seriesDay} Rejected. ` : ''}The user rejected this day’s draft; later scheduled drafts remain active.`
+        ? `${seriesDay ? `${seriesDay} ` : ''}The user rejected this scheduled action; no action was taken.`
         : executionReport.complete
-          ? `${seriesDay ? `${seriesDay} Done. ` : ''}The user approved and completed this day’s LinkedIn post.`
-          : 'The approved LinkedIn post did not complete successfully.'
+          ? `${seriesDay ? `${seriesDay} ` : ''}The user approved and completed the scheduled action.`
+          : 'The approved scheduled action did not complete successfully.'
       await client.query(
         `UPDATE automation_runs
          SET status=$2, what_was_done=what_was_done || jsonb_build_array(jsonb_build_object('description',$3)),
@@ -1551,6 +1650,14 @@ function parseBizBrowserRequest(message) {
   }
 }
 
+function parseEmbeddedBizBrowserRequest(message) {
+  if (typeof message !== 'string') return null
+  const match = /\b(?:browse|open|visit)\s+((?:https?:\/\/)?(?:[a-z0-9-]+\.)+[a-z]{2,}(?:\/[^\s,;!?]*)?)/i.exec(message)
+  if (!match) return null
+  const topic = match[1].replace(/[).]+$/g, '')
+  return parseBizBrowserRequest(`Open ${topic}`)
+}
+
 function cleanBrowserTarget(value) {
   return String(value || '').trim().replace(/^["']|["']$/g, '').replace(/[.!?]+$/g, '')
 }
@@ -1559,7 +1666,12 @@ function parseCoderWorkflowRequest(message) {
   const targetsProject = /\b(?:website|web\s+app|app|application|project|site)\b/i.test(message)
   const directRequest = /^\s*(?:(?:please|kindly)\s+)?(?:(?:can|could|would)\s+you\s+|i\s+(?:want|need)\s+to\s+|i\s+need\s+you\s+to\s+|i\s+want\s+you\s+to\s+|i(?:'d| would)\s+like\s+you\s+to\s+)?(?:build|create|make|develop|code)\b/i.test(message)
   const passiveRequest = /^\s*i\s+(?:want|need|(?:'d|would like))\b.{0,80}\b(?:website|web\s+app|app|application|project|site)\b.{0,30}\b(?:built|created|made|developed|coded)\b/i.test(message)
-  return targetsProject && directRequest || passiveRequest
+  if (!(targetsProject && directRequest || passiveRequest)) return false
+  const pushToGithub = /\b(?:push|publish|upload)\b[\s\S]{0,50}\b(?:to\s+)?(?:github|repository|repo)\b|\b(?:github|repository|repo)\b[\s\S]{0,50}\b(?:push|publish|upload)\b/i.test(message) &&
+    !/\b(?:do not|don't|never)\s+(?:push|publish|upload)\b/i.test(message)
+  const deployToCloudflare = /\b(?:deploy|deployment|host|put it live|publish it live)\b/i.test(message) &&
+    !/\b(?:do not|don't|never)\s+(?:deploy|host|publish)\b/i.test(message)
+  return { pushToGithub, deployToCloudflare }
 }
 
 function createWebSearchPlan(intent) {
@@ -1625,6 +1737,82 @@ function createBizBrowserPlan(intent) {
       },
     }],
   }, { allowedToolIds: ['biz_browser_browse'], requiresExternalAction: true })
+}
+
+async function createCompositeBizTaskPlan({
+  registry,
+  provider,
+  message,
+  objective,
+  contextMessages,
+  attachmentContext,
+  scheduleIntent,
+  browserIntent,
+  userId,
+  requestId,
+  database,
+  signal,
+}) {
+  const motionPlanning = await createMotionGraphicsPlan(registry, provider, {
+    message: 'Create a polished motion graphics intro for Biz.',
+    objective: {
+      ...objective,
+      goal: 'Create a real, animated, downloadable HTML introduction for Biz.',
+    },
+    contextMessages,
+    attachmentContext,
+    userId,
+    requestId,
+    database,
+    signal,
+  })
+  if (!motionPlanning.planGraph) return motionPlanning
+
+  const motionTask = motionPlanning.planGraph.tasks[0]
+  motionTask.toolInput.filename = 'biz-intro.html'
+  const linkedinBrief = [
+    `Create exactly ${scheduleIntent.count} distinct LinkedIn drafts about Biz and its new motion-graphics intro.`,
+    'Write complete, varied, publish-ready posts: one about the animated brand introduction, and the others about Biz capabilities, workflow, and the value of clear visual storytelling. Do not claim the animation has been published.',
+    `Original user request for context: ${message}`,
+  ].join('\n')
+  const linkedinPlanning = await createPlanGraph(registry, motionPlanning.provider, {
+    message: linkedinBrief,
+    objective: {
+      ...objective,
+      goal: `Prepare ${scheduleIntent.count} distinct LinkedIn drafts about Biz's motion-graphics intro.`,
+      deliverables: [`${scheduleIntent.count} distinct LinkedIn drafts, scheduled daily at 9:00 AM.`],
+      planningRequired: true,
+      requiresExternalAction: true,
+      riskClassification: 'medium',
+    },
+    contextMessages,
+    attachmentContext,
+    userId,
+    requestId,
+    database,
+    signal,
+    allowedToolIds: ['linkedin_post'],
+    requiresExternalAction: true,
+    toolContext: { scheduleIntent },
+  })
+  const browserPlanning = createBizBrowserPlan(browserIntent)
+  return {
+    planGraph: {
+      tasks: [
+        ...motionPlanning.planGraph.tasks,
+        ...browserPlanning.tasks,
+        ...linkedinPlanning.planGraph.tasks,
+      ],
+    },
+    provider: linkedinPlanning.provider,
+    model: linkedinPlanning.model,
+    usage: linkedinPlanning.usage,
+    fallbackUsed: motionPlanning.fallbackUsed || linkedinPlanning.fallbackUsed,
+    fallbackTrace: [
+      ...(motionPlanning.fallbackTrace || []),
+      ...(linkedinPlanning.fallbackTrace || []),
+    ],
+  }
 }
 
 function createGmailReadPlan(intent) {
@@ -1697,6 +1885,72 @@ function getBizBrowserScreenshot(result) {
   return bytes.length > 0 && bytes.length <= 32 * 1024 ? result.screenshot : null
 }
 
+function renderCompositeBizProgress(planGraph, executionReport) {
+  const toolTask = (toolId) => planGraph?.tasks.find((task) =>
+    task.requiredInputs.some((input) => input.kind === 'tool_output' && input.toolId === toolId))
+  const motionTask = toolTask('motion_graphics_create')
+  const browserTask = toolTask('biz_browser_browse')
+  const linkedinTask = toolTask('linkedin_post')
+  if (!motionTask || !browserTask || !linkedinTask) return null
+
+  const execution = (task) => executionReport?.tasks.find((item) => item.taskId === task.id)
+  const motionState = execution(motionTask)
+  const browserState = execution(browserTask)
+  const linkedinState = execution(linkedinTask)
+  const sections = []
+
+  if (motionState?.status === 'verified') {
+    const artifact = motionState.output || {}
+    sections.push([
+      `Motion graphic: ${artifact.name || motionTask.toolInput?.filename || 'Biz intro'}`,
+      artifact.url ? `[Download](${artifact.url})` : 'The file was created, but its download URL was not returned.',
+      artifact.previewUrl ? `[Preview](${artifact.previewUrl})` : '',
+    ].filter(Boolean).join('\n'))
+  } else {
+    sections.push(`Motion graphic: ${motionState?.error || motionState?.status || 'not completed'}.`)
+  }
+
+  if (browserState?.status === 'verified') {
+    const page = browserState.output || {}
+    const excerpt = typeof page.text === 'string'
+      ? page.text.replace(/\s+/g, ' ').trim().slice(0, 900)
+      : ''
+    sections.push([
+      `Muse.ai: [${page.title || 'Page title unavailable'}](${page.url || 'https://muse.ai/'})`,
+      excerpt ? `What the page says: “${excerpt}”` : 'The browser returned no readable page text.',
+      page.screenshot ? 'A real page screenshot was captured and attached.' : 'The browser did not return a screenshot.',
+    ].join('\n\n'))
+  } else if (browserState?.status === 'awaiting_approval') {
+    sections.push('Muse.ai: navigation is waiting for approval in Approvals; the page has not been opened yet.')
+  } else {
+    sections.push(`Muse.ai: ${browserState?.error || browserState?.status || 'not opened'}.`)
+  }
+
+  const schedule = linkedinTask.toolInput?.schedule
+  const drafts = Array.isArray(schedule?.texts) ? schedule.texts : []
+  const dates = schedule?.mode === 'recurring'
+    ? createScheduleOccurrences(schedule).map((value) => new Intl.DateTimeFormat('en', {
+        weekday: 'short',
+        month: 'short',
+        day: 'numeric',
+        hour: 'numeric',
+        minute: '2-digit',
+        timeZone: schedule.timezone,
+      }).format(new Date(value)))
+    : []
+  const draftHeading = linkedinState?.status === 'awaiting_approval'
+    ? `LinkedIn: ${drafts.length} distinct drafts are waiting in Approvals${linkedinState.approvalId ? ` (${linkedinState.approvalId})` : ''}. Nothing has been posted.`
+    : linkedinState?.status === 'verified'
+      ? 'LinkedIn: the approved schedule was created.'
+      : linkedinState?.status === 'proposed'
+        ? 'LinkedIn: the drafts are prepared, but no approval has been created yet.'
+        : `LinkedIn: ${linkedinState?.error || linkedinState?.status || 'not submitted for approval'}.`
+  const draftLines = drafts.map((text, index) =>
+    `${index + 1}. ${dates[index] ? `${dates[index]} — ` : ''}${text}`)
+  sections.push([draftHeading, ...draftLines].join('\n\n'))
+  return sections.join('\n\n')
+}
+
 function renderBizBrowserResult(result) {
   if (!result || typeof result.url !== 'string' || typeof result.free !== 'string') return null
   const verdict = result.free === 'yes' ? 'Yes' : result.free === 'no' ? 'No' : 'Unclear'
@@ -1736,6 +1990,13 @@ function createAutomationApprovalPlan(intent, projectId = null, conversationId =
       },
     }],
   }, { allowedToolIds: ['automation_create'] })
+}
+
+function responseForAutomationRun(reply, status) {
+  const summary = typeof reply === 'string' ? reply.trim().slice(0, 500) : ''
+  return status === 'success'
+    ? `Biz completed the scheduled request.${summary ? ` ${summary}` : ''}`
+    : `Biz could not complete the scheduled request.${summary ? ` ${summary}` : ''}`
 }
 
 function scheduleAnswerText(answer) {
@@ -1919,6 +2180,22 @@ function renderIncompleteExecution(report, planGraph, externalActionUnverified) 
   const plannedApprovalTask = planGraph?.tasks?.find((task) => task.id === approvalTask?.taskId)
   const approvalToolId = plannedApprovalTask?.requiredInputs.find((input) => input.kind === 'tool_output')?.toolId
   if (approvalToolId === 'linkedin_post' && typeof plannedApprovalTask?.toolInput?.text === 'string') {
+    const schedule = plannedApprovalTask.toolInput.schedule
+    if (schedule?.mode === 'recurring') {
+      const dates = createScheduleOccurrences(schedule).map((value) =>
+        new Intl.DateTimeFormat('en', {
+          weekday: 'short',
+          month: 'short',
+          day: 'numeric',
+          hour: 'numeric',
+          minute: '2-digit',
+          timeZone: schedule.timezone,
+        }).format(new Date(value)))
+      const intervalDays = schedule.intervalMinutes / 1440
+      const cadence = intervalDays === 1 ? 'daily' : `every ${intervalDays} days`
+      const drafts = schedule.sameText ? 'the same draft' : `${schedule.count} distinct drafts`
+      return `I prepared ${schedule.count} ${cadence} LinkedIn posts (${drafts}) for ${dates.join('; ')}. Review the exact draft text and schedule in [Approvals](/approvals). Nothing will be posted until you approve.`
+    }
     return `Draft ready in Approvals. [Go to Approvals](/approvals) to approve it.\n\nExact draft text:\n\n${plannedApprovalTask.toolInput.text}`
   }
 

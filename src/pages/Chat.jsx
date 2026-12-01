@@ -358,15 +358,12 @@ export default function Chat() {
   const applyJobResult = useCallback((messageId, job, decision = null) => {
     let response = job.result?.reply || "";
     if (job.result?.project_id) setSelectedProjectId(job.result.project_id);
-    if (job.status === "completed" && decision === "approved" && job.result?.execution?.complete) {
-      response = `${response}${response ? "\n\n" : ""}Done ✅`;
-    } else if (job.status === "completed" && decision === "denied") {
-      response = `${response}${response ? "\n\n" : ""}Ok, cancelled. What next?`;
-    }
     if (job.status === "failed") {
       response = `The task failed: ${job.error?.message || "The worker could not complete it."}`;
-    } else if (job.status === "cancelled") {
-      response = "Task cancelled.";
+    } else if (job.status === "cancelled" || decision === "denied") {
+      response = "Task cancelled. No further action was taken.";
+    } else if (job.status === "completed" && decision === "approved" && job.result?.execution?.complete) {
+      response = `${response}${response ? "\n\n" : ""}Done ✅`;
     }
     const assistantMessageId = decision
       ? job.result?.assistant_message_id || `approval-result-${Date.now()}`

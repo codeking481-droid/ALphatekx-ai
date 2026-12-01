@@ -16,4 +16,7 @@ test('motion graphics regeneration is recognized only when the conversation has 
   assert.equal(isMotionGraphicsRegeneration('Make it different', []), false)
   assert.equal(isMotionGraphicsRequest('Make it different', []), false)
   assert.equal(isMotionGraphicsRequest('Create an animated text intro', []), true)
+  assert.equal(isMotionGraphicsRequest('Create motion graphics stuff', []), true)
+  assert.equal(isMotionGraphicsRequest('Make a GIF for my launch', []), true)
+  assert.equal(isMotionGraphicsRequest('Create a short video intro', []), true)
 })

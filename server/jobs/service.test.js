@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { claimNextJob, getOwnedJob, submitChatJob } from './service.js'
+import { claimNextJob, failJob, getOwnedJob, getRecentJobNotifications, submitChatJob } from './service.js'
 
 test('chat submission persists the input and structured clarification answers in a queued job', async () => {
   let inserted
@@ -59,4 +59,38 @@ test('job status lookup is scoped to the owning user', async () => {
   }
 
   assert.equal(await getOwnedJob({ userId: 'user-1', jobId: 'job-1', database }), null)
+})
+
+test('recent notifications expose owned completed and approval-waiting jobs', async () => {
+  const database = {
+    async query(sql, params) {
+      assert.match(sql, /user_id = \$1/)
+      assert.match(sql, /status IN \('completed', 'failed', 'cancelled', 'waiting_approval'\)/)
+      assert.doesNotMatch(sql, /SELECT \*/)
+      assert.deepEqual(params, ['user-1'])
+      return { rows: [{ id: 'job-1', status: 'completed', message: 'Done', completed_at: 'now' }] }
+    },
+  }
+  const items = await getRecentJobNotifications({ userId: 'user-1', database })
+  assert.equal(items[0].message, 'Done')
+})
+
+test('a failed scheduled chat job marks its automation run failed', async () => {
+  const statements = []
+  const database = {
+    async query(sql) {
+      statements.push(sql)
+      return { rowCount: 1, rows: [] }
+    },
+  }
+  const failed = await failJob({
+    jobId: 'job-1',
+    workerId: 'worker-1',
+    error: new Error('Provider unavailable'),
+    database,
+  })
+
+  assert.equal(failed, true)
+  assert.match(statements[1], /UPDATE automation_runs/)
+  assert.match(statements[1], /automation_run_id/)
 })

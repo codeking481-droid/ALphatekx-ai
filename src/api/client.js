@@ -138,6 +138,7 @@ export const api = {
   jobs: {
     get: (id, signal) => request(`/api/jobs/${encodeURIComponent(id)}`, { signal }),
     cancel: (id) => request(`/api/jobs/${encodeURIComponent(id)}/cancel`, { method: 'POST', body: {} }),
+    recentNotifications: () => request('/api/jobs/recent-notifications'),
   },
   computer: {
     liveFrame: async (streamId, fetchImpl = fetch, liveFrameUrl = null, jobId = null) => {

@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { Check, LogOut, Loader2, Monitor, Moon, Sun, Trash2 } from "lucide-react";
+import { Bell, Check, LogOut, Loader2, Monitor, Moon, Sun, Trash2 } from "lucide-react";
 import { Link } from "react-router-dom";
 import { api } from "@/api/client";
 
@@ -7,6 +7,7 @@ import PageContainer from "@/components/layout/PageContainer";
 import Section from "@/components/settings/Section";
 import { applyTheme, getTheme, setTheme } from "@/lib/theme";
 import { getBizBuddyEnabled, setBizBuddyEnabled } from "@/lib/biz-buddy";
+import { getBizNotificationPermission, requestBizNotificationPermission } from "@/lib/biz-notifications";
 import { cn } from "@/lib/utils";
 import {
   getComputerPairingId,
@@ -40,6 +41,7 @@ export default function Settings() {
   const [theme, setThemeChoice] = useState(getTheme());
   const [bizBuddyEnabled, setBizBuddyEnabledState] = useState(getBizBuddyEnabled);
   const [bizBuddyPreferenceError, setBizBuddyPreferenceError] = useState("");
+  const [notificationPermission, setNotificationPermission] = useState(getBizNotificationPermission);
   const [keyProviders, setKeyProviders] = useState([]);
   const [savedKeys, setSavedKeys] = useState([]);
   const [keyInputs, setKeyInputs] = useState(/** @type {Record<string, string>} */ ({}));
@@ -270,6 +272,14 @@ export default function Settings() {
         ? ""
         : "This browser couldn't save the Biz Buddy preference. It will apply until you leave this page.",
     );
+  };
+
+  const enableDesktopNotifications = async () => {
+    try {
+      setNotificationPermission(await requestBizNotificationPermission());
+    } catch (requestError) {
+      setSettingsError(requestError.message || "Desktop notifications couldn't be enabled.");
+    }
   };
 
   const saveKey = async (provider) => {
@@ -516,6 +526,34 @@ export default function Settings() {
         {bizBuddyPreferenceError && (
           <p role="alert" className="mt-2 text-[12.5px] text-destructive">{bizBuddyPreferenceError}</p>
         )}
+      </Section>
+
+      <Section title="Task notifications" description="Get a browser desktop notification when a Biz task finishes while this app is in the background.">
+        <div className="flex max-w-xl flex-wrap items-center justify-between gap-3 rounded-xl border border-border/70 px-4 py-3">
+          <div className="flex min-w-0 items-center gap-3">
+            <Bell className="h-4 w-4 shrink-0 text-muted-foreground" />
+            <div>
+              <p className="text-[13.5px] font-medium text-foreground">
+                {notificationPermission === "granted" ? "Desktop notifications enabled" :
+                  notificationPermission === "denied" ? "Notifications are blocked by your browser" :
+                    notificationPermission === "unsupported" ? "Desktop notifications aren't supported in this browser" :
+                      "Desktop notifications are off"}
+              </p>
+              <p className="mt-1 text-xs text-muted-foreground">
+                In-app completion alerts remain available. Change blocked permissions in your browser's site settings.
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            disabled={notificationPermission === "granted" || notificationPermission === "denied" || notificationPermission === "unsupported"}
+            onClick={enableDesktopNotifications}
+            className="inline-flex h-9 items-center gap-2 rounded-lg border border-border px-3 text-xs font-medium text-foreground disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            <Bell className="h-3.5 w-3.5" />
+            {notificationPermission === "granted" ? "Enabled" : "Enable"}
+          </button>
+        </div>
       </Section>
 
       <Section title="Web Search" description="Connect Tavily for real public web search results. The API key is encrypted on the server and never returned to this page.">

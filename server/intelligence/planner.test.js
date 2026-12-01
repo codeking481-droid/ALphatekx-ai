@@ -1,7 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { registerTool } from '../tools/registry.js'
-import { createPlanGraph } from './planner.js'
+import { getTool, registerTool } from '../tools/registry.js'
+import { registerMotionGraphicsTool } from '../tools/motion-graphics.js'
+import { createMotionGraphicsPlan, createPlanGraph } from './planner.js'
 
 function task(id, overrides = {}) {
   return {
@@ -54,6 +55,69 @@ test('planner requests a structured graph and validates model-generated output',
   assert.match(invocation.messages[0].content, /Do not make independent tasks sequential/)
   assert.match(invocation.messages[0].content, /acceptanceCriteria and completionConditions must each be JSON arrays/)
   assert.match(invocation.messages[0].content, /Return the whole graph wrapped as/)
+})
+
+test('motion graphics are generated as standalone HTML, then validated as an animation tool task', async () => {
+  const unregister = registerMotionGraphicsTool()
+  try {
+    const html = '<!doctype html><html><head><style>@keyframes intro { from {opacity:0} to {opacity:1} } h1 { animation: intro 2s ease }</style></head><body><h1>Biz Launch</h1></body></html>'
+    let invocation
+    const provider = {
+      id: 'motion-provider',
+      model: 'motion-model',
+      capabilities: { structuredOutput: false },
+      async generate(request) {
+        invocation = request
+        return { text: html, model: 'motion-model' }
+      },
+    }
+    const registry = {
+      list: () => [{ id: provider.id, available: true, capabilities: provider.capabilities }],
+      get: (id) => id === provider.id ? provider : null,
+    }
+    const result = await createMotionGraphicsPlan(registry, provider, {
+      message: 'Create a motion graphics intro for Biz.',
+      objective: { goal: 'Create an animated Biz intro.' },
+      userId: 'user-1',
+      database: { async query() { return { rowCount: 1 } } },
+    })
+
+    assert.match(invocation.messages[0].content, /Output only the complete HTML document/)
+    assert.match(invocation.messages[0].content, /genuine motion/)
+    assert.equal(result.planGraph.tasks[0].requiredInputs[0].toolId, 'motion_graphics_create')
+    assert.equal(result.planGraph.tasks[0].toolInput.html, html)
+    assert.equal(getTool('motion_graphics_create').validate(result.planGraph.tasks[0].toolInput), true)
+  } finally {
+    unregister()
+  }
+})
+
+test('motion graphics reject static HTML output without creating a tool task', async () => {
+  const unregister = registerMotionGraphicsTool()
+  try {
+    const provider = {
+      id: 'motion-provider',
+      model: 'motion-model',
+      capabilities: { structuredOutput: false },
+      async generate() {
+        return { text: '<!doctype html><html><head></head><body><h1>Static result</h1></body></html>' }
+      },
+    }
+    const result = await createMotionGraphicsPlan({
+      list: () => [{ id: provider.id, available: true, capabilities: provider.capabilities }],
+      get: (id) => id === provider.id ? provider : null,
+    }, provider, {
+      message: 'Create motion graphics for Biz.',
+      objective: { goal: 'Create a Biz animation.' },
+      userId: 'user-1',
+      database: { async query() { return { rowCount: 1 } } },
+    })
+
+    assert.equal(result.planGraph, null)
+    assert.match(result.generationFailure, /safe, genuinely animated document/)
+  } finally {
+    unregister()
+  }
 })
 
 test('planner permits useful read-only tool tasks without an external-action objective', async () => {

@@ -1,4 +1,4 @@
-const MOTION_GRAPHICS_TERMS = /\b(?:motion graphics?|animation|animated intro|logo animation|animated text)\b/i
+const MOTION_GRAPHICS_TERMS = /\b(?:motion graphics?|animation|animated (?:intro|text|logo|video|graphic|graphics)|logo animation|gif|short video|video intro|html animation)\b/i
 const CREATION_ACTIONS = /\b(?:make|create|generate|design|build|animate|produce)\b/i
 const REGENERATION_TERMS = /\b(?:different|another|new|regenerate|variation|variant)\b/i
 const MOTION_PREVIEW_LINK = /\/api\/files\/[a-f0-9-]{36}(?:\/preview)?/i

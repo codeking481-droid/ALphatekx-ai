@@ -1,4 +1,6 @@
+import React, { useEffect, useRef } from "react";
 import { Toaster } from "@/components/ui/toaster"
+import { useToast } from "@/components/ui/use-toast";
 import { QueryClientProvider } from '@tanstack/react-query'
 import { queryClientInstance } from '@/lib/query-client'
 import { BrowserRouter as Router, Route, Routes, Navigate, useLocation } from 'react-router-dom';
@@ -9,6 +11,8 @@ import ProtectedRoute from '@/components/ProtectedRoute';
 import AppShell from '@/components/layout/AppShell';
 import { applyTheme, getTheme } from '@/lib/theme';
 import { ComputerAgentProvider } from '@/components/computer/ComputerAgentContext';
+import { api } from '@/api/client';
+import { notifyBizTask } from '@/lib/biz-notifications';
 
 // Add page imports here
 import Login from '@/pages/Login';
@@ -31,7 +35,61 @@ import GuestChat from '@/pages/GuestChat';
 applyTheme(getTheme());
 
 const AuthenticatedApp = () => {
-  const { isLoadingAuth, authError, checkAppState } = useAuth();
+  const { isLoadingAuth, authError, checkAppState, isAuthenticated } = useAuth();
+  const { toast } = useToast();
+  const notifiedJobIds = useRef(new Set());
+
+  useEffect(() => {
+    if (!isAuthenticated) {
+      notifiedJobIds.current.clear();
+      return undefined;
+    }
+
+    let active = true;
+    let initialized = false;
+    const pollNotifications = async () => {
+      try {
+        const { items = [] } = await api.jobs.recentNotifications();
+        if (!active) return;
+        if (!initialized) {
+          items.forEach((job) => notifiedJobIds.current.add(`${job.id}:${job.status}`));
+          initialized = true;
+          return;
+        }
+        for (const job of [...items].reverse()) {
+          const notificationId = `${job.id}:${job.status}`;
+          if (notifiedJobIds.current.has(notificationId)) continue;
+          notifiedJobIds.current.add(notificationId);
+          const title = job.status === "waiting_approval"
+            ? "Biz needs your approval"
+            : job.status === "failed"
+            ? "Biz couldn't finish"
+            : job.status === "cancelled" ? "Biz task cancelled" : "Biz finished";
+          const description = job.status === "waiting_approval"
+            ? "Review the pending action in Approvals before it runs."
+            : String(job.message || "Your task is complete.").slice(0, 180);
+          toast({
+            title,
+            description,
+            ...(["failed", "waiting_approval"].includes(job.status) ? { variant: "destructive" } : {}),
+          });
+          notifyBizTask({ title, body: description });
+        }
+        if (notifiedJobIds.current.size > 100) {
+          notifiedJobIds.current = new Set([...notifiedJobIds.current].slice(-50));
+        }
+      } catch (error) {
+        console.error("Biz task notification polling failed.", error);
+      }
+    };
+
+    void pollNotifications();
+    const timer = window.setInterval(pollNotifications, 15_000);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, [isAuthenticated, toast]);
 
   // Show loading spinner while checking app public settings or auth
   if (isLoadingAuth) {

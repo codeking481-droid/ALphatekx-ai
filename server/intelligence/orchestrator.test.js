@@ -12,6 +12,7 @@ import { registerTimeNowTool } from '../tools/time-now.js'
 import { registerSheetsTools } from '../tools/sheets.js'
 import { registerCalendarTools } from '../tools/calendar.js'
 import { registerGmailTools } from '../tools/gmail.js'
+import { registerCoderTools } from '../tools/coder.js'
 import { registerAutomationTool } from '../automations/service.js'
 import { processChatRequest, resumeExecutionAfterApproval } from './orchestrator.js'
 
@@ -390,6 +391,8 @@ function createRegistry({ ids = ['mock-primary', 'mock-reviewer'], handlers = {}
       const system = messages.find((item) => item.role === 'system')?.content || ''
       const stage = system.startsWith('Extract an ObjectiveSpec')
         ? 'understanding'
+        : system.startsWith('Create one original, polished motion graphic')
+          ? 'motion_graphics'
         : system.startsWith('Create a PlanGraph')
           ? 'planning'
           : system.startsWith('Repair the malformed specialist response')
@@ -558,6 +561,76 @@ async function request({
     else process.env.AI_REVIEW_PROVIDERS = previousReviews
   }
 }
+
+test('a simple website request prepares project creation and build without forced publishing', async () => {
+  const unregisterCoderTools = registerCoderTools({
+    capturePreview: async () => 'data:image/jpeg;base64,cHJldmlldw==',
+  })
+  const database = createDatabase()
+  let plannerPrompt = ''
+  const projectTasks = {
+    tasks: [
+      task('create-project', {
+        type: 'tool',
+        requiredInputs: [{
+          kind: 'tool_output',
+          description: 'Created project files.',
+          toolId: 'coder_create_project',
+        }],
+        riskClassification: 'medium',
+        requiredCapability: 'tool_execution',
+        specialistRole: 'execution',
+        toolInput: {
+          project_name: 'portfolio',
+          files: [
+            { path: 'package.json', content: '{"scripts":{"build":"vite build"}}' },
+            { path: 'index.html', content: '<main>Portfolio</main>' },
+          ],
+        },
+      }),
+      task('build-project', {
+        type: 'tool',
+        requiredInputs: [
+          { kind: 'tool_output', description: 'Build result.', toolId: 'coder_build_project' },
+          { kind: 'task_output', description: 'Created project files.', sourceTaskId: 'create-project' },
+        ],
+        dependencies: ['create-project'],
+        riskClassification: 'medium',
+        requiredCapability: 'tool_execution',
+        specialistRole: 'execution',
+        toolInput: { project_name: 'portfolio' },
+      }),
+    ],
+  }
+  const { registry } = createRegistry({
+    handlers: {
+      'mock-primary': {
+        planning: ({ messages }) => {
+          plannerPrompt = messages[0].content
+          return { text: JSON.stringify(projectTasks) }
+        },
+      },
+    },
+  })
+
+  try {
+    const result = await request({
+      database,
+      registry,
+      message: 'code a website like a portfolio.',
+      skillResolver: async () => [],
+    })
+
+    assert.match(plannerPrompt, /coder_create_project/)
+    assert.match(plannerPrompt, /coder_build_project/)
+    assert.doesNotMatch(plannerPrompt, /"id":"github_push"|"id":"cloudflare_deploy"/)
+    assert.equal(result.execution.status, 'awaiting_approval')
+    assert.equal(database.state.toolExecutions[0].toolId, 'coder_create_project')
+    assert.equal(database.state.approvals.length, 1)
+  } finally {
+    unregisterCoderTools()
+  }
+})
 
 test('Biz Computer browser requests route directly to the approval-gated browser tool', async () => {
   let executions = 0
@@ -852,7 +925,7 @@ test('motion graphics are not fabricated when every AI provider is unavailable',
     }
   const handlers = Object.fromEntries(ids.map((id) => [id, {
     understanding: failProvider(id),
-    planning: failProvider(id),
+    motion_graphics: failProvider(id),
   }]))
   const { registry, calls } = createRegistry({ ids, handlers })
 
@@ -865,14 +938,14 @@ test('motion graphics are not fabricated when every AI provider is unavailable',
   assert.match(result.reply, /No animation file or template was created/)
   assert.doesNotMatch(result.reply, /\/api\/files\//)
   assert.equal(calls.filter(({ stage }) => stage === 'understanding').length, ids.length)
-  assert.equal(calls.filter(({ stage }) => stage === 'planning').length, ids.length)
+  assert.equal(calls.filter(({ stage }) => stage === 'motion_graphics').length, ids.length)
   assert.equal(database.state.toolExecutions.length, 0)
   assert.equal(database.state.approvals.length, 0)
 })
 
-test('motion generation retries planning after intent fallback and can execute its internal artifact tool', async () => {
+test('motion generation retries a standalone HTML generation after intent fallback and saves the artifact', async () => {
   const database = createDatabase()
-  const generatedHtml = '<!doctype html><html><head><style>@keyframes intro { from {opacity:0} to {opacity:1} }</style></head><body><h1>Coffee launch</h1></body></html>'
+  const generatedHtml = '<!doctype html><html><head><style>@keyframes intro { from {opacity:0} to {opacity:1} } h1 { animation: intro 2s ease }</style></head><body><h1>Coffee launch</h1></body></html>'
   unregisterMotionGraphicsTool()
   const unregisterMockMotionGraphics = registerTool({
     id: 'motion_graphics_create',
@@ -890,7 +963,7 @@ test('motion generation retries planning after intent fallback and can execute i
     permissions: ['tool:approved'],
     requiresApproval: false,
     retrySafe: true,
-    validate: (input) => input?.filename === 'coffee-intro.html' && input?.html === generatedHtml,
+    validate: (input) => input?.filename === 'motion-graphic.html' && input?.html === generatedHtml,
     execute: async ({ input }) => ({
       name: input.filename,
       url: '/api/files/test-motion-file',
@@ -911,7 +984,7 @@ test('motion generation retries planning after intent fallback and can execute i
               retryable: false,
             })
           },
-          planning: () => ({ text: JSON.stringify(motionGraphicsGraph(generatedHtml)) }),
+          motion_graphics: () => ({ text: generatedHtml }),
           synthesis: ({ messages }) => {
             assert.ok(messages.some(({ content }) => content.includes('/api/files/test-motion-file')))
             return { text: 'The AI-generated animation is ready to preview and download.' }
@@ -928,13 +1001,13 @@ test('motion generation retries planning after intent fallback and can execute i
     })
 
     assert.ok(calls.some(({ stage }) => stage === 'understanding'))
-    assert.ok(calls.some(({ stage }) => stage === 'planning'))
+    assert.ok(calls.some(({ stage }) => stage === 'motion_graphics'))
     assert.equal(result.provider, 'groq')
     assert.equal(result.execution.complete, true)
     assert.equal(database.state.toolExecutions[0].toolId, 'motion_graphics_create')
     assert.equal(database.state.toolExecutions[0].status, 'completed')
     assert.deepEqual(database.state.toolExecutions[0].input, {
-      filename: 'coffee-intro.html',
+      filename: 'motion-graphic.html',
       html: generatedHtml,
     })
     assert.match(result.reply, /AI-generated animation is ready/)
@@ -943,6 +1016,157 @@ test('motion generation retries planning after intent fallback and can execute i
   } finally {
     unregisterMockMotionGraphics()
     unregisterMotionGraphicsTool = registerMotionGraphicsTool()
+  }
+})
+
+test('composite Biz request creates the animation, verifies the requested site after approval, then queues seven distinct drafts for approval', async () => {
+  const database = createDatabase()
+  const generatedHtml = '<!doctype html><html><head><style>@keyframes intro { from {opacity:0} to {opacity:1} } h1 { animation: intro 2s ease }</style></head><body><h1>Biz</h1></body></html>'
+  const screenshot = 'data:image/jpeg;base64,/9j/2Q=='
+  unregisterMotionGraphicsTool()
+  const unregisterMotion = registerTool({
+    id: 'motion_graphics_create',
+    name: 'Create motion graphic',
+    description: 'Create a safe downloadable HTML animation.',
+    inputSchema: {
+      type: 'object',
+      properties: { filename: { type: 'string' }, html: { type: 'string' } },
+      required: ['filename', 'html'],
+      additionalProperties: false,
+    },
+    permissions: ['tool:approved'],
+    requiresApproval: false,
+    validate: (input) => ['motion-graphic.html', 'biz-intro.html'].includes(input?.filename) &&
+      input?.html === generatedHtml,
+    execute: async ({ input }) => ({
+      name: input.filename,
+      url: '/api/files/real-test-artifact',
+      previewUrl: '/api/files/real-test-artifact/preview',
+    }),
+    verifyResult: (result) => typeof result?.url === 'string',
+  })
+  const unregisterBrowser = registerTool({
+    id: 'biz_browser_browse',
+    name: 'Browse with Biz Computer',
+    description: 'Browse public websites after approval.',
+    inputSchema: {
+      type: 'object',
+      properties: { topic: { type: 'string' }, url: { type: 'string' } },
+      required: ['topic'],
+      additionalProperties: false,
+    },
+    permissions: ['tool:approved'],
+    requiresApproval: true,
+    validate: (input) => input?.topic === 'muse.ai' && input?.url === 'https://muse.ai/',
+    execute: async () => ({ url: 'https://muse.ai/', title: 'Muse', text: 'Meta AI agent', screenshot }),
+    verifyResult: (result) => typeof result?.screenshot === 'string',
+  })
+  const drafts = [
+    'Meet Biz: a more visual way to introduce an AI assistant built for real work.',
+    'An animated intro can make a product story easier to understand at a glance.',
+    'Biz brings drafting, research, and connected tools into one assistant workflow.',
+    'Good automation should save time while keeping important actions under your control.',
+    'A clear brand introduction turns a first impression into a useful product story.',
+    'From a creative brief to a downloadable animation, Biz can help shape the whole process.',
+    'The best AI workflows pair useful automation with human approval for consequential actions.',
+  ]
+  const { registry } = createRegistry({
+    ids: ['mock-primary'],
+    handlers: {
+      'mock-primary': {
+        motion_graphics: () => ({ text: generatedHtml, model: 'mock-primary-model' }),
+        planning: () => ({
+          text: JSON.stringify({
+            tasks: [task('linkedin-drafts', {
+              type: 'tool',
+              requiredInputs: [{
+                kind: 'tool_output',
+                description: 'Seven LinkedIn drafts for approval.',
+                toolId: 'linkedin_post',
+              }],
+              riskClassification: 'medium',
+              requiredCapability: 'tool_execution',
+              specialistRole: 'execution',
+              maxAttempts: 1,
+              toolInput: { text: drafts[0], schedule: { texts: drafts } },
+            })],
+          }),
+          model: 'mock-primary-model',
+        }),
+      },
+    },
+  })
+
+  try {
+    const paused = await request({
+      database,
+      registry,
+      message: 'Make a motion graphics intro for Biz, then make 7 LinkedIn drafts for one week about it at 9am daily, and browse muse.ai and tell me what it does.',
+      now: new Date(Date.now() - 3_600_000),
+      timezone: 'UTC',
+    })
+
+    assert.deepEqual(paused.execution.tasks.map(({ status }) => status), ['verified', 'awaiting_approval', 'proposed'])
+    assert.deepEqual(database.state.toolExecutions.map(({ toolId }) => toolId), [
+      'motion_graphics_create',
+      'biz_browser_browse',
+    ])
+    assert.match(paused.reply, /\/api\/files\/real-test-artifact/)
+    assert.match(paused.reply, /navigation is waiting for approval/)
+
+    const browserExecution = database.state.toolExecutions.find(({ toolId }) => toolId === 'biz_browser_browse')
+    const browserRun = database.state.agentRuns.find(({ input }) =>
+      input.task.requiredInputs.some((item) => item.toolId === 'biz_browser_browse'))
+    const browserApproval = database.state.approvals[0]
+    database.state.pendingApprovalContext = {
+      approval_status: 'approved',
+      tool_status: 'completed',
+      tool_id: browserExecution.toolId,
+      tool_input: browserExecution.input,
+      agent_run_id: browserRun.id,
+      agent_status: 'running',
+      input: browserRun.input,
+    }
+
+    const resumed = await resumeExecutionAfterApproval({
+      userId: USER_ID,
+      approvalId: browserApproval.id,
+      approvalResult: {
+        status: 'verified',
+        result: {
+          title: 'Muse — Your Personal AI Agent from Meta',
+          url: 'https://muse.ai/',
+          text: 'Muse is an AI agent that helps with real tasks and connects to apps while keeping the user in control.',
+          screenshot,
+          free: 'unclear',
+        },
+        verification: { method: 'Browser title, URL, and screenshot were verified.' },
+        evidence: [{ kind: 'tool_execution', toolId: 'biz_browser_browse', status: 'verified' }],
+        agentRunId: browserRun.id,
+      },
+      registry,
+      database,
+    })
+
+    const linkedinExecution = database.state.toolExecutions.find(({ toolId }) => toolId === 'linkedin_post')
+    assert.equal(resumed.execution.status, 'awaiting_approval')
+    assert.ok(linkedinExecution)
+    assert.equal(linkedinExecution.status, 'pending_approval')
+    assert.equal(linkedinExecution.input.schedule.count, 7)
+    assert.equal(linkedinExecution.input.schedule.timezone, 'UTC')
+    assert.equal(linkedinExecution.input.schedule.texts.length, 7)
+    assert.equal(new Set(linkedinExecution.input.schedule.texts).size, 7)
+    assert.match(linkedinExecution.input.schedule.scheduledAt, /^\d{4}-\d\d-\d\dT/)
+    assert.match(resumed.reply, /Muse — Your Personal AI Agent from Meta/)
+    assert.match(resumed.reply, /real page screenshot was captured and attached/)
+    for (const draft of drafts) assert.ok(resumed.reply.includes(draft))
+    assert.match(resumed.reply, /Nothing has been posted/)
+    assert.equal(database.state.approvals.length, 2)
+    assert.equal(database.state.toolExecutions.find(({ toolId }) => toolId === 'linkedin_post').status, 'pending_approval')
+  } finally {
+    unregisterMotion()
+    unregisterMotionGraphicsTool = registerMotionGraphicsTool()
+    unregisterBrowser()
   }
 })
 
@@ -1169,7 +1393,7 @@ test('a clicked clarification option is persisted and acknowledged in the next r
   assert.deepEqual(database.state.persistedMessages[0].metadata.clarificationAnswers, [answer])
 })
 
-test('answering the recurring-text card continues to approval without repeating its question', async () => {
+test('exact LinkedIn post text can be scheduled for a week without extra draft-choice questions', async () => {
   const postText = 'SkinSnap helps businesses find customers.'
   const skills = [{
     name: 'manage-linkedin',
@@ -1180,27 +1404,55 @@ test('answering the recurring-text card continues to approval without repeating 
     enabled: true,
   }]
   const firstDatabase = createDatabase()
-  const first = await request({
+  const { registry } = createRegistry({
+    handlers: {
+      'mock-primary': {
+        planning: () => ({ text: JSON.stringify(linkedInPostGraph(postText)) }),
+      },
+    },
+  })
+  const result = await request({
     database: firstDatabase,
-    registry: createRegistry().registry,
+    registry,
     message: `Post this to LinkedIn for one week, every day at 10am: ${postText}`,
     now: new Date('2026-11-26T20:00:00.000Z'),
     timezone: 'America/Chicago',
     skillResolver: async () => skills,
   })
-  const question = 'Should I use the same text 7 times, or make 7 different versions?'
-  assert.equal(first.reply, `Before I proceed, please clarify:\n- ${question}`)
-  const answer = {
-    question_id: `${first.assistant_message_id}:q1`,
-    question_text: question,
-    option_clicked: 'Use a sensible default',
-    answer_text: 'Use a sensible default',
-  }
-  const database = createDatabase({ history: firstDatabase.state.persistedMessages })
+
+  assert.equal(result.execution.status, 'awaiting_approval', JSON.stringify(result.execution, null, 2))
+  assert.equal(firstDatabase.state.toolExecutions[0].input.text, postText)
+  assert.equal(firstDatabase.state.toolExecutions[0].input.schedule.sameText, true)
+  assert.equal(firstDatabase.state.toolExecutions[0].input.schedule.scheduledAt, '2026-11-27T16:00:00.000Z')
+  assert.match(result.reply, /7 daily LinkedIn posts/)
+  assert.match(result.reply, /Approvals/)
+  assert.match(result.reply, /Nothing will be posted until you approve/)
+  assert.doesNotMatch(result.reply, /Before I proceed|Should I use the same text/)
+})
+
+test('a LinkedIn week request defaults to distinct daily drafts and shows the approval schedule', async () => {
+  const database = createDatabase()
+  const posts = Array.from({ length: 7 }, (_value, index) =>
+    `Biz post ${index + 1}: a different useful lesson about building better products.`)
   const { registry } = createRegistry({
     handlers: {
       'mock-primary': {
-        planning: () => ({ text: JSON.stringify(linkedInPostGraph('Planner rewrite')) }),
+        planning: () => ({
+          text: JSON.stringify({
+            tasks: [task('publish-linkedin-series', {
+              type: 'tool',
+              requiredInputs: [{
+                kind: 'tool_output',
+                description: 'LinkedIn schedule approval.',
+                toolId: 'linkedin_post',
+              }],
+              requiredCapability: 'tool_execution',
+              specialistRole: 'execution',
+              riskClassification: 'medium',
+              toolInput: { text: posts[0], schedule: { texts: posts } },
+            })],
+          }),
+        }),
       },
     },
   })
@@ -1208,19 +1460,25 @@ test('answering the recurring-text card continues to approval without repeating 
   const result = await request({
     database,
     registry,
-    message: `1. ${question}: Use a sensible default`,
-    clarificationAnswers: [answer],
-    now: new Date('2026-11-26T20:00:00.000Z'),
+    message: 'Create LinkedIn posts about Biz for one week.',
     timezone: 'America/Chicago',
-    skillResolver: async () => skills,
+    now: new Date('2026-11-26T20:00:00.000Z'),
+    skillResolver: async () => [],
   })
 
-  assert.equal(result.execution.status, 'awaiting_approval')
-  assert.equal(database.state.toolExecutions[0].input.text, postText)
-  assert.equal(database.state.toolExecutions[0].input.schedule.sameText, true)
-  assert.equal(database.state.toolExecutions[0].input.schedule.scheduledAt, '2026-11-27T16:00:00.000Z')
-  assert.match(result.reply, /You chose a sensible default, so I kept the same post text for all 7 posts/)
-  assert.doesNotMatch(result.reply, /Before I proceed|Should I use the same text/)
+  assert.equal(result.execution.status, 'awaiting_approval', JSON.stringify(result.execution, null, 2))
+  const schedule = database.state.toolExecutions[0].input.schedule
+  assert.equal(schedule.count, 7)
+  assert.equal(schedule.intervalMinutes, 1440)
+  assert.equal(schedule.timezone, 'America/Chicago')
+  assert.equal(schedule.sameText, false)
+  assert.equal(schedule.texts.length, 7)
+  assert.equal(new Set(schedule.texts).size, 7)
+  assert.equal(schedule.scheduledAt, '2026-11-27T15:00:00.000Z')
+  assert.match(result.reply, /7 daily LinkedIn posts \(7 distinct drafts\)/)
+  assert.match(result.reply, /Fri, Nov 27, 9:00 AM/)
+  assert.match(result.reply, /Thu, Dec 3, 9:00 AM/)
+  assert.match(result.reply, /Approvals/)
 })
 
 test('invalid specialist JSON gets one repair attempt before task completion', async () => {
@@ -2389,9 +2647,15 @@ test('LinkedIn approval preview and chat reply preserve the exact supplied text'
   assert.ok(result.reply.includes(postText))
 })
 
-test('LinkedIn post text does not bypass a required schedule clarification', async () => {
+test('LinkedIn one-week post with exact text uses defaults without unnecessary clarification', async () => {
   const database = createDatabase()
-  const { registry, calls } = createRegistry()
+  const { registry, calls } = createRegistry({
+    handlers: {
+      'mock-primary': {
+        planning: () => ({ text: JSON.stringify(linkedInPostGraph('Planner rewrite')) }),
+      },
+    },
+  })
 
   const result = await request({
     database,
@@ -2400,9 +2664,12 @@ test('LinkedIn post text does not bypass a required schedule clarification', asy
     skillResolver: async () => [],
   })
 
-  assert.match(result.reply, /How many posts per week, and what time each day\?/)
-  assert.equal(database.state.approvals.length, 0)
-  assert.equal(calls.some(({ stage }) => stage === 'planning'), false)
+  assert.equal(result.execution.status, 'awaiting_approval')
+  assert.equal(database.state.toolExecutions[0].input.text, 'Hello world')
+  assert.equal(database.state.toolExecutions[0].input.schedule.sameText, true)
+  assert.match(result.reply, /7 daily LinkedIn posts \(the same draft\)/)
+  assert.equal(database.state.approvals.length, 1)
+  assert.equal(calls.some(({ stage }) => stage === 'planning'), true)
 })
 
 test('LinkedIn date corrections preserve drafts, keep the skill, and replace the old approval', async () => {

@@ -31,6 +31,22 @@ export async function getOwnedJob({ userId, jobId, database = pool }) {
   return rows[0] || null
 }
 
+export async function getRecentJobNotifications({ userId, database = pool }) {
+  const { rows } = await database.query(
+    `SELECT id, status,
+            COALESCE(result->>'reply', error->>'message', progress->>'message') AS message,
+            COALESCE(completed_at, updated_at) AS completed_at
+     FROM jobs
+     WHERE user_id = $1
+       AND status IN ('completed', 'failed', 'cancelled', 'waiting_approval')
+       AND COALESCE(completed_at, updated_at) >= now() - interval '15 minutes'
+     ORDER BY COALESCE(completed_at, updated_at) DESC
+     LIMIT 25`,
+    [userId],
+  )
+  return rows
+}
+
 export async function claimNextJob({ workerId, leaseMs = 30_000, database = pool }) {
   const { rows } = await database.query(
     `WITH candidate AS (
@@ -97,6 +113,17 @@ export async function failJob({ jobId, workerId, error, database = pool }) {
      WHERE id = $1 AND lease_owner = $2 AND status = 'running'`,
     [jobId, workerId, JSON.stringify({ message: safeErrorMessage(error) })],
   )
+  if (rowCount) {
+    await database.query(
+      `UPDATE automation_runs
+       SET status='failed', error=$2, completed_at=now()
+       WHERE id = (
+         SELECT NULLIF(input->>'automation_run_id', '')::uuid
+         FROM jobs WHERE id=$1
+       ) AND status='running'`,
+      [jobId, safeErrorMessage(error)],
+    )
+  }
   return rowCount > 0
 }
 
