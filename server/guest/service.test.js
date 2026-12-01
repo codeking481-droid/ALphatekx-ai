@@ -1,0 +1,155 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { createGuestService, GUEST_ARTIFACT_TTL_MS } from './service.js'
+import { registerMotionGraphicsTool } from '../tools/motion-graphics.js'
+
+const motionHtml = '<!doctype html><html><head><style>@keyframes intro { from { opacity: 0 } to { opacity: 1 } } h1 { animation: intro 2s ease }</style></head><body><h1>Biz</h1></body></html>'
+
+function createTestRegistry() {
+  const provider = {
+    id: 'guest-test-provider',
+    model: 'guest-test-model',
+    qualityScore: 5,
+    latencyScore: 1,
+    costScore: 1,
+    capabilities: { textGeneration: true, structuredOutput: false },
+    async generate({ messages }) {
+      if (messages[0]?.content.includes('Create one original')) {
+        return { text: motionHtml, model: this.model }
+      }
+      if (messages[0]?.content.includes('Write original, professional LinkedIn')) {
+        return {
+          text: JSON.stringify({
+            drafts: Array.from({ length: 7 }, (_value, index) => ({
+              text: `Distinct Biz introduction draft ${index + 1}: a unique perspective on creative work and clear communication.`,
+            })),
+          }),
+          model: this.model,
+        }
+      }
+      if (messages[0]?.content.includes('Summarize the public webpage')) {
+        return { text: 'Muse is an AI agent website, based on the provided page text.', model: this.model }
+      }
+      return { text: 'A real test response.', model: this.model }
+    },
+  }
+  return {
+    list: () => [{ ...provider, available: true }],
+    get: (id) => id === provider.id ? provider : null,
+  }
+}
+
+test('guest composite request creates a temporary animation, seven draft-only posts, and opens the exact URL', async () => {
+  const unregisterMotionTool = registerMotionGraphicsTool()
+  const dbQueries = []
+  const browserCalls = []
+  try {
+    const guest = createGuestService({
+      registry: createTestRegistry(),
+      database: {
+        async query(sql) {
+          dbQueries.push(sql)
+          return { rows: [], rowCount: 0 }
+        },
+      },
+      browse: async (request) => {
+        browserCalls.push(request)
+        return {
+          title: 'Muse — Your Personal AI Agent',
+          url: 'https://muse.ai/',
+          screenshot: 'data:image/jpeg;base64,dGVzdA==',
+          text: 'Muse is an AI agent.',
+        }
+      },
+    })
+    const result = await guest.processMessage({
+      message: 'Make a motion graphics intro for Biz, create 7 different LinkedIn drafts for one week at 9am daily, and browse muse.ai and tell me what it does.',
+      timezone: 'UTC',
+      requestId: 'guest-test',
+    })
+
+    assert.equal(result.results.motion.status, 'ready')
+    assert.equal(result.results.motion.name, 'biz-intro.html')
+    const artifactId = result.results.motion.downloadUrl.match(/\/([a-f0-9-]{36})$/i)?.[1]
+    assert.ok(artifactId)
+    assert.match(guest.getArtifact(artifactId).content, /Content-Security-Policy/)
+    assert.match(guest.getArtifact(artifactId).content, /@keyframes intro/)
+
+    assert.equal(result.results.linkedin.status, 'ready')
+    assert.equal(result.results.linkedin.drafts.length, 7)
+    assert.equal(new Set(result.results.linkedin.drafts).size, 7)
+    assert.equal(result.results.linkedin.schedule.times.length, 7)
+    assert.match(result.results.linkedin.note, /not saved to Approvals, scheduled, or posted/)
+
+    assert.equal(result.results.browser.status, 'ready')
+    assert.match(result.results.browser.title, /Muse/i)
+    assert.equal(result.results.browser.url, 'https://muse.ai/')
+    assert.match(result.results.browser.summary, /based on the provided page text/)
+    assert.equal(browserCalls[0].url, 'https://muse.ai/')
+    assert.equal(browserCalls[0].liveSessionDurationMs, 0)
+    assert.equal(result.reply.includes('Guest test completed'), true)
+    assert.equal(dbQueries.length > 0, true)
+    assert.equal(dbQueries.every((sql) => sql.includes('INSERT INTO ai_usage_events')), true)
+  } finally {
+    unregisterMotionTool()
+  }
+})
+
+test('guest browser reports a wrong host instead of presenting it as the requested site', async () => {
+  const guest = createGuestService({
+    registry: createTestRegistry(),
+    browse: async () => ({
+      title: 'OpenMuse',
+      url: 'https://openmuse.ai/',
+      screenshot: 'data:image/jpeg;base64,dGVzdA==',
+      text: '',
+    }),
+  })
+
+  const result = await guest.processMessage({ message: 'Open muse.ai', timezone: 'UTC' })
+
+  assert.equal(result.results.browser.status, 'failed')
+  assert.match(result.results.browser.error, /opened openmuse\.ai instead of muse\.ai/i)
+})
+
+test('guest motion generation reports provider unavailability instead of returning a fake artifact', async () => {
+  const unregisterMotionTool = registerMotionGraphicsTool()
+  try {
+    const guest = createGuestService({
+      registry: { list: () => [], get: () => null },
+    })
+    const result = await guest.processMessage({
+      message: 'Make a motion graphics intro for Biz.',
+      timezone: 'UTC',
+    })
+
+    assert.equal(result.results.motion.status, 'failed')
+    assert.match(result.results.motion.error, /No AI provider returned a usable response/)
+    assert.equal(result.results.motion.downloadUrl, undefined)
+  } finally {
+    unregisterMotionTool()
+  }
+})
+
+test('guest artifacts expire and are no longer downloadable after their short lifetime', async () => {
+  const unregisterMotionTool = registerMotionGraphicsTool()
+  let now = Date.now()
+  try {
+    const guest = createGuestService({
+      registry: createTestRegistry(),
+      now: () => now,
+    })
+    const result = await guest.processMessage({
+      message: 'Make an animated intro for Biz.',
+      timezone: 'UTC',
+    })
+    const artifactId = result.results.motion.downloadUrl.match(/\/([a-f0-9-]{36})$/i)?.[1]
+
+    assert.ok(artifactId)
+    assert.ok(guest.getArtifact(artifactId))
+    now += GUEST_ARTIFACT_TTL_MS + 1
+    assert.equal(guest.getArtifact(artifactId), null)
+  } finally {
+    unregisterMotionTool()
+  }
+})

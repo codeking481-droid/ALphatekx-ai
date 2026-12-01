@@ -117,6 +117,7 @@ import {
   deleteAutomation,
   listAutomationRuns,
 } from '../automations/service.js'
+import { guestFileCsp, guestService } from '../guest/service.js'
 
 const app = express()
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: MAX_FILE_BYTES, files: 1 } })
@@ -125,6 +126,12 @@ const skillUpload = multer({
   limits: { fileSize: MAX_SKILL_UPLOAD_BYTES, files: 9, fields: 3, fieldSize: 4096 },
 })
 const chatRateLimit = createRateLimiter({ limit: 10, windowMs: 60_000 })
+const guestChatRateLimit = createRateLimiter({
+  limit: 5,
+  windowMs: 10 * 60_000,
+  key: (req) => req.ip,
+  errorMessage: 'Guest test limit reached. Try again in 10 minutes.',
+})
 const computerPairingRateLimit = createRateLimiter({
   limit: 10,
   windowMs: 60_000,
@@ -157,6 +164,49 @@ app.use('/mcp', createMcpRouter({
   requireUser: createMcpRequireUser((headers) => auth.api.getSession({ headers })),
   database: pool,
 }))
+
+app.post('/api/guest/chat', guestChatRateLimit, requireObjectBody, async (req, res, next) => {
+  const { message, timezone = 'UTC' } = req.body
+  if (typeof timezone !== 'string' || timezone.length > 100) {
+    return res.status(400).json({ error: 'The timezone is invalid.', requestId: req.requestId })
+  }
+  let resolvedTimezone
+  try {
+    resolvedTimezone = new Intl.DateTimeFormat('en', { timeZone: timezone }).resolvedOptions().timeZone
+  } catch {
+    return res.status(400).json({ error: 'The timezone is invalid.', requestId: req.requestId })
+  }
+  try {
+    res.json(await guestService.processMessage({
+      message,
+      timezone: resolvedTimezone,
+      requestId: req.requestId,
+    }))
+  } catch (error) {
+    if (error.status === 400 || error.status === 503) {
+      return res.status(error.status).json({ error: error.message, requestId: req.requestId })
+    }
+    next(error)
+  }
+})
+
+app.get('/api/guest/files/:artifactId', (req, res) => {
+  if (!isUuid(req.params.artifactId)) {
+    return res.status(404).json({ error: 'Guest file not found or expired.', requestId: req.requestId })
+  }
+  const artifact = guestService.getArtifact(req.params.artifactId)
+  if (!artifact) {
+    return res.status(404).json({ error: 'Guest file not found or expired.', requestId: req.requestId })
+  }
+  const preview = req.query.preview === '1'
+  res.set({
+    'Cache-Control': 'no-store',
+    'Content-Security-Policy': guestFileCsp,
+    'Content-Disposition': `${preview ? 'inline' : 'attachment'}; filename="${artifact.filename}"`,
+    'X-Content-Type-Options': 'nosniff',
+  })
+  res.type('html').send(artifact.content)
+})
 
 app.get('/api/computer/signing-key', (_req, res) => {
   res.set('Cache-Control', 'public, max-age=300')

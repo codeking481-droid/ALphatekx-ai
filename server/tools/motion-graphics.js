@@ -3,7 +3,15 @@ import { saveUpload } from '../files/service.js'
 import { registerTool } from './registry.js'
 
 export const MAX_MOTION_HTML_BYTES = 256 * 1024
-const MOTION_GRAPHIC_CSP = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; media-src data: blob:; font-src data:; connect-src 'none'; object-src 'none'; frame-src 'none'; worker-src 'none'; base-uri 'none'; form-action 'none'"
+export const MOTION_GRAPHIC_CSP = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; media-src data: blob:; font-src data:; connect-src 'none'; object-src 'none'; frame-src 'none'; worker-src 'none'; base-uri 'none'; form-action 'none'"
+
+export function applyMotionGraphicsCsp(html) {
+  return html.replace(/<head\b[^>]*>/i, (head) =>
+    `${head}<meta http-equiv="Content-Security-Policy" content="${MOTION_GRAPHIC_CSP}">`)
+    .replace(/<html\b[^>]*>(?![\s\S]*<head\b)/i, (tag) =>
+      `${tag}<head><meta http-equiv="Content-Security-Policy" content="${MOTION_GRAPHIC_CSP}"></head>`)
+}
+
 
 function getMotionTitle(message) {
   const subject = /\b(?:for|about|featuring|called|named)\s+["“]?([^.!?\n,"”]+)["”]?/i.exec(message)?.[1]
@@ -22,6 +30,15 @@ export function isSafeMotionHtml(value) {
     !/\b(?:src|href)\s*=\s*(?:https?:|\/\/|data:text\/html)/i.test(value) &&
     !/@import\b/i.test(value) &&
     !/url\(\s*['"]?\s*(?:https?:|\/\/)/i.test(value)
+}
+
+export function isAnimatedMotionHtml(value) {
+  if (typeof value !== 'string') return false
+  const cssAnimation = /@(?:-webkit-)?keyframes\b/i.test(value) &&
+    /\banimation(?:-name)?\s*:/i.test(value)
+  const svgAnimation = /<animate(?:Transform|Motion)?\b/i.test(value)
+  const scriptedAnimation = /\brequestAnimationFrame\s*\(|\.animate\s*\(/i.test(value)
+  return cssAnimation || svgAnimation || scriptedAnimation
 }
 
 export function registerMotionGraphicsTool() {
@@ -59,7 +76,7 @@ export function registerMotionGraphicsTool() {
     }),
     validate: (input) => typeof input?.filename === 'string' &&
       /^[a-z0-9][a-z0-9-]{0,80}\.html$/i.test(input.filename) &&
-      isSafeMotionHtml(input.html),
+      isSafeMotionHtml(input.html) && isAnimatedMotionHtml(input.html),
     execute: async ({ input, userId }) => {
       const html = input.html.replace(/<head\b[^>]*>/i, (head) =>
         `${head}<meta http-equiv="Content-Security-Policy" content="${MOTION_GRAPHIC_CSP}">`)

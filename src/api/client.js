@@ -114,6 +114,27 @@ export const api = {
     }),
   },
   chat: (body) => request('/api/chat', { method: 'POST', body }),
+  guest: {
+    chat: ({ message, timezone }) => request('/api/guest/chat', {
+      method: 'POST',
+      credentials: 'omit',
+      body: { message, timezone },
+    }),
+    file: async (path) => {
+      if (typeof path !== 'string' || !/^\/api\/guest\/files\/[a-f0-9-]{36}(?:\?preview=1)?$/i.test(path)) {
+        throw new Error('The guest file URL is invalid.')
+      }
+      const response = await fetch(`${API_BASE_URL}${path}`, {
+        credentials: 'omit',
+        cache: 'no-store',
+      })
+      if (!response.ok) {
+        const data = await response.json().catch(() => ({}))
+        throw new Error(data.error || 'The guest file could not be loaded.')
+      }
+      return response.blob()
+    },
+  },
   jobs: {
     get: (id, signal) => request(`/api/jobs/${encodeURIComponent(id)}`, { signal }),
     cancel: (id) => request(`/api/jobs/${encodeURIComponent(id)}/cancel`, { method: 'POST', body: {} }),
