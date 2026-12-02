@@ -2,22 +2,27 @@ const BARE_ACTION_WORDS = new Set([
   'a', 'can', 'could', 'create', 'do', 'draft', 'for', 'it', 'linkedin', 'make', 'me', 'now',
   'on', 'please', 'post', 'publish', 'right', 'share', 'the', 'this', 'to', 'today', 'write', 'you',
 ])
+const MOTION_WORDS = /\b(?:animation|motion graphics?|video|graphic)\b/i
 
 export function resolveLinkedInPostIntent(message, { history = [], pendingQuestion = null } = {}) {
   const current = normalizeText(message)
   if (!current) return null
+  if (/^(?:what is|what are|what does|why|how do i|how can i|how does|how to|when should|where can i|who is|can i|should i|tell me how|explain how|teach me how|show me how|i want to learn how)\b/i.test(current)) {
+    return null
+  }
 
   if (hasLinkedInAction(current)) {
     const text = extractExplicitPostText(current)
     if (text) return isPostCompositionBrief(text)
-      ? { kind: 'compose' }
+      ? composeIntent(text, current)
       : { kind: 'post', text }
     if (isBareLinkedInAction(current)) return { kind: 'missing_text', alreadyAsked: false }
-    return { kind: 'compose' }
+    return composeIntent(current, current)
   }
 
   const previousUsers = history.filter((item) => item?.role === 'user' && normalizeText(item.content))
   const pendingRequest = normalizeText(pendingQuestion?.previousUserMessage)
+  if (MOTION_WORDS.test(current)) return null
   const hasLinkedInContext = hasLinkedInAction(pendingRequest) ||
     history.filter((item) => item?.role === 'user')
       .slice(-3)
@@ -32,6 +37,9 @@ export function resolveLinkedInPostIntent(message, { history = [], pendingQuesti
       return previousText
         ? { kind: 'post', text: previousText }
         : { kind: 'missing_text', alreadyAsked: true }
+    }
+    if (wordCount(current) < 20) {
+      return composeIntent(pendingRequest, current)
     }
     return { kind: 'post', text: current }
   }
@@ -55,8 +63,7 @@ export function resolveLinkedInPostIntent(message, { history = [], pendingQuesti
 function hasLinkedInAction(value) {
   const text = normalizeText(value)
   if (!text || /\b(?:do not|don't|never)\s+(?:post|publish|share)\b/i.test(text)) return false
-  return /\b(?:post|publish|share|draft|compose|write|create|make)\b[\s\S]{0,100}\blinkedin\b/i.test(text) ||
-    /\blinkedin\b[\s\S]{0,100}\b(?:post|publish|share|draft|compose|write|create|make)\b/i.test(text)
+  return /\blinkedin\b/i.test(text) && /\b(?:posts?|publish|share|drafts?)\b/i.test(text)
 }
 
 function extractExplicitPostText(value) {
@@ -77,6 +84,25 @@ function isPostCompositionBrief(value) {
     /\bpost\b[\s\S]{0,60}\bfor\s+(?:one|a|1|7)\s+(?:week|days?)\b/i.test(text) ||
     /^\s*post\s+(?:for\s+me\s+)?about\b/i.test(text) ||
     /^\s*(?:about|on)\s+\S+/i.test(text)
+}
+
+function composeIntent(request, topicSource) {
+  const topic = extractLinkedInTopic(topicSource) || extractLinkedInTopic(request)
+  return { kind: 'compose', ...(topic ? { topic } : {}) }
+}
+
+export function extractLinkedInTopic(value) {
+  if (typeof value !== 'string') return null
+  const text = value.split(/\r?\n/, 1)[0].trim()
+  const match = /\babout\s+(.+?)(?:\s+(?:on|for)\s+linkedin\b|$)|\blinkedin\s+post\b[\s:–-]*(?:about|on|for)\s+(.+?)$/i.exec(text)
+  const topic = (match?.[1] || match?.[2] || '')
+    .replace(/^(?:the\s+)?topic\s+/i, '')
+    .trim()
+  const cleanedTopic = topic
+    .replace(/\s+(?:for\s+(?:one|a|the|next|\d+)\s+(?:week|days?|weeks?)|daily|weekly|every\s+day|every\s+week|at\s+\d{1,2}(?::\d{2})?\s*(?:am|pm)|and\s+(?:browse|search|open|visit)\b|then\b)[\s\S]*$/i, '')
+    .replace(/[.!?,"'“”]+$/, '')
+    .trim()
+  return cleanedTopic || null
 }
 
 function isBareLinkedInAction(value) {
@@ -121,4 +147,8 @@ function findPriorUserText(previousUsers, excludedMessage = '') {
 
 function normalizeText(value) {
   return typeof value === 'string' ? value.trim() : ''
+}
+
+function wordCount(value) {
+  return normalizeText(value).match(/\b[\w'-]+\b/g)?.length || 0
 }

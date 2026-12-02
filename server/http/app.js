@@ -116,6 +116,8 @@ import {
 } from '../settings/tavily.js'
 import { freeQuotaFailureMessage } from '../providers/fallback-chain.js'
 import { listCoderCredentialStatus, removeCoderCredential, saveCoderCredential } from '../coder/credentials.js'
+import { processChatRequest } from '../intelligence/orchestrator.js'
+import { requiresDurableChatJob } from '../intelligence/chat-routing.js'
 import {
   listAutomations,
   getAutomation,
@@ -960,23 +962,47 @@ app.post('/api/chat', requireUser, chatRateLimit, requireObjectBody, async (req,
       }))
     }
     if (!message && !attachments.length) return res.status(400).json({ error: 'A message or attachment is required.' })
-    const job = await submitChatJob({
-      userId: req.user.id,
-      conversationId,
-      projectId,
-      message,
-      attachments,
-      clarificationAnswers,
-      requestId: req.requestId,
-      timezone,
-      computerMode,
-    })
-    res.status(202).json({
-      job_id: job.id,
-      status: job.status,
-      progress: job.progress,
-      project_id: projectId,
-    })
+    if (requiresDurableChatJob({ message, computerMode })) {
+      const job = await submitChatJob({
+        userId: req.user.id,
+        conversationId,
+        projectId,
+        message,
+        attachments,
+        clarificationAnswers,
+        requestId: req.requestId,
+        timezone,
+        computerMode,
+      })
+      return res.status(202).json({
+        job_id: job.id,
+        status: job.status,
+        progress: job.progress,
+        project_id: projectId,
+      })
+    }
+
+    const result = await withUserMcpTools(
+      { userId: req.user.id, database: pool },
+      () => withUserProviderRegistry(
+        { userId: req.user.id, database: pool, registry: providerRegistry },
+        (registry) => processChatRequest({
+          userId: req.user.id,
+          requestId: req.requestId,
+          conversationId,
+          projectId,
+          message,
+          timezone,
+          computerMode,
+          attachments,
+          clarificationAnswers,
+          database: pool,
+          registry,
+          directMode: true,
+        }),
+      ),
+    )
+    return res.status(200).json(result)
   } catch (error) {
     next(error)
   }

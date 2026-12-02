@@ -13,6 +13,7 @@ import { isMotionGraphicsRequest } from '../intelligence/motion-graphics-intent.
 import { invokeWithProviderFallback } from '../intelligence/error-recovery.js'
 import { selectProvider } from '../intelligence/provider-selector.js'
 import { providerRegistry } from '../providers/registry.js'
+import { BIZ_IDENTITY_REPLY, BIZ_IDENTITY_SYSTEM_PROMPT, isBizIdentityQuestion } from '../intelligence/identity.js'
 
 export const GUEST_ARTIFACT_TTL_MS = 15 * 60 * 1000
 export const MAX_GUEST_ARTIFACTS = 100
@@ -98,6 +99,9 @@ export function createGuestService({
       throw Object.assign(new Error(`Enter a message of 1–${MAX_GUEST_MESSAGE_CHARS} characters.`), { status: 400 })
     }
     const cleanMessage = message.trim()
+    if (isBizIdentityQuestion(cleanMessage)) {
+      return { reply: BIZ_IDENTITY_REPLY, results: {} }
+    }
     const wantsMotion = isMotionGraphicsRequest(cleanMessage)
     const wantsLinkedIn = /\blinkedin\b/i.test(cleanMessage) &&
       /\b(?:draft|write|create|post|schedule|publish)\b/i.test(cleanMessage)
@@ -219,7 +223,7 @@ export function createGuestService({
           messages: [
             {
               role: 'system',
-              content: 'You are Biz in an unauthenticated guest test. Answer only from the user request and general knowledge. No account data, external tools, posting, sending, deployments, or other actions are available. Be direct, useful, and honest about uncertainty.',
+              content: `${BIZ_IDENTITY_SYSTEM_PROMPT}\nYou are Biz in an unauthenticated guest test. Answer only from the user request and general knowledge. No account data, external tools, posting, sending, deployments, or other actions are available. Be direct, useful, and honest about uncertainty.`,
             },
             { role: 'user', content: cleanMessage },
           ],

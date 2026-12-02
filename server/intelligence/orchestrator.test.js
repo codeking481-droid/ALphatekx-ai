@@ -543,6 +543,7 @@ async function request({
   jobId = null,
   workerId = null,
   attachments = [],
+  directMode = false,
   skillResolver,
 }) {
   const previousReviews = process.env.AI_REVIEW_PROVIDERS
@@ -557,6 +558,7 @@ async function request({
       computerMode,
       clarificationAnswers,
       attachments,
+      directMode,
       now,
       timezone,
       database,
@@ -959,6 +961,21 @@ test('recent-message requests return only visible chat history without calling a
   assert.equal(database.state.persistedMessages.at(-1).role, 'assistant')
 })
 
+test('real Biz answers name questions directly as Biz without calling an AI provider', async () => {
+  const database = createDatabase()
+  const { registry, calls } = createRegistry()
+
+  const result = await request({
+    database,
+    registry,
+    message: 'what is your name',
+    skillResolver: async () => [],
+  })
+
+  assert.equal(result.reply, "I'm Biz.")
+  assert.equal(calls.length, 0)
+})
+
 test('motion graphics use the built-in renderer and create a real downloadable artifact when providers fail', async () => {
   const database = createDatabase()
   const ids = ['groq', 'workers_ai', 'openrouter', 'gemini', 'worker1']
@@ -1007,7 +1024,7 @@ test('motion graphics use the built-in renderer and create a real downloadable a
       database,
       registry,
       message: [
-        'Create a beautiful motion graphics animation for me.',
+        'Create a motion graphics video of something amazing for Christmas.',
         'Title: "BIZ - AI WORK AGENT"',
         'Subtitle: "Chat. Work. Done."',
         '1. "BIZ" big letters come in one by one',
@@ -1015,6 +1032,7 @@ test('motion graphics use the built-in renderer and create a real downloadable a
         '3. "Built to do real work" fades in with glowing button',
       ].join('\n'),
       skillResolver: async () => [],
+      directMode: true,
     })
 
     assert.equal(calls.filter(({ stage }) => stage === 'motion_graphics').length, ids.length)
@@ -1031,6 +1049,32 @@ test('motion graphics use the built-in renderer and create a real downloadable a
     unregisterMockMotionGraphics()
     unregisterMotionGraphicsTool = registerMotionGraphicsTool()
   }
+})
+
+test('a short LinkedIn topic draft is regenerated from the topic before approval', async () => {
+  const database = createDatabase()
+  const { registry } = createRegistry({
+    handlers: {
+      'mock-primary': {
+        planning: () => ({ text: JSON.stringify(linkedInPostGraph('anime')) }),
+      },
+    },
+  })
+
+  const result = await request({
+    database,
+    registry,
+    message: 'post about anime on LinkedIn',
+    skillResolver: async () => [],
+  })
+
+  const approvedText = database.state.toolExecutions[0].input.text
+  assert.equal(result.execution.status, 'awaiting_approval')
+  assert.ok(approvedText.split(/\s+/).length > 80)
+  assert.match(approvedText, /Anime is a storytelling medium/)
+  assert.match(approvedText, /What is one anime story/)
+  assert.notEqual(approvedText, 'anime')
+  assert.equal(database.state.approvals[0].status, 'pending')
 })
 
 test('motion generation saves a standalone HTML animation after intent fallback', async () => {
@@ -1215,9 +1259,10 @@ test('composite Biz request creates the animation, verifies the requested site a
     assert.equal(linkedinExecution.input.schedule.timezone, 'UTC')
     assert.equal(linkedinExecution.input.schedule.texts.length, 7)
     assert.equal(new Set(linkedinExecution.input.schedule.texts).size, 7)
+    assert.ok(linkedinExecution.input.schedule.texts.every((draft) => draft.split(/\s+/).length > 80))
     assert.match(linkedinExecution.input.schedule.scheduledAt, /^\d{4}-\d\d-\d\dT/)
     assert.match(paused.reply, /7 distinct drafts are waiting in Approvals/)
-    for (const draft of drafts) assert.ok(paused.reply.includes(draft))
+    for (const draft of linkedinExecution.input.schedule.texts) assert.ok(paused.reply.includes(draft))
     assert.match(paused.reply, /Muse.ai: navigation is queued behind the pending approval/)
 
     const approveTool = async (toolId, approvalIndex, result) => {
@@ -1266,7 +1311,7 @@ test('composite Biz request creates the animation, verifies the requested site a
     })
     assert.match(completed.reply, /Muse — Your Personal AI Agent from Meta/)
     assert.match(completed.reply, /real page screenshot was captured and attached/)
-    for (const draft of drafts) assert.ok(completed.reply.includes(draft))
+    for (const draft of linkedinExecution.input.schedule.texts) assert.ok(completed.reply.includes(draft))
     assert.match(completed.reply, /approved schedule was created/)
     assert.equal(database.state.approvals.length, 2)
   } finally {
@@ -1359,7 +1404,10 @@ test('composite request uses local animation when provider HTML is rejected and 
     assert.doesNotMatch(result.reply, /Motion graphic failed/)
     assert.match(result.reply, /7 distinct drafts are waiting in Approvals/)
     assert.match(result.reply, /Muse.ai: navigation is queued behind the pending approval/)
-    for (const draft of drafts) assert.ok(result.reply.includes(draft))
+    const generatedDrafts = database.state.toolExecutions.find(({ toolId }) => toolId === 'linkedin_post').input.schedule.texts
+    assert.equal(new Set(generatedDrafts).size, 7)
+    assert.ok(generatedDrafts.every((draft) => draft.split(/\s+/).length > 80 && /Python/i.test(draft)))
+    for (const draft of generatedDrafts) assert.ok(result.reply.includes(draft))
     assert.equal(result.execution.tasks.length, 3)
     assert.deepEqual(database.state.toolExecutions.map(({ toolId }) => toolId), [
       'motion_graphics_create',
@@ -2653,7 +2701,7 @@ test('approval-required tool tasks pause and do not claim the action happened', 
   }
 })
 
-test('LinkedIn post requests create an approval with the exact preview before execution', async () => {
+test('LinkedIn topic requests create a complete generated draft for approval before execution', async () => {
   const postText = 'Biz is launching: an AI that never sleeps.'
   const database = createDatabase()
   const { registry, calls } = createRegistry({
@@ -2702,13 +2750,16 @@ test('LinkedIn post requests create an approval with the exact preview before ex
   assert.equal(database.state.toolExecutions[0].toolId, 'linkedin_post')
   assert.equal(database.state.toolExecutions[0].status, 'pending_approval')
   assert.equal(database.state.approvals[0].status, 'pending')
+  const generatedDraft = database.state.toolExecutions[0].input.text
+  assert.ok(generatedDraft.split(/\s+/).length > 80)
+  assert.match(generatedDraft, /launching Biz/i)
   const approvalMessage = database.state.persistedMessages.filter((message) => message.role === 'assistant').at(-1)
   assert.equal(approvalMessage.metadata.approvalId, database.state.approvals[0].id)
   assert.ok(database.state.auditEvents.some((event) => event[1] === 'conversation.message.awaiting_approval'))
-  assert.match(database.state.approvals[0].description, new RegExp(postText))
+  assert.ok(JSON.parse(database.state.approvals[0].description).description.includes(generatedDraft))
   assert.match(result.reply, /Draft ready in Approvals/)
   assert.match(result.reply, /\[Go to Approvals\]\(\/approvals\)/)
-  assert.ok(result.reply.includes(postText))
+  assert.ok(result.reply.includes(generatedDraft))
 })
 
 test('inline LinkedIn post text goes directly to Approvals without a confirmation question', async () => {
@@ -3165,7 +3216,10 @@ test('LinkedIn post plans with malformed acceptance criteria still reach approva
     assert.equal(database.state.toolExecutions[0].status, 'pending_approval')
     assert.equal(database.state.approvals[0].status, 'pending')
     assert.match(result.reply, /Draft ready in Approvals/)
-    assert.ok(result.reply.includes('Biz is launching: an AI that never sleeps.'))
+    const generatedDraft = database.state.toolExecutions[0].input.text
+    assert.ok(generatedDraft.split(/\s+/).length > 80)
+    assert.match(generatedDraft, /launching Biz/i)
+    assert.ok(result.reply.includes(generatedDraft))
   }
 })
 

@@ -2,6 +2,9 @@ import { log } from '../observability/logger.js'
 import { ProviderError } from './errors.js'
 import { invokeModel } from '../intelligence/model-invocation.js'
 import { isMotionGraphicsRequest } from '../intelligence/motion-graphics-intent.js'
+import { BIZ_IDENTITY_REPLY, isBizIdentityQuestion } from '../intelligence/identity.js'
+import { extractLinkedInTopic } from '../intelligence/linkedin-post-intent.js'
+import { createLinkedInDraft as createLinkedInDraftFromTopic } from '../intelligence/linkedin-draft.js'
 
 const MAX_RATE_LIMIT_RETRY_WAIT_MS = 15_000
 
@@ -272,6 +275,7 @@ function createLocalFallback(messages) {
   const prompt = messages.map((message) => typeof message.content === 'string' ? message.content : '').join('\n')
   const userMessage = [...messages].reverse().find((message) => message.role === 'user')?.content || ''
   const firstSystemPrompt = messages.find((message) => message.role === 'system')?.content || ''
+  if (isBizIdentityQuestion(userMessage)) return BIZ_IDENTITY_REPLY
   if (/Extract an ObjectiveSpec as one JSON object/.test(firstSystemPrompt)) {
     const motionRequest = isMotionGraphicsRequest(userMessage, messages)
     return JSON.stringify({
@@ -385,21 +389,9 @@ function createLinkedInDraft(message) {
 function buildLinkedInDraftText(message) {
   const explicitText = /\blinkedin\b\s*:\s*([\s\S]+)$/i.exec(message)?.[1]?.trim()
   if (explicitText) return explicitText.slice(0, 3000)
-  const topic = /\b(?:about|on|around)\s+(.+)$/i.exec(message)?.[1]
-    ?.replace(/[.!?]+$/, '')
-    .trim()
+  const topic = extractLinkedInTopic(message)
   const source = topic || message
     .replace(/^(?:please\s+)?(?:draft|write|create)\s+(?:a\s+)?(?:linkedin\s+)?(?:post|draft)?\s*(?:about|on|around)?\s*/i, '')
     .trim()
-  const subject = source.slice(0, 500) || 'the idea you shared'
-  const hashtag = subject.toLowerCase().match(/[a-z0-9]{3,}/g)?.[0] || 'Ideas'
-  return [
-    `A thought worth sharing: ${subject}.`,
-    '',
-    'It is a good opportunity to reflect on what this means for our work and the possibilities ahead.',
-    '',
-    'What is your perspective?',
-    '',
-    `#${hashtag}`,
-  ].join('\n')
+  return createLinkedInDraftFromTopic(source.slice(0, 120) || 'the idea you shared')
 }

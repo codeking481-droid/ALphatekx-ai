@@ -5,7 +5,7 @@ import { resolveLinkedInPostIntent } from './linkedin-post-intent.js'
 test('composer prompt is treated as a writing brief instead of exact LinkedIn copy', () => {
   assert.deepEqual(
     resolveLinkedInPostIntent('Post to LinkedIn: create a post for me about Python'),
-    { kind: 'compose' },
+    { kind: 'compose', topic: 'Python' },
   )
 })
 
@@ -20,5 +20,44 @@ test('explicit post copy after the composer prefix remains exact', () => {
   assert.deepEqual(
     resolveLinkedInPostIntent('Post to LinkedIn: Python makes automation accessible.'),
     { kind: 'post', text: 'Python makes automation accessible.' },
+  )
+})
+
+test('motion and animation wording cannot become a LinkedIn draft without an explicit LinkedIn post request', () => {
+  assert.equal(resolveLinkedInPostIntent('Make a motion graphics video of something amazing for Christmas'), null)
+  assert.equal(resolveLinkedInPostIntent('an animation', {
+    pendingQuestion: {
+      question: 'What format should the Christmas creation use?',
+      previousUserMessage: 'Create something amazing for Christmas.',
+    },
+  }), null)
+  assert.equal(resolveLinkedInPostIntent('How do I post on LinkedIn?'), null)
+  assert.equal(resolveLinkedInPostIntent('I want to learn how to post on LinkedIn.'), null)
+})
+
+test('a LinkedIn post topic is treated as a brief and never copied as the post body', () => {
+  assert.deepEqual(
+    resolveLinkedInPostIntent('post about anime on LinkedIn'),
+    { kind: 'compose', topic: 'anime' },
+  )
+  assert.deepEqual(
+    resolveLinkedInPostIntent('Create LinkedIn posts about Biz for one week.'),
+    { kind: 'compose', topic: 'Biz' },
+  )
+  assert.deepEqual(
+    resolveLinkedInPostIntent('Make 7 LinkedIn drafts about Python for one week at 9am daily, and browse muse.ai.'),
+    { kind: 'compose', topic: 'Python' },
+  )
+})
+
+test('a short answer to a LinkedIn text question retains the original topic', () => {
+  assert.deepEqual(
+    resolveLinkedInPostIntent('anime', {
+      pendingQuestion: {
+        question: 'What text should I post?',
+        previousUserMessage: 'post about anime on LinkedIn',
+      },
+    }),
+    { kind: 'compose', topic: 'anime' },
   )
 })

@@ -39,6 +39,17 @@ function createTestRegistry() {
   }
 }
 
+test('guest Biz answers its name directly without calling a provider', async () => {
+  const guest = createGuestService({
+    registry: { list: () => [], get: () => null },
+  })
+
+  const result = await guest.processMessage({ message: 'what is your name' })
+
+  assert.equal(result.reply, "I'm Biz.")
+  assert.deepEqual(result.results, {})
+})
+
 test('guest composite request creates a temporary animation, seven draft-only posts, and opens the exact URL', async () => {
   const unregisterMotionTool = registerMotionGraphicsTool()
   const dbQueries = []

@@ -470,6 +470,17 @@ export default function Chat() {
         } else if (Object.hasOwn(data, 'project_id')) {
           setSelectedProjectId(data.project_id || "");
         }
+        if (!data.job_id) {
+          applyJobResult(assistantId, {
+            status: data.pending_approval_id ? "waiting_approval" : "completed",
+            result: data,
+          });
+          setActiveJobId(null);
+          setBuddyJobStage("");
+          setJobProgress("");
+          setSending(false);
+          return true;
+        }
         submittedJobId = data.job_id;
         setActiveJobId(submittedJobId);
         const controller = new AbortController();
@@ -544,6 +555,13 @@ export default function Chat() {
         });
         const assistantId = `voice-reply-${Date.now()}`;
         setMessages((previous) => [...previous, { id: assistantId, role: "assistant", content: "" }]);
+        if (!data.job_id) {
+          applyJobResult(assistantId, {
+            status: data.pending_approval_id ? "waiting_approval" : "completed",
+            result: data,
+          });
+          return data.reply || "";
+        }
         setActiveJobId(data.job_id);
         const controller = new AbortController();
         activePollRef.current = controller;
