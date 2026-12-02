@@ -149,7 +149,7 @@ test('guest browser reports a wrong host instead of presenting it as the request
   assert.match(result.results.browser.error, /opened openmuse\.ai instead of muse\.ai/i)
 })
 
-test('guest motion generation saves a real local animation when no AI provider is available', async () => {
+test('guest motion generation does not create a template when no AI provider is available', async () => {
   const unregisterMotionTool = registerMotionGraphicsTool()
   try {
     const guest = createGuestService({
@@ -160,13 +160,10 @@ test('guest motion generation saves a real local animation when no AI provider i
       timezone: 'UTC',
     })
 
-    assert.equal(result.results.motion.status, 'ready')
-    assert.equal(result.results.motion.name, 'biz-intro.html')
-    assert.match(result.results.motion.note, /built-in renderer/)
-    const artifactId = result.results.motion.downloadUrl.match(/\/([a-f0-9-]{36})$/i)?.[1]
-    assert.ok(artifactId)
-    assert.match(guest.getArtifact(artifactId).content, /@keyframes scene-one/)
-    assert.match(result.reply, /Guest test completed: Motion graphic/)
+    assert.equal(result.results.motion.status, 'failed')
+    assert.match(result.results.motion.error, /No AI provider returned a usable motion graphic/)
+    assert.equal(result.results.motion.downloadUrl, undefined)
+    assert.doesNotMatch(result.reply, /Guest test completed: Motion graphic/)
   } finally {
     unregisterMotionTool()
   }

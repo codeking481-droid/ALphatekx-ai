@@ -92,7 +92,7 @@ test('motion graphics are generated as standalone HTML, then validated as an ani
   }
 })
 
-test('motion graphics replace unusable provider HTML with the built-in animation renderer', async () => {
+test('motion graphics reject unusable provider HTML instead of substituting a template', async () => {
   const unregister = registerMotionGraphicsTool()
   try {
     const provider = {
@@ -113,10 +113,12 @@ test('motion graphics replace unusable provider HTML with the built-in animation
       database: { async query() { return { rowCount: 1 } } },
     })
 
-    assert.equal(result.planGraph.tasks[0].requiredInputs[0].toolId, 'motion_graphics_create')
-    assert.equal(result.generationSource, 'built-in-renderer')
-    assert.match(result.planGraph.tasks[0].toolInput.html, /@keyframes scene-one/)
-    assert.equal(getTool('motion_graphics_create').validate(result.planGraph.tasks[0].toolInput), true)
+    assert.equal(result.planGraph, null)
+    assert.match(result.generationFailure, /safe, genuinely animated HTML document/)
+    assert.equal(getTool('motion_graphics_create').validate({
+      filename: 'biz-intro.html',
+      html: '<!doctype html><html><head></head><body><h1>Static result</h1></body></html>',
+    }), false)
   } finally {
     unregister()
   }

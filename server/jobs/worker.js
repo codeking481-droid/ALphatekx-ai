@@ -150,6 +150,7 @@ export function createJobWorker({
             clarificationAnswers: input.clarification_answers || [],
             database,
             registry: userRegistry,
+            motionRegistry: registry,
             signal: controller.signal,
             jobId: job.id,
             workerId,

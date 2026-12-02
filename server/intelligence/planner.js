@@ -7,7 +7,6 @@ import {
 } from './plan-graph.js'
 import { getTool } from '../tools/registry.js'
 import { isAnimatedMotionHtml, isSafeMotionHtml } from '../tools/motion-graphics.js'
-import { createLocalMotionGraphic } from '../tools/motion-renderer.js'
 
 export async function createPlanGraph(registry, provider, {
   message,
@@ -154,15 +153,16 @@ export async function createMotionGraphicsPlan(registry, provider, {
       },
     ],
   }, { userId, requestId, database, signal })
-  let html = extractHtmlDocument(completion.result?.text)
+  const html = extractHtmlDocument(completion.result?.text)
   const tool = getTool('motion_graphics_create')
-  let generationSource = 'ai-provider'
-  if (completion.provider.id === 'local-fallback' ||
-    !isSafeMotionHtml(html) || !isAnimatedMotionHtml(html)) {
-    html = createLocalMotionGraphic(message)
-    generationSource = 'built-in-renderer'
-  }
-  if (!tool || !isSafeMotionHtml(html) || !isAnimatedMotionHtml(html)) {
+  const generationFailure = completion.provider.id === 'local-fallback'
+    ? 'No AI provider returned a usable motion graphic.'
+    : !isSafeMotionHtml(html) || !isAnimatedMotionHtml(html)
+      ? 'The AI provider did not return a safe, genuinely animated HTML document.'
+      : !tool
+        ? 'The motion graphics file tool is unavailable.'
+        : null
+  if (generationFailure) {
     return {
       planGraph: null,
       provider: completion.provider,
@@ -170,7 +170,7 @@ export async function createMotionGraphicsPlan(registry, provider, {
       usage: completion.result?.usage || null,
       fallbackUsed: completion.fallbackUsed === true,
       fallbackTrace: completion.fallbackTrace || null,
-      generationFailure: 'The motion graphic could not be rendered as a safe animated HTML document.',
+      generationFailure,
     }
   }
 
@@ -206,9 +206,8 @@ export async function createMotionGraphicsPlan(registry, provider, {
     provider: completion.provider,
     model: completion.result?.model || completion.provider.model,
     usage: completion.result?.usage || null,
-    fallbackUsed: completion.fallbackUsed === true || generationSource === 'built-in-renderer',
+    fallbackUsed: completion.fallbackUsed === true,
     fallbackTrace: completion.fallbackTrace || null,
-    generationSource,
   }
 }
 

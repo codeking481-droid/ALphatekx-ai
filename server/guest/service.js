@@ -137,9 +137,6 @@ export function createGuestService({
         results.motion = {
           status: 'ready',
           ...storeArtifact('biz-intro.html', motionTask.toolInput.html),
-          ...(plan.generationSource === 'built-in-renderer'
-            ? { note: 'AI generation was unavailable, so Biz used its built-in renderer to create this prompt-specific animated file.' }
-            : {}),
         }
       } catch (error) {
         results.motion = { status: 'failed', error: safeErrorMessage(error) }

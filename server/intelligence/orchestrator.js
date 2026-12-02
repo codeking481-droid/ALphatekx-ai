@@ -106,6 +106,7 @@ export async function processChatRequest({
   clarificationAnswers = [],
   database = pool,
   registry,
+  motionRegistry = null,
   signal = null,
   jobId = null,
   workerId = null,
@@ -158,6 +159,8 @@ export async function processChatRequest({
     })
   }
   const provider = selectProvider(registry)
+  const motionProviderRegistry = motionRegistry || registry
+  const motionProvider = motionProviderRegistry === registry ? provider : selectProvider(motionProviderRegistry)
   timezone = resolveTimezone({ browserTimezone: timezone, message, clarificationAnswers })
   const hasMotionLanguage = /\b(?:animation|motion graphics?|video|graphic)\b/i.test(intentMessage)
   const continuingLinkedInTask = !hasMotionLanguage && isLinkedInTaskFollowUp(message, context.activeTask)
@@ -668,7 +671,6 @@ export async function processChatRequest({
   let executionReport = null
   let reviewSummaries = []
   let previousApprovalSuperseded = false
-  let motionGenerationSource = null
 
   if (objective.planningRequired && !objective.clarificationRequired) {
     await onProgress({ stage: 'planning', message: 'Planning the task.' })
@@ -677,6 +679,8 @@ export async function processChatRequest({
       ? await createCompositeBizTaskPlan({
           registry,
           provider: activeProvider,
+          motionRegistry: motionProviderRegistry,
+          motionProvider,
           message: intentMessage,
           objective,
           contextMessages,
@@ -724,7 +728,7 @@ export async function processChatRequest({
               fallbackUsed: false,
             }
         : generatedAnimationRequest
-          ? await createMotionGraphicsPlan(registry, activeProvider, {
+          ? await createMotionGraphicsPlan(motionProviderRegistry, motionProvider, {
               message: intentMessage,
               objective,
               contextMessages,
@@ -764,7 +768,6 @@ export async function processChatRequest({
     planGraph = planning.planGraph
     activeProvider = planning.provider
     responseModel = planning.model
-    motionGenerationSource = planning.generationSource || null
     if (compositeBizTask && planning.generationFailure) {
       motionGenerationFailureMessage = planning.generationFailure
     } else if (generatedAnimationRequest && !compositeBizTask) {
@@ -895,10 +898,10 @@ export async function processChatRequest({
     ? renderBizBrowserResult(bizBrowserOutput)
     : null
   const compositeReply = compositeBizTask
-    ? renderCompositeBizProgress(planGraph, executionReport, scheduleIntent, motionGenerationFailureMessage, motionGenerationSource)
+    ? renderCompositeBizProgress(planGraph, executionReport, scheduleIntent, motionGenerationFailureMessage)
     : null
   const motionGraphicsReply = generatedAnimationRequest && !compositeBizTask
-    ? renderMotionGraphicsResult(planGraph, executionReport, motionGenerationSource)
+    ? renderMotionGraphicsResult(planGraph, executionReport)
     : null
   const gmailConnectionReply = gmailReadIntent && executionReport?.tasks.some((task) =>
     task.status === 'failed' && /Connect Gmail in Connections first/i.test(task.error || ''))
@@ -1776,6 +1779,8 @@ function createBizBrowserPlan(intent) {
 async function createCompositeBizTaskPlan({
   registry,
   provider,
+  motionRegistry,
+  motionProvider,
   message,
   objective,
   contextMessages,
@@ -1787,7 +1792,7 @@ async function createCompositeBizTaskPlan({
   database,
   signal,
 }) {
-  const motionPlanning = await createMotionGraphicsPlan(registry, provider, {
+  const motionPlanning = await createMotionGraphicsPlan(motionRegistry, motionProvider, {
     message,
     objective: {
       ...objective,
@@ -1807,7 +1812,7 @@ async function createCompositeBizTaskPlan({
     'Write complete, varied, publish-ready posts: one about the animated brand introduction, and the others about Biz capabilities, workflow, and the value of clear visual storytelling. Do not claim the animation has been published.',
     `Original user request for context: ${message}`,
   ].join('\n')
-  const linkedinPlanning = await createPlanGraph(registry, motionPlanning.provider, {
+  const linkedinPlanning = await createPlanGraph(registry, provider, {
     message: linkedinBrief,
     objective: {
       ...objective,
@@ -1839,7 +1844,6 @@ async function createCompositeBizTaskPlan({
     provider: linkedinPlanning.provider,
     model: linkedinPlanning.model,
     usage: linkedinPlanning.usage,
-    generationSource: motionPlanning.generationSource,
     fallbackUsed: motionPlanning.fallbackUsed || linkedinPlanning.fallbackUsed,
     fallbackTrace: [
       ...(motionPlanning.fallbackTrace || []),
@@ -1919,7 +1923,7 @@ function getBizBrowserScreenshot(result) {
   return bytes.length > 0 && bytes.length <= 32 * 1024 ? result.screenshot : null
 }
 
-function renderCompositeBizProgress(planGraph, executionReport, _scheduleIntent, motionGenerationFailure = null, motionGenerationSource = null) {
+function renderCompositeBizProgress(planGraph, executionReport, _scheduleIntent, motionGenerationFailure = null) {
   const toolTask = (toolId) => planGraph?.tasks.find((task) =>
     task.requiredInputs.some((input) => input.kind === 'tool_output' && input.toolId === toolId))
   const motionTask = toolTask('motion_graphics_create')
@@ -1943,9 +1947,6 @@ function renderCompositeBizProgress(planGraph, executionReport, _scheduleIntent,
       `Motion graphic: ${artifact.name || motionTask.toolInput?.filename || 'Biz intro'}`,
       artifact.url ? `[Download](${artifact.url})` : 'The file was created, but its download URL was not returned.',
       artifact.previewUrl ? `[Preview](${artifact.previewUrl})` : '',
-      motionGenerationSource === 'built-in-renderer'
-        ? 'AI generation was unavailable, so Biz used its built-in renderer to create this prompt-specific animated file.'
-        : '',
     ].filter(Boolean).join('\n'))
   } else {
     sections.push(`Motion graphic: ${motionState?.error || motionState?.status || 'not completed'}.`)
@@ -1994,7 +1995,7 @@ function renderCompositeBizProgress(planGraph, executionReport, _scheduleIntent,
   return sections.join('\n\n')
 }
 
-function renderMotionGraphicsResult(planGraph, executionReport, generationSource) {
+function renderMotionGraphicsResult(planGraph, executionReport) {
   const task = planGraph?.tasks.find((candidate) =>
     candidate.requiredInputs.some((input) =>
       input.kind === 'tool_output' && input.toolId === 'motion_graphics_create'))
@@ -2006,9 +2007,7 @@ function renderMotionGraphicsResult(planGraph, executionReport, generationSource
     `Created your animated HTML file: **${artifact.name || task.toolInput?.filename || 'motion-graphic.html'}**.`,
     artifact.url ? `[Download the HTML file](${artifact.url})` : 'The file was created, but a download link was not returned.',
     artifact.previewUrl ? `[Preview the animation in Biz](${artifact.previewUrl})` : '',
-    generationSource === 'built-in-renderer'
-      ? 'AI providers did not return usable animation code, so Biz created this real, prompt-specific animation with its built-in renderer instead.'
-      : 'The animation is a standalone HTML file and plays in your browser.',
+    'The animation is a standalone HTML file and plays in your browser.',
   ].filter(Boolean).join('\n\n')
 }
 
