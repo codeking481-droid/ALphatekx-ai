@@ -6,12 +6,12 @@ const ANIME_COPY = [
   'What is one anime story that changed how you think about creativity or persistence?',
 ]
 
-const GENERAL_COPY = [
-  'The best conversations about this subject begin with the people it affects and the ideas it helps us understand. That human connection is often more memorable than a polished headline or a passing trend.',
-  'For creators and teams, there is a practical lesson: a strong first impression earns attention, while useful substance gives people a reason to stay. Clear examples, careful listening, and a distinct point of view turn a broad subject into something people can discuss and apply.',
-  'The same principle matters at work. When we explain why an idea matters, connect it to real experience, and make the next step clear, more people can take part in the conversation. Thoughtful communication is not about having the loudest answer; it is about helping others see what is worth considering.',
-  'That is why this subject deserves more than a quick reaction. It can prompt us to learn, question assumptions, and notice perspectives we might otherwise miss.',
-  'What has this subject helped you understand, and what would you add to the conversation?',
+const CODING_COPY = [
+  'Coding is the practice of turning a problem into instructions a computer can run. Writing code starts with breaking a goal into small steps, choosing data, and deciding what the program should do when input changes.',
+  'A small app is a useful place to learn coding: build a form, save a record, and show a useful result. While building, developers test one change at a time so failures are easier to trace.',
+  'Debugging is part of the work, not a detour. Read the error, reproduce the bug, inspect values, and change one thing before rerunning tests. That habit makes code clearer and helps teams solve problems instead of guessing.',
+  'Good coding also includes review, documentation, and shipping. A working feature is more valuable when another person can understand it, maintain it, and trust its behavior. Learning coding through small projects builds confidence faster than waiting for perfect mastery.',
+  'What is one small thing you have built, debugged, or shipped that taught you something?',
 ]
 
 const JESUS_COPY = [
@@ -63,12 +63,14 @@ const DRAFT_ANGLES = [
 export function isCompleteLinkedInDraft(text, topic) {
   if (typeof text !== 'string') return false
   const trimmed = text.trim()
-  const body = trimmed.replace(/#[\p{L}\p{N}_]+/gu, ' ')
-  const words = body.match(/\b[\w'-]+\b/g) || []
+  const paragraphs = trimmed.split(/\n\s*\n/)
+  const body = paragraphs.slice(1).join(' ').replace(/#[\p{L}\p{N}_]+/gu, ' ')
+  const words = trimmed.replace(/#[\p{L}\p{N}_]+/gu, ' ').match(/\b[\w'-]+\b/g) || []
   return words.length >= 150 &&
     words.length <= 250 &&
     trimmed.toLowerCase() !== String(topic || '').trim().toLowerCase() &&
     !hasInternalLinkedInDraftLeak(trimmed) &&
+    !/\bthis(?:\s+broad)?\s+subject\b/i.test(body) &&
     isOnTopic(body, topic)
 }
 
@@ -88,7 +90,20 @@ export function createLinkedInDraft(topic, variation = 0) {
   const angle = DRAFT_ANGLES[Math.abs(variation) % DRAFT_ANGLES.length]
   const opening = angle.opening(subject)
   const jesusTopic = /\bjesus\b/i.test(subject)
-  const body = animeTopic ? ANIME_COPY : jesusTopic ? JESUS_COPY : GENERAL_COPY
+  const codingTopic = /\bcoding\b/i.test(subject)
+  const body = animeTopic
+    ? ANIME_COPY
+    : jesusTopic
+      ? JESUS_COPY
+      : codingTopic
+        ? CODING_COPY
+        : [
+            `${subject} is easier to understand when we look at the people it affects and the choices it asks us to make. Concrete examples show how ${subject} works in daily life, beyond a headline or a passing trend.`,
+            `A practical way to explore ${subject} is to start with one real question, gather useful evidence, and test an idea on a manageable scale. That process makes ${subject} less abstract and helps people learn from results rather than guess.`,
+            `The value of ${subject} becomes clearer when we explain what changed, what did not work, and what we learned. Teams can use those details to make better decisions and build on progress instead of repeating avoidable mistakes.`,
+            `Taking time to understand ${subject} can lead to more thoughtful work and a stronger conversation.`,
+            `What is one example of ${subject} that changed how you think or work?`,
+          ]
   const hashtags = jesusTopic
     ? '#Jesus #Faith #Hope'
     : animeTopic
@@ -106,16 +121,31 @@ export function createLinkedInDraft(topic, variation = 0) {
 function isOnTopic(body, topic) {
   const normalizedTopic = String(topic || '').trim()
   if (!normalizedTopic) return true
+  const normalizedBody = body.toLowerCase()
   if (/\bjesus\b/i.test(normalizedTopic)) {
-    return (body.match(/\bjesus\b/gi) || []).length >= 2
+    return (normalizedBody.match(/\bjesus\b/g) || []).length >= 3 &&
+      /\b(?:faith|bible|compassion|forgiveness)\b/i.test(body)
+  }
+  if (/\banime\b/i.test(normalizedTopic)) {
+    return (normalizedBody.match(/\banime\b/g) || []).length >= 3 &&
+      /\b(?:storytelling|characters|lessons?)\b/i.test(body)
+  }
+  if (/\bcoding\b/i.test(normalizedTopic)) {
+    return (normalizedBody.match(/\bcoding\b/g) || []).length >= 3 &&
+      /\bcode\b/i.test(body) &&
+      /\bbuilding\b/i.test(body) &&
+      /\bdebugging\b/i.test(body)
   }
   const topicWords = normalizedTopic.toLowerCase().match(/[a-z0-9]+/g) || []
   const ignored = new Set(['about', 'and', 'for', 'from', 'into', 'that', 'the', 'this', 'with'])
   const meaningfulWords = topicWords.filter((word) => word.length > 2 && !ignored.has(word))
   if (!meaningfulWords.length) return true
-  const normalizedBody = body.toLowerCase()
-  if (/\banime\b/i.test(normalizedTopic)) return (normalizedBody.match(/\banime\b/g) || []).length >= 2
-  return meaningfulWords.some((word) => normalizedBody.includes(word))
+  return meaningfulWords.some((word) =>
+    (normalizedBody.match(new RegExp(`\\b${escapeRegExp(word)}\\b`, 'g')) || []).length >= 3)
+}
+
+function escapeRegExp(value) {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 }
 
 function toHashtag(value) {

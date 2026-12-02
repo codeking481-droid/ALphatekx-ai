@@ -24,6 +24,18 @@ test('a week of generated posts contains seven complete, distinct topic-based dr
   assert.ok(drafts.every((draft) => /Python/i.test(draft)))
 })
 
+test('coding drafts explain coding with concrete details in the body', () => {
+  const draft = createLinkedInDraft('coding')
+  const body = draft.trim().split(/\n\s*\n/).slice(1).join(' ').replace(/#[\p{L}\p{N}_]+/gu, ' ')
+
+  assert.equal(isCompleteLinkedInDraft(draft, 'coding'), true)
+  assert.ok((body.match(/\bcoding\b/gi) || []).length >= 3)
+  assert.match(body, /\bcode\b/i)
+  assert.match(body, /\bbuilding\b/i)
+  assert.match(body, /\bdebugging\b/i)
+  assert.doesNotMatch(body, /\bthis(?:\s+broad)?\s+subject\b/i)
+})
+
 test('Jesus drafts stay on topic and internal planner text is rejected', () => {
   const draft = createLinkedInDraft('Jesus')
   assert.equal(isCompleteLinkedInDraft(draft, 'Jesus'), true)
