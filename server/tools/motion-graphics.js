@@ -24,7 +24,15 @@ function getMotionTitle(message) {
 export function isSafeMotionHtml(value) {
   if (typeof value !== 'string' || Buffer.byteLength(value, 'utf8') > MAX_MOTION_HTML_BYTES ||
     !/^\s*<!doctype html>/i.test(value) || !/<html\b[\s\S]*<\/html>\s*$/i.test(value)) return false
-  return !/<\s*(iframe|object|embed|form|base|meta|foreignobject)\b/i.test(value) &&
+  const metaTags = value.match(/<\s*meta\b[^>]*>/gi) || []
+  const safeMetaTags = [
+    /^<\s*meta\s+charset\s*=\s*["']?utf-?8["']?\s*\/?>$/i,
+    /^<\s*meta\s+name\s*=\s*["']viewport["']\s+content\s*=\s*["'][a-z0-9.,%:=\- ]+["']\s*\/?>$/i,
+    /^<\s*meta\s+content\s*=\s*["'][a-z0-9.,%:=\- ]+["']\s+name\s*=\s*["']viewport["']\s*\/?>$/i,
+  ]
+  if (metaTags.some((tag) => !safeMetaTags.some((pattern) => pattern.test(tag)))) return false
+  const withoutMetaTags = value.replace(/<\s*meta\b[^>]*>/gi, '')
+  return !/<\s*(iframe|object|embed|form|base|meta|foreignobject)\b/i.test(withoutMetaTags) &&
     !/<script\b[^>]*\bsrc\s*=/i.test(value) &&
     !/\son[a-z]+\s*=/i.test(value) &&
     !/\bjavascript\s*:/i.test(value) &&

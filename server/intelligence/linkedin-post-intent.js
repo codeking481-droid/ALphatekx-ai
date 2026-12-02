@@ -9,7 +9,9 @@ export function resolveLinkedInPostIntent(message, { history = [], pendingQuesti
 
   if (hasLinkedInAction(current)) {
     const text = extractExplicitPostText(current)
-    if (text) return { kind: 'post', text }
+    if (text) return isPostCompositionBrief(text)
+      ? { kind: 'compose' }
+      : { kind: 'post', text }
     if (isBareLinkedInAction(current)) return { kind: 'missing_text', alreadyAsked: false }
     return { kind: 'compose' }
   }
@@ -67,6 +69,14 @@ function extractExplicitPostText(value) {
   }
   if (separator < 0) return null
   return normalizeText(text.slice(separator + 1)) || null
+}
+
+function isPostCompositionBrief(value) {
+  const text = normalizeText(value)
+  return /\b(?:create|make|write|draft|generate|compose)\b[\s\S]{0,80}\bpost\b/i.test(text) ||
+    /\bpost\b[\s\S]{0,60}\bfor\s+(?:one|a|1|7)\s+(?:week|days?)\b/i.test(text) ||
+    /^\s*post\s+(?:for\s+me\s+)?about\b/i.test(text) ||
+    /^\s*(?:about|on)\s+\S+/i.test(text)
 }
 
 function isBareLinkedInAction(value) {

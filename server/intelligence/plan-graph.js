@@ -250,8 +250,143 @@ function normalizePlanGraph(graph, {
       task.requiredInputs = [{ kind: 'user_request', description: 'The current user request.' }]
     }
   }
-  if (toolContext.coderWorkflow) validateCoderWorkflow(tasks, coderWorkflow)
-  return { tasks }
+  const normalizedTasks = toolContext.coderWorkflow
+    ? normalizeCoderWorkflow(tasks, coderWorkflow, { message, allowedToolIds })
+    : tasks
+  if (toolContext.coderWorkflow) validateCoderWorkflow(normalizedTasks, coderWorkflow)
+  return { tasks: normalizedTasks }
+}
+
+function normalizeCoderWorkflow(tasks, coderWorkflow, { message, allowedToolIds }) {
+  const requiredTools = [
+    'coder_create_project',
+    'coder_build_project',
+    ...(coderWorkflow.pushToGithub ? ['github_push'] : []),
+    ...(coderWorkflow.deployToCloudflare ? ['cloudflare_deploy'] : []),
+  ]
+  const candidates = new Map(requiredTools.map((toolId) => [toolId, []]))
+  for (const task of tasks) {
+    if (task.type !== 'tool') continue
+    const referencedToolId = task.requiredInputs.find((input) => input.kind === 'tool_output')?.toolId
+    const inferredToolId = inferToolId(task.toolInput, requiredTools)
+    const toolId = inferredToolId || (requiredTools.includes(referencedToolId) ? referencedToolId : null)
+    if (!toolId) continue
+    const tool = getTool(toolId)
+    const toolInput = mergeToolInputs(tool, [task.toolInput]) || {}
+    const schemaValid = validateJsonSchema(tool.inputSchema, toolInput).length === 0
+    let customValid = false
+    if (schemaValid) {
+      try {
+        customValid = tool.validate(toolInput) === true
+      } catch {
+        customValid = false
+      }
+    }
+    const files = Array.isArray(toolInput.files) ? toolInput.files : []
+    const hasProjectEntryFiles = files.some((file) =>
+      typeof file?.path === 'string' && file.path.toLowerCase() === 'package.json') &&
+      files.some((file) => typeof file?.path === 'string' && file.path.toLowerCase() === 'index.html')
+    candidates.get(toolId).push({
+      toolInput,
+      quality: Number(customValid) + Number(toolId !== 'coder_create_project' || hasProjectEntryFiles),
+    })
+  }
+
+  const chooseInput = (toolId) => candidates.get(toolId)
+    .sort((left, right) => right.quality - left.quality)
+    .find((candidate) => candidate.quality > 0)?.toolInput || {}
+  const createInput = chooseInput('coder_create_project')
+  const files = createInput.files
+  if (!Array.isArray(files) || files.length === 0) {
+    throw new Error('The website plan did not include project files. No files were created or submitted for approval.')
+  }
+  const manifestFile = files.find((file) =>
+    typeof file?.path === 'string' && file.path.toLowerCase() === 'package.json')
+  const entryFile = files.find((file) =>
+    typeof file?.path === 'string' && file.path.toLowerCase() === 'index.html')
+  let manifest
+  try {
+    manifest = JSON.parse(manifestFile?.content || '')
+  } catch {
+    throw new Error('The website plan must include a valid package.json before any project action can be approved.')
+  }
+  if (typeof manifest?.scripts?.build !== 'string' || !manifest.scripts.build.trim() || !entryFile) {
+    throw new Error('The website plan must include a build script in package.json and a root index.html entry point.')
+  }
+
+  const rawProjectName = createInput.project_name
+  const projectName = typeof rawProjectName === 'string' && /^[a-z0-9][a-z0-9-]{0,40}$/i.test(rawProjectName)
+    ? rawProjectName
+    : 'biz-project'
+  const tasksByTool = new Map()
+  const create = createCoderToolTask({
+    id: 'coder-create-project',
+    toolId: 'coder_create_project',
+    description: 'Create the requested website source files in the workspace.',
+    toolInput: { project_name: projectName, files },
+    dependencies: [],
+    allowedToolIds,
+    message,
+  })
+  tasksByTool.set('coder_create_project', create)
+  tasksByTool.set('coder_build_project', createCoderToolTask({
+    id: 'coder-build-project',
+    toolId: 'coder_build_project',
+    description: 'Build and preview the created website in an isolated container.',
+    toolInput: { project_name: projectName },
+    dependencies: [create],
+    allowedToolIds,
+    message,
+  }))
+  if (coderWorkflow.pushToGithub) {
+    tasksByTool.set('github_push', createCoderToolTask({
+      id: 'coder-github-push',
+      toolId: 'github_push',
+      description: 'Prepare the verified website for the explicitly requested GitHub push.',
+      toolInput: { project_name: projectName },
+      dependencies: [tasksByTool.get('coder_build_project')],
+      allowedToolIds,
+      message,
+    }))
+  }
+  if (coderWorkflow.deployToCloudflare) {
+    tasksByTool.set('cloudflare_deploy', createCoderToolTask({
+      id: 'coder-cloudflare-deploy',
+      toolId: 'cloudflare_deploy',
+      description: 'Prepare the verified website for the explicitly requested Cloudflare deployment.',
+      toolInput: { project_name: projectName },
+      dependencies: [tasksByTool.get('coder_build_project')],
+      allowedToolIds,
+      message,
+    }))
+  }
+  return requiredTools.map((toolId) => tasksByTool.get(toolId))
+}
+
+function createCoderToolTask({ id, toolId, description, toolInput, dependencies, allowedToolIds, message }) {
+  const dependencyInputs = dependencies.map((dependency) => ({
+    kind: 'task_output',
+    description: `Verified result from ${dependency.id}.`,
+    sourceTaskId: dependency.id,
+  }))
+  return normalizeToolTask({
+    id,
+    description,
+    type: 'tool',
+    requiredInputs: [
+      { kind: 'tool_output', description: `Result from ${toolId}.`, toolId },
+      ...dependencyInputs,
+    ],
+    dependencies: dependencies.map((dependency) => dependency.id),
+    expectedOutput: `${toolId} result verified.`,
+    acceptanceCriteria: [`${toolId} result is verified.`],
+    riskClassification: 'medium',
+    requiredCapability: 'tool_execution',
+    specialistRole: 'execution',
+    maxAttempts: 1,
+    completionConditions: [`${toolId} step is complete.`],
+    toolInput,
+  }, { message, allowedToolIds, requiresExternalAction: false })
 }
 
 function validateCoderWorkflow(tasks, coderWorkflow) {

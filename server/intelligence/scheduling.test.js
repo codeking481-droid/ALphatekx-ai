@@ -49,6 +49,20 @@ test('one-week LinkedIn request defaults to seven distinct daily posts at 9am lo
   assert.equal(intent.clarificationQuestion, undefined)
 })
 
+test('one-week post prompt is a distinct daily series rather than repeated prompt text', () => {
+  const intent = parseScheduleIntent('Post to LinkedIn: post for 1 week for me', {
+    timezone: 'America/Chicago',
+    now: new Date('2026-11-26T20:00:00.000Z'),
+    defaultSameText: false,
+  })
+
+  assert.equal(intent.mode, 'recurring')
+  assert.equal(intent.count, 7)
+  assert.equal(intent.time, '09:00')
+  assert.equal(intent.sameText, false)
+  assert.equal(intent.clarificationQuestion, undefined)
+})
+
 test('one-week request honors an explicit same-text choice and time', () => {
   const intent = parseScheduleIntent('Post about Biz for 1 week at 10am, same text 7 times', {
     timezone: 'America/Chicago',

@@ -33,6 +33,17 @@ test('motion graphic output permits isolated inline animation scripts and reject
   }
 })
 
+test('motion graphic validation allows inert charset and viewport metadata but blocks active metadata', () => {
+  const animatedHtml = '<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><style>@keyframes intro { from {opacity:0} to {opacity:1} } h1 { animation: intro 2s ease }</style></head><body><h1>Biz</h1></body></html>'
+  const activeMetaHtml = animatedHtml.replace(
+    '<meta charset="utf-8">',
+    '<meta http-equiv="refresh" content="0;url=https://example.com">',
+  )
+
+  assert.equal(isSafeMotionHtml(animatedHtml), true)
+  assert.equal(isSafeMotionHtml(activeMetaHtml), false)
+})
+
 test('motion plans reject missing or unsafe generated HTML rather than silently using a template', () => {
   const unregister = registerMotionGraphicsTool()
   try {

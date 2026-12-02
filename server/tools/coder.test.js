@@ -57,14 +57,14 @@ test('explicit publish and deploy workflows retain separately approved ordered a
     })
 
     assert.deepEqual(graph.tasks.map((task) => task.id), [
-      'create-project',
-      'build-project',
-      'push-project',
-      'deploy-project',
+      'coder-create-project',
+      'coder-build-project',
+      'coder-github-push',
+      'coder-cloudflare-deploy',
     ])
-    assert.deepEqual(graph.tasks[1].dependencies, ['create-project'])
-    assert.deepEqual(graph.tasks[2].dependencies, ['build-project'])
-    assert.deepEqual(graph.tasks[3].dependencies, ['build-project'])
+    assert.deepEqual(graph.tasks[1].dependencies, ['coder-create-project'])
+    assert.deepEqual(graph.tasks[2].dependencies, ['coder-build-project'])
+    assert.deepEqual(graph.tasks[3].dependencies, ['coder-build-project'])
   } finally {
     unregister()
   }
@@ -120,6 +120,60 @@ test('a project request needs only creation and build unless publication is requ
     })
 
     assert.deepEqual(graph.tasks.map((task) => task.requiredInputs[0].toolId), allowedToolIds)
+  } finally {
+    unregister()
+  }
+})
+
+test('coder workflow repairs duplicate and missing tool tasks into one ordered create/build plan', () => {
+  const unregister = registerCoderTools()
+  try {
+    const createInput = {
+      project_name: 'python-portfolio',
+      files: [
+        { path: 'package.json', content: '{"scripts":{"build":"vite build"}}' },
+        { path: 'index.html', content: '<!doctype html><html><body>Python portfolio</body></html>' },
+      ],
+    }
+    const duplicateCreateTask = (id, toolInput) => ({
+      id,
+      description: 'Create project files.',
+      type: 'tool',
+      requiredInputs: [{
+        kind: 'tool_output',
+        description: 'Project files result.',
+        toolId: 'coder_create_project',
+      }],
+      dependencies: [],
+      expectedOutput: 'Project files created',
+      acceptanceCriteria: ['Project files created'],
+      riskClassification: 'medium',
+      requiredCapability: 'tool_execution',
+      specialistRole: 'execution',
+      maxAttempts: 1,
+      completionConditions: ['Files created'],
+      toolInput,
+    })
+    const graph = parsePlanGraph(JSON.stringify({
+      tasks: [
+        duplicateCreateTask('create-project', createInput),
+        duplicateCreateTask('duplicate-create', { project_name: 'python-portfolio' }),
+      ],
+    }), {
+      allowedToolIds: ['coder_create_project', 'coder_build_project'],
+      requiresExternalAction: true,
+      message: 'Create a website for me.',
+      toolContext: { coderWorkflow: { pushToGithub: false, deployToCloudflare: false } },
+    })
+
+    assert.deepEqual(graph.tasks.map((item) =>
+      item.requiredInputs.find((input) => input.kind === 'tool_output').toolId), [
+      'coder_create_project',
+      'coder_build_project',
+    ])
+    assert.deepEqual(graph.tasks[1].dependencies, ['coder-create-project'])
+    assert.equal(graph.tasks[0].toolInput.project_name, 'python-portfolio')
+    assert.equal(graph.tasks[1].toolInput.project_name, 'python-portfolio')
   } finally {
     unregister()
   }

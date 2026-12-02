@@ -2536,6 +2536,54 @@ test('inline LinkedIn post text goes directly to Approvals without a confirmatio
   assert.doesNotMatch(result.reply, /clarify|approved the exact text/i)
 })
 
+test('LinkedIn composer turns a Python writing brief into seven distinct approval drafts for one week', async () => {
+  const database = createDatabase()
+  const posts = [
+    'Python makes automation approachable: start with one repetitive task and script it.',
+    'Python tip: use list comprehensions when they make a transformation easier to scan.',
+    'A small Python project can teach more than a long tutorial. Build something useful.',
+    'Python is a strong first language because its readable syntax keeps attention on the idea.',
+    'Before optimizing Python, measure the slow part and improve only what the data identifies.',
+    'Python packaging gets easier when each project has a clear environment and dependencies.',
+    'Python at work: automate a boring task, document the result, and share what you learned.',
+  ]
+  const { registry, calls } = createRegistry({
+    handlers: {
+      'mock-primary': {
+        planning: () => {
+          const graph = linkedInPostGraph(posts[0])
+          graph.tasks[0].toolInput.schedule = { texts: posts }
+          return { text: JSON.stringify(graph) }
+        },
+      },
+    },
+  })
+
+  const result = await request({
+    database,
+    registry,
+    message: 'Post to LinkedIn: create a post for me about Python for 1 week',
+    timezone: 'America/Chicago',
+    now: new Date('2026-11-26T20:00:00.000Z'),
+    skillResolver: async () => [],
+  })
+
+  assert.equal(result.execution.status, 'awaiting_approval')
+  assert.equal(database.state.approvals.length, 1)
+  const input = database.state.toolExecutions[0].input
+  assert.match(input.text, /Python/i)
+  assert.doesNotMatch(input.text, /create a post for me/i)
+  assert.equal(input.schedule.count, 7)
+  assert.equal(input.schedule.sameText, false)
+  assert.equal(input.schedule.texts.length, 7)
+  assert.equal(new Set(input.schedule.texts).size, 7)
+  assert.ok(input.schedule.texts.every((post) => /\bPython\b/i.test(post)))
+  assert.match(result.reply, /7 daily LinkedIn posts \(7 distinct drafts\)/)
+  assert.match(result.reply, /Approvals/)
+  assert.doesNotMatch(result.reply, /What timezone|Should I use the same text/)
+  assert.ok(calls.find(({ stage }) => stage === 'planning').messages.at(-1).content.includes('about Python'))
+})
+
 test('post it now uses the preceding user message as the exact LinkedIn post text', async () => {
   const database = createDatabase({ history: [{ role: 'user', content: 'Hello world' }] })
   const { registry } = createRegistry({
