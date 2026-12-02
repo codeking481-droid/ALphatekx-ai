@@ -14,6 +14,24 @@ test('LinkedIn skill tools keep publishing and replies approval-gated', async ()
     assert.equal(getTool('linkedin_reply').requiresApproval, true)
     assert.equal(getTool('linkedin_read_comments').requiresApproval, false)
     assert.equal(getTool('linkedin_search_people').requiresApproval, false)
+    assert.equal(getTool('linkedin_post').validate({
+      text: 'Current user request: ObjectiveSpec {"goal":"Submit the LinkedIn post"}',
+    }), false)
+    assert.equal(getTool('linkedin_post').validate({
+      text: 'A clean draft about Jesus.',
+    }), true)
+    assert.equal(getTool('linkedin_post').validate({
+      text: 'A clean recurring draft.',
+      schedule: {
+        mode: 'recurring',
+        scheduledAt: '2026-03-01T09:00:00.000Z',
+        timezone: 'UTC',
+        count: 2,
+        intervalMinutes: 1440,
+        sameText: false,
+        texts: ['A clean draft.', 'Planner: ObjectiveSpec {"goal":"post"}'],
+      },
+    }), false)
 
     const markdown = await readFile(new URL('../../skills/manage-linkedin/SKILL.md', import.meta.url), 'utf8')
     const skill = parseSkillMarkdown(markdown)

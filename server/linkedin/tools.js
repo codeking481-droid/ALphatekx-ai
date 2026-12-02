@@ -1,5 +1,6 @@
 import { getLinkedInComments, publishLinkedInPost, publishLinkedInReply, searchLinkedInPeople, validatePostSchedule } from './service.js'
 import { registerTool } from '../tools/registry.js'
+import { hasInternalLinkedInDraftLeak } from '../intelligence/linkedin-draft.js'
 
 const postInputSchema = {
   type: 'object',
@@ -70,9 +71,14 @@ export function registerLinkedInTools() {
       },
       validate: (input) => {
         if (typeof input?.text !== 'string' || input.text.trim().length === 0 || input.text.length > 3000) return false
+        if (hasInternalLinkedInDraftLeak(input.text)) return false
         if (input.schedule === undefined) return true
         try {
           validatePostSchedule(input.schedule)
+          if (Array.isArray(input.schedule.texts) &&
+            input.schedule.texts.some((text) => hasInternalLinkedInDraftLeak(text))) {
+            return false
+          }
           return true
         } catch {
           return false

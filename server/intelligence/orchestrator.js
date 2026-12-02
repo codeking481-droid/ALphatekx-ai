@@ -23,7 +23,7 @@ import {
 import { saveAutomaticMemories } from '../memory/auto-save.js'
 import { createScheduleOccurrences, parseScheduleIntent } from './scheduling.js'
 import { extractLinkedInTopic, resolveLinkedInPostIntent } from './linkedin-post-intent.js'
-import { createLinkedInDraft, isCompleteLinkedInDraft } from './linkedin-draft.js'
+import { generateLinkedInDrafts } from './linkedin-draft-generation.js'
 import { validatePlanGraph } from './plan-graph.js'
 import { supersedePendingApproval } from '../tools/executor.js'
 import { BIZ_IDENTITY_REPLY, BIZ_IDENTITY_SYSTEM_PROMPT, isBizIdentityQuestion } from './identity.js'
@@ -780,9 +780,18 @@ export async function processChatRequest({
         : 'The motion graphic could not be prepared as a safe downloadable animation.'
     }
     if (linkedinPostIntent?.kind === 'compose') {
-      ensureCompleteLinkedInDrafts(
+      await ensureCompleteLinkedInDrafts(
         planGraph,
         linkedinPostIntent.topic || extractLinkedInTopic(intentMessage) || intentMessage,
+        {
+          registry,
+          provider: activeProvider,
+          userId,
+          requestId,
+          database,
+          signal,
+          scheduleIntent,
+        },
       )
     }
     const workflowContext = {
@@ -1830,7 +1839,10 @@ async function createCompositeBizTaskPlan({
     signal,
     allowedToolIds: ['linkedin_post'],
     requiresExternalAction: true,
-    toolContext: { scheduleIntent },
+    toolContext: {
+      scheduleIntent,
+      linkedinPostTopic: 'Biz and its new motion-graphics intro',
+    },
   })
   const browserPlanning = createBizBrowserPlan(browserIntent)
   return {
@@ -2332,19 +2344,39 @@ function mergeShortClarification(message, pendingQuestion) {
   return `${previousRequest}\n\nUser clarification: ${answer}`
 }
 
-function ensureCompleteLinkedInDrafts(planGraph, topic) {
+async function ensureCompleteLinkedInDrafts(planGraph, topic, {
+  registry,
+  provider,
+  userId,
+  requestId,
+  database,
+  signal,
+  scheduleIntent,
+}) {
   const task = planGraph?.tasks.find((candidate) =>
     candidate.requiredInputs.some((input) =>
       input.kind === 'tool_output' && input.toolId === 'linkedin_post'))
   const toolInput = task?.toolInput
   if (!toolInput) return
 
-  if (!isCompleteLinkedInDraft(toolInput.text, topic)) {
-    toolInput.text = createLinkedInDraft(topic)
-  }
-  if (Array.isArray(toolInput.schedule?.texts)) {
-    toolInput.schedule.texts = toolInput.schedule.texts.map((text, index) =>
-      isCompleteLinkedInDraft(text, topic) ? text : createLinkedInDraft(topic, index))
+  const distinctSchedule = scheduleIntent?.mode === 'recurring' && scheduleIntent.sameText === false
+  const count = distinctSchedule ? scheduleIntent.count : 1
+  const drafts = await generateLinkedInDrafts({
+    registry,
+    provider,
+    topic,
+    count,
+    userId,
+    requestId,
+    database,
+    signal,
+  })
+  toolInput.text = drafts[0]
+  if (distinctSchedule) {
+    toolInput.schedule = {
+      ...toolInput.schedule,
+      texts: drafts,
+    }
   }
 }
 

@@ -24,6 +24,7 @@ import { registerCoderTools } from '../tools/coder.js'
 import { registerAutomationTool } from '../automations/service.js'
 import { processChatRequest, resumeExecutionAfterApproval } from './orchestrator.js'
 import { BIZ_CORE_SYSTEM_PROMPT } from './biz-core.js'
+import { createLinkedInDraft } from './linkedin-draft.js'
 
 const USER_ID = 'user-1'
 const CONVERSATION_ID = 'conversation-1'
@@ -400,6 +401,8 @@ function createRegistry({ ids = ['mock-primary', 'mock-reviewer'], handlers = {}
       const system = messages.find((item) => item.role === 'system')?.content || ''
       const stage = system.startsWith('Extract an ObjectiveSpec')
         ? 'understanding'
+        : system.startsWith('Write original LinkedIn post drafts on the supplied topic only.')
+          ? 'linkedin_draft'
         : system.startsWith('Create one original, polished motion graphic')
           ? 'motion_graphics'
         : system.startsWith('Create a PlanGraph')
@@ -419,6 +422,18 @@ function createRegistry({ ids = ['mock-primary', 'mock-reviewer'], handlers = {}
       if (stage === 'understanding') {
         const requestText = messages.at(-1).content
         return { text: JSON.stringify(objective({ goal: requestText.split('\n').at(-1) })) }
+      }
+      if (stage === 'linkedin_draft') {
+        const prompt = messages.at(-1).content
+        const topic = JSON.parse(/Topic: ("[^"]+")/.exec(prompt)?.[1] || '"Biz"')
+        const count = Number(/Number of distinct drafts: (\d+)/.exec(prompt)?.[1]) || 1
+        return {
+          text: JSON.stringify({
+            drafts: Array.from({ length: count }, (_value, index) => ({
+              text: createLinkedInDraft(topic, index),
+            })),
+          }),
+        }
       }
       if (stage === 'planning') return { text: JSON.stringify(businessGraph()) }
       if (stage === 'task_execution') return { text: JSON.stringify({ output: `Verified result for ${JSON.parse(messages.at(-1).content.slice('Specialist input:\n'.length)).task.id}.` }) }
@@ -1059,12 +1074,16 @@ test('real motion generation uses the same server provider registry as Guest, no
   }
 })
 
-test('a short LinkedIn topic draft is regenerated from the topic before approval', async () => {
+test('LinkedIn planner leakage is replaced with a generated topic draft before approval', async () => {
   const database = createDatabase()
   const { registry } = createRegistry({
     handlers: {
       'mock-primary': {
-        planning: () => ({ text: JSON.stringify(linkedInPostGraph('anime')) }),
+        planning: () => ({
+          text: JSON.stringify(linkedInPostGraph(
+            'Current user request: post about anime. ObjectiveSpec {"goal":"Submit the LinkedIn post"}',
+          )),
+        }),
       },
     },
   })
@@ -2813,6 +2832,24 @@ test('inline LinkedIn post text goes directly to Approvals without a confirmatio
   assert.equal(calls.some(({ stage }) => stage === 'understanding'), false)
   assert.equal(calls.some(({ stage }) => stage === 'synthesis'), false)
   assert.doesNotMatch(result.reply, /clarify|approved the exact text/i)
+})
+
+test('LinkedIn prompt leakage is rejected before an approval can be created', async () => {
+  const database = createDatabase()
+  const { registry } = createRegistry()
+
+  await assert.rejects(
+    request({
+      database,
+      registry,
+      message: 'Post this to LinkedIn now: Current user request: ObjectiveSpec {"goal":"Submit the LinkedIn post"}',
+      skillResolver: async () => [],
+    }),
+    /missing required information/,
+  )
+
+  assert.equal(database.state.approvals.length, 0)
+  assert.equal(database.state.toolExecutions.some(({ status }) => status === 'pending_approval'), false)
 })
 
 test('LinkedIn composer turns a Python writing brief into seven distinct approval drafts for one week', async () => {

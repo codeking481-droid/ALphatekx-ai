@@ -476,6 +476,19 @@ export function normalizeToolTask(task, {
       throw new Error(`The ${tool.name} input normalizer returned an invalid object.`)
     }
   }
+  if (tool.id === 'linkedin_post' && typeof toolContext.linkedinPostTopic === 'string') {
+    const topic = toolContext.linkedinPostTopic.trim().slice(0, 200)
+    toolInput.text = `Draft about ${topic}.`
+    if (toolContext.scheduleIntent?.mode === 'recurring' &&
+      toolContext.scheduleIntent.sameText === false) {
+      const count = toolContext.scheduleIntent.count
+      toolInput.schedule = {
+        ...toolInput.schedule,
+        texts: Array.from({ length: count }, (_value, index) =>
+          `Draft ${index + 1} about ${topic}.`),
+      }
+    }
+  }
   fillMessageInput(tool, toolInput, message)
   const validSchema = validateJsonSchema(tool.inputSchema, toolInput).length === 0
   let validCustomInput = outputReferences.length > 0

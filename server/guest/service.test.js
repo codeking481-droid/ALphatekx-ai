@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { createGuestService, GUEST_ARTIFACT_TTL_MS } from './service.js'
 import { registerMotionGraphicsTool } from '../tools/motion-graphics.js'
 import { BIZ_CORE_SYSTEM_PROMPT } from '../intelligence/biz-core.js'
+import { createLinkedInDraft } from '../intelligence/linkedin-draft.js'
 
 const motionHtml = '<!doctype html><html><head><style>@keyframes intro { from { opacity: 0 } to { opacity: 1 } } h1 { animation: intro 2s ease }</style></head><body><h1>Biz</h1></body></html>'
 
@@ -18,11 +19,13 @@ function createTestRegistry() {
       if (messages[0]?.content.includes('Create one original')) {
         return { text: motionHtml, model: this.model }
       }
-      if (messages[0]?.content.includes('Write original, professional LinkedIn')) {
+      if (messages[0]?.content.includes('Write original LinkedIn post drafts on the supplied topic only.')) {
+        const topic = JSON.parse(/Topic: ("[^"]+")/.exec(messages[1]?.content)?.[1] || '"Biz"')
+        const count = Number(/Number of distinct drafts: (\d+)/.exec(messages[1]?.content)?.[1]) || 1
         return {
           text: JSON.stringify({
-            drafts: Array.from({ length: 7 }, (_value, index) => ({
-              text: `Distinct Biz introduction draft ${index + 1}: a unique perspective on creative work and clear communication.`,
+            drafts: Array.from({ length: count }, (_value, index) => ({
+              text: createLinkedInDraft(topic, index),
             })),
           }),
           model: this.model,

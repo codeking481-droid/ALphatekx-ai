@@ -1,6 +1,10 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { createLinkedInDraft, isCompleteLinkedInDraft } from './linkedin-draft.js'
+import {
+  createLinkedInDraft,
+  hasInternalLinkedInDraftLeak,
+  isCompleteLinkedInDraft,
+} from './linkedin-draft.js'
 
 test('short topic answers are expanded into a complete topic-specific LinkedIn draft', () => {
   const draft = createLinkedInDraft('anime')
@@ -8,7 +12,7 @@ test('short topic answers are expanded into a complete topic-specific LinkedIn d
   assert.equal(isCompleteLinkedInDraft(draft, 'anime'), true)
   assert.match(draft, /Anime is a storytelling medium/)
   assert.match(draft, /What is one anime story/)
-  assert.match(draft, /#anime #Creativity #Learning/)
+  assert.match(draft, /#Anime #Storytelling #Creativity/)
   assert.ok(draft.split(/\s+/).length > 80)
   assert.notEqual(createLinkedInDraft('anime', 1), draft)
 })
@@ -18,4 +22,21 @@ test('a week of generated posts contains seven complete, distinct topic-based dr
   assert.equal(new Set(drafts).size, 7)
   assert.ok(drafts.every((draft) => isCompleteLinkedInDraft(draft, 'Python')))
   assert.ok(drafts.every((draft) => /Python/i.test(draft)))
+})
+
+test('Jesus drafts stay on topic and internal planner text is rejected', () => {
+  const draft = createLinkedInDraft('Jesus')
+  assert.equal(isCompleteLinkedInDraft(draft, 'Jesus'), true)
+  assert.ok((draft.match(/\bJesus\b/gi) || []).length >= 2)
+  assert.match(draft, /#Jesus #Faith #Hope/)
+
+  for (const leaked of [
+    'Current user request: create a post. ObjectiveSpec: {"goal":"Submit the LinkedIn post"}',
+    'Validated ObjectiveSpec. #current',
+    'The planner selected a tool for this request.',
+  ]) {
+    assert.equal(hasInternalLinkedInDraftLeak(leaked), true)
+    assert.equal(isCompleteLinkedInDraft(leaked, 'Jesus'), false)
+  }
+  assert.equal(hasInternalLinkedInDraftLeak('Connected tools can help teams spend more time on important work.'), false)
 })

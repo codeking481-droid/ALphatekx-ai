@@ -15,6 +15,7 @@ import { selectProvider } from '../intelligence/provider-selector.js'
 import { providerRegistry } from '../providers/registry.js'
 import { BIZ_IDENTITY_REPLY, isBizIdentityQuestion } from '../intelligence/identity.js'
 import { BIZ_CORE_SYSTEM_PROMPT, generateBizCoreResponse } from '../intelligence/biz-core.js'
+import { generateLinkedInDrafts } from '../intelligence/linkedin-draft-generation.js'
 
 export const GUEST_ARTIFACT_TTL_MS = 15 * 60 * 1000
 export const MAX_GUEST_ARTIFACTS = 100
@@ -26,21 +27,6 @@ const GUEST_USAGE_DATABASE = Object.freeze({
   },
 })
 const GUEST_CSP = `${MOTION_GRAPHIC_CSP}; frame-ancestors 'self'`
-const DRAFT_SCHEMA = {
-  type: 'OBJECT',
-  properties: {
-    drafts: {
-      type: 'ARRAY',
-      items: {
-        type: 'OBJECT',
-        properties: { text: { type: 'STRING' } },
-        required: ['text'],
-      },
-    },
-  },
-  required: ['drafts'],
-}
-
 export function createGuestService({
   registry = providerRegistry,
   browse = browsePublicPage,
@@ -279,44 +265,15 @@ async function createGuestDrafts({ registry, message, timezone, requestId, datab
     throw new Error(`Guest mode can generate 1–${MAX_GUEST_DRAFTS} LinkedIn drafts per request.`)
   }
   const provider = selectProvider(registry)
-  const completion = await invokeWithProviderFallback(registry, provider, {
-    messages: [
-      {
-        role: 'system',
-        content: [
-          'Write original, professional LinkedIn post drafts only. Never publish, schedule, send, or create an approval request.',
-          `Return only valid JSON with exactly ${count} different drafts in a drafts array; each item has one text field.`,
-          'Each draft must be complete, useful, distinct in angle and wording, and 1–3000 characters. Do not duplicate text or claim that a draft was posted.',
-        ].join(' '),
-      },
-      {
-        role: 'user',
-        content: [
-          `Create drafts about ${topic || 'the user’s requested LinkedIn topic'}.`,
-          `Original request:\n${message}`,
-          schedule?.mode === 'recurring'
-            ? `These are draft-only previews for ${count} daily posts at ${schedule.time || 'the requested time'} in ${timezone}; do not perform any scheduling action.`
-            : '',
-        ].filter(Boolean).join('\n\n'),
-      },
-    ],
-    jsonSchema: DRAFT_SCHEMA,
-  }, { userId: null, requestId, database })
-  if (completion.provider?.id === 'local-fallback') {
-    throw new Error('No configured AI provider returned LinkedIn drafts.')
-  }
-  let parsed
-  try {
-    parsed = JSON.parse(completion.result.text)
-  } catch {
-    throw new Error('The AI provider returned invalid LinkedIn draft data.')
-  }
-  const drafts = parsed?.drafts
-  if (!Array.isArray(drafts) || drafts.length !== count ||
-    drafts.some((draft) => typeof draft?.text !== 'string' || !draft.text.trim() || draft.text.length > 3_000) ||
-    new Set(drafts.map((draft) => draft.text.trim().toLowerCase())).size !== drafts.length) {
-    throw new Error(`The AI provider did not return exactly ${count} distinct, complete LinkedIn drafts.`)
-  }
+  const drafts = await generateLinkedInDrafts({
+    registry,
+    provider,
+    topic: topic || 'the user’s requested LinkedIn topic',
+    count,
+    userId: null,
+    requestId,
+    database,
+  })
   let schedulePreview = null
   if (schedule?.mode === 'recurring') {
     schedulePreview = {
@@ -332,7 +289,7 @@ async function createGuestDrafts({ registry, message, timezone, requestId, datab
   }
   return {
     status: 'ready',
-    drafts: drafts.map(({ text }) => text.trim()),
+    drafts,
     schedule: schedulePreview,
     note: 'Temporary guest drafts only. They were not saved to Approvals, scheduled, or posted.',
   }
