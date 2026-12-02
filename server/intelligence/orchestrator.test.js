@@ -1,6 +1,10 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import os from 'node:os'
+import path from 'node:path'
 import { ProviderError } from '../providers/errors.js'
+import { config } from '../config.js'
 import { registerTool } from '../tools/registry.js'
 import { registerWebSearchTool } from '../tools/web-search.js'
 import { registerFileTools } from '../tools/file-tools.js'
@@ -97,7 +101,7 @@ function businessGraph() {
   }
 }
 
-function createDatabase({ history = [], memories = [], pendingApprovalContext = null } = {}) {
+function createDatabase({ history = [], memories = [], attachments = [], pendingApprovalContext = null } = {}) {
   const state = {
     agentRuns: [],
     agentDefinitions: new Map(),
@@ -134,7 +138,7 @@ function createDatabase({ history = [], memories = [], pendingApprovalContext = 
     if (sql.includes('FROM memory_records')) return { rows: memories }
     if (sql.includes('FROM oauth_tokens') || sql.includes('FROM integration_accounts')) return { rows: [] }
     if (sql.includes('FROM tasks')) return { rows: [] }
-    if (sql.includes('FROM attachments')) return { rows: [] }
+    if (sql.includes('FROM attachments')) return { rows: attachments }
     if (sql.includes('FROM user_skills')) return { rows: [] }
     if (sql.includes('INSERT INTO audit_logs')) {
       state.auditEvents.push(values)
@@ -534,6 +538,7 @@ async function request({
   signal = null,
   jobId = null,
   workerId = null,
+  attachments = [],
   skillResolver,
 }) {
   const previousReviews = process.env.AI_REVIEW_PROVIDERS
@@ -547,6 +552,7 @@ async function request({
       message,
       computerMode,
       clarificationAnswers,
+      attachments,
       now,
       timezone,
       database,
@@ -890,6 +896,43 @@ test('clear requests use ObjectiveSpec and skip planning and research', async ()
   assert.equal(database.state.commits, 1)
 })
 
+test('uploaded text attachments reach Biz as extracted user context', async () => {
+  const uploadDir = await mkdtemp(path.join(os.tmpdir(), 'biz-chat-attachment-'))
+  const previousUploadDir = config.uploadDir
+  const fileId = 'c0d0a931-594d-45dc-8a4c-6cbac03852fa'
+  try {
+    config.uploadDir = uploadDir
+    await writeFile(path.join(uploadDir, fileId), Buffer.from('Quarterly revenue: 42,000 USD.'))
+    const database = createDatabase({
+      attachments: [{
+        original_name: 'quarterly-report.txt',
+        mime_type: 'text/plain',
+        storage_key: fileId,
+      }],
+    })
+    const { registry, calls } = createRegistry()
+
+    await request({
+      database,
+      registry,
+      message: 'Summarize the attached quarterly report.',
+      attachments: [{
+        name: 'quarterly-report.txt',
+        url: `/api/files/${fileId}`,
+        type: 'text/plain',
+      }],
+    })
+
+    const understanding = calls.find(({ stage }) => stage === 'understanding')
+    assert.ok(understanding)
+    assert.ok(understanding.messages.some(({ role, content }) =>
+      role === 'user' && content.includes('Quarterly revenue: 42,000 USD.')))
+  } finally {
+    config.uploadDir = previousUploadDir
+    await rm(uploadDir, { recursive: true, force: true })
+  }
+})
+
 test('recent-message requests return only visible chat history without calling an AI provider', async () => {
   const history = Array.from({ length: 12 }, (_, index) => ({
     role: index % 2 === 0 ? 'user' : 'assistant',
@@ -1070,11 +1113,15 @@ test('composite Biz request creates the animation, verifies the requested site a
     'From a creative brief to a downloadable animation, Biz can help shape the whole process.',
     'The best AI workflows pair useful automation with human approval for consequential actions.',
   ]
+  let motionPrompt
   const { registry } = createRegistry({
     ids: ['mock-primary'],
     handlers: {
       'mock-primary': {
-        motion_graphics: () => ({ text: generatedHtml, model: 'mock-primary-model' }),
+        motion_graphics: ({ messages }) => {
+          motionPrompt = messages.at(-1).content
+          return { text: generatedHtml, model: 'mock-primary-model' }
+        },
         planning: () => ({
           text: JSON.stringify({
             tasks: [task('linkedin-drafts', {
@@ -1107,49 +1154,14 @@ test('composite Biz request creates the animation, verifies the requested site a
     })
 
     assert.deepEqual(paused.execution.tasks.map(({ status }) => status), ['verified', 'awaiting_approval', 'proposed'])
+    assert.match(motionPrompt, /Make a motion graphics intro for Biz/)
     assert.deepEqual(database.state.toolExecutions.map(({ toolId }) => toolId), [
       'motion_graphics_create',
-      'biz_browser_browse',
+      'linkedin_post',
     ])
     assert.match(paused.reply, /\/api\/files\/real-test-artifact/)
-    assert.match(paused.reply, /navigation is waiting for approval/)
-
-    const browserExecution = database.state.toolExecutions.find(({ toolId }) => toolId === 'biz_browser_browse')
-    const browserRun = database.state.agentRuns.find(({ input }) =>
-      input.task.requiredInputs.some((item) => item.toolId === 'biz_browser_browse'))
-    const browserApproval = database.state.approvals[0]
-    database.state.pendingApprovalContext = {
-      approval_status: 'approved',
-      tool_status: 'completed',
-      tool_id: browserExecution.toolId,
-      tool_input: browserExecution.input,
-      agent_run_id: browserRun.id,
-      agent_status: 'running',
-      input: browserRun.input,
-    }
-
-    const resumed = await resumeExecutionAfterApproval({
-      userId: USER_ID,
-      approvalId: browserApproval.id,
-      approvalResult: {
-        status: 'verified',
-        result: {
-          title: 'Muse — Your Personal AI Agent from Meta',
-          url: 'https://muse.ai/',
-          text: 'Muse is an AI agent that helps with real tasks and connects to apps while keeping the user in control.',
-          screenshot,
-          free: 'unclear',
-        },
-        verification: { method: 'Browser title, URL, and screenshot were verified.' },
-        evidence: [{ kind: 'tool_execution', toolId: 'biz_browser_browse', status: 'verified' }],
-        agentRunId: browserRun.id,
-      },
-      registry,
-      database,
-    })
 
     const linkedinExecution = database.state.toolExecutions.find(({ toolId }) => toolId === 'linkedin_post')
-    assert.equal(resumed.execution.status, 'awaiting_approval')
     assert.ok(linkedinExecution)
     assert.equal(linkedinExecution.status, 'pending_approval')
     assert.equal(linkedinExecution.input.schedule.count, 7)
@@ -1157,12 +1169,153 @@ test('composite Biz request creates the animation, verifies the requested site a
     assert.equal(linkedinExecution.input.schedule.texts.length, 7)
     assert.equal(new Set(linkedinExecution.input.schedule.texts).size, 7)
     assert.match(linkedinExecution.input.schedule.scheduledAt, /^\d{4}-\d\d-\d\dT/)
-    assert.match(resumed.reply, /Muse — Your Personal AI Agent from Meta/)
-    assert.match(resumed.reply, /real page screenshot was captured and attached/)
-    for (const draft of drafts) assert.ok(resumed.reply.includes(draft))
-    assert.match(resumed.reply, /Nothing has been posted/)
+    assert.match(paused.reply, /7 distinct drafts are waiting in Approvals/)
+    for (const draft of drafts) assert.ok(paused.reply.includes(draft))
+    assert.match(paused.reply, /Muse.ai: navigation is queued behind the pending approval/)
+
+    const approveTool = async (toolId, approvalIndex, result) => {
+      const execution = database.state.toolExecutions.find(({ toolId: id }) => id === toolId)
+      const run = database.state.agentRuns.find(({ input }) =>
+        input.task.requiredInputs.some((item) => item.toolId === toolId))
+      const approval = database.state.approvals[approvalIndex]
+      database.state.pendingApprovalContext = {
+        approval_status: 'approved',
+        tool_status: 'completed',
+        tool_id: execution.toolId,
+        tool_input: execution.input,
+        agent_run_id: run.id,
+        agent_status: 'running',
+        input: run.input,
+      }
+      return resumeExecutionAfterApproval({
+        userId: USER_ID,
+        approvalId: approval.id,
+        approvalResult: {
+          status: 'verified',
+          result,
+          verification: { method: `${toolId} result verified.` },
+          evidence: [{ kind: 'tool_execution', toolId, status: 'verified' }],
+          agentRunId: run.id,
+        },
+        registry,
+        database,
+      })
+    }
+
+    const afterLinkedInApproval = await approveTool('linkedin_post', 0, {
+      scheduled: true,
+      preview: false,
+    })
+    assert.equal(afterLinkedInApproval.execution.status, 'awaiting_approval')
     assert.equal(database.state.approvals.length, 2)
-    assert.equal(database.state.toolExecutions.find(({ toolId }) => toolId === 'linkedin_post').status, 'pending_approval')
+    assert.match(afterLinkedInApproval.reply, /Muse.ai: navigation is waiting for approval/)
+
+    const completed = await approveTool('biz_browser_browse', 1, {
+      title: 'Muse — Your Personal AI Agent from Meta',
+      url: 'https://muse.ai/',
+      text: 'Muse is an AI agent that helps with real tasks and connects to apps while keeping the user in control.',
+      screenshot,
+      free: 'unclear',
+    })
+    assert.match(completed.reply, /Muse — Your Personal AI Agent from Meta/)
+    assert.match(completed.reply, /real page screenshot was captured and attached/)
+    for (const draft of drafts) assert.ok(completed.reply.includes(draft))
+    assert.match(completed.reply, /approved schedule was created/)
+    assert.equal(database.state.approvals.length, 2)
+  } finally {
+    unregisterMotion()
+    unregisterMotionGraphicsTool = registerMotionGraphicsTool()
+    unregisterBrowser()
+  }
+})
+
+test('composite request keeps LinkedIn drafts and browser approval when motion HTML is rejected', async () => {
+  const database = createDatabase()
+  const screenshot = 'data:image/jpeg;base64,/9j/2Q=='
+  unregisterMotionGraphicsTool()
+  const unregisterMotion = registerTool({
+    id: 'motion_graphics_create',
+    name: 'Create motion graphic',
+    description: 'Create a safe downloadable HTML animation.',
+    inputSchema: {
+      type: 'object',
+      properties: { filename: { type: 'string' }, html: { type: 'string' } },
+      required: ['filename', 'html'],
+      additionalProperties: false,
+    },
+    permissions: ['tool:approved'],
+    requiresApproval: false,
+    validate: () => true,
+    execute: async () => ({ name: 'biz-intro.html', url: '/api/files/never-created' }),
+    verifyResult: () => true,
+  })
+  const unregisterBrowser = registerTool({
+    id: 'biz_browser_browse',
+    name: 'Browse with Biz Computer',
+    description: 'Browse public websites after approval.',
+    inputSchema: {
+      type: 'object',
+      properties: { topic: { type: 'string' }, url: { type: 'string' } },
+      required: ['topic'],
+      additionalProperties: false,
+    },
+    permissions: ['tool:approved'],
+    requiresApproval: true,
+    validate: (input) => input?.topic === 'muse.ai' && input?.url === 'https://muse.ai/',
+    execute: async () => ({ url: 'https://muse.ai/', title: 'Muse', screenshot }),
+    verifyResult: (result) => typeof result?.screenshot === 'string',
+  })
+  const drafts = Array.from({ length: 7 }, (_value, index) =>
+    `Python post ${index + 1}: a different useful lesson about learning Python.`)
+  let motionPrompt
+  const { registry } = createRegistry({
+    ids: ['mock-primary'],
+    handlers: {
+      'mock-primary': {
+        motion_graphics: ({ messages }) => {
+          motionPrompt = messages.at(-1).content
+          return { text: '<!doctype html><html><head></head><body><h1>Static</h1></body></html>' }
+        },
+        planning: () => ({
+          text: JSON.stringify({
+            tasks: [task('linkedin-drafts', {
+              type: 'tool',
+              requiredInputs: [{
+                kind: 'tool_output',
+                description: 'Seven LinkedIn drafts for approval.',
+                toolId: 'linkedin_post',
+              }],
+              riskClassification: 'medium',
+              requiredCapability: 'tool_execution',
+              specialistRole: 'execution',
+              maxAttempts: 1,
+              toolInput: { text: drafts[0], schedule: { texts: drafts } },
+            })],
+          }),
+        }),
+      },
+    },
+  })
+
+  try {
+    const result = await request({
+      database,
+      registry,
+      message: 'Make a motion graphics intro for Biz, then make 7 LinkedIn drafts about Python for one week at 9am daily, and browse muse.ai.',
+      timezone: 'UTC',
+      now: new Date('2026-11-26T20:00:00.000Z'),
+    })
+
+    assert.match(motionPrompt, /7 LinkedIn drafts about Python/)
+    assert.match(result.reply, /Motion graphic failed: The generated HTML was not a safe, genuinely animated document/)
+    assert.match(result.reply, /7 distinct drafts are waiting in Approvals/)
+    assert.match(result.reply, /Muse.ai: navigation is queued behind the pending approval/)
+    for (const draft of drafts) assert.ok(result.reply.includes(draft))
+    assert.equal(result.execution.tasks.length, 2)
+    assert.deepEqual(database.state.toolExecutions.map(({ toolId }) => toolId), ['linkedin_post'])
+    assert.equal(database.state.approvals.length, 1)
+    assert.equal(database.state.approvals[0].status, 'pending')
+    assert.equal(database.state.toolExecutions[0].status, 'pending_approval')
   } finally {
     unregisterMotion()
     unregisterMotionGraphicsTool = registerMotionGraphicsTool()

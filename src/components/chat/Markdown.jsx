@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from "react";
 import ReactMarkdown from "react-markdown";
+import remarkGfm from "remark-gfm";
 import { Eye, EyeOff } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { buildCodePreviewDocument } from "@/lib/code-preview";
@@ -17,11 +18,28 @@ export default function Markdown({ content, className, enableCodePreview = false
   return (
     <div className={cn("break-words text-[16px] leading-[1.6] text-foreground/90", className)}>
       <ReactMarkdown
+        remarkPlugins={[remarkGfm]}
         components={{
           p: ({ children }) => <p className="mb-3 whitespace-pre-wrap last:mb-0">{children}</p>,
           ul: ({ children }) => <ul className="mb-3 list-disc space-y-1.5 pl-5 last:mb-0">{children}</ul>,
           ol: ({ children }) => <ol className="mb-3 list-decimal space-y-1.5 pl-5 last:mb-0">{children}</ol>,
           li: ({ children }) => <li className="pl-0.5">{children}</li>,
+          table: ({ children }) => (
+            <div className="mb-4 max-w-full overflow-x-auto rounded-xl border border-border/70 last:mb-0">
+              <table className="w-full min-w-[32rem] border-collapse text-left text-[13px] leading-relaxed">
+                {children}
+              </table>
+            </div>
+          ),
+          thead: ({ children }) => <thead className="bg-muted/70 text-foreground">{children}</thead>,
+          tbody: ({ children }) => <tbody className="divide-y divide-border/60">{children}</tbody>,
+          tr: ({ children }) => <tr className="transition-colors hover:bg-accent/50">{children}</tr>,
+          th: ({ children }) => (
+            <th className="border-b border-border/70 px-3 py-2.5 font-semibold">{children}</th>
+          ),
+          td: ({ children }) => (
+            <td className="border-b border-border/50 px-3 py-2.5 align-top last:border-b-0">{children}</td>
+          ),
           h1: ({ children }) => (
             <h3 className="mb-2 mt-5 text-[17px] font-semibold tracking-tight text-foreground first:mt-0">
               {children}

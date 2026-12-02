@@ -3,6 +3,7 @@ import { AudioLines, Loader2, Mic, Volume2, VolumeX, X } from "lucide-react";
 import { BrandMark } from "@/components/Brand";
 import useVoiceSession from "@/hooks/useVoiceSession";
 import { cn } from "@/lib/utils";
+import "./VoiceMode.css";
 
 const LABELS = {
   idle: "Tap to speak",
@@ -33,81 +34,80 @@ export default function VoiceMode({ onAsk, onClose }) {
   const canInterrupt = status === "speaking";
 
   return (
-    <div className="fixed inset-0 z-50 flex flex-col bg-background">
-      <div className="flex items-center justify-between px-5 py-4 sm:px-8">
-        <span className="flex items-center gap-2 text-[11px] font-medium uppercase tracking-[0.18em] text-muted-foreground">
-          <BrandMark className="h-3.5 w-3.5" />
-          Voice
+    <div
+      className="voice-mode"
+      data-voice-status={status}
+      role="dialog"
+      aria-modal="true"
+      aria-label="Voice conversation with Biz"
+    >
+      <header className="voice-mode__header">
+        <span className="voice-mode__brand">
+          <BrandMark className="h-4 w-4" />
+          <span>Biz voice</span>
         </span>
         <button
           type="button"
           onClick={close}
           aria-label="End voice conversation"
-          className="flex h-9 w-9 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+          className="voice-mode__close"
         >
           <X className="h-4 w-4" strokeWidth={1.8} />
         </button>
-      </div>
+      </header>
 
-      <div className="flex flex-1 flex-col items-center justify-center px-6 text-center">
-        <div className="relative flex h-44 w-44 items-center justify-center">
-          {active && (
-            <>
-              <span className="absolute inset-0 rounded-full border border-primary/15 animate-ping [animation-duration:3.5s]" />
-              <span className="absolute inset-6 rounded-full border border-primary/20" />
-            </>
-          )}
-          <div
-            className={cn(
-              "relative flex h-24 w-24 items-center justify-center rounded-full transition-colors duration-500",
-              status === "speaking" ? "bg-primary/12" : "bg-secondary",
-              active && "ring-1 ring-inset ring-primary/25"
-            )}
-          >
-            <BrandMark className={cn("h-8 w-8 transition-opacity", status === "idle" && "opacity-70")} />
+      <main className="voice-mode__main">
+        <div className="voice-mode__orb-wrap" aria-hidden="true">
+          <span className={cn("voice-mode__ring", active && "voice-mode__ring--outer")} />
+          <span className={cn("voice-mode__ring voice-mode__ring--middle", active && "voice-mode__ring--active")} />
+          <div className="voice-mode__orb">
+            <BrandMark className="h-9 w-9" />
+          </div>
+          <div className="voice-mode__bars">
+            {[0, 1, 2, 3, 4, 5, 6].map((bar) => <span key={bar} />)}
           </div>
         </div>
 
-        <p className="mt-9 flex items-center gap-2 text-[11px] font-medium uppercase tracking-[0.18em] text-muted-foreground">
-          {status === "thinking" && <Loader2 className="h-3 w-3 animate-spin" strokeWidth={2} />}
-          {status === "speaking" && <AudioLines className="h-3.5 w-3.5" strokeWidth={1.8} />}
+        <p className="voice-mode__status" aria-live="polite">
+          {status === "thinking" && <Loader2 className="h-3.5 w-3.5 animate-spin" strokeWidth={2} />}
+          {status === "speaking" && <AudioLines className="h-4 w-4" strokeWidth={1.8} />}
           {LABELS[status]}
         </p>
 
-        <div className="mt-6 min-h-[4.5rem] w-full max-w-xl">
-          {transcript ? (
-            <p className="font-display text-[26px] leading-[1.3] text-foreground sm:text-[30px]">
-              {transcript}
-            </p>
-          ) : (
-            <p className="text-[14px] leading-relaxed text-muted-foreground">
+        <div className="voice-mode__conversation" aria-live="polite" aria-atomic="false">
+          {!transcript && !reply && (
+            <p className="voice-mode__hint">
               {status === "unsupported"
-                ? "Your browser can't run conversations by voice. Typing and dictation still work."
-                : "Speak naturally. Biz listens, answers out loud, then listens again."}
+                ? "Your browser can't run voice conversations. Typing and dictation are still available."
+                : "Speak naturally. Biz listens, responds, then listens again."}
             </p>
           )}
+          {transcript && (
+            <section className="voice-mode__turn voice-mode__turn--user" aria-label="Your words">
+              <span className="voice-mode__turn-label">You</span>
+              <p>{transcript}</p>
+            </section>
+          )}
+          {reply && (
+            <section className="voice-mode__turn voice-mode__turn--biz" aria-label="Biz's response">
+              <span className="voice-mode__turn-label">
+                <BrandMark className="h-3 w-3" />
+                Biz
+              </span>
+              <p>{reply}</p>
+            </section>
+          )}
+          {error && <p className="voice-mode__error" role="alert">{error}</p>}
         </div>
+      </main>
 
-        {reply && (
-          <p className="mt-6 line-clamp-3 max-w-lg text-[13.5px] leading-relaxed text-muted-foreground">
-            {reply}
-          </p>
-        )}
-
-        {error && <p className="mt-5 max-w-sm text-[12.5px] text-destructive">{error}</p>}
-      </div>
-
-      <div className="flex items-center justify-center gap-3 pb-12 pt-4">
+      <footer className="voice-mode__controls">
         <button
           type="button"
           onClick={toggleMute}
           aria-label={muted ? "Unmute voice replies" : "Mute voice replies"}
-          className={cn(
-            "flex h-11 w-11 items-center justify-center rounded-full border transition-colors",
-            muted
-              ? "border-primary/30 bg-primary/10 text-primary"
-              : "border-border/80 text-muted-foreground hover:bg-accent hover:text-foreground"
-          )}
+          aria-pressed={muted}
+          className={cn("voice-mode__icon-button", muted && "voice-mode__icon-button--selected")}
         >
           {muted ? (
             <VolumeX className="h-4 w-4" strokeWidth={1.8} />
@@ -121,12 +121,7 @@ export default function VoiceMode({ onAsk, onClose }) {
           onClick={canRetry || canInterrupt ? resume : undefined}
           disabled={!canRetry && !canInterrupt}
           aria-label={canInterrupt ? "Interrupt Biz and speak" : "Speak"}
-          className={cn(
-            "flex h-14 w-14 items-center justify-center rounded-full transition-all",
-            canRetry
-              ? "bg-primary text-primary-foreground hover:opacity-90"
-              : "bg-primary/15 text-primary"
-          )}
+          className={cn("voice-mode__talk-button", canRetry && "voice-mode__talk-button--ready")}
         >
           {status === "thinking" ? (
             <Loader2 className="h-5 w-5 animate-spin" strokeWidth={2} />
@@ -137,14 +132,10 @@ export default function VoiceMode({ onAsk, onClose }) {
           )}
         </button>
 
-        <button
-          type="button"
-          onClick={close}
-          className="flex h-11 items-center justify-center rounded-full border border-border/80 px-4 text-[12.5px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
-        >
+        <button type="button" onClick={close} className="voice-mode__end-button">
           End
         </button>
-      </div>
+      </footer>
     </div>
   );
 }

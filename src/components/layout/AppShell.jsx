@@ -30,7 +30,7 @@ export default function AppShell() {
             UI preview only. Connect the local API to use chat and account features.
           </div>
         )}
-        <main className="min-h-0 flex-1">
+        <main className="min-h-0 flex-1 overflow-y-auto">
           <Outlet />
         </main>
       </div>

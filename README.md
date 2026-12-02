@@ -50,7 +50,7 @@ The optional LinkedIn connector uses the same-origin Pages API proxy. In the Lin
 
 LinkedIn post requests create an approval with the exact draft text; Biz does not ask for a separate approval in chat. Publishing starts only after the user clicks **Approve** in **Approvals**. The composer shortcut submits through Biz's normal tool workflow and does not publish directly. OAuth tokens are encrypted per user with AES-256-GCM. LinkedIn may restrict comments access and people search to approved products/scopes; the requested OIDC and `w_member_social` scopes alone do not guarantee either feature. If LinkedIn denies access, request the appropriate product and permissions in the Developer Portal; the server reports the API error instead of bypassing access controls.
 
-Scheduled LinkedIn posts also require approval of the exact post text and schedule. Once approved, they are queued in PostgreSQL and the separate job worker checks for due posts every 30 seconds; they are not published immediately. Recurring schedules preserve the requested local posting time across daylight-saving changes. Apply migration 009 before starting the worker.
+Scheduled LinkedIn posts also require approval of the exact post text and schedule. A one-week request defaults to seven daily posts at 9:00 AM in the user's timezone; an exact post supplied by the user is reused, while a topic request gets distinct drafts. Biz asks for the timezone only when it is unavailable. Once approved, posts are queued in PostgreSQL and the separate job worker checks for due posts every 30 seconds; they are not published immediately. Recurring schedules preserve the requested local posting time across daylight-saving changes. Apply migration 009 before starting the worker.
 
 ## Authentication and mail
 
@@ -175,7 +175,9 @@ Google Calendar uses enabled list, create, and delete tools from the Pipedream M
 
 ### Automations
 
-Automations use migration `012_automations.sql` and the separate `server/automations/` service and database tables. The existing LinkedIn recurring-post scheduler is unchanged. The chat can create a scheduled automation through the approval-gated `automation_create` tool; approving it activates a paused/new automation on the server worker, and rejecting it creates nothing. Daily and weekly schedules use IANA timezones and the existing separate job worker; the frontend is not required to remain open. Conditions and ordered tool steps are stored as JSON. Time-only steps can execute without approval, while write tools remain subject to their normal approval checks. The Automations page lists, pauses, resumes, deletes, and views run history.
+Automations use migration `012_automations.sql` and the separate `server/automations/` service and database tables. The chat can create a scheduled automation through the approval-gated `automation_create` tool; approving it activates the automation, and rejecting it creates nothing. Daily and weekly schedules use IANA timezones and run on the server worker; the frontend is not required to remain open. A scheduled request is sent back through Biz's normal planner with the owner's enabled MCP tools and connectors; read-only steps receive the owner's context, and every external side effect still waits for approval. Automations store ordered steps and conditions and track queued work until it completes or its approval is resolved. The Automations page lists, pauses, resumes, deletes, and views run history. This supports scheduled workflows, not arbitrary event/webhook triggers.
+
+The app can show a completion, failure, cancellation, or approval-needed toast while open. In **Settings → Task notifications**, allow browser desktop notifications to receive those alerts while Biz is in the background; browser permission is required and notifications are polled from the user's own recent jobs.
 
 ### Chat attachments and voice
 

@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { decideApproval, editPendingApproval, executeTool } from './executor.js'
+import { decideApproval, deleteResolvedApproval, editPendingApproval, executeTool } from './executor.js'
 import { getTool, registerTool, serializeApprovalDescription } from './registry.js'
 import { registerLinkedInTools } from '../linkedin/tools.js'
 
@@ -181,6 +181,48 @@ test('tool execution requires an agent run', async () => {
   } finally {
     unregister()
   }
+})
+
+test('approval history deletion only removes resolved records with no active job', async () => {
+  const createDatabase = (state) => ({
+    async connect() {
+      return {
+        async query(sql) {
+          if (['BEGIN', 'COMMIT', 'ROLLBACK'].includes(sql)) return { rowCount: 0, rows: [] }
+          if (sql.includes('SELECT a.id, a.status, e.status')) {
+            return { rowCount: 1, rows: [{ id: 'approval-1', ...state }] }
+          }
+          if (sql.startsWith('DELETE FROM approval_requests')) {
+            state.deleted = true
+            return { rowCount: 1, rows: [] }
+          }
+          if (sql.includes('INSERT INTO audit_logs')) return { rowCount: 1, rows: [] }
+          assert.fail(`Unexpected transaction query: ${sql}`)
+        },
+        release() {},
+      }
+    },
+  })
+
+  const pending = { status: 'pending', execution_status: 'pending_approval', has_active_job: true }
+  await assert.rejects(
+    deleteResolvedApproval({ userId: 'user-1', approvalId: 'approval-1', database: createDatabase(pending) }),
+    (error) => error.status === 409,
+  )
+
+  const active = { status: 'approved', execution_status: 'running', has_active_job: false }
+  await assert.rejects(
+    deleteResolvedApproval({ userId: 'user-1', approvalId: 'approval-1', database: createDatabase(active) }),
+    (error) => error.status === 409,
+  )
+
+  const denied = { status: 'denied', execution_status: 'cancelled', has_active_job: false }
+  assert.equal(await deleteResolvedApproval({
+    userId: 'user-1',
+    approvalId: 'approval-1',
+    database: createDatabase(denied),
+  }), true)
+  assert.equal(denied.deleted, true)
 })
 
 test('tool execution forwards the durable chat job ID to the tool', async () => {

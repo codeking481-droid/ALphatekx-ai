@@ -23,7 +23,7 @@ import {
 import { audit } from '../observability/audit.js'
 import { log } from '../observability/logger.js'
 import { requestContext } from '../observability/request-context.js'
-import { decideApproval, editPendingApproval } from '../tools/executor.js'
+import { decideApproval, deleteResolvedApproval, editPendingApproval } from '../tools/executor.js'
 import { getTool, parseApprovalDescription } from '../tools/registry.js'
 import { registerWebSearchTool } from '../tools/web-search.js'
 import { registerTimeNowTool } from '../tools/time-now.js'
@@ -1237,16 +1237,29 @@ app.get('/api/settings', requireUser, async (req, res, next) => {
 
 app.patch('/api/settings', requireUser, requireObjectBody, async (req, res, next) => {
   try {
-    const { theme } = req.body
+    const { theme, accent, design } = req.body
     if (theme !== undefined && !['dark', 'light', 'system'].includes(theme)) {
       return res.status(400).json({ error: 'Theme must be dark, light, or system.' })
+    }
+    if (accent !== undefined &&
+      !['emerald', 'ocean', 'violet', 'rose', 'amber', 'sky', 'lime'].includes(accent) &&
+      !(typeof accent === 'string' && /^#[0-9a-f]{6}$/i.test(accent))) {
+      return res.status(400).json({ error: 'Choose a supported accent preset or a six-digit hex color.' })
+    }
+    if (design !== undefined && !['classic', 'soft', 'aurora', 'sharp'].includes(design)) {
+      return res.status(400).json({ error: 'Choose a supported interface style.' })
+    }
+    const preferences = {
+      ...(theme ? { theme } : {}),
+      ...(accent ? { accent } : {}),
+      ...(design ? { design } : {}),
     }
     const { rows } = await pool.query(
       `INSERT INTO user_settings (user_id, preferences)
        VALUES ($1, $2::jsonb)
        ON CONFLICT (user_id) DO UPDATE SET preferences = user_settings.preferences || EXCLUDED.preferences, updated_at = now()
        RETURNING preferences`,
-      [req.user.id, JSON.stringify({ ...(theme ? { theme } : {}) })],
+      [req.user.id, JSON.stringify(preferences)],
     )
     res.json({ preferences: rows[0].preferences })
   } catch (error) {
@@ -1486,21 +1499,34 @@ app.get('/api/approvals', requireUser, async (req, res, next) => {
     await withUserMcpTools({ userId: req.user.id, database: pool }, async () => {
       const { rows } = await pool.query(
         `SELECT a.id, a.status, a.tool_execution_id, a.description, a.preview, a.expires_at, a.created_at,
-                e.tool_id, e.input AS tool_input, j.id AS job_id, j.conversation_id
+                e.tool_id, e.status AS execution_status, e.input AS tool_input, j.id AS job_id, j.conversation_id,
+                EXISTS (
+                  SELECT 1 FROM jobs active_job
+                  WHERE active_job.approval_id = a.id
+                    AND active_job.status IN ('queued', 'running', 'waiting_approval')
+                ) AS has_active_job
          FROM approval_requests a
          JOIN tool_executions e ON e.id = a.tool_execution_id
-         LEFT JOIN jobs j ON j.agent_run_id = e.agent_run_id AND j.approval_id = a.id
+         LEFT JOIN LATERAL (
+           SELECT id, conversation_id FROM jobs
+           WHERE agent_run_id = e.agent_run_id AND approval_id = a.id
+           ORDER BY created_at DESC LIMIT 1
+         ) j ON TRUE
          WHERE a.user_id = $1
          ORDER BY a.created_at DESC`,
         [req.user.id],
       )
       res.json({
-        items: rows.map(({ tool_input, ...row }) => ({
+        items: rows.map(({ tool_input, has_active_job, ...row }) => ({
           ...row,
           preview: parseStoredObject(row.preview),
           description: parseApprovalDescription(row.description)?.description || 'This approval record is stale and requires review.',
           tool_name: getTool(row.tool_id)?.name || row.tool_id,
           connector: getTool(row.tool_id)?.connector || 'unknown',
+          can_delete: !has_active_job && (
+            ['denied', 'expired'].includes(row.status) ||
+            (row.status === 'approved' && ['completed', 'failed', 'cancelled'].includes(row.execution_status))
+          ),
           ...(row.tool_id === 'file_write' || row.tool_id.startsWith('computer_') ||
             ['linkedin_post', 'gmail_send', 'sheets_append', 'sheets_update', 'calendar_create', 'calendar_delete'].includes(row.tool_id)
             ? { input: parseStoredObject(tool_input) }
@@ -1508,6 +1534,20 @@ app.get('/api/approvals', requireUser, async (req, res, next) => {
         })),
       })
     })
+  } catch (error) {
+    next(error)
+  }
+})
+
+app.delete('/api/approvals/:approvalId', requireUser, async (req, res, next) => {
+  try {
+    if (!isUuid(req.params.approvalId)) return res.status(400).json({ error: 'The approval ID is invalid.' })
+    await deleteResolvedApproval({
+      userId: req.user.id,
+      approvalId: req.params.approvalId,
+      database: pool,
+    })
+    res.status(204).end()
   } catch (error) {
     next(error)
   }

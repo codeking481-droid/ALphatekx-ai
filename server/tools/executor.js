@@ -654,6 +654,53 @@ export async function supersedePendingApproval({ userId, approvalId, database = 
   }
 }
 
+export async function deleteResolvedApproval({ userId, approvalId, database = pool }) {
+  const client = await database.connect()
+  try {
+    await client.query('BEGIN')
+    const { rows } = await client.query(
+      `SELECT a.id, a.status, e.status AS execution_status,
+              EXISTS (
+                SELECT 1 FROM jobs j
+                WHERE j.approval_id = a.id AND j.status IN ('queued', 'running', 'waiting_approval')
+              ) AS has_active_job
+       FROM approval_requests a
+       JOIN tool_executions e ON e.id = a.tool_execution_id
+       WHERE a.id = $1 AND a.user_id = $2
+       FOR UPDATE OF a, e`,
+      [approvalId, userId],
+    )
+    const approval = rows[0]
+    if (!approval) throw Object.assign(new Error('Approval history item not found.'), { status: 404 })
+    const terminalExecution = ['completed', 'failed', 'cancelled'].includes(approval.execution_status)
+    const resolved = ['denied', 'expired'].includes(approval.status) ||
+      (approval.status === 'approved' && terminalExecution)
+    if (!resolved || approval.has_active_job) {
+      throw Object.assign(new Error('Only resolved approval history can be deleted. Deny pending requests or wait for approved work to finish.'), {
+        status: 409,
+      })
+    }
+    await client.query(
+      'DELETE FROM approval_requests WHERE id = $1 AND user_id = $2',
+      [approvalId, userId],
+    )
+    await audit({
+      userId,
+      event: 'tool.approval.history_deleted',
+      resourceType: 'approval_request',
+      resourceId: approvalId,
+      details: { status: approval.status },
+    }, client)
+    await client.query('COMMIT')
+    return true
+  } catch (error) {
+    await client.query('ROLLBACK')
+    throw error
+  } finally {
+    client.release()
+  }
+}
+
 export async function executeApprovedTool({
   userId,
   approvalId,

@@ -194,6 +194,7 @@ export const api = {
   },
   approvals: {
     list: () => request('/api/approvals'),
+    remove: (id) => request(`/api/approvals/${encodeURIComponent(id)}`, { method: 'DELETE' }),
     edit: (id, input) => request(`/api/approvals/${encodeURIComponent(id)}`, {
       method: 'PATCH',
       body: { input },
@@ -239,6 +240,7 @@ export const api = {
   },
   memories: {
     list: () => request('/api/memories'),
+    create: (memory) => request('/api/memories', { method: 'POST', body: memory }),
     update: (id, memory) => request(`/api/memories/${encodeURIComponent(id)}`, { method: 'PATCH', body: memory }),
     remove: (id) => request(`/api/memories/${encodeURIComponent(id)}`, { method: 'DELETE' }),
     removeAll: () => request('/api/memories', { method: 'DELETE' }),

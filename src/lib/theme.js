@@ -1,30 +1,157 @@
 const STORAGE_KEY = "alphatekx-theme";
+const ACCENT_STORAGE_KEY = "alphatekx-accent";
+const DESIGN_STORAGE_KEY = "alphatekx-design";
+
+export const ACCENT_OPTIONS = [
+  { value: "emerald", label: "Emerald", light: "165 100% 39.22%", dark: "165 100% 39.22%" },
+  { value: "ocean", label: "Ocean", light: "211 88% 48%", dark: "211 92% 64%" },
+  { value: "violet", label: "Violet", light: "263 78% 53%", dark: "263 86% 68%" },
+  { value: "rose", label: "Rose", light: "345 78% 48%", dark: "345 82% 65%" },
+  { value: "amber", label: "Amber", light: "34 92% 43%", dark: "38 96% 62%" },
+  { value: "sky", label: "Sky", light: "195 86% 42%", dark: "195 92% 62%" },
+  { value: "lime", label: "Lime", light: "91 72% 36%", dark: "91 76% 57%" },
+];
+
+export const DESIGN_OPTIONS = [
+  { value: "classic", label: "Classic", description: "Clean and balanced" },
+  { value: "soft", label: "Soft", description: "Rounder, calmer surfaces" },
+  { value: "aurora", label: "Aurora", description: "Subtle color glow" },
+  { value: "sharp", label: "Sharp", description: "Crisp, compact corners" },
+];
+
+function isAccent(value) {
+  return ACCENT_OPTIONS.some((option) => option.value === value) ||
+    (typeof value === "string" && /^#[0-9a-f]{6}$/i.test(value));
+}
+
+function isDesign(value) {
+  return DESIGN_OPTIONS.some((option) => option.value === value);
+}
 
 export function getTheme() {
   try {
-    return localStorage.getItem(STORAGE_KEY) || "dark";
+    const theme = localStorage.getItem(STORAGE_KEY);
+    return ["dark", "light", "system"].includes(theme) ? theme : "dark";
   } catch {
     return "dark";
   }
 }
 
-export function applyTheme(theme) {
+export function getAccent() {
+  try {
+    const accent = localStorage.getItem(ACCENT_STORAGE_KEY);
+    return isAccent(accent) ? accent : "emerald";
+  } catch {
+    return "emerald";
+  }
+}
+
+export function getDesign() {
+  try {
+    const design = localStorage.getItem(DESIGN_STORAGE_KEY);
+    return isDesign(design) ? design : "classic";
+  } catch {
+    return "classic";
+  }
+}
+
+function hexToHsl(hex) {
+  const values = hex.slice(1).match(/.{2}/g).map((part) => parseInt(part, 16) / 255);
+  const max = Math.max(...values);
+  const min = Math.min(...values);
+  const delta = max - min;
+  const lightness = (max + min) / 2;
+  let hue = 0;
+  let saturation = 0;
+  if (delta) {
+    saturation = delta / (1 - Math.abs(2 * lightness - 1));
+    if (max === values[0]) hue = ((values[1] - values[2]) / delta) % 6;
+    else if (max === values[1]) hue = (values[2] - values[0]) / delta + 2;
+    else hue = (values[0] - values[1]) / delta + 4;
+  }
+  hue = Math.round((hue * 60 + 360) % 360);
+  return `${hue} ${Math.round(saturation * 100)}% ${(lightness * 100).toFixed(2)}%`;
+}
+
+function hexContrastForeground(hex) {
+  const channels = hex.slice(1).match(/.{2}/g).map((part) => parseInt(part, 16) / 255);
+  const linear = channels.map((channel) => (
+    channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4
+  ));
+  const luminance = 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2];
+  return luminance > 0.179 ? "150 24% 8%" : "147.69 100% 97.45%";
+}
+
+function hslContrastForeground(value) {
+  const [hue, saturation, lightness] = value.match(/[\d.]+/g).map(Number);
+  const h = hue / 360;
+  const s = saturation / 100;
+  const l = lightness / 100;
+  const channel = (n) => {
+    const k = (n + h * 12) % 12;
+    const a = s * Math.min(l, 1 - l);
+    return l - a * Math.max(-1, Math.min(k - 3, 9 - k, 1));
+  };
+  const linear = [channel(0), channel(8), channel(4)].map((component) => (
+    component <= 0.04045 ? component / 12.92 : ((component + 0.055) / 1.055) ** 2.4
+  ));
+  const luminance = 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2];
+  return luminance > 0.179 ? "150 24% 8%" : "147.69 100% 97.45%";
+}
+
+export function applyTheme(theme, accent = getAccent(), design = getDesign()) {
   const prefersDark =
     typeof window !== "undefined" &&
     window.matchMedia &&
     window.matchMedia("(prefers-color-scheme: dark)").matches;
-
   const isDark = theme === "dark" || (theme === "system" && prefersDark);
+  const root = document.documentElement;
+  const accentOption = ACCENT_OPTIONS.find((option) => option.value === accent);
+  const primary = accentOption
+    ? (isDark ? accentOption.dark : accentOption.light)
+    : isAccent(accent) ? hexToHsl(accent) : ACCENT_OPTIONS[0][isDark ? "dark" : "light"];
+  const foreground = accentOption
+    ? hslContrastForeground(primary)
+    : isAccent(accent) ? hexContrastForeground(accent) : "147.69 100% 97.45%";
 
-  document.documentElement.classList.toggle("dark", isDark);
-  document.documentElement.style.colorScheme = isDark ? "dark" : "light";
+  root.classList.toggle("dark", isDark);
+  root.style.colorScheme = isDark ? "dark" : "light";
+  root.style.setProperty("--primary", primary);
+  root.style.setProperty("--ring", primary);
+  root.style.setProperty("--sidebar-primary", primary);
+  root.style.setProperty("--chart-1", primary);
+  root.style.setProperty("--primary-foreground", foreground);
+  root.dataset.accent = isAccent(accent) ? accent : "emerald";
+  root.dataset.design = isDesign(design) ? design : "classic";
+  root.style.setProperty("--radius", root.dataset.design === "soft" ? "1.25rem" : root.dataset.design === "sharp" ? "0.55rem" : "0.875rem");
 }
 
 export function setTheme(theme) {
+  const safeTheme = ["dark", "light", "system"].includes(theme) ? theme : "dark";
   try {
-    localStorage.setItem(STORAGE_KEY, theme);
+    localStorage.setItem(STORAGE_KEY, safeTheme);
   } catch {
     // storage unavailable — the theme still applies for this session
   }
-  applyTheme(theme);
+  applyTheme(safeTheme);
+}
+
+export function setAccent(accent) {
+  const safeAccent = isAccent(accent) ? accent : "emerald";
+  try {
+    localStorage.setItem(ACCENT_STORAGE_KEY, safeAccent);
+  } catch {
+    // storage unavailable — the accent still applies for this session
+  }
+  applyTheme(getTheme(), safeAccent);
+}
+
+export function setDesign(design) {
+  const safeDesign = isDesign(design) ? design : "classic";
+  try {
+    localStorage.setItem(DESIGN_STORAGE_KEY, safeDesign);
+  } catch {
+    // storage unavailable — the design still applies for this session
+  }
+  applyTheme(getTheme(), getAccent(), safeDesign);
 }

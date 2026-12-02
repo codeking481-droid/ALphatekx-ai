@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
-import { Check, Loader2, ShieldCheck, X } from "lucide-react";
+import { Check, Loader2, ShieldCheck, Trash2, X } from "lucide-react";
 
 import { api } from "@/api/client";
 import { useComputerAgent } from "@/components/computer/ComputerAgentContext";
@@ -17,8 +17,10 @@ export default function Approvals() {
   const [jobs, setJobs] = useState({});
   const [busyId, setBusyId] = useState(null);
   const [busySkillId, setBusySkillId] = useState(null);
+  const [deleteBusyId, setDeleteBusyId] = useState(null);
   const [revokingToolId, setRevokingToolId] = useState(null);
   const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
   const [computerPreviews, setComputerPreviews] = useState({});
   const [previewBusy, setPreviewBusy] = useState({});
   const [computerAfter, setComputerAfter] = useState({});
@@ -208,6 +210,23 @@ export default function Approvals() {
     }
   };
 
+  const deleteApproval = async (approval) => {
+    if (!window.confirm("Delete this resolved approval from your history? This cannot be undone.")) return;
+    setDeleteBusyId(approval.id);
+    setError("");
+    setNotice("");
+    try {
+      await api.approvals.remove(approval.id);
+      setItems((current) => current.filter((item) => item.id !== approval.id));
+      setRecent((current) => current.filter((item) => item.id !== approval.id));
+      setNotice("Approval history item deleted.");
+    } catch (requestError) {
+      setError(requestError.message || "Approval history couldn't be deleted.");
+    } finally {
+      setDeleteBusyId(null);
+    }
+  };
+
   const displayedItems = [
     ...items,
     ...recent.filter((recentItem) => !items.some((item) => item.id === recentItem.id)),
@@ -228,6 +247,11 @@ export default function Approvals() {
       {error && (
         <div role="alert" className="mb-4 rounded-xl border border-destructive/25 bg-destructive/[0.06] px-4 py-3 text-sm text-destructive">
           {error}
+        </div>
+      )}
+      {notice && (
+        <div role="status" className="mb-4 rounded-xl border border-primary/20 bg-primary/[0.05] px-4 py-3 text-sm">
+          {notice}
         </div>
       )}
 
@@ -303,8 +327,9 @@ export default function Approvals() {
             const job = jobs[approval.id];
             const decision = decisions[approval.id];
             const pending = approval.status === "pending" && new Date(approval.expires_at) > new Date();
+            const resolved = approval.can_delete === true;
             return (
-              <article key={approval.id} className="rounded-[20px] border border-[#1E2B22] bg-card p-4 sm:p-5">
+              <article key={approval.id} className="rounded-[20px] border border-border/70 bg-card p-4 sm:p-5">
                 <div className="flex flex-wrap items-start justify-between gap-3">
                   <div className="min-w-0">
                     <p className="text-sm font-medium">{approval.description}</p>
@@ -312,9 +337,23 @@ export default function Approvals() {
                       Tool: {approval.tool_name || approval.tool_id} · Expires {new Date(approval.expires_at).toLocaleString()}
                     </p>
                   </div>
-                  <span className="rounded-full bg-muted px-2.5 py-1 text-[11px] text-muted-foreground">
-                    {job?.status || (pending ? "Pending" : approval.status === "pending" ? "Expired" : approval.status)}
-                  </span>
+                  <div className="flex items-center gap-2">
+                    <span className="rounded-full bg-muted px-2.5 py-1 text-[11px] text-muted-foreground">
+                      {job?.status || (pending ? "Pending" : approval.status === "pending" ? "Expired" : approval.status)}
+                    </span>
+                    {resolved && (
+                      <button
+                        type="button"
+                        aria-label={`Delete approval history: ${approval.description}`}
+                        title="Delete resolved approval"
+                        disabled={deleteBusyId === approval.id}
+                        onClick={() => deleteApproval(approval)}
+                        className="rounded-md p-1.5 text-muted-foreground hover:bg-destructive/10 hover:text-destructive disabled:opacity-50"
+                      >
+                        {deleteBusyId === approval.id ? <Loader2 className="h-4 w-4 animate-spin" /> : <Trash2 className="h-4 w-4" />}
+                      </button>
+                    )}
+                  </div>
                 </div>
 
                 {approval.tool_id === "file_write" && approval.input && (

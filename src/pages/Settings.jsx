@@ -5,7 +5,17 @@ import { api } from "@/api/client";
 
 import PageContainer from "@/components/layout/PageContainer";
 import Section from "@/components/settings/Section";
-import { applyTheme, getTheme, setTheme } from "@/lib/theme";
+import {
+  ACCENT_OPTIONS,
+  DESIGN_OPTIONS,
+  applyTheme,
+  getAccent,
+  getDesign,
+  getTheme,
+  setAccent,
+  setDesign,
+  setTheme,
+} from "@/lib/theme";
 import { getBizBuddyEnabled, setBizBuddyEnabled } from "@/lib/biz-buddy";
 import { getBizNotificationPermission, requestBizNotificationPermission } from "@/lib/biz-notifications";
 import { cn } from "@/lib/utils";
@@ -39,6 +49,9 @@ export default function Settings() {
   const [error, setError] = useState("");
   const [settingsError, setSettingsError] = useState("");
   const [theme, setThemeChoice] = useState(getTheme());
+  const [accent, setAccentChoice] = useState(getAccent());
+  const [design, setDesignChoice] = useState(getDesign());
+  const [accentSavePending, setAccentSavePending] = useState(false);
   const [bizBuddyEnabled, setBizBuddyEnabledState] = useState(getBizBuddyEnabled);
   const [bizBuddyPreferenceError, setBizBuddyPreferenceError] = useState("");
   const [notificationPermission, setNotificationPermission] = useState(getBizNotificationPermission);
@@ -113,11 +126,19 @@ export default function Settings() {
   useEffect(() => {
     api.settings.get()
       .then(({ preferences }) => {
-        if (THEMES.some((item) => item.value === preferences.theme)) {
-          setThemeChoice(preferences.theme);
-          setTheme(preferences.theme);
-          applyTheme(preferences.theme);
-        }
+        const nextTheme = THEMES.some((item) => item.value === preferences.theme) ? preferences.theme : getTheme();
+        const nextAccent = ACCENT_OPTIONS.some((item) => item.value === preferences.accent) ||
+          (typeof preferences.accent === "string" && /^#[0-9a-f]{6}$/i.test(preferences.accent))
+          ? preferences.accent
+          : getAccent();
+        const nextDesign = DESIGN_OPTIONS.some((item) => item.value === preferences.design) ? preferences.design : getDesign();
+        setThemeChoice(nextTheme);
+        setAccentChoice(nextAccent);
+        setDesignChoice(nextDesign);
+        setTheme(nextTheme);
+        setAccent(nextAccent);
+        setDesign(nextDesign);
+        applyTheme(nextTheme, nextAccent, nextDesign);
       })
       .catch(() => setSettingsError("Your saved appearance settings couldn't be loaded."));
   }, []);
@@ -262,6 +283,50 @@ export default function Settings() {
       await api.settings.update({ theme: next });
     } catch (requestError) {
       setSettingsError(requestError.message || "Your appearance preference couldn't be saved.");
+    }
+  };
+
+  const chooseAccent = async (next) => {
+    setAccentChoice(next);
+    setAccent(next);
+    applyTheme(theme, next, design);
+    setAccentSavePending(false);
+    setSettingsError("");
+    try {
+      await api.settings.update({ accent: next });
+    } catch (requestError) {
+      setSettingsError(requestError.message || "Your accent color couldn't be saved.");
+    }
+  };
+
+  const previewCustomAccent = (next) => {
+    setAccentChoice(next);
+    setAccent(next);
+    applyTheme(theme, next, design);
+    setAccentSavePending(true);
+    setSettingsError("");
+  };
+
+  const saveCustomAccent = async () => {
+    if (!/^#[0-9a-f]{6}$/i.test(accent)) return;
+    setSettingsError("");
+    try {
+      await api.settings.update({ accent });
+      setAccentSavePending(false);
+    } catch (requestError) {
+      setSettingsError(requestError.message || "Your custom color couldn't be saved.");
+    }
+  };
+
+  const chooseDesign = async (next) => {
+    setDesignChoice(next);
+    setDesign(next);
+    applyTheme(theme, accent, next);
+    setSettingsError("");
+    try {
+      await api.settings.update({ design: next });
+    } catch (requestError) {
+      setSettingsError(requestError.message || "Your design preference couldn't be saved.");
     }
   };
 
@@ -475,7 +540,7 @@ export default function Settings() {
         </div>
       </Section>
 
-      <Section title="Appearance" description="Biz follows your preference across sessions.">
+      <Section title="Appearance" description="Choose a theme, accent color, and interface style. Your choices are saved to your account.">
         <div className="grid max-w-md grid-cols-3 gap-2">
           {THEMES.map(({ value, label, icon: Icon }) => {
             const active = theme === value;
@@ -496,6 +561,76 @@ export default function Settings() {
               </button>
             );
           })}
+        </div>
+        <div className="mt-6">
+          <div className="mb-3">
+            <h3 className="text-[13px] font-medium text-foreground">Accent color</h3>
+            <p className="mt-1 text-xs text-muted-foreground">Keep Emerald or choose a color that feels like yours.</p>
+          </div>
+          <div className="grid max-w-xl grid-cols-2 gap-2 sm:grid-cols-4">
+            {ACCENT_OPTIONS.map((option) => {
+              const active = accent === option.value;
+              return (
+                <button
+                  key={option.value}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() => chooseAccent(option.value)}
+                  className={cn(
+                    "flex items-center gap-2.5 rounded-xl border px-3 py-2.5 text-left text-xs transition-colors",
+                    active ? "border-primary/45 bg-primary/[0.07] text-foreground" : "border-border/80 text-muted-foreground hover:bg-accent hover:text-foreground"
+                  )}
+                >
+                  <span className="h-4 w-4 shrink-0 rounded-full ring-2 ring-background" style={{ backgroundColor: `hsl(${option.light})` }} />
+                  {option.label}
+                </button>
+              );
+            })}
+            <label className={cn(
+              "flex cursor-pointer items-center gap-2.5 rounded-xl border px-3 py-2.5 text-xs text-muted-foreground hover:bg-accent hover:text-foreground",
+              /^#[0-9a-f]{6}$/i.test(accent) ? "border-primary/45 bg-primary/[0.07] text-foreground" : "border-border/80"
+            )}>
+              <input
+                type="color"
+                aria-label="Choose a custom accent color"
+                value={/^#[0-9a-f]{6}$/i.test(accent) ? accent : "#00c79a"}
+                onChange={(event) => previewCustomAccent(event.target.value)}
+                className="h-5 w-5 cursor-pointer rounded-full border-0 bg-transparent p-0"
+              />
+              Custom
+            </label>
+          </div>
+          {accentSavePending && (
+            <button type="button" onClick={saveCustomAccent} className="mt-3 rounded-lg border border-primary/30 px-3 py-2 text-xs font-medium text-primary hover:bg-primary/[0.06]">
+              Save custom color
+            </button>
+          )}
+        </div>
+        <div className="mt-6">
+          <h3 className="mb-3 text-[13px] font-medium text-foreground">Interface style</h3>
+          <div className="grid max-w-2xl grid-cols-1 gap-2 sm:grid-cols-2">
+            {DESIGN_OPTIONS.map((option) => {
+              const active = design === option.value;
+              return (
+                <button
+                  key={option.value}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() => chooseDesign(option.value)}
+                  className={cn(
+                    "flex items-center justify-between gap-3 rounded-xl border px-3.5 py-3 text-left transition-colors",
+                    active ? "border-primary/45 bg-primary/[0.07]" : "border-border/80 hover:bg-accent"
+                  )}
+                >
+                  <span>
+                    <span className="block text-[13px] font-medium text-foreground">{option.label}</span>
+                    <span className="mt-0.5 block text-xs text-muted-foreground">{option.description}</span>
+                  </span>
+                  <span className="h-8 w-12 shrink-0 border-2 border-primary/45 bg-primary/[0.08]" style={{ borderRadius: option.value === "soft" ? "1rem" : option.value === "sharp" ? "0.35rem" : "0.7rem" }} />
+                </button>
+              );
+            })}
+          </div>
         </div>
         {settingsError && <p className="mt-3 text-[12.5px] text-destructive">{settingsError}</p>}
       </Section>

@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { Loader2, ShieldCheck, Sparkles, Trash2, Upload } from "lucide-react";
+import { Loader2, Plus, ShieldCheck, Sparkles, Trash2, Upload, X } from "lucide-react";
 import { Link } from "react-router-dom";
 import { api } from "@/api/client";
 
@@ -9,6 +9,10 @@ export default function Skills() {
   const [busyName, setBusyName] = useState("");
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  const [composerOpen, setComposerOpen] = useState(false);
+  const [draftName, setDraftName] = useState("");
+  const [draftDescription, setDraftDescription] = useState("");
+  const [draftInstructions, setDraftInstructions] = useState("");
   const fileInput = useRef(null);
   const folderInput = useRef(null);
 
@@ -47,10 +51,34 @@ export default function Skills() {
         : `Skill ${skillName} uploaded ✅ - Tools: ${tools.length ? tools.join(", ") : "none"}${supportCount ? ` - Supporting files: ${supportCount} (scripts are never run)` : ""} - Now available in chat.`;
       setNotice([success, ...(result.warnings || [])].join("\n"));
       await refresh();
+      return true;
     } catch (requestError) {
       setError(requestError.message || "Skill couldn't be installed.");
+      return false;
     } finally {
       setBusyName("");
+    }
+  };
+
+  const createSkill = async (event) => {
+    event.preventDefault();
+    const slug = draftName.trim().toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+    if (!slug || slug.length > 64) {
+      setError("Enter a skill name that can be converted to a short, lowercase name.");
+      return;
+    }
+    if (!draftDescription.trim() || !draftInstructions.trim()) {
+      setError("Add a short description and instructions for the skill.");
+      return;
+    }
+    const markdown = `---\nname: ${slug}\ndescription: ${JSON.stringify(draftDescription.trim())}\nversion: 1.0.0\n---\n\n${draftInstructions.trim()}\n`;
+    const file = new File([markdown], `${slug}.md`, { type: "text/markdown" });
+    const installed = await uploadSkill(file, { fallbackName: slug });
+    if (installed) {
+      setDraftName("");
+      setDraftDescription("");
+      setDraftInstructions("");
+      setComposerOpen(false);
     }
   };
 
@@ -115,6 +143,7 @@ export default function Skills() {
   };
 
   const remove = async (skill) => {
+    if (!window.confirm(`Remove “${skill.name}” from your skills?`)) return;
     setBusyName(skill.name);
     setError("");
     setNotice("");
@@ -160,7 +189,7 @@ export default function Skills() {
           />
           <button
             type="button"
-            disabled={busyName === "upload"}
+            disabled={Boolean(busyName)}
             onClick={() => fileInput.current?.click()}
             className="inline-flex items-center gap-2 rounded-lg bg-primary px-3.5 py-2 text-sm font-medium text-primary-foreground disabled:opacity-50"
           >
@@ -169,11 +198,19 @@ export default function Skills() {
           </button>
           <button
             type="button"
-            disabled={busyName === "upload"}
+            disabled={Boolean(busyName)}
             onClick={() => folderInput.current?.click()}
             className="ml-2 inline-flex items-center gap-2 rounded-lg border border-border px-3.5 py-2 text-sm font-medium text-foreground disabled:opacity-50"
           >
             Upload folder
+          </button>
+          <button
+            type="button"
+            disabled={Boolean(busyName)}
+            onClick={() => setComposerOpen((current) => !current)}
+            className="ml-2 inline-flex items-center gap-2 rounded-lg border border-primary/30 px-3.5 py-2 text-sm font-medium text-primary hover:bg-primary/[0.06] disabled:opacity-50"
+          >
+            <Plus className="h-4 w-4" /> Create skill
           </button>
         </div>
       </header>
@@ -184,6 +221,60 @@ export default function Skills() {
 
       {error && <div role="alert" className="mb-4 rounded-xl border border-destructive/25 bg-destructive/[0.06] px-4 py-3 text-sm text-destructive">{error}</div>}
       {notice && <div role="status" className="mb-4 whitespace-pre-line rounded-xl border border-primary/20 bg-primary/[0.05] px-4 py-3 text-sm text-foreground">{notice} {notice.includes("needs approval") && <Link className="ml-1 underline" to="/approvals">Review it</Link>}</div>}
+
+      {composerOpen && (
+        <form onSubmit={createSkill} className="mb-5 space-y-3 rounded-2xl border border-primary/20 bg-card/70 p-4 sm:p-5">
+          <div className="flex items-center justify-between gap-3">
+            <div>
+              <h2 className="text-sm font-semibold">Create a skill from instructions</h2>
+              <p className="mt-1 text-xs text-muted-foreground">Give Biz reusable steps. Uploaded scripts are stored as files and never executed.</p>
+            </div>
+            <button type="button" onClick={() => setComposerOpen(false)} disabled={Boolean(busyName)} className="rounded-md p-1.5 text-muted-foreground hover:bg-accent disabled:opacity-50" aria-label="Close skill form">
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+          <label className="block text-xs font-medium text-muted-foreground">
+            Skill name
+            <input
+              value={draftName}
+              onChange={(event) => setDraftName(event.target.value)}
+              maxLength={100}
+              required
+              placeholder="e.g. LinkedIn weekly planner"
+              className="mt-1.5 h-10 w-full rounded-lg border border-border bg-background px-3 text-sm text-foreground placeholder:text-muted-foreground/70"
+            />
+          </label>
+          <label className="block text-xs font-medium text-muted-foreground">
+            Short description
+            <input
+              value={draftDescription}
+              onChange={(event) => setDraftDescription(event.target.value)}
+              maxLength={300}
+              required
+              placeholder="When should Biz use this skill?"
+              className="mt-1.5 h-10 w-full rounded-lg border border-border bg-background px-3 text-sm text-foreground placeholder:text-muted-foreground/70"
+            />
+          </label>
+          <label className="block text-xs font-medium text-muted-foreground">
+            Instructions
+            <textarea
+              value={draftInstructions}
+              onChange={(event) => setDraftInstructions(event.target.value)}
+              maxLength={60000}
+              rows={6}
+              required
+              placeholder={"1. Describe the steps Biz should follow.\n2. Say what a good result looks like.\n3. Note any limits or approval requirements."}
+              className="mt-1.5 w-full resize-y rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground placeholder:text-muted-foreground/70"
+            />
+          </label>
+          <div className="flex justify-end">
+            <button type="submit" disabled={Boolean(busyName) || !draftName.trim() || !draftDescription.trim() || !draftInstructions.trim()} className="inline-flex items-center gap-2 rounded-lg bg-primary px-3.5 py-2 text-sm font-medium text-primary-foreground disabled:opacity-50">
+              {busyName === "upload" ? <Loader2 className="h-4 w-4 animate-spin" /> : <Plus className="h-4 w-4" />}
+              Save skill
+            </button>
+          </div>
+        </form>
+      )}
 
       {loading ? (
         <div className="flex items-center gap-2 py-10 text-sm text-muted-foreground"><Loader2 className="h-4 w-4 animate-spin" />Loading skills…</div>
@@ -213,7 +304,7 @@ export default function Skills() {
                   </div>
                   <div className="mt-3 flex flex-wrap gap-1.5">
                     <span className="mr-1 self-center text-[10px] font-medium uppercase tracking-wide text-muted-foreground">Tools</span>
-                    {skill.tools.length
+                    {(skill.tools || []).length
                       ? skill.tools.map((tool) => <span key={tool} className="rounded-md bg-muted/70 px-2 py-1 font-mono text-[10px] text-muted-foreground">{tool}</span>)
                       : <span className="rounded-md bg-muted/70 px-2 py-1 text-[10px] text-muted-foreground">Selected from available tools when needed</span>}
                   </div>

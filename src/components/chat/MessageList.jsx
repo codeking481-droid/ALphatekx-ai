@@ -53,6 +53,7 @@ export default function MessageList({
               message={message}
               onApprovalDecision={onApprovalDecision}
               onApprovalEdit={onApprovalEdit}
+              animateIn={index === messages.length - 1}
             />
           )}
           {showAds && !adsDismissed && (index + 1) % 10 === 0 && (

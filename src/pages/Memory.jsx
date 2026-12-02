@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from "react";
-import { Brain, Check, Loader2, Pencil, Trash2, X } from "lucide-react";
+import { Brain, Check, Loader2, Pencil, Plus, Trash2, X } from "lucide-react";
 import { api } from "@/api/client";
 import PageContainer from "@/components/layout/PageContainer";
 
@@ -24,6 +24,9 @@ export default function Memory() {
   const [editingId, setEditingId] = useState(null);
   const [editContent, setEditContent] = useState("");
   const [editKind, setEditKind] = useState("fact");
+  const [adding, setAdding] = useState(false);
+  const [newContent, setNewContent] = useState("");
+  const [newKind, setNewKind] = useState("fact");
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
 
@@ -49,6 +52,25 @@ export default function Memory() {
     setEditKind(MEMORY_TYPES.some(({ value }) => value === memory.kind) ? memory.kind : "fact");
     setError("");
     setNotice("");
+  };
+
+  const addMemory = async (event) => {
+    event.preventDefault();
+    setBusy("new");
+    setError("");
+    setNotice("");
+    try {
+      await api.memories.create({ kind: newKind, content: newContent, source: "settings:manual" });
+      setAdding(false);
+      setNewContent("");
+      setNewKind("fact");
+      setNotice("Memory saved. Biz can use it in future chats.");
+      await refresh();
+    } catch (requestError) {
+      setError(requestError.message || "Memory couldn't be saved.");
+    } finally {
+      setBusy("");
+    }
   };
 
   const saveEdit = async (memory) => {
@@ -104,27 +126,77 @@ export default function Memory() {
     <PageContainer title="Memory" description="Private facts and preferences Biz can use to personalize future chats.">
       <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
         <p className="max-w-2xl text-xs leading-5 text-muted-foreground">
-          Biz saves selected durable facts automatically. Passwords, credentials, API keys, and sensitive personal data are blocked.
+          Save preferences and project facts for Biz to use in future chats. Some durable details are also saved from chat automatically. Secrets and sensitive personal data are blocked.
         </p>
-        <button
-          type="button"
-          onClick={removeAll}
-          disabled={!items.length || Boolean(busy)}
-          className="inline-flex items-center gap-2 rounded-lg border border-border/70 px-3 py-2 text-xs text-muted-foreground hover:bg-destructive/10 hover:text-destructive disabled:opacity-40"
-        >
-          <Trash2 className="h-3.5 w-3.5" /> Delete all
-        </button>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setAdding((current) => !current)}
+            disabled={Boolean(busy)}
+            className="inline-flex items-center gap-2 rounded-lg bg-primary px-3 py-2 text-xs font-medium text-primary-foreground disabled:opacity-50"
+          >
+            <Plus className="h-3.5 w-3.5" /> Add memory
+          </button>
+          <button
+            type="button"
+            onClick={removeAll}
+            disabled={!items.length || Boolean(busy)}
+            className="inline-flex items-center gap-2 rounded-lg border border-border/70 px-3 py-2 text-xs text-muted-foreground hover:bg-destructive/10 hover:text-destructive disabled:opacity-40"
+          >
+            <Trash2 className="h-3.5 w-3.5" /> Delete all
+          </button>
+        </div>
       </div>
 
       {error && <p role="alert" className="mb-4 rounded-lg border border-destructive/25 bg-destructive/[0.06] px-3 py-2 text-sm text-destructive">{error}</p>}
       {notice && <p role="status" className="mb-4 rounded-lg border border-primary/20 bg-primary/[0.05] px-3 py-2 text-sm">{notice}</p>}
+
+      {adding && (
+        <form onSubmit={addMemory} className="mb-4 space-y-3 rounded-2xl border border-primary/20 bg-card/70 p-4 sm:p-5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="text-sm font-semibold">Add a memory for Biz</h2>
+            <button type="button" onClick={() => setAdding(false)} disabled={Boolean(busy)} className="rounded-md p-1.5 text-muted-foreground hover:bg-accent" aria-label="Close memory form">
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+          <label className="block text-xs font-medium text-muted-foreground">
+            Type
+            <select
+              value={newKind}
+              onChange={(event) => setNewKind(event.target.value)}
+              className="mt-1.5 h-10 w-full rounded-lg border border-border bg-background px-3 text-sm text-foreground sm:max-w-xs"
+            >
+              {MEMORY_TYPES.map(({ value, label }) => <option key={value} value={value}>{label}</option>)}
+            </select>
+          </label>
+          <label className="block text-xs font-medium text-muted-foreground">
+            What should Biz remember?
+            <textarea
+              value={newContent}
+              onChange={(event) => setNewContent(event.target.value)}
+              maxLength={12000}
+              rows={3}
+              required
+              placeholder="For example: I prefer concise answers and I’m building a small design studio."
+              className="mt-1.5 w-full resize-y rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground placeholder:text-muted-foreground/70"
+            />
+          </label>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p className="text-[11px] text-muted-foreground">Never save passwords, API keys, or sensitive personal information.</p>
+            <button type="submit" disabled={Boolean(busy) || !newContent.trim()} className="inline-flex items-center gap-1.5 rounded-lg bg-primary px-3 py-2 text-xs font-medium text-primary-foreground disabled:opacity-50">
+              {busy === "new" ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Check className="h-3.5 w-3.5" />} Save memory
+            </button>
+          </div>
+        </form>
+      )}
 
       {loading ? (
         <div className="flex items-center gap-2 py-10 text-sm text-muted-foreground"><Loader2 className="h-4 w-4 animate-spin" />Loading memories…</div>
       ) : items.length === 0 ? (
         <div className="rounded-2xl border border-border/70 bg-card/60 px-5 py-8 text-sm text-muted-foreground">
           <Brain className="mb-3 h-5 w-5" />
-          No memories saved yet. Share a lasting preference or useful project fact in chat.
+          <p className="font-medium text-foreground">No memories saved yet</p>
+          <p className="mt-1">Add a preference or project fact above, or tell Biz in chat to remember something useful.</p>
         </div>
       ) : (
         <div className="space-y-3">

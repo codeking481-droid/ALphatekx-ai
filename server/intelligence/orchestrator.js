@@ -742,8 +742,7 @@ export async function processChatRequest({
     activeProvider = planning.provider
     responseModel = planning.model
     if (compositeBizTask && planning.generationFailure) {
-      motionGenerationUnavailable = true
-      motionGenerationFailureMessage = `${planning.generationFailure} No LinkedIn approval was created.`
+      motionGenerationFailureMessage = planning.generationFailure
     } else if (generatedAnimationRequest && !compositeBizTask) {
       const hasMotionToolTask = (planGraph?.tasks || []).some((task) =>
         task.type === 'tool' && task.requiredInputs.some((input) =>
@@ -869,7 +868,7 @@ export async function processChatRequest({
     ? renderBizBrowserResult(bizBrowserOutput)
     : null
   const compositeReply = compositeBizTask
-    ? renderCompositeBizProgress(planGraph, executionReport, scheduleIntent)
+    ? renderCompositeBizProgress(planGraph, executionReport, scheduleIntent, motionGenerationFailureMessage)
     : null
   const gmailConnectionReply = gmailReadIntent && executionReport?.tasks.some((task) =>
     task.status === 'failed' && /Connect Gmail in Connections first/i.test(task.error || ''))
@@ -1754,7 +1753,7 @@ async function createCompositeBizTaskPlan({
   signal,
 }) {
   const motionPlanning = await createMotionGraphicsPlan(registry, provider, {
-    message: 'Create a polished motion graphics intro for Biz.',
+    message,
     objective: {
       ...objective,
       goal: 'Create a real, animated, downloadable HTML introduction for Biz.',
@@ -1766,10 +1765,8 @@ async function createCompositeBizTaskPlan({
     database,
     signal,
   })
-  if (!motionPlanning.planGraph) return motionPlanning
-
-  const motionTask = motionPlanning.planGraph.tasks[0]
-  motionTask.toolInput.filename = 'biz-intro.html'
+  const motionTask = motionPlanning.planGraph?.tasks[0]
+  if (motionTask) motionTask.toolInput.filename = 'biz-intro.html'
   const linkedinBrief = [
     `Create exactly ${scheduleIntent.count} distinct LinkedIn drafts about Biz and its new motion-graphics intro.`,
     'Write complete, varied, publish-ready posts: one about the animated brand introduction, and the others about Biz capabilities, workflow, and the value of clear visual storytelling. Do not claim the animation has been published.',
@@ -1799,9 +1796,9 @@ async function createCompositeBizTaskPlan({
   return {
     planGraph: {
       tasks: [
-        ...motionPlanning.planGraph.tasks,
-        ...browserPlanning.tasks,
+        ...(motionTask ? [motionTask] : []),
         ...linkedinPlanning.planGraph.tasks,
+        ...browserPlanning.tasks,
       ],
     },
     provider: linkedinPlanning.provider,
@@ -1812,6 +1809,7 @@ async function createCompositeBizTaskPlan({
       ...(motionPlanning.fallbackTrace || []),
       ...(linkedinPlanning.fallbackTrace || []),
     ],
+    ...(motionPlanning.generationFailure ? { generationFailure: motionPlanning.generationFailure } : {}),
   }
 }
 
@@ -1885,21 +1883,25 @@ function getBizBrowserScreenshot(result) {
   return bytes.length > 0 && bytes.length <= 32 * 1024 ? result.screenshot : null
 }
 
-function renderCompositeBizProgress(planGraph, executionReport) {
+function renderCompositeBizProgress(planGraph, executionReport, _scheduleIntent, motionGenerationFailure = null) {
   const toolTask = (toolId) => planGraph?.tasks.find((task) =>
     task.requiredInputs.some((input) => input.kind === 'tool_output' && input.toolId === toolId))
   const motionTask = toolTask('motion_graphics_create')
   const browserTask = toolTask('biz_browser_browse')
   const linkedinTask = toolTask('linkedin_post')
-  if (!motionTask || !browserTask || !linkedinTask) return null
+  if (!browserTask || !linkedinTask) return null
 
-  const execution = (task) => executionReport?.tasks.find((item) => item.taskId === task.id)
+  const execution = (task) => task
+    ? executionReport?.tasks.find((item) => item.taskId === task.id)
+    : null
   const motionState = execution(motionTask)
   const browserState = execution(browserTask)
   const linkedinState = execution(linkedinTask)
   const sections = []
 
-  if (motionState?.status === 'verified') {
+  if (motionGenerationFailure) {
+    sections.push(`Motion graphic failed: ${motionGenerationFailure} No animation file was created.`)
+  } else if (motionState?.status === 'verified') {
     const artifact = motionState.output || {}
     sections.push([
       `Motion graphic: ${artifact.name || motionTask.toolInput?.filename || 'Biz intro'}`,
@@ -1922,6 +1924,8 @@ function renderCompositeBizProgress(planGraph, executionReport) {
     ].join('\n\n'))
   } else if (browserState?.status === 'awaiting_approval') {
     sections.push('Muse.ai: navigation is waiting for approval in Approvals; the page has not been opened yet.')
+  } else if (browserState?.status === 'proposed') {
+    sections.push('Muse.ai: navigation is queued behind the pending approval; the page has not been opened yet.')
   } else {
     sections.push(`Muse.ai: ${browserState?.error || browserState?.status || 'not opened'}.`)
   }

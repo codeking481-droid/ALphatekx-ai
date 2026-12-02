@@ -13,6 +13,7 @@ export default function useVoiceSession({ ask }) {
   const recognitionRef = useRef(null);
   const listenTimerRef = useRef(null);
   const speechRunRef = useRef(0);
+  const sessionRunRef = useRef(0);
   const speakingRef = useRef(false);
   const askRef = useRef(ask);
   askRef.current = ask;
@@ -71,13 +72,16 @@ export default function useVoiceSession({ ask }) {
   }
 
   async function submit(text) {
+    const sessionId = sessionRunRef.current;
     setStatus("thinking");
     setTranscript(text);
     try {
       const answer = await askRef.current(text);
+      if (!activeRef.current || sessionRunRef.current !== sessionId) return;
       setReply(answer || "");
       speak(answer || "");
     } catch {
+      if (!activeRef.current || sessionRunRef.current !== sessionId) return;
       setError("Biz couldn't respond. Tap the microphone to try again.");
       setStatus("error");
     }
@@ -157,7 +161,9 @@ export default function useVoiceSession({ ask }) {
   }
 
   function start() {
+    sessionRunRef.current += 1;
     if (!(window.SpeechRecognition || window.webkitSpeechRecognition)) {
+      activeRef.current = false;
       setStatus("unsupported");
       return;
     }
@@ -170,6 +176,7 @@ export default function useVoiceSession({ ask }) {
 
   const stop = useCallback(() => {
     activeRef.current = false;
+    sessionRunRef.current += 1;
     speakingRef.current = false;
     speechRunRef.current += 1;
     if (listenTimerRef.current) {
@@ -202,7 +209,10 @@ export default function useVoiceSession({ ask }) {
   }
 
   const resume = () => {
-    if (!activeRef.current) activeRef.current = true;
+    if (!activeRef.current) {
+      sessionRunRef.current += 1;
+      activeRef.current = true;
+    }
     if (speakingRef.current) {
       speakingRef.current = false;
       speechRunRef.current += 1;

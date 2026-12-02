@@ -28,7 +28,7 @@ function AttachmentChip({ file }) {
   );
 }
 
-export default function MessageItem({ message, onApprovalDecision, onApprovalEdit }) {
+export default function MessageItem({ message, onApprovalDecision, onApprovalEdit, animateIn = false }) {
   const [copied, setCopied] = useState(false);
   const isUser = message.role === "user";
   const attachments = message.attachments || [];
@@ -50,7 +50,7 @@ export default function MessageItem({ message, onApprovalDecision, onApprovalEdi
 
   if (isUser) {
     return (
-      <div className="flex justify-end">
+      <div className={`${animateIn ? "chat-message-enter " : ""}flex justify-end`}>
         <div className="max-w-[80%] space-y-2">
           {attachments.length > 0 && (
             <div className="flex flex-wrap justify-end gap-2">
@@ -70,7 +70,7 @@ export default function MessageItem({ message, onApprovalDecision, onApprovalEdi
   }
 
   return (
-    <div className="group relative">
+    <div className={`${animateIn ? "chat-message-enter " : ""}group relative`}>
       <div className="min-w-0 pt-px pr-8">
         {message.memoriesUsed?.length > 0 && (
           <p className="mb-2 text-[10px] text-muted-foreground">

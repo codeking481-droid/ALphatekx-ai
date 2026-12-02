@@ -9,7 +9,7 @@ import { AuthProvider, useAuth } from '@/lib/AuthContext';
 import ScrollToTop from './components/ScrollToTop';
 import ProtectedRoute from '@/components/ProtectedRoute';
 import AppShell from '@/components/layout/AppShell';
-import { applyTheme, getTheme } from '@/lib/theme';
+import { applyTheme, getAccent, getDesign, getTheme } from '@/lib/theme';
 import { ComputerAgentProvider } from '@/components/computer/ComputerAgentContext';
 import { api } from '@/api/client';
 import { notifyBizTask } from '@/lib/biz-notifications';
@@ -32,7 +32,7 @@ import Automations from '@/pages/Automations';
 import PairComputer from '@/pages/PairComputer';
 import GuestChat from '@/pages/GuestChat';
 
-applyTheme(getTheme());
+applyTheme(getTheme(), getAccent(), getDesign());
 
 const AuthenticatedApp = () => {
   const { isLoadingAuth, authError, checkAppState, isAuthenticated } = useAuth();

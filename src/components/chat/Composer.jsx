@@ -12,6 +12,11 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 
+const MAX_FILES_PER_MESSAGE = 5;
+const MAX_FILE_BYTES = 20 * 1024 * 1024;
+const READABLE_FILE_NAME = /\.(?:txt|md|csv|json|pdf|docx)$/i;
+const READABLE_FILE_FORMATS = "PDF, DOCX, TXT, Markdown, CSV, and JSON";
+
 /**
  * @param {{
  *   value: string,
@@ -80,23 +85,49 @@ export default function Composer({
     const files = Array.from(event.target.files || []);
     event.target.value = "";
     if (!files.length) return;
+    if (uploading) return;
 
     setNotice("");
     setUploading(true);
+    const remainingSlots = Math.max(0, MAX_FILES_PER_MESSAGE - attachments.length);
+    const selectedFiles = files.slice(0, remainingSlots);
+    const uploadedFiles = [];
+    const issues = [];
+
+    if (files.length > remainingSlots) {
+      issues.push(`Biz can read up to ${MAX_FILES_PER_MESSAGE} files per message. Remove a file to attach more.`);
+    }
+
     try {
-      for (const file of files) {
-        if (file.size > 20 * 1024 * 1024) {
-          setNotice(`${file.name} is larger than 20 MB.`);
+      for (const file of selectedFiles) {
+        if (!READABLE_FILE_NAME.test(file.name)) {
+          issues.push(`${file.name}: supported formats are ${READABLE_FILE_FORMATS}.`);
           continue;
         }
-        const uploaded = await api.upload(file);
-        setAttachments((prev) => [...prev, { name: uploaded.name, url: uploaded.url, type: uploaded.type }]);
+        if (file.size > MAX_FILE_BYTES) {
+          issues.push(`${file.name} is larger than 20 MB.`);
+          continue;
+        }
+
+        try {
+          const uploaded = await api.upload(file);
+          uploadedFiles.push({ name: uploaded.name, url: uploaded.url, type: uploaded.type });
+        } catch (error) {
+          issues.push(`${file.name}: ${error.message || "couldn't be attached. Please try again."}`);
+        }
       }
-    } catch (error) {
-      setNotice(error.message || "That file couldn't be attached. Please try again.");
+
+      if (uploadedFiles.length) {
+        setAttachments((previous) => [...previous, ...uploadedFiles].slice(0, MAX_FILES_PER_MESSAGE));
+      }
     } finally {
       setUploading(false);
     }
+    setNotice(
+      issues.length
+        ? issues.join(" ")
+        : `${uploadedFiles.length} file${uploadedFiles.length === 1 ? "" : "s"} attached. Biz will read them when you send.`,
+    );
   };
 
   const toggleDictation = () => {
@@ -172,24 +203,29 @@ export default function Composer({
         )}
       >
         {attachments.length > 0 && (
-          <div className="mb-1.5 flex flex-wrap gap-1.5 px-1.5 pt-0.5">
-            {attachments.map((file, index) => (
-              <span
-                key={`${file.url}-${index}`}
-                className="flex max-w-[220px] items-center gap-2 rounded-lg border border-border/70 bg-background/50 py-1 pl-2 pr-1 text-[12px] text-foreground/85"
-              >
-                <FileText className="h-3.5 w-3.5 shrink-0 text-muted-foreground" strokeWidth={1.7} />
-                <span className="truncate">{file.name}</span>
-                <button
-                  type="button"
-                  aria-label={`Remove ${file.name}`}
-                  onClick={() => setAttachments((prev) => prev.filter((_, i) => i !== index))}
-                  className="flex h-5 w-5 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+          <div className="mb-1.5 px-1.5 pt-0.5">
+            <div className="flex flex-wrap gap-1.5">
+              {attachments.map((file, index) => (
+                <span
+                  key={`${file.url}-${index}`}
+                  className="flex max-w-[220px] items-center gap-2 rounded-lg border border-border/70 bg-background/50 py-1 pl-2 pr-1 text-[12px] text-foreground/85"
                 >
-                  <X className="h-3 w-3" strokeWidth={2} />
-                </button>
-              </span>
-            ))}
+                  <FileText className="h-3.5 w-3.5 shrink-0 text-muted-foreground" strokeWidth={1.7} />
+                  <span className="truncate">{file.name}</span>
+                  <button
+                    type="button"
+                    aria-label={`Remove ${file.name}`}
+                    onClick={() => setAttachments((prev) => prev.filter((_, i) => i !== index))}
+                    className="flex h-5 w-5 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+                  >
+                    <X className="h-3 w-3" strokeWidth={2} />
+                  </button>
+                </span>
+              ))}
+            </div>
+            <p className="mt-1 text-[10px] text-muted-foreground">
+              Readable formats: {READABLE_FILE_FORMATS}. Up to 5 files, 20 MB each.
+            </p>
           </div>
         )}
 
@@ -214,7 +250,10 @@ export default function Composer({
               </button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="start" side="top" sideOffset={8} className="max-h-[70vh] w-64 overflow-y-auto">
-              <DropdownMenuItem onSelect={() => fileRef.current?.click()}>
+              <DropdownMenuItem
+                disabled={uploading || attachments.length >= MAX_FILES_PER_MESSAGE}
+                onSelect={() => fileRef.current?.click()}
+              >
                 <Paperclip className="h-4 w-4" />
                 Attach a file
               </DropdownMenuItem>
@@ -314,6 +353,7 @@ export default function Composer({
               aria-label="Attach a file"
               title="Attach a file"
               className={cn(iconButton, "h-9 w-9")}
+              disabled={uploading || attachments.length >= MAX_FILES_PER_MESSAGE}
             >
               {uploading ? (
                 <Loader2 className="h-4 w-4 animate-spin" strokeWidth={1.8} />
@@ -411,7 +451,7 @@ export default function Composer({
         </div>
       </div>
 
-      {notice && <p className="mt-2 px-1 text-[12px] text-muted-foreground">{notice}</p>}
+      {notice && <p role="status" aria-live="polite" className="mt-2 px-1 text-[12px] text-muted-foreground">{notice}</p>}
     </div>
   );
 }
