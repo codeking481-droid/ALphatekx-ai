@@ -25,6 +25,12 @@ import { log } from '../observability/logger.js'
 import { requestContext } from '../observability/request-context.js'
 import { decideApproval, deleteResolvedApproval, editPendingApproval } from '../tools/executor.js'
 import { getTool, parseApprovalDescription } from '../tools/registry.js'
+import {
+  getWebPushConfiguration,
+  hasWebPushSubscription,
+  removeWebPushSubscription,
+  saveWebPushSubscription,
+} from '../notifications/web-push.js'
 import { registerWebSearchTool } from '../tools/web-search.js'
 import { registerTimeNowTool } from '../tools/time-now.js'
 import { registerAutomationTool } from '../automations/service.js'
@@ -981,6 +987,46 @@ app.get('/api/jobs/recent-notifications', requireUser, async (req, res, next) =>
     res.json({
       items: await getRecentJobNotifications({ userId: req.user.id, database: pool }),
     })
+  } catch (error) {
+    next(error)
+  }
+})
+
+app.get('/api/push/config', requireUser, async (req, res, next) => {
+  try {
+    const configuration = getWebPushConfiguration()
+    res.json({
+      configured: configuration.configured,
+      public_key: configuration.publicKey || null,
+      subscribed: configuration.configured
+        ? await hasWebPushSubscription({ userId: req.user.id, database: pool })
+        : false,
+    })
+  } catch (error) {
+    next(error)
+  }
+})
+
+app.post('/api/push/subscriptions', requireUser, requireObjectBody, async (req, res, next) => {
+  try {
+    const result = await saveWebPushSubscription({
+      userId: req.user.id,
+      subscription: req.body.subscription,
+      database: pool,
+    })
+    res.status(201).json(result)
+  } catch (error) {
+    next(error)
+  }
+})
+
+app.delete('/api/push/subscriptions', requireUser, requireObjectBody, async (req, res, next) => {
+  try {
+    res.json(await removeWebPushSubscription({
+      userId: req.user.id,
+      endpoint: req.body.endpoint,
+      database: pool,
+    }))
   } catch (error) {
     next(error)
   }

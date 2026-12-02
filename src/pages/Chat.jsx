@@ -800,7 +800,7 @@ export default function Chat() {
                 <section aria-label="Biz Coder workflow progress" className="mt-4 overflow-hidden rounded-xl border border-primary/25 bg-card/80">
                   <div className="flex items-center justify-between border-b border-border/70 px-3 py-2">
                     <span className="text-xs font-semibold">Biz Coder</span>
-                    <span className="text-[10px] font-medium uppercase tracking-wide text-emerald-600">{coderBuildProgress.stage?.replace("coder_", "").replace("_", " ") || "Working"}</span>
+                    <span className="text-[10px] font-medium uppercase tracking-wide text-primary">{coderBuildProgress.stage?.replace("coder_", "").replace("_", " ") || "Working"}</span>
                   </div>
                   {coderBuildProgress.message && (
                     <p className="px-3 pt-2 text-[11px] text-muted-foreground">{coderBuildProgress.message}</p>

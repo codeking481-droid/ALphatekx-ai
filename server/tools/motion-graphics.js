@@ -51,7 +51,7 @@ export function isAnimatedMotionHtml(value) {
   return cssAnimation || svgAnimation || scriptedAnimation
 }
 
-export function registerMotionGraphicsTool() {
+export function registerMotionGraphicsTool({ save = saveUpload } = {}) {
   return registerTool({
     id: 'motion_graphics_create',
     name: 'Create motion graphic',
@@ -90,7 +90,7 @@ export function registerMotionGraphicsTool() {
     execute: async ({ input, userId }) => {
       const html = applyMotionGraphicsCsp(input.html)
       const file = Buffer.from(html, 'utf8')
-      const artifact = await saveUpload({
+      const artifact = await save({
         userId,
         file: {
           buffer: file,

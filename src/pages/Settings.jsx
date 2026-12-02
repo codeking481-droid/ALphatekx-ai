@@ -17,7 +17,11 @@ import {
   setTheme,
 } from "@/lib/theme";
 import { getBizBuddyEnabled, setBizBuddyEnabled } from "@/lib/biz-buddy";
-import { getBizNotificationPermission, requestBizNotificationPermission } from "@/lib/biz-notifications";
+import {
+  disableBizPush,
+  enableBizPush,
+  getBizNotificationPermission,
+} from "@/lib/biz-notifications";
 import { cn } from "@/lib/utils";
 import {
   getComputerPairingId,
@@ -55,6 +59,10 @@ export default function Settings() {
   const [bizBuddyEnabled, setBizBuddyEnabledState] = useState(getBizBuddyEnabled);
   const [bizBuddyPreferenceError, setBizBuddyPreferenceError] = useState("");
   const [notificationPermission, setNotificationPermission] = useState(getBizNotificationPermission);
+  const [pushStatus, setPushStatus] = useState({ loading: true, configured: false, subscribed: false });
+  const [pushBusy, setPushBusy] = useState(false);
+  const [pushMessage, setPushMessage] = useState("");
+  const [pushError, setPushError] = useState("");
   const [keyProviders, setKeyProviders] = useState([]);
   const [savedKeys, setSavedKeys] = useState([]);
   const [keyInputs, setKeyInputs] = useState(/** @type {Record<string, string>} */ ({}));
@@ -141,6 +149,20 @@ export default function Settings() {
         applyTheme(nextTheme, nextAccent, nextDesign);
       })
       .catch(() => setSettingsError("Your saved appearance settings couldn't be loaded."));
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    api.push.status()
+      .then((status) => {
+        if (active) setPushStatus({ loading: false, ...status });
+      })
+      .catch((requestError) => {
+        if (!active) return;
+        setPushStatus({ loading: false, configured: false, subscribed: false });
+        setPushError(requestError.message || "Push notification status couldn't be loaded.");
+      });
+    return () => { active = false; };
   }, []);
 
   useEffect(() => {
@@ -339,11 +361,34 @@ export default function Settings() {
     );
   };
 
-  const enableDesktopNotifications = async () => {
+  const togglePushNotifications = async () => {
+    setPushBusy(true);
+    setPushError("");
+    setPushMessage("");
     try {
-      setNotificationPermission(await requestBizNotificationPermission());
+      if (pushStatus.subscribed) {
+        await disableBizPush(api, window);
+        setPushStatus((current) => ({ ...current, subscribed: false }));
+        setPushMessage("Push notifications are disabled on this device.");
+      } else {
+        const result = await enableBizPush(api, window);
+        setNotificationPermission(getBizNotificationPermission());
+        if (result.state === "subscribed") {
+          setPushStatus((current) => ({ ...current, subscribed: true }));
+          setPushMessage("This device will receive Biz task alerts, including when the app is closed.");
+        } else if (result.state === "unconfigured") {
+          setPushError("Push delivery isn't configured on the Biz server yet. Ask the administrator to configure Web Push.");
+        } else if (result.state === "denied") {
+          setPushError("Notifications are blocked by your browser. Allow them in this site's browser settings, then try again.");
+        } else {
+          setPushError("This browser doesn't support push notifications for Biz.");
+        }
+      }
     } catch (requestError) {
-      setSettingsError(requestError.message || "Desktop notifications couldn't be enabled.");
+      setPushError(requestError.message || "Push notifications couldn't be updated.");
+      setNotificationPermission(getBizNotificationPermission());
+    } finally {
+      setPushBusy(false);
     }
   };
 
@@ -565,7 +610,7 @@ export default function Settings() {
         <div className="mt-6">
           <div className="mb-3">
             <h3 className="text-[13px] font-medium text-foreground">Accent color</h3>
-            <p className="mt-1 text-xs text-muted-foreground">Keep Emerald or choose a color that feels like yours.</p>
+            <p className="mt-1 text-xs text-muted-foreground">System restores Biz's built-in Emerald; your selected color carries through the whole interface.</p>
           </div>
           <div className="grid max-w-xl grid-cols-2 gap-2 sm:grid-cols-4">
             {ACCENT_OPTIONS.map((option) => {
@@ -663,32 +708,40 @@ export default function Settings() {
         )}
       </Section>
 
-      <Section title="Task notifications" description="Get a browser desktop notification when a Biz task finishes while this app is in the background.">
+      <Section title="Task notifications" description="Receive server-sent push alerts on this device when Biz finishes a task, even when the app is closed.">
         <div className="flex max-w-xl flex-wrap items-center justify-between gap-3 rounded-xl border border-border/70 px-4 py-3">
           <div className="flex min-w-0 items-center gap-3">
             <Bell className="h-4 w-4 shrink-0 text-muted-foreground" />
             <div>
               <p className="text-[13.5px] font-medium text-foreground">
-                {notificationPermission === "granted" ? "Desktop notifications enabled" :
+                {pushStatus.loading ? "Checking push notification support…" :
+                  pushStatus.subscribed ? "Push alerts enabled on this device" :
+                  !pushStatus.configured ? "Push delivery isn't configured on the server" :
+                  notificationPermission === "granted" ? "Notifications allowed; push alerts are off" :
                   notificationPermission === "denied" ? "Notifications are blocked by your browser" :
-                    notificationPermission === "unsupported" ? "Desktop notifications aren't supported in this browser" :
-                      "Desktop notifications are off"}
+                    notificationPermission === "unsupported" ? "Push notifications aren't supported in this browser" :
+                      "Push notifications are off"}
               </p>
               <p className="mt-1 text-xs text-muted-foreground">
-                In-app completion alerts remain available. Change blocked permissions in your browser's site settings.
+                {!pushStatus.configured
+                  ? "The server administrator must configure Web Push before this device can subscribe."
+                  : "Allow notifications when prompted. On iPhone or iPad, add Biz to the Home Screen first. In-app alerts remain available too."}
               </p>
             </div>
           </div>
           <button
             type="button"
-            disabled={notificationPermission === "granted" || notificationPermission === "denied" || notificationPermission === "unsupported"}
-            onClick={enableDesktopNotifications}
+            disabled={pushBusy || pushStatus.loading || !pushStatus.configured ||
+              (!pushStatus.subscribed && ["denied", "unsupported"].includes(notificationPermission))}
+            onClick={togglePushNotifications}
             className="inline-flex h-9 items-center gap-2 rounded-lg border border-border px-3 text-xs font-medium text-foreground disabled:cursor-not-allowed disabled:opacity-50"
           >
-            <Bell className="h-3.5 w-3.5" />
-            {notificationPermission === "granted" ? "Enabled" : "Enable"}
+            {pushBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Bell className="h-3.5 w-3.5" />}
+            {pushBusy ? "Saving…" : pushStatus.subscribed ? "Disable" : "Enable"}
           </button>
         </div>
+        {pushMessage && <p role="status" className="mt-2 text-xs text-primary">{pushMessage}</p>}
+        {pushError && <p role="alert" className="mt-2 text-xs text-destructive">{pushError}</p>}
       </Section>
 
       <Section title="Web Search" description="Connect Tavily for real public web search results. The API key is encrypted on the server and never returned to this page.">
@@ -696,7 +749,7 @@ export default function Settings() {
           <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
             <span>Tavily API Key</span>
             <span className={
-              tavilyStatus === "connected" ? "text-emerald-600" :
+              tavilyStatus === "connected" ? "text-primary" :
                 tavilyStatus === "failed" ? "text-destructive" :
                   "text-muted-foreground"
             }>
@@ -771,7 +824,7 @@ export default function Settings() {
                     <p className="flex items-center gap-2 text-[13px] font-medium">
                       {label}: {provider.name}
                       {provider.id !== "worker1" && (
-                        <span className="rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 text-[9px] font-semibold tracking-wide text-emerald-600">
+                        <span className="rounded-full border border-primary/30 bg-primary/10 px-2 py-0.5 text-[9px] font-semibold tracking-wide text-primary">
                           FREE
                         </span>
                       )}
@@ -786,7 +839,7 @@ export default function Settings() {
                   </div>
                   <div className="flex items-center gap-2">
                     {initialStatus === "connected" && (
-                      <span className="text-[11.5px] font-medium text-emerald-600">
+                      <span className="text-[11.5px] font-medium text-primary">
                         Connected{status.latencyMs ? ` · ${status.latencyMs} ms` : ""}
                       </span>
                     )}
@@ -829,7 +882,7 @@ export default function Settings() {
                 <p className="text-[13px] font-medium">Fallback 5: Local</p>
                 <p className="mt-1 text-[11px] text-muted-foreground">Local text responses · Always Ready</p>
               </div>
-              <span className="text-[11.5px] font-medium text-emerald-600">Always Ready</span>
+              <span className="text-[11.5px] font-medium text-primary">Always Ready</span>
             </div>
           </div>
           {(() => {
@@ -892,7 +945,7 @@ export default function Settings() {
             );
           })()}
           {keyError && <p role="alert" className="text-xs text-destructive">{keyError}</p>}
-          {keyNotice && <p role="status" className="text-xs text-emerald-600">{keyNotice}</p>}
+          {keyNotice && <p role="status" className="text-xs text-primary">{keyNotice}</p>}
           {!aiProviders.some((provider) => provider.id === "workers_ai") && (
             <p className="text-[12.5px] text-muted-foreground">Workers AI credentials are not configured on the server.</p>
           )}
@@ -1010,8 +1063,8 @@ export default function Settings() {
       <Section title="Local computer agent" description="Pair Biz with your laptop once. Computer actions still require individual approval in Chat.">
         <div className="max-w-xl space-y-3">
           {pairingStatus?.status === "paired" ? (
-            <div className="rounded-xl border border-emerald-500/25 bg-emerald-500/[0.05] p-4">
-              <p className="text-sm font-semibold text-emerald-600">
+            <div className="rounded-xl border border-primary/25 bg-primary/[0.05] p-4">
+              <p className="text-sm font-semibold text-primary">
                 Paired ✅ Laptop: {pairingStatus.laptop_name || "Laptop"}
               </p>
               <p className="mt-1 text-xs text-muted-foreground">
@@ -1077,7 +1130,7 @@ export default function Settings() {
             <p role="status" className="text-xs text-destructive">{computerAgent.error}</p>
           )}
           {pairingError && <p role="alert" className="text-xs text-destructive">{pairingError}</p>}
-          {computerNotice && <p role="status" className="text-xs text-emerald-600">{computerNotice}</p>}
+          {computerNotice && <p role="status" className="text-xs text-primary">{computerNotice}</p>}
           <details className="rounded-lg border border-border/70 px-3 py-2">
             <summary className="cursor-pointer text-xs font-medium text-muted-foreground">Advanced: manual token fallback</summary>
             <div className="mt-3 space-y-2">
@@ -1155,7 +1208,7 @@ export default function Settings() {
             );
           })}
           {keyError && <p role="alert" className="text-xs text-destructive">{keyError}</p>}
-          {keyNotice && <p role="status" className="text-xs text-emerald-600">{keyNotice}</p>}
+          {keyNotice && <p role="status" className="text-xs text-primary">{keyNotice}</p>}
         </div>
       </Section>
 

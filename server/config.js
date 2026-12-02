@@ -24,6 +24,11 @@ export const config = {
   skillsDir: path.resolve(projectRoot, 'skills'),
   aiProvider: 'groq',
   aiRequestTimeoutMs: Number(process.env.AI_REQUEST_TIMEOUT_MS || 60_000),
+  webPush: {
+    publicKey: process.env.WEB_PUSH_VAPID_PUBLIC_KEY || '',
+    privateKey: process.env.WEB_PUSH_VAPID_PRIVATE_KEY || '',
+    subject: process.env.WEB_PUSH_VAPID_SUBJECT || '',
+  },
 }
 
 export function validateConfig() {

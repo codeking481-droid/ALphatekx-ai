@@ -7,6 +7,7 @@ import {
 } from './plan-graph.js'
 import { getTool } from '../tools/registry.js'
 import { isAnimatedMotionHtml, isSafeMotionHtml } from '../tools/motion-graphics.js'
+import { createLocalMotionGraphic } from '../tools/motion-renderer.js'
 
 export async function createPlanGraph(registry, provider, {
   message,
@@ -153,10 +154,15 @@ export async function createMotionGraphicsPlan(registry, provider, {
       },
     ],
   }, { userId, requestId, database, signal })
-  const html = extractHtmlDocument(completion.result?.text)
+  let html = extractHtmlDocument(completion.result?.text)
   const tool = getTool('motion_graphics_create')
-  if (completion.provider.id === 'local-fallback' || !tool ||
+  let generationSource = 'ai-provider'
+  if (completion.provider.id === 'local-fallback' ||
     !isSafeMotionHtml(html) || !isAnimatedMotionHtml(html)) {
+    html = createLocalMotionGraphic(message)
+    generationSource = 'built-in-renderer'
+  }
+  if (!tool || !isSafeMotionHtml(html) || !isAnimatedMotionHtml(html)) {
     return {
       planGraph: null,
       provider: completion.provider,
@@ -164,12 +170,13 @@ export async function createMotionGraphicsPlan(registry, provider, {
       usage: completion.result?.usage || null,
       fallbackUsed: completion.fallbackUsed === true,
       fallbackTrace: completion.fallbackTrace || null,
-      generationFailure: completion.provider.id === 'local-fallback'
-        ? 'No AI provider returned a usable response for motion generation.'
-        : 'The generated HTML was not a safe, genuinely animated document.',
+      generationFailure: 'The motion graphic could not be rendered as a safe animated HTML document.',
     }
   }
 
+  const toolInput = typeof tool.normalizeInput === 'function'
+    ? tool.normalizeInput({ filename: '', html }, { message })
+    : { filename: 'motion-graphic.html', html }
   const task = {
     id: 'create-motion-graphic',
     description: 'Create the requested downloadable motion graphic.',
@@ -187,7 +194,7 @@ export async function createMotionGraphicsPlan(registry, provider, {
     specialistRole: 'execution',
     maxAttempts: 1,
     completionConditions: ['The generated animation file is saved.'],
-    toolInput: { filename: 'motion-graphic.html', html },
+    toolInput,
   }
   const planGraph = parsePlanGraph(JSON.stringify({ tasks: [task] }), {
     allowedToolIds: ['motion_graphics_create'],
@@ -199,8 +206,9 @@ export async function createMotionGraphicsPlan(registry, provider, {
     provider: completion.provider,
     model: completion.result?.model || completion.provider.model,
     usage: completion.result?.usage || null,
-    fallbackUsed: completion.fallbackUsed === true,
+    fallbackUsed: completion.fallbackUsed === true || generationSource === 'built-in-renderer',
     fallbackTrace: completion.fallbackTrace || null,
+    generationSource,
   }
 }
 

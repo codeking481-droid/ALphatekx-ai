@@ -412,7 +412,7 @@ export default function Connections() {
             <Loader2 className="h-4 w-4 animate-spin text-muted-foreground" />
           ) : linkedin.connected ? (
             <div className="flex items-center gap-3">
-              <span className="inline-flex items-center gap-1 text-xs text-emerald-600">
+              <span className="inline-flex items-center gap-1 text-xs text-primary">
                 <Check className="h-3.5 w-3.5" /> Connected
               </span>
               <button
@@ -437,7 +437,7 @@ export default function Connections() {
           )}
         </div>
         {error && <p role="alert" className="mt-3 text-xs text-destructive">{error}</p>}
-        {notice && <p role="status" className="mt-3 text-xs text-emerald-600">{notice}</p>}
+        {notice && <p role="status" className="mt-3 text-xs text-primary">{notice}</p>}
       </section>
 
       <section className="mb-5 rounded-2xl border border-border/70 bg-card/60 p-4 sm:p-5">
@@ -542,7 +542,7 @@ export default function Connections() {
         </div>
 
         {(mcpError || mcpNotice) && (
-          <p role={mcpError ? "alert" : "status"} className={`mt-3 text-xs ${mcpError ? "text-destructive" : "text-emerald-600"}`}>
+          <p role={mcpError ? "alert" : "status"} className={`mt-3 text-xs ${mcpError ? "text-destructive" : "text-primary"}`}>
             {mcpError || mcpNotice}
           </p>
         )}
@@ -558,7 +558,7 @@ export default function Connections() {
                 <div className="min-w-0">
                   <p className="text-sm font-medium">{server.name}</p>
                   <p className="mt-1 break-all text-xs text-muted-foreground">{server.url}</p>
-                  <p className={`mt-1 text-xs ${server.status === "failed" ? "text-destructive" : server.status === "connected" ? "text-emerald-600" : "text-muted-foreground"}`}>
+                  <p className={`mt-1 text-xs ${server.status === "failed" ? "text-destructive" : server.status === "connected" ? "text-primary" : "text-muted-foreground"}`}>
                     {server.status === "failed"
                       ? `Failed · ${server.lastError || "Connection test failed."}`
                       : server.status === "connected"
@@ -632,7 +632,7 @@ export default function Connections() {
                   </span>
                   <div className="min-w-0">
                     <p className="text-[13.5px] font-medium">{name}</p>
-                    <p className={`mt-1 text-xs ${status.connected ? "text-emerald-600" : status.status === "reconnect_needed" ? "text-amber-600" : "text-muted-foreground"}`}>
+                    <p className={`mt-1 text-xs ${status.connected ? "text-primary" : status.status === "reconnect_needed" ? "text-amber-600" : "text-muted-foreground"}`}>
                       {googleLoading
                         ? "Checking connection…"
                         : status.connected
@@ -700,7 +700,7 @@ export default function Connections() {
             </p>
           </div>
           {gmailStatus.directConnected && (
-            <span className="inline-flex items-center gap-1 text-xs text-emerald-600"><Check className="h-3.5 w-3.5" /> {gmailStatus.email}</span>
+            <span className="inline-flex items-center gap-1 text-xs text-primary"><Check className="h-3.5 w-3.5" /> {gmailStatus.email}</span>
           )}
         </div>
         {gmailStatus.directConnected ? (

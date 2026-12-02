@@ -3,7 +3,7 @@ const ACCENT_STORAGE_KEY = "alphatekx-accent";
 const DESIGN_STORAGE_KEY = "alphatekx-design";
 
 export const ACCENT_OPTIONS = [
-  { value: "emerald", label: "Emerald", light: "165 100% 39.22%", dark: "165 100% 39.22%" },
+  { value: "emerald", label: "System", light: "165 100% 39.22%", dark: "165 100% 39.22%" },
   { value: "ocean", label: "Ocean", light: "211 88% 48%", dark: "211 92% 64%" },
   { value: "violet", label: "Violet", light: "263 78% 53%", dark: "263 86% 68%" },
   { value: "rose", label: "Rose", light: "345 78% 48%", dark: "345 82% 65%" },
@@ -99,6 +99,77 @@ function hslContrastForeground(value) {
   return luminance > 0.179 ? "150 24% 8%" : "147.69 100% 97.45%";
 }
 
+function getAccentPalette(primary, isDark, isSystem) {
+  if (isSystem) {
+    return {
+      surface: isDark ? "145 25% 12%" : "145 35% 92%",
+      surfaceForeground: isDark ? "147.69 100% 97.45%" : "150 24% 8%",
+      border: isDark ? "138.46 17.81% 20%" : "145 14% 82%",
+      strong: isDark ? "165 100% 70%" : "165 100% 30%",
+      hueRotation: "15deg",
+      background: isDark ? "150 16.67% 7.06%" : "150 20% 97%",
+      card: isDark ? "144 20% 4.90%" : "0 0% 100%",
+      secondary: isDark ? "150 20% 13.73%" : "145 22% 93%",
+      muted: isDark ? "138.46 17.81% 14.31%" : "145 20% 94%",
+      mutedForeground: isDark ? "147 11.63% 66.27%" : "147 11.63% 36%",
+      borderColor: isDark ? "138.46 17.81% 14.31%" : "145 14% 82%",
+      input: isDark ? "150 32.69% 20.39%" : "145 18% 80%",
+      foreground: isDark ? "147.69 100% 97.45%" : "150 24% 8%",
+      sidebarBackground: isDark ? "144 20% 4.90%" : "150 18% 95%",
+      charts: [
+        "165 100% 39.22%",
+        "163.57 100% 32.94%",
+        "147 11.63% 66.27%",
+        "144.71 32.69% 20.39%",
+        "37.69 92.13% 50.20%",
+      ],
+    };
+  }
+
+  const [hue, saturation] = primary.match(/[\d.]+/g).map(Number);
+  const surfaceSaturation = Math.max(10, Math.min(46, Math.round(saturation * 0.42)));
+  const strongSaturation = Math.max(48, Math.min(92, Math.round(saturation)));
+  const surface = isDark
+    ? `${hue} ${surfaceSaturation}% 17%`
+    : `${hue} ${surfaceSaturation}% 94%`;
+  const surfaceForeground = isDark
+    ? `${hue} ${Math.max(24, surfaceSaturation)}% 91%`
+    : `${hue} ${Math.max(24, surfaceSaturation)}% 22%`;
+  const border = isDark
+    ? `${hue} ${surfaceSaturation}% 27%`
+    : `${hue} ${surfaceSaturation}% 82%`;
+  const strong = isDark
+    ? `${hue} ${strongSaturation}% 70%`
+    : `${hue} ${strongSaturation}% 30%`;
+  const foreground = isDark ? `${hue} 14% 97.45%` : `${hue} 24% 8%`;
+  const chart = (offset, saturationScale, lightness) =>
+    `${(hue + offset + 360) % 360} ${Math.max(22, Math.min(88, Math.round(saturation * saturationScale)))}% ${lightness}%`;
+
+  return {
+    surface,
+    surfaceForeground,
+    border,
+    strong,
+    foreground,
+    hueRotation: `${hue - 150}deg`,
+    background: isDark ? `${hue} 13% 7.06%` : `${hue} 13% 97%`,
+    card: isDark ? `${hue} 15% 4.9%` : `${hue} 10% 100%`,
+    secondary: isDark ? `${hue} 16% 13.73%` : `${hue} 16% 93%`,
+    muted: isDark ? `${hue} 15% 14.31%` : `${hue} 15% 94%`,
+    mutedForeground: isDark ? `${hue} 10% 66.27%` : `${hue} 10% 36%`,
+    borderColor: isDark ? `${hue} 15% 20%` : `${hue} 12% 82%`,
+    input: isDark ? `${hue} 24% 20.39%` : `${hue} 16% 80%`,
+    sidebarBackground: isDark ? `${hue} 13% 7.06%` : `${hue} 13% 95%`,
+    charts: [
+      primary,
+      chart(14, 0.76, isDark ? 55 : 42),
+      chart(-10, 0.42, isDark ? 70 : 62),
+      chart(4, 0.68, isDark ? 34 : 29),
+      chart(-22, 0.58, isDark ? 62 : 48),
+    ],
+  };
+}
+
 export function applyTheme(theme, accent = getAccent(), design = getDesign()) {
   const prefersDark =
     typeof window !== "undefined" &&
@@ -113,13 +184,39 @@ export function applyTheme(theme, accent = getAccent(), design = getDesign()) {
   const foreground = accentOption
     ? hslContrastForeground(primary)
     : isAccent(accent) ? hexContrastForeground(accent) : "147.69 100% 97.45%";
+  const palette = getAccentPalette(primary, isDark, accent === "emerald");
 
   root.classList.toggle("dark", isDark);
   root.style.colorScheme = isDark ? "dark" : "light";
+  root.style.setProperty("--background", palette.background);
+  root.style.setProperty("--card", palette.card);
+  root.style.setProperty("--card-foreground", palette.foreground);
+  root.style.setProperty("--popover", palette.card);
+  root.style.setProperty("--popover-foreground", palette.foreground);
+  root.style.setProperty("--foreground", palette.foreground);
+  root.style.setProperty("--secondary", palette.secondary);
+  root.style.setProperty("--secondary-foreground", palette.foreground);
+  root.style.setProperty("--muted", palette.muted);
+  root.style.setProperty("--muted-foreground", palette.mutedForeground);
+  root.style.setProperty("--border", palette.borderColor);
+  root.style.setProperty("--input", palette.input);
+  root.style.setProperty("--accent", palette.surface);
+  root.style.setProperty("--accent-foreground", palette.surfaceForeground);
   root.style.setProperty("--primary", primary);
   root.style.setProperty("--ring", primary);
   root.style.setProperty("--sidebar-primary", primary);
-  root.style.setProperty("--chart-1", primary);
+  root.style.setProperty("--sidebar-primary-foreground", foreground);
+  root.style.setProperty("--sidebar-background", palette.sidebarBackground);
+  root.style.setProperty("--sidebar-foreground", palette.foreground);
+  root.style.setProperty("--sidebar-accent", palette.surface);
+  root.style.setProperty("--sidebar-accent-foreground", palette.surfaceForeground);
+  root.style.setProperty("--sidebar-border", palette.borderColor);
+  root.style.setProperty("--sidebar-ring", primary);
+  palette.charts.forEach((value, index) => root.style.setProperty(`--chart-${index + 1}`, value));
+  root.style.setProperty("--biz-accent-soft", palette.surface);
+  root.style.setProperty("--biz-accent-border", palette.border);
+  root.style.setProperty("--biz-accent-strong", palette.strong);
+  root.style.setProperty("--biz-avatar-hue-rotation", palette.hueRotation);
   root.style.setProperty("--primary-foreground", foreground);
   root.dataset.accent = isAccent(accent) ? accent : "emerald";
   root.dataset.design = isDesign(design) ? design : "classic";

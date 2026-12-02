@@ -63,6 +63,23 @@ test('one-week post prompt is a distinct daily series rather than repeated promp
   assert.equal(intent.clarificationQuestion, undefined)
 })
 
+test('a single post stays one-off while a seven-day LinkedIn topic request becomes seven distinct drafts', () => {
+  const oneOff = parseScheduleIntent('Create one LinkedIn post about Python', {
+    timezone: 'America/Chicago',
+  })
+  const series = parseScheduleIntent('Create a LinkedIn post about Python for 7 days', {
+    timezone: 'America/Chicago',
+    now: new Date('2026-11-26T20:00:00.000Z'),
+  })
+
+  assert.equal(oneOff, null)
+  assert.equal(series.mode, 'recurring')
+  assert.equal(series.count, 7)
+  assert.equal(series.time, '09:00')
+  assert.equal(series.sameText, false)
+  assert.equal(series.clarificationQuestion, undefined)
+})
+
 test('one-week request honors an explicit same-text choice and time', () => {
   const intent = parseScheduleIntent('Post about Biz for 1 week at 10am, same text 7 times', {
     timezone: 'America/Chicago',

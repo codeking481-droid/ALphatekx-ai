@@ -9,6 +9,7 @@ import {
   setJobProgress,
 } from './service.js'
 import { log } from '../observability/logger.js'
+import { notifyJobPush } from '../notifications/web-push.js'
 
 const LEASE_MS = 30_000
 const HEARTBEAT_MS = 5_000
@@ -31,6 +32,7 @@ export function createJobWorker({
   runApprovedTool = executeApprovedTool,
   resumeApproval = resumeExecutionAfterApproval,
   withUserContext = async (_context, operation) => operation(registry),
+  notifyPush = notifyJobPush,
 }) {
   let stopped = false
 
@@ -41,6 +43,23 @@ export function createJobWorker({
     let cancelRequested = false
     let leaseLost = false
     let heartbeatBusy = false
+    const notifyTerminalState = async () => {
+      try {
+        const result = await notifyPush({ userId: job.user_id, jobId: job.id, database })
+        if (result?.failed) {
+          log('warn', 'job.push_notification.partial_failure', {
+            jobId: job.id,
+            failed: result.failed,
+            removed: result.removed || 0,
+          })
+        }
+      } catch (error) {
+        log('error', 'job.push_notification.failed', {
+          jobId: job.id,
+          error: { name: error.name || 'Error', message: error.message || 'Push notification failed.' },
+        })
+      }
+    }
     const update = (progress) => {
       if (progress?.stage === 'biz_browser') {
         const streamId = progress.streamId || progress.stream_id
@@ -138,6 +157,7 @@ export function createJobWorker({
           })
         }
       })
+      await notifyTerminalState()
     } catch (error) {
       if (!cancelRequested && !leaseLost) {
         try {
@@ -155,8 +175,10 @@ export function createJobWorker({
       }
       if (cancelRequested) {
         await cancel({ jobId: job.id, workerId, database })
+        await notifyTerminalState()
       } else if (!leaseLost) {
         await fail({ jobId: job.id, workerId, error, database })
+        await notifyTerminalState()
         log('error', 'job.execution.failed', {
           jobId: job.id,
           workerId,

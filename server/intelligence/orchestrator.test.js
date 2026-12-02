@@ -10,7 +10,11 @@ import { registerWebSearchTool } from '../tools/web-search.js'
 import { registerFileTools } from '../tools/file-tools.js'
 import { registerSkillCreateTool } from '../skills/skill-create.js'
 import { registerSkillTools } from '../skills/tools.js'
-import { registerMotionGraphicsTool } from '../tools/motion-graphics.js'
+import {
+  isAnimatedMotionHtml,
+  isSafeMotionHtml,
+  registerMotionGraphicsTool,
+} from '../tools/motion-graphics.js'
 import { registerLinkedInTools } from '../linkedin/tools.js'
 import { registerTimeNowTool } from '../tools/time-now.js'
 import { registerSheetsTools } from '../tools/sheets.js'
@@ -955,7 +959,7 @@ test('recent-message requests return only visible chat history without calling a
   assert.equal(database.state.persistedMessages.at(-1).role, 'assistant')
 })
 
-test('motion graphics are not fabricated when every AI provider is unavailable', async () => {
+test('motion graphics use the built-in renderer and create a real downloadable artifact when providers fail', async () => {
   const database = createDatabase()
   const ids = ['groq', 'workers_ai', 'openrouter', 'gemini', 'worker1']
   const failProvider = (id) => () => {
@@ -971,22 +975,65 @@ test('motion graphics are not fabricated when every AI provider is unavailable',
     motion_graphics: failProvider(id),
   }]))
   const { registry, calls } = createRegistry({ ids, handlers })
-
-  const result = await request({
-    database,
-    registry,
-    message: 'Create a motion graphics intro for a coffee brand.',
+  const savedFiles = []
+  unregisterMotionGraphicsTool()
+  const unregisterMockMotionGraphics = registerTool({
+    id: 'motion_graphics_create',
+    name: 'Create motion graphic',
+    description: 'Create a safe downloadable HTML animation.',
+    inputSchema: {
+      type: 'object',
+      properties: { filename: { type: 'string' }, html: { type: 'string' } },
+      required: ['filename', 'html'],
+      additionalProperties: false,
+    },
+    permissions: ['tool:approved'],
+    requiresApproval: false,
+    retrySafe: true,
+    validate: (input) => typeof input?.filename === 'string' && typeof input?.html === 'string',
+    execute: async ({ input }) => {
+      savedFiles.push(input)
+      return {
+        name: input.filename,
+        url: '/api/files/real-rendered-motion',
+        previewUrl: '/api/files/real-rendered-motion/preview',
+      }
+    },
+    verifyResult: (result) => typeof result?.url === 'string',
   })
 
-  assert.match(result.reply, /No animation file or template was created/)
-  assert.doesNotMatch(result.reply, /\/api\/files\//)
-  assert.equal(calls.filter(({ stage }) => stage === 'understanding').length, ids.length)
-  assert.equal(calls.filter(({ stage }) => stage === 'motion_graphics').length, ids.length)
-  assert.equal(database.state.toolExecutions.length, 0)
-  assert.equal(database.state.approvals.length, 0)
+  try {
+    const result = await request({
+      database,
+      registry,
+      message: [
+        'Create a beautiful motion graphics animation for me.',
+        'Title: "BIZ - AI WORK AGENT"',
+        'Subtitle: "Chat. Work. Done."',
+        '1. "BIZ" big letters come in one by one',
+        '2. "Chat. Work. Done." slides in',
+        '3. "Built to do real work" fades in with glowing button',
+      ].join('\n'),
+      skillResolver: async () => [],
+    })
+
+    assert.equal(calls.filter(({ stage }) => stage === 'motion_graphics').length, ids.length)
+    assert.equal(result.execution.complete, true)
+    assert.match(result.reply, /Download the HTML file/)
+    assert.match(result.reply, /\/api\/files\/real-rendered-motion/)
+    assert.match(result.reply, /built-in renderer/)
+    assert.equal(savedFiles.length, 1)
+    assert.match(savedFiles[0].html, /BIZ - AI WORK AGENT/)
+    assert.match(savedFiles[0].html, /Chat\.<\/span> <span>Work\.<\/span>/)
+    assert.match(savedFiles[0].html, /animation:scene-one 15s ease-in-out infinite/)
+    assert.equal(database.state.approvals.length, 0)
+  } finally {
+    unregisterMockMotionGraphics()
+    unregisterMotionGraphicsTool = registerMotionGraphicsTool()
+  }
 })
 
-test('motion generation retries a standalone HTML generation after intent fallback and saves the artifact', async () => {
+test('motion generation saves a standalone HTML animation after intent fallback', async () => {
   const database = createDatabase()
   const generatedHtml = '<!doctype html><html><head><style>@keyframes intro { from {opacity:0} to {opacity:1} } h1 { animation: intro 2s ease }</style></head><body><h1>Coffee launch</h1></body></html>'
   unregisterMotionGraphicsTool()
@@ -1006,12 +1053,16 @@ test('motion generation retries a standalone HTML generation after intent fallba
     permissions: ['tool:approved'],
     requiresApproval: false,
     retrySafe: true,
-    validate: (input) => input?.filename === 'motion-graphic.html' && input?.html === generatedHtml,
-    execute: async ({ input }) => ({
-      name: input.filename,
-      url: '/api/files/test-motion-file',
-      size: Buffer.byteLength(input.html),
-    }),
+    validate: (input) => typeof input?.filename === 'string' &&
+      input.filename.endsWith('.html') && isSafeMotionHtml(input?.html) && isAnimatedMotionHtml(input.html),
+    execute: async ({ input }) => {
+      database.state.savedMotionGraphic = input
+      return {
+        name: input.filename,
+        url: '/api/files/test-motion-file',
+        size: Buffer.byteLength(input.html),
+      }
+    },
     verifyResult: (result) => typeof result?.url === 'string',
   })
   try {
@@ -1028,10 +1079,6 @@ test('motion generation retries a standalone HTML generation after intent fallba
             })
           },
           motion_graphics: () => ({ text: generatedHtml }),
-          synthesis: ({ messages }) => {
-            assert.ok(messages.some(({ content }) => content.includes('/api/files/test-motion-file')))
-            return { text: 'The AI-generated animation is ready to preview and download.' }
-          },
         },
       },
     })
@@ -1049,11 +1096,11 @@ test('motion generation retries a standalone HTML generation after intent fallba
     assert.equal(result.execution.complete, true)
     assert.equal(database.state.toolExecutions[0].toolId, 'motion_graphics_create')
     assert.equal(database.state.toolExecutions[0].status, 'completed')
-    assert.deepEqual(database.state.toolExecutions[0].input, {
-      filename: 'motion-graphic.html',
-      html: generatedHtml,
-    })
-    assert.match(result.reply, /AI-generated animation is ready/)
+    assert.match(database.state.toolExecutions[0].input.filename, /\.html$/)
+    assert.equal(isSafeMotionHtml(database.state.savedMotionGraphic.html), true)
+    assert.equal(isAnimatedMotionHtml(database.state.savedMotionGraphic.html), true)
+    assert.match(result.reply, /Download the HTML file/)
+    assert.match(result.reply, /\/api\/files\/test-motion-file/)
     assert.doesNotMatch(result.reply, /used a local fallback response/i)
     assert.equal(database.state.approvals.length, 0)
   } finally {
@@ -1229,7 +1276,7 @@ test('composite Biz request creates the animation, verifies the requested site a
   }
 })
 
-test('composite request keeps LinkedIn drafts and browser approval when motion HTML is rejected', async () => {
+test('composite request uses local animation when provider HTML is rejected and keeps other approvals', async () => {
   const database = createDatabase()
   const screenshot = 'data:image/jpeg;base64,/9j/2Q=='
   unregisterMotionGraphicsTool()
@@ -1307,15 +1354,21 @@ test('composite request keeps LinkedIn drafts and browser approval when motion H
     })
 
     assert.match(motionPrompt, /7 LinkedIn drafts about Python/)
-    assert.match(result.reply, /Motion graphic failed: The generated HTML was not a safe, genuinely animated document/)
+    assert.match(result.reply, /Motion graphic: biz-intro\.html/)
+    assert.match(result.reply, /built-in renderer/)
+    assert.doesNotMatch(result.reply, /Motion graphic failed/)
     assert.match(result.reply, /7 distinct drafts are waiting in Approvals/)
     assert.match(result.reply, /Muse.ai: navigation is queued behind the pending approval/)
     for (const draft of drafts) assert.ok(result.reply.includes(draft))
-    assert.equal(result.execution.tasks.length, 2)
-    assert.deepEqual(database.state.toolExecutions.map(({ toolId }) => toolId), ['linkedin_post'])
+    assert.equal(result.execution.tasks.length, 3)
+    assert.deepEqual(database.state.toolExecutions.map(({ toolId }) => toolId), [
+      'motion_graphics_create',
+      'linkedin_post',
+    ])
     assert.equal(database.state.approvals.length, 1)
     assert.equal(database.state.approvals[0].status, 'pending')
-    assert.equal(database.state.toolExecutions[0].status, 'pending_approval')
+    assert.equal(database.state.toolExecutions[0].status, 'completed')
+    assert.equal(database.state.toolExecutions[1].status, 'pending_approval')
   } finally {
     unregisterMotion()
     unregisterMotionGraphicsTool = registerMotionGraphicsTool()

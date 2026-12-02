@@ -69,7 +69,7 @@ export default function PairComputer() {
         </button>
       ) : (
         <div className="mt-6 space-y-3">
-          <p role="status" className="text-sm font-medium text-emerald-600">Laptop approved. Finish pairing with one command:</p>
+          <p role="status" className="text-sm font-medium text-primary">Laptop approved. Finish pairing with one command:</p>
           <pre className="overflow-x-auto whitespace-pre-wrap break-all rounded-xl border border-border bg-background p-3 text-xs text-foreground">{command}</pre>
           <button
             type="button"

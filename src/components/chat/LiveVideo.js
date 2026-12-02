@@ -256,7 +256,7 @@ export default function LiveVideo({
       "div",
       { className: "flex flex-wrap items-center justify-between gap-2 border-b border-border/70 px-3 py-2" },
       h("span", { className: "text-xs font-semibold" }, "Watching Biz Computer"),
-      h("span", { className: "text-[10px] font-medium uppercase tracking-wide text-emerald-600" },
+      h("span", { className: "text-[10px] font-medium uppercase tracking-wide text-primary" },
         isLive ? "LIVE 🔴" : connectionState === "ended" ? "Ended" : "Connecting Live Video"),
       h("span", { className: "text-[10px] text-muted-foreground", "aria-live": "polite" }, `${viewerCount} watching`),
     ),

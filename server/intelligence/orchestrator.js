@@ -649,6 +649,7 @@ export async function processChatRequest({
   let executionReport = null
   let reviewSummaries = []
   let previousApprovalSuperseded = false
+  let motionGenerationSource = null
 
   if (objective.planningRequired && !objective.clarificationRequired) {
     await onProgress({ stage: 'planning', message: 'Planning the task.' })
@@ -741,19 +742,17 @@ export async function processChatRequest({
     planGraph = planning.planGraph
     activeProvider = planning.provider
     responseModel = planning.model
+    motionGenerationSource = planning.generationSource || null
     if (compositeBizTask && planning.generationFailure) {
       motionGenerationFailureMessage = planning.generationFailure
     } else if (generatedAnimationRequest && !compositeBizTask) {
       const hasMotionToolTask = (planGraph?.tasks || []).some((task) =>
         task.type === 'tool' && task.requiredInputs.some((input) =>
           input.kind === 'tool_output' && input.toolId === 'motion_graphics_create'))
-      motionGenerationUnavailable = planning.provider.id === 'local-fallback' ||
-        !hasMotionToolTask || Boolean(planning.generationFailure)
+      motionGenerationUnavailable = !hasMotionToolTask || Boolean(planning.generationFailure)
       motionGenerationFailureMessage = planning.generationFailure
-        ? `${planning.generationFailure} No animation file or template was created. Please retry when an AI provider is available.`
-        : planning.provider.id === 'local-fallback'
-        ? 'No AI provider returned a usable response for motion generation. No animation file or template was created. Check the provider errors above and retry when one is available.'
-        : 'The AI responded but did not provide a usable motion-graphics tool plan. No animation file or template was created. Please retry the request.'
+        ? `${planning.generationFailure} No animation file was created.`
+        : 'The motion graphic could not be prepared as a safe downloadable animation.'
     }
     const workflowContext = {
       version: 1,
@@ -868,7 +867,10 @@ export async function processChatRequest({
     ? renderBizBrowserResult(bizBrowserOutput)
     : null
   const compositeReply = compositeBizTask
-    ? renderCompositeBizProgress(planGraph, executionReport, scheduleIntent, motionGenerationFailureMessage)
+    ? renderCompositeBizProgress(planGraph, executionReport, scheduleIntent, motionGenerationFailureMessage, motionGenerationSource)
+    : null
+  const motionGraphicsReply = generatedAnimationRequest && !compositeBizTask
+    ? renderMotionGraphicsResult(planGraph, executionReport, motionGenerationSource)
     : null
   const gmailConnectionReply = gmailReadIntent && executionReport?.tasks.some((task) =>
     task.status === 'failed' && /Connect Gmail in Connections first/i.test(task.error || ''))
@@ -879,7 +881,7 @@ export async function processChatRequest({
     ? 'Pipedream Time MCP is not connected or its Time tool is disabled. Add the Pipedream MCP URL in Connections, enable the Time tool, then retry.'
     : motionGenerationUnavailable
       ? motionGenerationFailureMessage
-    : compositeReply || gmailConnectionReply || bizBrowserReply || webSearchReply || scheduleUpdateReply || clarificationReply || (executionReport && !executionReport.complete
+    : compositeReply || motionGraphicsReply || gmailConnectionReply || bizBrowserReply || webSearchReply || scheduleUpdateReply || clarificationReply || (executionReport && !executionReport.complete
     ? renderIncompleteExecution(executionReport, planGraph, objective.requiresExternalAction && !verifiedExternalAction)
     : objective.requiresExternalAction && !verifiedExternalAction
       ? renderUnverifiedExternalAction(executionReport)
@@ -1804,6 +1806,7 @@ async function createCompositeBizTaskPlan({
     provider: linkedinPlanning.provider,
     model: linkedinPlanning.model,
     usage: linkedinPlanning.usage,
+    generationSource: motionPlanning.generationSource,
     fallbackUsed: motionPlanning.fallbackUsed || linkedinPlanning.fallbackUsed,
     fallbackTrace: [
       ...(motionPlanning.fallbackTrace || []),
@@ -1883,7 +1886,7 @@ function getBizBrowserScreenshot(result) {
   return bytes.length > 0 && bytes.length <= 32 * 1024 ? result.screenshot : null
 }
 
-function renderCompositeBizProgress(planGraph, executionReport, _scheduleIntent, motionGenerationFailure = null) {
+function renderCompositeBizProgress(planGraph, executionReport, _scheduleIntent, motionGenerationFailure = null, motionGenerationSource = null) {
   const toolTask = (toolId) => planGraph?.tasks.find((task) =>
     task.requiredInputs.some((input) => input.kind === 'tool_output' && input.toolId === toolId))
   const motionTask = toolTask('motion_graphics_create')
@@ -1907,6 +1910,9 @@ function renderCompositeBizProgress(planGraph, executionReport, _scheduleIntent,
       `Motion graphic: ${artifact.name || motionTask.toolInput?.filename || 'Biz intro'}`,
       artifact.url ? `[Download](${artifact.url})` : 'The file was created, but its download URL was not returned.',
       artifact.previewUrl ? `[Preview](${artifact.previewUrl})` : '',
+      motionGenerationSource === 'built-in-renderer'
+        ? 'AI generation was unavailable, so Biz used its built-in renderer to create this prompt-specific animated file.'
+        : '',
     ].filter(Boolean).join('\n'))
   } else {
     sections.push(`Motion graphic: ${motionState?.error || motionState?.status || 'not completed'}.`)
@@ -1953,6 +1959,24 @@ function renderCompositeBizProgress(planGraph, executionReport, _scheduleIntent,
     `${index + 1}. ${dates[index] ? `${dates[index]} — ` : ''}${text}`)
   sections.push([draftHeading, ...draftLines].join('\n\n'))
   return sections.join('\n\n')
+}
+
+function renderMotionGraphicsResult(planGraph, executionReport, generationSource) {
+  const task = planGraph?.tasks.find((candidate) =>
+    candidate.requiredInputs.some((input) =>
+      input.kind === 'tool_output' && input.toolId === 'motion_graphics_create'))
+  const result = task && executionReport?.tasks.find((item) => item.taskId === task.id)
+  if (result?.status !== 'verified' || !result.output) return null
+
+  const artifact = result.output
+  return [
+    `Created your animated HTML file: **${artifact.name || task.toolInput?.filename || 'motion-graphic.html'}**.`,
+    artifact.url ? `[Download the HTML file](${artifact.url})` : 'The file was created, but a download link was not returned.',
+    artifact.previewUrl ? `[Preview the animation in Biz](${artifact.previewUrl})` : '',
+    generationSource === 'built-in-renderer'
+      ? 'AI providers did not return usable animation code, so Biz created this real, prompt-specific animation with its built-in renderer instead.'
+      : 'The animation is a standalone HTML file and plays in your browser.',
+  ].filter(Boolean).join('\n\n')
 }
 
 function renderBizBrowserResult(result) {

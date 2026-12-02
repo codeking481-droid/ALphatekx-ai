@@ -48,7 +48,7 @@ export default function ChatWelcome({ onPick }) {
             key={label}
             type="button"
             onClick={() => onPick(prompt)}
-            className="flex min-h-[88px] min-w-[72%] snap-start items-start gap-3 rounded-[20px] border border-[#1E2B22] bg-[#0A0F0C] p-4 text-left leading-relaxed shadow-lg shadow-black/15 transition-colors hover:border-primary/45 hover:bg-primary/5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring sm:min-w-0"
+            className="flex min-h-[88px] min-w-[72%] snap-start items-start gap-3 rounded-[20px] border border-border/70 bg-card/60 p-4 text-left leading-relaxed shadow-lg shadow-black/15 transition-colors hover:border-primary/45 hover:bg-primary/5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring sm:min-w-0"
           >
             <Icon className="mt-0.5 h-5 w-5 shrink-0 text-primary" strokeWidth={1.8} />
             <span className="min-w-0">

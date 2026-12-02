@@ -140,6 +140,17 @@ export const api = {
     cancel: (id) => request(`/api/jobs/${encodeURIComponent(id)}/cancel`, { method: 'POST', body: {} }),
     recentNotifications: () => request('/api/jobs/recent-notifications'),
   },
+  push: {
+    status: () => request('/api/push/config'),
+    subscribe: (subscription) => request('/api/push/subscriptions', {
+      method: 'POST',
+      body: { subscription },
+    }),
+    unsubscribe: (endpoint) => request('/api/push/subscriptions', {
+      method: 'DELETE',
+      body: { endpoint },
+    }),
+  },
   computer: {
     liveFrame: async (streamId, fetchImpl = fetch, liveFrameUrl = null, jobId = null) => {
       const expectedPath = `/api/computer/live/${encodeURIComponent(streamId)}/frame${

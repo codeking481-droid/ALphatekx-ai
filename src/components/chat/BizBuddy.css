@@ -11,68 +11,64 @@
   gap: 0.6rem;
 }
 
-.biz-buddy {
-  display: block;
-  overflow: visible;
-}
-
-.biz-buddy--compact {
+.biz-buddy-avatar-frame {
+  position: relative;
   width: 2.5rem;
   height: 2.5rem;
+  overflow: hidden;
+  flex: 0 0 auto;
+  border: 1px solid hsl(var(--biz-accent-border));
+  border-radius: 0.8rem;
+  background: hsl(var(--card));
+  box-shadow: 0 0.25rem 1rem hsl(var(--primary) / 0.13);
 }
 
-.biz-buddy--hero {
-  width: 8.75rem;
-  height: 8.75rem;
+.biz-buddy-avatar-frame--hero {
+  width: min(11.25rem, 42vw);
+  height: min(7.5rem, 28vw);
+  border-radius: 1.5rem;
+  box-shadow: 0 0.75rem 2.5rem hsl(var(--primary) / 0.18);
 }
 
-.biz-buddy__body {
-  filter: drop-shadow(0 3px 4px rgb(16 28 24 / 12%));
+.biz-buddy-avatar {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: center;
+  filter: hue-rotate(var(--biz-avatar-hue-rotation, 0deg));
+  animation: biz-buddy-float 4s ease-in-out infinite;
 }
 
-.biz-buddy__eye {
-  transform-box: fill-box;
-  transform-origin: center;
-  animation: biz-buddy-blink 5.2s ease-in-out infinite;
+.biz-buddy-avatar-frame.is-typing .biz-buddy-avatar {
+  animation: biz-buddy-type 0.18s steps(2, end) infinite;
 }
 
-.biz-buddy__hands {
-  transform-box: fill-box;
-  transform-origin: center;
+.biz-buddy-key-lights {
+  position: absolute;
+  right: 15%;
+  bottom: 14%;
+  left: 15%;
+  display: flex;
+  justify-content: space-evenly;
+  pointer-events: none;
 }
 
-.biz-buddy[data-state="typing"] .biz-buddy__hands {
-  animation: biz-buddy-type 0.24s ease-in-out infinite alternate;
+.biz-buddy-key-lights i {
+  width: 0.18rem;
+  height: 0.18rem;
+  border-radius: 50%;
+  background: hsl(var(--primary));
+  box-shadow: 0 0 0.4rem hsl(var(--primary) / 0.9);
+  animation: biz-buddy-key 0.36s steps(2, end) infinite;
 }
 
-.biz-buddy[data-state="typing"] .biz-buddy__eye,
-.biz-buddy[data-state="thinking"] .biz-buddy__eye {
-  animation: none;
+.biz-buddy-key-lights i:nth-child(2) {
+  animation-delay: 0.12s;
 }
 
-.biz-buddy[data-state="typing"] .biz-buddy__eye {
-  transform: translateY(2px);
-}
-
-.biz-buddy[data-state="thinking"] .biz-buddy__eye {
-  transform: translateY(-2px);
-}
-
-.biz-buddy[data-state="thinking"] {
-  animation: biz-buddy-think 2s ease-in-out infinite;
-}
-
-.biz-buddy[data-state="responding"] .biz-buddy__hands,
-.biz-buddy[data-state="working"] .biz-buddy__hands {
-  animation: biz-buddy-type 0.14s ease-in-out infinite alternate;
-}
-
-.biz-buddy[data-state="responding"] .biz-buddy__mouth {
-  animation: biz-buddy-talk 0.28s ease-in-out infinite alternate;
-}
-
-.biz-buddy[data-state="done"] .biz-buddy__eye {
-  animation: none;
+.biz-buddy-key-lights i:nth-child(3) {
+  animation-delay: 0.24s;
 }
 
 .biz-buddy-dots {
@@ -82,7 +78,7 @@
   display: inline-flex;
   gap: 0.14rem;
   padding: 0.25rem 0.35rem;
-  border: 1px solid rgb(16 185 129 / 20%);
+  border: 1px solid hsl(var(--biz-accent-border));
   border-radius: 999px;
   background: hsl(var(--card));
 }
@@ -91,7 +87,7 @@
   width: 0.2rem;
   height: 0.2rem;
   border-radius: 50%;
-  background: #10b981;
+  background: hsl(var(--primary));
   animation: biz-buddy-dot 0.9s ease-in-out infinite;
 }
 
@@ -104,9 +100,9 @@
 }
 
 .biz-buddy-pill {
-  border: 1px solid rgb(16 185 129 / 20%);
+  border: 1px solid hsl(var(--biz-accent-border));
   border-radius: 999px;
-  background: rgb(16 185 129 / 8%);
+  background: hsl(var(--biz-accent-soft) / 0.55);
   padding: 0.2rem 0.75rem;
   color: hsl(var(--foreground));
   font-size: 0.75rem;
@@ -121,24 +117,19 @@
   white-space: nowrap;
 }
 
-@keyframes biz-buddy-blink {
-  0%, 45%, 49%, 100% { transform: scaleY(1); }
-  47% { transform: scaleY(0.12); }
+@keyframes biz-buddy-float {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(-2px); }
 }
 
 @keyframes biz-buddy-type {
-  from { transform: translateY(0); }
-  to { transform: translateY(2px); }
+  0%, 100% { transform: translateY(0) scale(1); }
+  50% { transform: translateY(1px) scale(1.01); }
 }
 
-@keyframes biz-buddy-think {
-  0%, 100% { transform: rotate(0); }
-  50% { transform: rotate(-2deg) translateY(-1px); }
-}
-
-@keyframes biz-buddy-talk {
-  from { transform: scaleX(0.7); }
-  to { transform: scaleX(1.2); }
+@keyframes biz-buddy-key {
+  0%, 100% { opacity: 0.3; transform: translateY(1px) scale(0.8); }
+  50% { opacity: 1; transform: translateY(-1px) scale(1.25); }
 }
 
 @keyframes biz-buddy-dot {
@@ -146,16 +137,9 @@
   30% { opacity: 1; transform: translateY(-2px); }
 }
 
-@media (min-width: 640px) {
-  .biz-buddy--hero {
-    width: 11.25rem;
-    height: 11.25rem;
-  }
-}
-
 @media (prefers-reduced-motion: reduce) {
-  .biz-buddy,
-  .biz-buddy *,
+  .biz-buddy-avatar,
+  .biz-buddy-key-lights i,
   .biz-buddy-dots i {
     animation: none !important;
   }

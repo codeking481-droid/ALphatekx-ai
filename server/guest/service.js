@@ -119,7 +119,7 @@ export function createGuestService({
           requestId,
           database,
         })
-        if (!plan.planGraph || plan.provider?.id === 'local-fallback') {
+        if (!plan.planGraph) {
           throw new Error(plan.generationFailure || 'No configured AI provider returned a usable motion graphic.')
         }
         const motionTask = plan.planGraph.tasks.find((task) =>
@@ -129,7 +129,13 @@ export function createGuestService({
           throw new Error('The model did not return a safe, genuinely animated HTML file.')
         }
         motionTask.toolInput.filename = 'biz-intro.html'
-        results.motion = { status: 'ready', ...storeArtifact('biz-intro.html', motionTask.toolInput.html) }
+        results.motion = {
+          status: 'ready',
+          ...storeArtifact('biz-intro.html', motionTask.toolInput.html),
+          ...(plan.generationSource === 'built-in-renderer'
+            ? { note: 'AI generation was unavailable, so Biz used its built-in renderer to create this prompt-specific animated file.' }
+            : {}),
+        }
       } catch (error) {
         results.motion = { status: 'failed', error: safeErrorMessage(error) }
       }

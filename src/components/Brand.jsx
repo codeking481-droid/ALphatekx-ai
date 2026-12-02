@@ -13,7 +13,7 @@ export function BrandMark({ className = "h-7 w-7" }) {
         cx="12"
         cy="12"
         r="10.4"
-        fill="#0A0F0C"
+        fill="hsl(var(--background))"
         stroke="currentColor"
         strokeWidth="1.4"
       />

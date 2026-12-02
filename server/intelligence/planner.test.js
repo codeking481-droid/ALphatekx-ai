@@ -92,7 +92,7 @@ test('motion graphics are generated as standalone HTML, then validated as an ani
   }
 })
 
-test('motion graphics reject static HTML output without creating a tool task', async () => {
+test('motion graphics replace unusable provider HTML with the built-in animation renderer', async () => {
   const unregister = registerMotionGraphicsTool()
   try {
     const provider = {
@@ -113,8 +113,10 @@ test('motion graphics reject static HTML output without creating a tool task', a
       database: { async query() { return { rowCount: 1 } } },
     })
 
-    assert.equal(result.planGraph, null)
-    assert.match(result.generationFailure, /safe, genuinely animated document/)
+    assert.equal(result.planGraph.tasks[0].requiredInputs[0].toolId, 'motion_graphics_create')
+    assert.equal(result.generationSource, 'built-in-renderer')
+    assert.match(result.planGraph.tasks[0].toolInput.html, /@keyframes scene-one/)
+    assert.equal(getTool('motion_graphics_create').validate(result.planGraph.tasks[0].toolInput), true)
   } finally {
     unregister()
   }

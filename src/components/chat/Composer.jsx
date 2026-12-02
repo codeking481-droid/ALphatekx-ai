@@ -197,7 +197,7 @@ export default function Composer({
     <div>
       <div
         className={cn(
-          "rounded-[24px] border border-[#234534] bg-secondary px-3 py-2 shadow-[0_8px_32px_-18px_hsl(var(--foreground)/0.18)] backdrop-blur-xl transition-colors md:rounded-[28px] md:pb-3 md:pt-3",
+          "rounded-[24px] border border-primary/20 bg-secondary px-3 py-2 shadow-[0_8px_32px_-18px_hsl(var(--foreground)/0.18)] backdrop-blur-xl transition-colors md:rounded-[28px] md:pb-3 md:pt-3",
           "focus-within:border-primary/40 focus-within:bg-secondary",
           listening && "border-primary/40"
         )}

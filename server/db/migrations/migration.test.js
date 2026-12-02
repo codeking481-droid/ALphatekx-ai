@@ -38,6 +38,17 @@ test('durable jobs migration adds restart-safe job state without destructive cha
   assert.doesNotMatch(migration, /\bDROP\s+(?:TABLE|COLUMN)|\bDELETE\s+FROM|\bTRUNCATE\b/i)
 })
 
+test('web push migration stores encrypted device subscriptions per user without destructive changes', async () => {
+  const migration = await readFile(new URL('./022_web_push_subscriptions.sql', import.meta.url), 'utf8')
+  assert.match(migration, /CREATE TABLE IF NOT EXISTS web_push_subscriptions/)
+  assert.match(migration, /endpoint_hash TEXT PRIMARY KEY/)
+  assert.match(migration, /encrypted_subscription BYTEA NOT NULL/)
+  assert.match(migration, /credential_key_version TEXT NOT NULL/)
+  assert.match(migration, /REFERENCES "user"\("id"\) ON DELETE CASCADE/)
+  assert.match(migration, /CREATE INDEX IF NOT EXISTS web_push_subscriptions_user_idx/)
+  assert.doesNotMatch(migration, /\bDROP\s+(?:TABLE|COLUMN)|\bDELETE\s+FROM|\bTRUNCATE\b/i)
+})
+
 test('tool permission grants are scoped to a user, tool, and workspace without destructive changes', async () => {
   const migration = await readFile(new URL('./004_tool_permission_grants.sql', import.meta.url), 'utf8')
   assert.match(migration, /CREATE TABLE IF NOT EXISTS tool_permission_grants/)

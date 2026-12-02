@@ -5,6 +5,7 @@ import { recoverStaleJobs } from './service.js'
 
 test('job worker runs chat outside the HTTP submitter and passes a durable lease', async () => {
   const calls = []
+  const notifications = []
   const worker = createJobWorker({
     database: {},
     registry: {},
@@ -33,14 +34,17 @@ test('job worker runs chat outside the HTTP submitter and passes a durable lease
       assert.deepEqual(request.clarificationAnswers, [{ question_id: 'q1', answer_text: 'Use same text 7 times' }])
       assert.equal(request.signal.aborted, false)
     },
+    notifyPush: async ({ userId, jobId }) => notifications.push({ userId, jobId }),
   })
 
   assert.equal(await worker.runNext(), true)
   assert.deepEqual(calls, ['job-1'])
+  assert.deepEqual(notifications, [{ userId: 'user-1', jobId: 'job-1' }])
 })
 
 test('approval continuation executes and resumes in the worker process', async () => {
   const calls = []
+  const notifications = []
   const worker = createJobWorker({
     database: {},
     registry: {},
@@ -61,10 +65,12 @@ test('approval continuation executes and resumes in the worker process', async (
     resumeApproval: async ({ approvalId, approvalResult, jobId, workerId }) => {
       calls.push(`resume:${approvalId}:${approvalResult.status}:${jobId}:${workerId}`)
     },
+    notifyPush: async ({ jobId }) => notifications.push(jobId),
   })
 
   assert.equal(await worker.runNext(), true)
   assert.deepEqual(calls, ['tool:approval-1:job-2', 'resume:approval-1:verified:job-2:worker-2'])
+  assert.deepEqual(notifications, ['job-2'])
 })
 
 test('worker restart recovery requeues only expired running jobs and fails exhausted attempts', async () => {
