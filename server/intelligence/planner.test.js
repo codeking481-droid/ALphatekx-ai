@@ -92,6 +92,51 @@ test('motion graphics are generated as standalone HTML, then validated as an ani
   }
 })
 
+test('motion generation keeps relevant Skill guidance but excludes unrelated system and tool context', async () => {
+  const unregister = registerMotionGraphicsTool()
+  try {
+    const html = '<!doctype html><html><head><style>@keyframes intro { from {opacity:0} to {opacity:1} } h1 { animation: intro 2s ease }</style></head><body><h1>Christmas</h1></body></html>'
+    let invocation
+    const provider = {
+      id: 'motion-context-provider',
+      model: 'motion-context-model',
+      capabilities: { structuredOutput: false },
+      async generate(request) {
+        invocation = request
+        return { text: html, model: 'motion-context-model' }
+      },
+    }
+    const registry = {
+      list: () => [{ id: provider.id, available: true, capabilities: provider.capabilities }],
+      get: (id) => id === provider.id ? provider : null,
+    }
+    const result = await createMotionGraphicsPlan(registry, provider, {
+      message: 'Create a motion graphics video for Christmas.',
+      objective: { goal: 'Create a Christmas animation.' },
+      contextMessages: [
+        { role: 'system', content: 'You are Biz. Keep actions approval-first.' },
+        { role: 'system', content: 'Currently registered tools: dozens of tools unrelated to motion.' },
+        { role: 'system', content: 'Matched optional skill motion-graphics@1.0.0. Creation types: file, animation. Suggested tools: motion_graphics_create.\nSKILL.md instructions:\nCreate a standalone, original HTML animation.' },
+        { role: 'user', content: 'Create a Christmas animation.' },
+        { role: 'assistant', content: 'I will make a looping Christmas animation.' },
+      ],
+      attachmentContext: 'Use the supplied emerald logo.',
+      userId: 'user-1',
+      database: { async query() { return { rowCount: 1 } } },
+    })
+
+    const messages = invocation.messages
+    assert.ok(messages.some((item) => item.content.includes('Matched optional skill motion-graphics@1.0.0')))
+    assert.ok(messages.some((item) => item.content === 'Create a Christmas animation.'))
+    assert.ok(messages.some((item) => item.content.includes('Use the supplied emerald logo.')))
+    assert.equal(messages.some((item) => item.content.includes('Currently registered tools:')), false)
+    assert.equal(messages.some((item) => item.content.includes('Keep actions approval-first.')), false)
+    assert.equal(result.planGraph.tasks[0].requiredInputs[0].toolId, 'motion_graphics_create')
+  } finally {
+    unregister()
+  }
+})
+
 test('motion graphics reject unusable provider HTML instead of substituting a template', async () => {
   const unregister = registerMotionGraphicsTool()
   try {

@@ -1130,7 +1130,10 @@ test('motion generation saves a standalone HTML animation after intent fallback'
               retryable: false,
             })
           },
-          motion_graphics: () => ({ text: generatedHtml }),
+          motion_graphics: ({ messages }) => {
+            assert.ok(messages.some(({ content }) => content.includes('Matched optional skill motion-graphics@1.0.0')))
+            return { text: generatedHtml }
+          },
         },
       },
     })
@@ -1138,14 +1141,24 @@ test('motion generation saves a standalone HTML animation after intent fallback'
     const result = await request({
       database,
       registry,
-      message: 'Create a motion graphics intro for a coffee brand.',
-      skillResolver: async () => [],
+      message: 'Create a motion graphics video for Christmas.',
+      skillResolver: async () => [{
+        name: 'motion-graphics',
+        description: 'Create animated intros, animated text, logo animations, and motion graphics.',
+        keywords: ['motion graphics', 'animation', 'video'],
+        creates: ['file', 'animation'],
+        tools: ['motion_graphics_create'],
+        version: '1.0.0',
+        body: 'Create a complete, original HTML animation with a polished visual design.',
+        enabled: true,
+      }],
     })
 
     assert.ok(calls.some(({ stage }) => stage === 'understanding'))
     assert.ok(calls.some(({ stage }) => stage === 'motion_graphics'))
     assert.equal(result.provider, 'groq')
     assert.equal(result.execution.complete, true)
+    assert.deepEqual(result.skill, { name: 'motion-graphics', version: '1.0.0' })
     assert.equal(database.state.toolExecutions[0].toolId, 'motion_graphics_create')
     assert.equal(database.state.toolExecutions[0].status, 'completed')
     assert.match(database.state.toolExecutions[0].input.filename, /\.html$/)
