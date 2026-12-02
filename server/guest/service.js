@@ -13,7 +13,8 @@ import { isMotionGraphicsRequest } from '../intelligence/motion-graphics-intent.
 import { invokeWithProviderFallback } from '../intelligence/error-recovery.js'
 import { selectProvider } from '../intelligence/provider-selector.js'
 import { providerRegistry } from '../providers/registry.js'
-import { BIZ_IDENTITY_REPLY, BIZ_IDENTITY_SYSTEM_PROMPT, isBizIdentityQuestion } from '../intelligence/identity.js'
+import { BIZ_IDENTITY_REPLY, isBizIdentityQuestion } from '../intelligence/identity.js'
+import { BIZ_CORE_SYSTEM_PROMPT, generateBizCoreResponse } from '../intelligence/biz-core.js'
 
 export const GUEST_ARTIFACT_TTL_MS = 15 * 60 * 1000
 export const MAX_GUEST_ARTIFACTS = 100
@@ -219,19 +220,24 @@ export function createGuestService({
     if (!Object.keys(results).length) {
       try {
         const provider = selectProvider(registry)
-        const completion = await invokeWithProviderFallback(registry, provider, {
+        const completion = await generateBizCoreResponse({
+          registry,
+          provider,
           messages: [
             {
               role: 'system',
-              content: `${BIZ_IDENTITY_SYSTEM_PROMPT}\nYou are Biz in an unauthenticated guest test. Answer only from the user request and general knowledge. No account data, external tools, posting, sending, deployments, or other actions are available. Be direct, useful, and honest about uncertainty.`,
+              content: `${BIZ_CORE_SYSTEM_PROMPT}\nGuest runtime limitations: no account data or registered tools are available. Do not claim to post, schedule, send, deploy, delete, or otherwise act externally. This guest service can create a motion HTML preview, prepare LinkedIn draft previews, and browse public HTTPS pages; those actions are available only when this endpoint returns their verified result. Answer other requests from the user message and general knowledge.`,
             },
             { role: 'user', content: cleanMessage },
           ],
-        }, { userId: null, requestId, database })
+          userId: null,
+          requestId,
+          database,
+        })
         if (completion.provider?.id === 'local-fallback') {
           throw new Error('No configured AI provider is available for guest chat.')
         }
-        return { reply: completion.result.text, results: {} }
+        return { reply: completion.reply, results: {} }
       } catch (error) {
         throw Object.assign(new Error(safeErrorMessage(error)), { status: 503 })
       }

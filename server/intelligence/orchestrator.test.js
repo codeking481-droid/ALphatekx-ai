@@ -23,6 +23,7 @@ import { registerGmailTools } from '../tools/gmail.js'
 import { registerCoderTools } from '../tools/coder.js'
 import { registerAutomationTool } from '../automations/service.js'
 import { processChatRequest, resumeExecutionAfterApproval } from './orchestrator.js'
+import { BIZ_CORE_SYSTEM_PROMPT } from './biz-core.js'
 
 const USER_ID = 'user-1'
 const CONVERSATION_ID = 'conversation-1'
@@ -1834,6 +1835,7 @@ test('an unmatched request uses normal chat without injecting an unrelated Skill
     database,
     registry,
     message: 'What is the weather in London?',
+    directMode: true,
     skillResolver: async () => [{
       name: 'birthday-card',
       description: 'Create a personalized birthday card as HTML.',
@@ -1846,7 +1848,9 @@ test('an unmatched request uses normal chat without injecting an unrelated Skill
   })
 
   assert.equal(result.skill, null)
-  assert.ok(calls.some(({ stage }) => stage === 'synthesis'))
+  const synthesis = calls.find(({ stage }) => stage === 'synthesis')
+  assert.ok(synthesis)
+  assert.equal(synthesis.messages[0].content, BIZ_CORE_SYSTEM_PROMPT)
   assert.equal(calls.some(({ messages }) => messages.some(({ content }) =>
     content.includes('Matched optional skill birthday-card@1.0.0'))), false)
 })

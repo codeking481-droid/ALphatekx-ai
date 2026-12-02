@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createGuestService, GUEST_ARTIFACT_TTL_MS } from './service.js'
 import { registerMotionGraphicsTool } from '../tools/motion-graphics.js'
+import { BIZ_CORE_SYSTEM_PROMPT } from '../intelligence/biz-core.js'
 
 const motionHtml = '<!doctype html><html><head><style>@keyframes intro { from { opacity: 0 } to { opacity: 1 } } h1 { animation: intro 2s ease }</style></head><body><h1>Biz</h1></body></html>'
 
@@ -48,6 +49,31 @@ test('guest Biz answers its name directly without calling a provider', async () 
 
   assert.equal(result.reply, "I'm Biz.")
   assert.deepEqual(result.results, {})
+})
+
+test('guest general chat uses the shared Biz response core with guest-only limitations', async () => {
+  const requests = []
+  const provider = {
+    id: 'guest-core-test',
+    model: 'guest-core-model',
+    capabilities: { textGeneration: true },
+    async generate(request) {
+      requests.push(request)
+      return { text: 'A helpful answer.', model: this.model }
+    },
+  }
+  const guest = createGuestService({
+    registry: {
+      list: () => [{ ...provider, available: true }],
+      get: (id) => id === provider.id ? provider : null,
+    },
+  })
+
+  const result = await guest.processMessage({ message: 'Explain photosynthesis simply.' })
+
+  assert.equal(result.reply, 'A helpful answer.')
+  assert.ok(requests[0].messages[0].content.startsWith(BIZ_CORE_SYSTEM_PROMPT))
+  assert.match(requests[0].messages[0].content, /Guest runtime limitations/)
 })
 
 test('guest composite request creates a temporary animation, seven draft-only posts, and opens the exact URL', async () => {
