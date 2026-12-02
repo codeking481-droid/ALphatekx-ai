@@ -984,24 +984,21 @@ app.post('/api/chat', requireUser, chatRateLimit, requireObjectBody, async (req,
 
     const result = await withUserMcpTools(
       { userId: req.user.id, database: pool },
-      () => withUserProviderRegistry(
-        { userId: req.user.id, database: pool, registry: providerRegistry },
-        (registry) => processChatRequest({
-          userId: req.user.id,
-          requestId: req.requestId,
-          conversationId,
-          projectId,
-          message,
-          timezone,
-          computerMode,
-          attachments,
-          clarificationAnswers,
-          database: pool,
-          registry,
-          motionRegistry: providerRegistry,
-          directMode: true,
-        }),
-      ),
+      () => processChatRequest({
+        userId: req.user.id,
+        requestId: req.requestId,
+        conversationId,
+        projectId,
+        message,
+        timezone,
+        computerMode,
+        attachments,
+        clarificationAnswers,
+        database: pool,
+        registry: providerRegistry,
+        motionRegistry: providerRegistry,
+        directMode: true,
+      }),
     )
     return res.status(200).json(result)
   } catch (error) {

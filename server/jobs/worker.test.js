@@ -6,9 +6,10 @@ import { recoverStaleJobs } from './service.js'
 test('job worker runs chat outside the HTTP submitter and passes a durable lease', async () => {
   const calls = []
   const notifications = []
+  const registry = { name: 'shared-provider-registry' }
   const worker = createJobWorker({
     database: {},
-    registry: {},
+    registry,
     workerId: 'worker-1',
     heartbeatMs: 60_000,
     maxJobDurationMs: 60_000,
@@ -33,6 +34,8 @@ test('job worker runs chat outside the HTTP submitter and passes a durable lease
       assert.equal(request.message, 'Search for current AI news')
       assert.deepEqual(request.clarificationAnswers, [{ question_id: 'q1', answer_text: 'Use same text 7 times' }])
       assert.equal(request.signal.aborted, false)
+      assert.strictEqual(request.registry, registry)
+      assert.strictEqual(request.motionRegistry, registry)
     },
     notifyPush: async ({ userId, jobId }) => notifications.push({ userId, jobId }),
   })

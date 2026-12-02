@@ -25,7 +25,6 @@ import { recoverStaleJobs } from './jobs/service.js'
 import { createJobWorker } from './jobs/worker.js'
 import { log } from './observability/logger.js'
 import { withUserMcpTools } from './mcp/registry.js'
-import { withUserProviderRegistry } from './settings/byok.js'
 import { publishDueLinkedInPosts } from './linkedin/scheduler.js'
 
 validateWorkerConfig()
@@ -59,7 +58,7 @@ const worker = createJobWorker({
   registry: providerRegistry,
   withUserContext: ({ userId, database }, operation) => withUserMcpTools(
     { userId, database },
-    () => withUserProviderRegistry({ userId, database, registry: providerRegistry }, operation),
+    () => operation(providerRegistry),
   ),
 })
 let stopping = false

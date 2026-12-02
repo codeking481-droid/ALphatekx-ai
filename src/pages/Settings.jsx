@@ -803,7 +803,7 @@ export default function Settings() {
         </div>
       </Section>
 
-      <Section title="AI provider" description="Fallback chain: Groq → Workers AI → OpenRouter → Gemini → configured AI Worker 1 → local text response.">
+      <Section title="AI provider" description="Biz Chat uses the same server-managed provider chain as Guest. Personal API keys do not override it.">
         <div className="max-w-xl space-y-3">
           {AI_PROVIDER_ORDER.map(({ id, label }) => {
             const provider = aiProviders.find((item) => item.id === id);
@@ -1160,7 +1160,7 @@ export default function Settings() {
         </div>
       </Section>
 
-      <Section title="Your API keys (BYOK)" description="Keys are encrypted on the server and never shown again after saving.">
+      <Section title="Your API keys (BYOK)" description="Keys remain encrypted and manageable, but do not override Biz Chat's shared server provider chain.">
         <div className="max-w-xl space-y-3">
           {keyProviders.filter((provider) => !["groq", "gemini"].includes(provider.id)).map((provider) => {
             const existing = savedKeys.find((item) => item.provider === provider.id);
