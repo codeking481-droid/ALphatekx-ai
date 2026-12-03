@@ -62,6 +62,7 @@ const worker = createJobWorker({
   ),
 })
 let stopping = false
+const AUTOMATION_POLL_INTERVAL_MS = 60_000
 let scheduledPostsBusy = false
 let automationsBusy = false
 let computerCommandsBusy = false
@@ -112,7 +113,7 @@ await processAutomations()
 await processComputerCommands()
 const scheduledPostsTimer = setInterval(processScheduledPosts, 30_000)
 scheduledPostsTimer.unref()
-const automationsTimer = setInterval(processAutomations, 30_000)
+const automationsTimer = setInterval(processAutomations, AUTOMATION_POLL_INTERVAL_MS)
 automationsTimer.unref()
 const computerCommandsTimer = setInterval(processComputerCommands, 5_000)
 computerCommandsTimer.unref()

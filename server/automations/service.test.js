@@ -8,6 +8,8 @@ import {
   updateAutomation,
   deleteAutomation,
   listAutomationRuns,
+  createScheduledAutomation,
+  runAutomationNow,
 } from './service.js'
 import { registerTool } from '../tools/registry.js'
 
@@ -75,73 +77,72 @@ test('series draft automation queues one day prompt in the original conversation
       },
     },
   })
-
-  test('scheduled Biz steps enqueue a normal chat job with approvals intact', async () => {
-    let insertedInput
-    const result = await executeAutomationStep({
-      automation: {
-        user_id: 'u1',
-        project_id: null,
-        timezone: 'UTC',
-        name: 'Daily research',
-      },
-      step: {
-        toolId: 'biz_chat_task',
-        input: { prompt: 'Find fresh AI news and summarize it.', conversation_id: 'conversation-1' },
-      },
-      runId: 'run-4',
-      runNumber: 1,
-      database: {
-        async query(_sql, values) {
-          insertedInput = JSON.parse(values[1])
-          return { rows: [{ id: 'job-4' }] }
-        },
-      },
-    })
-
-    test('scheduled read-only tools receive the owning user and database context', async () => {
-      let received
-      const unregister = registerTool({
-        id: 'automation_test_read',
-        name: 'Automation test read',
-        description: 'Read-only test tool.',
-        inputSchema: { type: 'object', properties: {}, additionalProperties: false },
-        permissions: ['tool:read'],
-        readOnly: true,
-        requiresApproval: false,
-        validate: () => true,
-        execute: async (context) => {
-          received = context
-          return { read: true }
-        },
-      })
-      const database = {}
-      try {
-        const result = await executeAutomationStep({
-          automation: { user_id: 'u1' },
-          step: { toolId: 'automation_test_read', input: {} },
-          database,
-        })
-        assert.deepEqual(result, { read: true })
-        assert.equal(received.userId, 'u1')
-        assert.equal(received.database, database)
-      } finally {
-        unregister()
-      }
-    })
-
-    assert.deepEqual(result, { queued: true, jobId: 'job-4' })
-    assert.equal(insertedInput.automation_run_id, 'run-4')
-    assert.equal(insertedInput.conversation_id, 'conversation-1')
-    assert.match(insertedInput.message, /Find fresh AI news/)
-    assert.match(insertedInput.message, /normal approval/)
-  })
-
   assert.equal(insertedInput.automation_run_id, 'run-3')
   assert.equal(insertedInput.conversation_id, 'conversation-1')
   assert.match(insertedInput.message, /Day 3\/7/)
   assert.match(insertedInput.message, /conditionals and loops/i)
   assert.match(insertedInput.message, /hook.*lesson or story.*hashtags.*call to action/i)
+})
+
+test('scheduled Biz steps enqueue a normal chat job with approvals intact', async () => {
+  let insertedInput
+  const result = await executeAutomationStep({
+    automation: {
+      user_id: 'u1',
+      project_id: null,
+      timezone: 'UTC',
+      name: 'Daily research',
+    },
+    step: {
+      toolId: 'biz_chat_task',
+      input: { prompt: 'Find fresh AI news and summarize it.', conversation_id: 'conversation-1' },
+    },
+    runId: 'run-4',
+    runNumber: 1,
+    database: {
+      async query(_sql, values) {
+        insertedInput = JSON.parse(values[1])
+        return { rows: [{ id: 'job-4' }] }
+      },
+    },
+  })
+
+  assert.deepEqual(result, { queued: true, jobId: 'job-4' })
+  assert.equal(insertedInput.automation_run_id, 'run-4')
+  assert.equal(insertedInput.conversation_id, 'conversation-1')
+  assert.match(insertedInput.message, /Find fresh AI news/)
+  assert.match(insertedInput.message, /normal approval/)
+})
+
+test('scheduled read-only tools receive the owning user and database context', async () => {
+  let received
+  const unregister = registerTool({
+    id: 'automation_test_read',
+    name: 'Automation test read',
+    description: 'Read-only test tool.',
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+    permissions: ['tool:read'],
+    readOnly: true,
+    requiresApproval: false,
+    validate: () => true,
+    execute: async (context) => {
+      received = context
+      return { read: true }
+    },
+  })
+  const database = {}
+  try {
+    const result = await executeAutomationStep({
+      automation: { user_id: 'u1' },
+      step: { toolId: 'automation_test_read', input: {} },
+      database,
+    })
+    assert.deepEqual(result, { read: true })
+    assert.equal(received.userId, 'u1')
+    assert.equal(received.database, database)
+  } finally {
+    unregister()
+  }
 })
 
 test('Monday condition is saved with two steps', () => {
@@ -192,8 +193,7 @@ test('mock successful automation run records history', async () => {
   const database = {
     async query(sql, values) {
       if (sql.includes('FROM automations a')) return { rows: [{ ...automation, runs_done: 0 }], rowCount: 1 }
-      if (sql.includes('UPDATE automations SET next_run_at')) return { rowCount: 1, rows: [{ id: automation.id }] }
-      if (sql.includes('INSERT INTO automation_runs')) return { rowCount: 1, rows: [{ id: 'run-1' }] }
+      if (sql.includes('UPDATE automations SET next_run_at')) return { rowCount: 1, rows: [{ id: 'run-1' }] }
       if (sql.includes('UPDATE automation_runs')) {
         updateHistory = { sql, values }
         return { rowCount: 1, rows: [] }
@@ -229,8 +229,7 @@ test('last bounded series run completes the automation and does not schedule an 
     async query(sql) {
       statements.push(sql)
       if (sql.includes('FROM automations a')) return { rows: [automation], rowCount: 1 }
-      if (sql.includes('UPDATE automations SET next_run_at')) return { rowCount: 1, rows: [{ id: automation.id }] }
-      if (sql.includes('INSERT INTO automation_runs')) return { rowCount: 1, rows: [{ id: 'run-7' }] }
+      if (sql.includes('UPDATE automations SET next_run_at')) return { rowCount: 1, rows: [{ id: 'run-7' }] }
       return { rowCount: 1, rows: [] }
     },
   }
@@ -263,4 +262,138 @@ test('pause and delete update automation status safely', async () => {
   const paused = await updateAutomation({ userId: 'u1', automationId: 'auto-1', patch: { status: 'paused' }, database })
   assert.equal(paused.status, 'paused')
   assert.equal(await deleteAutomation({ userId: 'u1', automationId: 'auto-1', database }), true)
+})
+
+test('LinkedIn one-time automation for tomorrow at 9am queues through Biz and waits for approval', async () => {
+  const now = new Date()
+  const tomorrow = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1, 9))
+  const at = tomorrow.toISOString().slice(0, 16)
+  let insertedAutomation
+  const createDatabase = {
+    async query(sql, values) {
+      assert.match(sql, /INSERT INTO automations/)
+      insertedAutomation = {
+        id: 'automation-linkedin',
+        user_id: values[0],
+        name: values[2],
+        trigger_type: values[3],
+        schedule: JSON.parse(values[4]),
+        timezone: values[5],
+        steps: JSON.parse(values[6]),
+        conditions: JSON.parse(values[7]),
+        status: values[8],
+        next_run_at: values[9],
+      }
+      return { rows: [insertedAutomation], rowCount: 1 }
+    },
+  }
+  const created = await createScheduledAutomation({
+    userId: 'u1',
+    name: 'LinkedIn launch draft',
+    task: 'Draft a LinkedIn post about our product launch and put it in Approvals.',
+    schedule: { kind: 'once', at },
+    timezone: 'UTC',
+    database: createDatabase,
+  })
+
+  assert.equal(created.id, 'automation-linkedin')
+  assert.equal(created.status, 'active')
+  assert.equal(new Date(created.next_run_at).toISOString(), `${at}:00.000Z`)
+  assert.equal(created.steps[0].toolId, 'biz_chat_task')
+  assert.match(created.steps[0].input.prompt, /LinkedIn/)
+  assert.match(created.steps[0].description, /approval/)
+
+  const dueAutomation = { ...created, next_run_at: new Date(created.next_run_at) }
+  const historyUpdates = []
+  const runResults = await processDueAutomations({
+    now: new Date(created.next_run_at),
+    database: {
+      async query(sql, values) {
+        if (sql.includes('FROM automations a')) return { rows: [{ ...dueAutomation, runs_done: 0 }], rowCount: 1 }
+        if (sql.includes('UPDATE automations SET next_run_at')) {
+          assert.equal(values[2], null)
+          return { rowCount: 1, rows: [{ id: 'automation-run-1' }] }
+        }
+        if (sql.includes('UPDATE automation_runs')) {
+          historyUpdates.push({ sql, values })
+          return { rowCount: 1, rows: [] }
+        }
+        throw new Error(`Unexpected scheduled automation query: ${sql}`)
+      },
+    },
+    runStep: async ({ automation, step, runId }) => {
+      assert.equal(automation.id, created.id)
+      assert.equal(step.toolId, 'biz_chat_task')
+      assert.equal(runId, 'automation-run-1')
+      return { queued: true, jobId: 'chat-job-1' }
+    },
+  })
+
+  assert.deepEqual(runResults, [{ id: created.id, status: 'running' }])
+  assert.match(historyUpdates[0].sql, /what_was_done/)
+  assert.equal(JSON.parse(historyUpdates[0].values[2])[0].result.jobId, 'chat-job-1')
+  assert.match(historyUpdates[0].values[2], /queued/)
+})
+
+test('run now creates a durable run and records proof without bypassing Biz approval flow', async () => {
+  const automation = {
+    id: 'automation-run-now',
+    user_id: 'u1',
+    name: 'Draft LinkedIn',
+    timezone: 'UTC',
+    project_id: null,
+    conditions: [],
+    steps: [{
+      toolId: 'biz_chat_task',
+      input: { prompt: 'Draft a LinkedIn update and request approval.' },
+      description: 'Run the scheduled request through Biz tools and approval flow.',
+    }],
+  }
+  const updates = []
+  const database = {
+    async connect() {
+      return {
+        async query(sql) {
+          if (sql === 'BEGIN' || sql === 'COMMIT' || sql === 'ROLLBACK') return { rowCount: 0, rows: [] }
+          if (sql.includes('FROM automations')) return { rowCount: 1, rows: [automation] }
+          if (sql.includes('count(*)')) return { rowCount: 1, rows: [{ runs_done: 2 }] }
+          if (sql.includes('INSERT INTO automation_runs')) return { rowCount: 1, rows: [{ id: 'run-now-1' }] }
+          throw new Error(`Unexpected run-now transaction query: ${sql}`)
+        },
+        release() {},
+      }
+    },
+    async query(sql, values) {
+      updates.push({ sql, values })
+      return { rowCount: 1, rows: [] }
+    },
+  }
+  const result = await runAutomationNow({
+    userId: 'u1',
+    automationId: automation.id,
+    database,
+    now: new Date('2026-12-03T15:00:00.000Z'),
+    runStep: async ({ runNumber, step }) => {
+      assert.equal(runNumber, 3)
+      assert.equal(step.toolId, 'biz_chat_task')
+      return { queued: true, jobId: 'chat-job-now' }
+    },
+  })
+
+  assert.equal(result.status, 'running')
+  assert.equal(result.proof[0].result.jobId, 'chat-job-now')
+  assert.match(updates[0].sql, /what_was_done/)
+})
+
+test('once and five-field cron schedules calculate timezone-aware due times', () => {
+  const now = new Date('2026-12-03T15:00:00.000Z')
+  assert.equal(
+    nextScheduledRun({ kind: 'once', at: '2026-12-04T09:00' }, 'UTC', now),
+    '2026-12-04T09:00:00.000Z',
+  )
+  assert.equal(
+    nextScheduledRun({ kind: 'cron', expression: '0 9 * * *' }, 'UTC', now),
+    '2026-12-04T09:00:00.000Z',
+  )
+  assert.throws(() => nextScheduledRun({ kind: 'cron', expression: '0 9 * *' }, 'UTC', now), /five fields/)
 })

@@ -122,11 +122,14 @@ import { listCoderCredentialStatus, removeCoderCredential, saveCoderCredential }
 import { processChatRequest } from '../intelligence/orchestrator.js'
 import { requiresDurableChatJob } from '../intelligence/chat-routing.js'
 import {
+  createScheduledAutomation,
+  executeAutomationStep,
   listAutomations,
   getAutomation,
   updateAutomation,
   deleteAutomation,
   listAutomationRuns,
+  runAutomationNow,
 } from '../automations/service.js'
 import { guestFileCsp, guestService } from '../guest/service.js'
 
@@ -1520,9 +1523,15 @@ app.get('/api/automations', requireUser, async (req, res, next) => {
 
 app.post('/api/automations', requireUser, requireObjectBody, async (req, res, next) => {
   try {
-    res.status(400).json({
-      error: 'Automations can only be created through Biz chat approval. Send the schedule request in chat first.',
+    const automation = await createScheduledAutomation({
+      userId: req.user.id,
+      projectId: typeof req.body.project_id === 'string' ? req.body.project_id : null,
+      name: req.body.name,
+      task: req.body.task,
+      schedule: req.body.schedule,
+      timezone: req.body.timezone || 'UTC',
     })
+    res.status(201).json(automation)
   } catch (error) {
     next(error)
   }
@@ -1572,6 +1581,23 @@ app.get('/api/automations/:automationId/runs', requireUser, async (req, res, nex
       userId: req.user.id,
       automationId: req.params.automationId,
     }) })
+  } catch (error) {
+    next(error)
+  }
+})
+
+app.post('/api/automations/:automationId/run', requireUser, async (req, res, next) => {
+  try {
+    if (!isUuid(req.params.automationId)) return res.status(400).json({ error: 'Automation ID is invalid.' })
+    const result = await runAutomationNow({
+      userId: req.user.id,
+      automationId: req.params.automationId,
+      runStep: ({ automation, ...stepContext }) => withUserMcpTools(
+        { userId: automation.user_id, database: pool },
+        () => executeAutomationStep({ ...stepContext, automation, database: pool }),
+      ),
+    })
+    res.status(result.status === 'running' ? 202 : 200).json(result)
   } catch (error) {
     next(error)
   }

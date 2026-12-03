@@ -137,6 +137,16 @@ export async function recoverStaleJobs({ database = pool } = {}) {
      WHERE status = 'running' AND cancel_requested_at IS NOT NULL
        AND (lease_expires_at IS NULL OR lease_expires_at <= now())`,
   )
+  await database.query(
+    `UPDATE automation_runs
+     SET status='cancelled', error='Scheduled task was cancelled.', completed_at=now()
+     WHERE status='running' AND id IN (
+     SELECT NULLIF(input->>'automation_run_id', '')::uuid
+     FROM jobs
+     WHERE status='cancelled' AND cancel_requested_at IS NOT NULL
+       AND input->>'automation_run_id' IS NOT NULL
+     )`,
+  )
   const { rows } = await database.query(
     `UPDATE jobs
      SET status = CASE WHEN attempts >= 3 THEN 'failed' ELSE 'queued' END,
@@ -170,6 +180,16 @@ export async function markRunningJobCancelled({ jobId, workerId, database = pool
      WHERE id = $1 AND lease_owner = $2 AND status = 'running' AND cancel_requested_at IS NOT NULL`,
     [jobId, workerId],
   )
+  if (rowCount) {
+    await database.query(
+      `UPDATE automation_runs
+       SET status='cancelled', error='Scheduled task was cancelled.', completed_at=now()
+       WHERE status='running' AND id = (
+         SELECT NULLIF(input->>'automation_run_id', '')::uuid FROM jobs WHERE id=$1
+       )`,
+      [jobId],
+    )
+  }
   return rowCount > 0
 }
 
@@ -204,6 +224,14 @@ export async function cancelOwnedJob({ userId, jobId, database = pool }) {
            progress = '{"stage":"cancelled","message":"Task cancelled."}'::jsonb,
            completed_at = now(), updated_at = now()
          WHERE id = $1`,
+        [jobId],
+      )
+      await client.query(
+        `UPDATE automation_runs
+         SET status='cancelled', error='Scheduled task was cancelled.', completed_at=now()
+         WHERE status='running' AND id = (
+           SELECT NULLIF(input->>'automation_run_id', '')::uuid FROM jobs WHERE id=$1
+         )`,
         [jobId],
       )
       if (job.agent_run_id) {

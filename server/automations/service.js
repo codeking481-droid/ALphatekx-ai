@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { pool } from '../db/pool.js'
 import { log } from '../observability/logger.js'
 import { getTool, registerTool } from '../tools/registry.js'
-import { submitChatJob } from '../jobs/service.js'
+import { cancelOwnedJob, submitChatJob } from '../jobs/service.js'
 
 export function parseAutomationRequest(message, timezone = null, now = new Date()) {
   if (typeof message !== 'string') return null
@@ -107,6 +107,9 @@ export async function createAutomation({
   const nextRunAt = triggerType === 'schedule'
     ? nextScheduledRun(schedule, timezone, new Date())
     : null
+  if (triggerType === 'schedule' && schedule.kind === 'once' && !nextRunAt) {
+    throw Object.assign(new Error('The one-time schedule must be in the future.'), { status: 400 })
+  }
   const { rows } = await database.query(
     `INSERT INTO automations
       (user_id, project_id, name, trigger_type, schedule, timezone, steps, conditions, status, next_run_at)
@@ -116,6 +119,39 @@ export async function createAutomation({
       JSON.stringify(steps), JSON.stringify(conditions), status, nextRunAt],
   )
   return rows[0]
+}
+
+export async function createScheduledAutomation({
+  userId,
+  projectId = null,
+  name,
+  task,
+  schedule,
+  timezone = 'UTC',
+  database = pool,
+}) {
+  const prompt = typeof task === 'string' ? task.trim() : ''
+  if (!prompt || prompt.length > 2000) {
+    throw Object.assign(new Error('Task must be between 1 and 2000 characters.'), { status: 400 })
+  }
+  const label = typeof name === 'string' && name.trim()
+    ? name.trim()
+    : prompt.replace(/\s+/g, ' ').slice(0, 120)
+  return createAutomation({
+    userId,
+    projectId,
+    name: label,
+    triggerType: 'schedule',
+    schedule,
+    timezone,
+    steps: [{
+      toolId: 'biz_chat_task',
+      input: { prompt },
+      description: 'Run this task through Biz and require approval for external actions.',
+    }],
+    status: 'active',
+    database,
+  })
 }
 
 export async function listAutomations({ userId, database = pool } = {}) {
@@ -152,6 +188,9 @@ export async function updateAutomation({ userId, automationId, patch, database =
   const nextRunAt = status === 'active' && current.trigger_type === 'schedule'
     ? nextScheduledRun(schedule, timezone, new Date())
     : null
+  if (status === 'active' && schedule?.kind === 'once' && !nextRunAt) {
+    throw Object.assign(new Error('This one-time job is in the past. Use Run now or choose a future time.'), { status: 400 })
+  }
   const { rows } = await database.query(
     `UPDATE automations
      SET name=$3, schedule=$4::jsonb, timezone=$5, steps=$6::jsonb, conditions=$7::jsonb,
@@ -170,6 +209,18 @@ export async function deleteAutomation({ userId, automationId, database = pool }
      WHERE id=$1 AND user_id=$2 AND status <> 'deleted'`,
     [automationId, userId],
   )
+  if (rowCount) {
+    const { rows } = await database.query(
+      `SELECT j.id
+       FROM jobs j
+       JOIN automation_runs r ON r.id::text = j.input->>'automation_run_id'
+       WHERE r.automation_id=$1 AND r.user_id=$2
+         AND j.user_id=$2
+         AND j.status IN ('queued', 'running', 'waiting_approval')`,
+      [automationId, userId],
+    )
+    for (const job of rows) await cancelOwnedJob({ userId, jobId: job.id, database })
+  }
   return rowCount > 0
 }
 
@@ -205,26 +256,29 @@ export async function processDueAutomations({
     const maxRuns = Number(automation.schedule?.maxRuns) || null
     let nextRunAt = maxRuns && runNumber >= maxRuns
       ? null
-      : nextScheduledRun(automation.schedule, automation.timezone, now)
+      : automation.schedule?.kind === 'once'
+        ? null
+        : nextScheduledRun(automation.schedule, automation.timezone, now)
     if (nextRunAt && automation.schedule?.endAt && Date.parse(nextRunAt) > Date.parse(automation.schedule.endAt)) {
       nextRunAt = null
     }
-    const claimed = await database.query(
-      `UPDATE automations SET next_run_at=$3,
-         status=CASE WHEN $3 IS NULL AND schedule ? 'maxRuns' THEN 'completed' ELSE status END,
-         updated_at=now()
-       WHERE id=$1 AND user_id=$2 AND status='active' AND next_run_at=$4
+    const run = await database.query(
+      `WITH claimed AS (
+         UPDATE automations SET next_run_at=$3,
+           status=CASE WHEN $3 IS NULL AND
+             (schedule ? 'maxRuns' OR schedule->>'kind' = 'once' OR schedule ? 'endAt')
+             THEN 'completed' ELSE status END,
+           updated_at=now()
+         WHERE id=$1 AND user_id=$2 AND status='active' AND next_run_at=$4
+         RETURNING id, user_id
+       )
+       INSERT INTO automation_runs
+         (automation_id, user_id, status, scheduled_for, what_was_done)
+       SELECT id, user_id, 'running', $4, '[]'::jsonb FROM claimed
        RETURNING id`,
       [automation.id, automation.user_id, nextRunAt, automation.next_run_at],
     )
-    if (!claimed.rowCount) continue
-    const run = await database.query(
-      `INSERT INTO automation_runs
-        (automation_id, user_id, status, scheduled_for, what_was_done)
-       VALUES ($1,$2,'running',$3,'[]'::jsonb)
-       RETURNING id`,
-      [automation.id, automation.user_id, automation.next_run_at],
-    )
+    if (!run.rowCount) continue
     try {
       const whatWasDone = await runAutomationSteps({ automation, now, runStep, runId: run.rows[0].id, runNumber, database })
       const awaitingChatJobs = whatWasDone.some((item) => item.result?.queued === true)
@@ -246,6 +300,75 @@ export async function processDueAutomations({
     }
   }
   return results
+}
+
+export async function runAutomationNow({
+  userId,
+  automationId,
+  database = pool,
+  now = new Date(),
+  runStep = executeAutomationStep,
+}) {
+  const client = await database.connect()
+  let automation
+  let runId
+  let runNumber
+  try {
+    await client.query('BEGIN')
+    const found = await client.query(
+      `SELECT * FROM automations
+       WHERE id=$1 AND user_id=$2 AND status <> 'deleted'
+       FOR UPDATE`,
+      [automationId, userId],
+    )
+    automation = found.rows[0]
+    if (!automation) {
+      throw Object.assign(new Error('Automation not found.'), { status: 404 })
+    }
+    const count = await client.query(
+      'SELECT count(*)::integer AS runs_done FROM automation_runs WHERE automation_id=$1 AND user_id=$2',
+      [automationId, userId],
+    )
+    runNumber = (Number(count.rows[0]?.runs_done) || 0) + 1
+    const inserted = await client.query(
+      `INSERT INTO automation_runs
+        (automation_id, user_id, status, scheduled_for, what_was_done)
+       VALUES ($1,$2,'running',$3,'[]'::jsonb)
+       RETURNING id`,
+      [automationId, userId, now],
+    )
+    runId = inserted.rows[0]?.id
+    if (!runId) throw new Error('The automation run could not be recorded.')
+    await client.query('COMMIT')
+  } catch (error) {
+    await client.query('ROLLBACK')
+    throw error
+  } finally {
+    client.release()
+  }
+
+  try {
+    const whatWasDone = await runAutomationSteps({ automation, now, runStep, runId, runNumber, database })
+    const awaitingChatJobs = whatWasDone.some((item) => item.result?.queued === true)
+    const status = awaitingChatJobs ? 'running' : 'success'
+    await database.query(
+      `UPDATE automation_runs
+       SET status=$3, what_was_done=$4::jsonb,
+           completed_at=CASE WHEN $3='success' THEN now() ELSE NULL END
+       WHERE id=$1 AND user_id=$2 AND status='running'`,
+      [runId, userId, status, JSON.stringify(whatWasDone)],
+    )
+    return { id: runId, automationId, status, proof: whatWasDone }
+  } catch (error) {
+    await database.query(
+      `UPDATE automation_runs
+       SET status='failed', error=$3, completed_at=now()
+       WHERE id=$1 AND user_id=$2 AND status='running'`,
+      [runId, userId, error.message || 'Automation step failed'],
+    )
+    log('error', 'automation.run.failed', { automationId, runId, userId, message: error.message })
+    throw error
+  }
 }
 
 async function runAutomationSteps({ automation, now, runStep, runId, runNumber, database }) {
@@ -341,12 +464,20 @@ export async function executeAutomationStep({ automation, step, runId, runNumber
 
 export function nextScheduledRun(schedule, timezone, now = new Date()) {
   if (!schedule || typeof schedule !== 'object') return null
+  const zone = validTimezone(timezone)
+  if (!zone) throw Object.assign(new Error('Automation timezone is invalid.'), { status: 400 })
+  if (schedule.kind === 'once') {
+    const parts = parseLocalDateTime(schedule.at)
+    const runAt = localTimeToUtc(parts.year, parts.month, parts.day, parts.hour, parts.minute, zone)
+    return runAt > now ? runAt.toISOString() : null
+  }
+  if (schedule.kind === 'cron') return nextCronOccurrence(schedule.expression, zone, now).toISOString()
   if (schedule.startAt) {
     const startAt = new Date(schedule.startAt)
     if (!Number.isFinite(startAt.getTime())) throw new Error('The automation start date is invalid.')
     if (startAt > now) return startAt.toISOString()
   }
-  return nextLocalOccurrence(schedule, validTimezone(timezone), now).toISOString()
+  return nextLocalOccurrence(schedule, zone, now).toISOString()
 }
 
 function nextLocalOccurrence(schedule, timezone, now) {
@@ -359,12 +490,114 @@ function nextLocalOccurrence(schedule, timezone, now) {
   for (let offset = 0; offset <= 14; offset += 1) {
     const candidateDay = new Date(day.getTime() + offset * 86400000)
     if (targetWeekday !== null && candidateDay.getUTCDay() !== targetWeekday) continue
-    if (targetWeekday === null && offset < 0) continue
     const local = localTimeToUtc(candidateDay.getUTCFullYear(), candidateDay.getUTCMonth() + 1,
       candidateDay.getUTCDate(), hour, minute, zone)
     if (local > now) return local
   }
   throw new Error('Could not compute automation schedule.')
+}
+
+function nextCronOccurrence(expression, timezone, now) {
+  const cron = parseCronExpression(expression)
+  const current = zonedParts(now, timezone)
+  const today = Date.UTC(current.year, current.month - 1, current.day)
+  const dayOfMonthWildcard = expression.trim().split(/\s+/)[2] === '*'
+  const dayOfWeekWildcard = expression.trim().split(/\s+/)[4] === '*'
+
+  for (let offset = 0; offset <= 366 * 8; offset += 1) {
+    const date = new Date(today + offset * 86400000)
+    const month = date.getUTCMonth() + 1
+    const dayOfMonth = date.getUTCDate()
+    const dayOfWeek = date.getUTCDay()
+    if (!cron.month.has(month)) continue
+    const matchesDay = dayOfMonthWildcard && dayOfWeekWildcard
+      ? true
+      : dayOfMonthWildcard
+        ? cron.dayOfWeek.has(dayOfWeek)
+        : dayOfWeekWildcard
+          ? cron.dayOfMonth.has(dayOfMonth)
+          : cron.dayOfMonth.has(dayOfMonth) || cron.dayOfWeek.has(dayOfWeek)
+    if (!matchesDay) continue
+
+    for (const hour of cron.hour) {
+      for (const minute of cron.minute) {
+        const candidate = localTimeToUtc(
+          date.getUTCFullYear(),
+          month,
+          dayOfMonth,
+          hour,
+          minute,
+          timezone,
+        )
+        if (candidate > now) return candidate
+      }
+    }
+  }
+  throw Object.assign(new Error('Could not find a matching cron occurrence within eight years.'), { status: 400 })
+}
+
+function parseCronExpression(expression) {
+  if (typeof expression !== 'string') throw Object.assign(new Error('Cron expression is invalid.'), { status: 400 })
+  const fields = expression.trim().split(/\s+/)
+  if (fields.length !== 5) throw Object.assign(new Error('Cron expression must have five fields: minute hour day month weekday.'), { status: 400 })
+  return {
+    minute: parseCronField(fields[0], 0, 59),
+    hour: parseCronField(fields[1], 0, 23),
+    dayOfMonth: parseCronField(fields[2], 1, 31),
+    month: parseCronField(fields[3], 1, 12),
+    dayOfWeek: parseCronField(fields[4], 0, 7, true),
+  }
+}
+
+function parseCronField(field, minimum, maximum, weekday = false) {
+  const values = new Set()
+  for (const part of field.split(',')) {
+    const [range, rawStep] = part.split('/')
+    if (!range || (rawStep !== undefined && (!/^\d+$/.test(rawStep) || Number(rawStep) < 1))) {
+      throw Object.assign(new Error('Cron field contains an invalid step.'), { status: 400 })
+    }
+    const step = rawStep === undefined ? 1 : Number(rawStep)
+    let start
+    let end
+    if (range === '*') {
+      start = minimum
+      end = maximum
+    } else if (/^\d+-\d+$/.test(range)) {
+      [start, end] = range.split('-').map(Number)
+    } else if (/^\d+$/.test(range)) {
+      start = Number(range)
+      end = rawStep === undefined ? start : maximum
+    } else {
+      throw Object.assign(new Error('Cron field contains an invalid range.'), { status: 400 })
+    }
+    if (start < minimum || end > maximum || start > end) {
+      throw Object.assign(new Error('Cron field value is outside its allowed range.'), { status: 400 })
+    }
+    for (let value = start; value <= end; value += step) {
+      values.add(weekday && value === 7 ? 0 : value)
+    }
+  }
+  if (!values.size) throw Object.assign(new Error('Cron field does not select any times.'), { status: 400 })
+  return new Set([...values].sort((left, right) => left - right))
+}
+
+function parseLocalDateTime(value) {
+  const match = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})$/.exec(value || '')
+  if (!match) throw Object.assign(new Error('One-time schedule must use YYYY-MM-DDTHH:mm local time.'), { status: 400 })
+  const [, yearText, monthText, dayText, hourText, minuteText] = match
+  const parts = {
+    year: Number(yearText),
+    month: Number(monthText),
+    day: Number(dayText),
+    hour: Number(hourText),
+    minute: Number(minuteText),
+  }
+  const check = new Date(Date.UTC(parts.year, parts.month - 1, parts.day))
+  if (check.getUTCFullYear() !== parts.year || check.getUTCMonth() + 1 !== parts.month ||
+    check.getUTCDate() !== parts.day || parts.hour > 23 || parts.minute > 59) {
+    throw Object.assign(new Error('One-time schedule contains an invalid date or time.'), { status: 400 })
+  }
+  return parts
 }
 
 function zonedParts(date, timezone) {
@@ -416,12 +649,23 @@ function extractAutomationPrompt(text, timeMatch) {
 function validateAutomation({ name, triggerType, schedule, timezone, steps, conditions }) {
   if (typeof name !== 'string' || !name.trim() || name.length > 120) throw Object.assign(new Error('Automation name is invalid.'), { status: 400 })
   if (!['schedule', 'event'].includes(triggerType)) throw Object.assign(new Error('Automation trigger is invalid.'), { status: 400 })
-  validTimezone(timezone)
-  if (triggerType === 'schedule' &&
-    (!schedule || !['daily', 'weekly'].includes(schedule.kind) ||
-      !Number.isInteger(Number(schedule.hour)) || Number(schedule.hour) < 0 || Number(schedule.hour) > 23 ||
-      !Number.isInteger(Number(schedule.minute || 0)) || Number(schedule.minute || 0) < 0 || Number(schedule.minute || 0) > 59)) {
-    throw Object.assign(new Error('Automation schedule is invalid.'), { status: 400 })
+  if (!validTimezone(timezone)) throw Object.assign(new Error('Automation timezone is invalid.'), { status: 400 })
+  if (triggerType === 'schedule') {
+    if (!schedule || typeof schedule !== 'object') throw Object.assign(new Error('Automation schedule is invalid.'), { status: 400 })
+    if (['daily', 'weekly'].includes(schedule.kind)) {
+      if (!Number.isInteger(Number(schedule.hour)) || Number(schedule.hour) < 0 || Number(schedule.hour) > 23 ||
+        !Number.isInteger(Number(schedule.minute || 0)) || Number(schedule.minute || 0) < 0 || Number(schedule.minute || 0) > 59 ||
+        (schedule.kind === 'weekly' && (!Number.isInteger(Number(schedule.weekday)) ||
+          Number(schedule.weekday) < 0 || Number(schedule.weekday) > 6))) {
+        throw Object.assign(new Error('Automation schedule is invalid.'), { status: 400 })
+      }
+    } else if (schedule.kind === 'once') {
+      parseLocalDateTime(schedule.at)
+    } else if (schedule.kind === 'cron') {
+      parseCronExpression(schedule.expression)
+    } else {
+      throw Object.assign(new Error('Automation schedule is invalid.'), { status: 400 })
+    }
   }
   if (schedule?.maxRuns !== undefined &&
     (!Number.isInteger(schedule.maxRuns) || schedule.maxRuns < 2 || schedule.maxRuns > 30)) {

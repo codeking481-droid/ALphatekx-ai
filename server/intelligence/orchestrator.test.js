@@ -128,6 +128,7 @@ function createDatabase({
     persistedTasks: [],
     toolExecutions: [],
     approvals: [],
+    automationApprovals: [],
     completedJobs: [],
     pendingApprovalContext,
     connectedConnectors,
@@ -232,7 +233,7 @@ function createDatabase({
   }
 
   async function connect() {
-    const pending = { messages: [], memories: [], tasks: [], auditEvents: [], toolExecutions: [], approvals: [] }
+    const pending = { messages: [], memories: [], tasks: [], auditEvents: [], toolExecutions: [], approvals: [], automationApprovals: [] }
     return {
       async query(sql, values = []) {
         if (sql === 'BEGIN') return { rowCount: 0, rows: [] }
@@ -243,6 +244,7 @@ function createDatabase({
           pending.auditEvents.length = 0
           pending.toolExecutions.length = 0
           pending.approvals.length = 0
+          pending.automationApprovals.length = 0
           return { rowCount: 0, rows: [] }
         }
         if (sql === 'COMMIT') {
@@ -253,6 +255,7 @@ function createDatabase({
           state.auditEvents.push(...pending.auditEvents)
           state.toolExecutions.push(...pending.toolExecutions)
           state.approvals.push(...pending.approvals)
+          state.automationApprovals.push(...pending.automationApprovals)
           return { rowCount: 0, rows: [] }
         }
         if (sql.includes('SELECT a.id, a.status, a.expires_at')) {
@@ -407,6 +410,10 @@ function createDatabase({
           run.taskId = values[1]
           if (values[2]) Object.assign(run.input, JSON.parse(values[2]))
           return { rowCount: 1, rows: [{ id: run.id }] }
+        }
+        if (sql.includes('UPDATE automation_runs SET approval_id')) {
+          pending.automationApprovals.push({ runId: values[0], approvalId: values[1], userId: values[2] })
+          return { rowCount: 1, rows: [] }
         }
         if (sql.includes('INSERT INTO audit_logs')) {
           pending.auditEvents.push(values)
@@ -591,6 +598,7 @@ async function request({
   workerId = null,
   attachments = [],
   directMode = false,
+  automationRunId = null,
   skillResolver,
 }) {
   const previousReviews = process.env.AI_REVIEW_PROVIDERS
@@ -606,6 +614,7 @@ async function request({
       clarificationAnswers,
       attachments,
       directMode,
+      automationRunId,
       now,
       timezone,
       database,
@@ -1293,6 +1302,33 @@ test('LinkedIn planner leakage is replaced with a generated topic draft before a
   assert.match(approvedText, /What is one anime story/)
   assert.notEqual(approvedText, 'anime')
   assert.equal(database.state.approvals[0].status, 'pending')
+})
+
+test('scheduled LinkedIn work records its approval on the originating automation run', async () => {
+  const database = createDatabase()
+  const { registry } = createRegistry({
+    handlers: {
+      'mock-primary': {
+        planning: () => ({ text: JSON.stringify(linkedInPostGraph('A useful update about our launch.')) }),
+      },
+    },
+  })
+
+  const result = await request({
+    database,
+    registry,
+    message: 'Post about our launch on LinkedIn.',
+    automationRunId: 'automation-run-1',
+    skillResolver: async () => [],
+  })
+
+  assert.equal(result.execution.status, 'awaiting_approval')
+  assert.equal(database.state.approvals[0].status, 'pending')
+  assert.deepEqual(database.state.automationApprovals, [{
+    runId: 'automation-run-1',
+    approvalId: database.state.approvals[0].id,
+    userId: USER_ID,
+  }])
 })
 
 test('motion generation uses a matched Skill for a stickman video request', async () => {

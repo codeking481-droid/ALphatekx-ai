@@ -1,6 +1,14 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { claimNextJob, failJob, getOwnedJob, getRecentJobNotifications, submitChatJob } from './service.js'
+import {
+  cancelOwnedJob,
+  claimNextJob,
+  failJob,
+  getOwnedJob,
+  getRecentJobNotifications,
+  markRunningJobCancelled,
+  submitChatJob,
+} from './service.js'
 
 test('chat submission persists the input and structured clarification answers in a queued job', async () => {
   let inserted
@@ -93,4 +101,43 @@ test('a failed scheduled chat job marks its automation run failed', async () => 
   assert.equal(failed, true)
   assert.match(statements[1], /UPDATE automation_runs/)
   assert.match(statements[1], /automation_run_id/)
+})
+
+test('cancelling a queued scheduled job also completes its automation run as cancelled', async () => {
+  const statements = []
+  const client = {
+    async query(sql) {
+      statements.push(sql)
+      if (sql.startsWith('SELECT id, status, agent_run_id')) {
+        return { rows: [{ id: 'job-1', status: 'queued', agent_run_id: null }] }
+      }
+      return { rows: [], rowCount: 1 }
+    },
+    release() {},
+  }
+  const database = { async connect() { return client } }
+
+  const result = await cancelOwnedJob({ userId: 'user-1', jobId: 'job-1', database })
+
+  assert.equal(result.status, 'cancelled')
+  assert.ok(statements.some((sql) => /UPDATE automation_runs/.test(sql)))
+})
+
+test('a running scheduled job marks its automation run cancelled when the worker acknowledges cancellation', async () => {
+  const statements = []
+  const database = {
+    async query(sql) {
+      statements.push(sql)
+      return { rowCount: 1, rows: [] }
+    },
+  }
+
+  const cancelled = await markRunningJobCancelled({
+    jobId: 'job-1',
+    workerId: 'worker-1',
+    database,
+  })
+
+  assert.equal(cancelled, true)
+  assert.match(statements[1], /UPDATE automation_runs/)
 })

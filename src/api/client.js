@@ -269,8 +269,10 @@ export const api = {
   automations: {
     list: () => request('/api/automations'),
     get: (id) => request(`/api/automations/${encodeURIComponent(id)}`),
+    create: (automation) => request('/api/automations', { method: 'POST', body: automation }),
     update: (id, patch) => request(`/api/automations/${encodeURIComponent(id)}`, { method: 'PATCH', body: patch }),
     remove: (id) => request(`/api/automations/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+    run: (id) => request(`/api/automations/${encodeURIComponent(id)}/run`, { method: 'POST' }),
     runs: (id) => request(`/api/automations/${encodeURIComponent(id)}/runs`),
   },
   conversations: {
