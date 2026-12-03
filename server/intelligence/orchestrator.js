@@ -216,6 +216,71 @@ export async function processChatRequest({
   })
   const registeredTools = connectedToolContext.tools.filter(({ id }) =>
     computerMode !== 'biz' || !id.startsWith('computer_'))
+  if (isToolInventoryRequest(intentMessage)) {
+    const reply = formatAvailableTools(registeredTools)
+    return persistRecentHistoryReply({
+      userId,
+      requestId,
+      conversationId,
+      projectId: context.projectId || projectId,
+      message,
+      reply,
+      count: 0,
+      attachments,
+      activeTask: context.activeTask,
+      database,
+      signal,
+      jobId,
+      workerId,
+      auditEvent: 'conversation.tools.listed',
+      auditDetails: { request_id: requestId, tool_count: registeredTools.length },
+      progressMessage: 'The enabled tools for this account were listed.',
+    })
+  }
+  const explicitToolRequest = findExplicitToolRequest(intentMessage, registeredTools)
+  const explicitMcpRequest = /\bMCP\b/i.test(intentMessage) ||
+    explicitToolRequest.tools.some((tool) => tool.connector === 'mcp')
+  if (explicitMcpRequest && !connectedToolContext.connected.mcp && !explicitToolRequest.tools.length) {
+    return persistRecentHistoryReply({
+      userId,
+      requestId,
+      conversationId,
+      projectId: context.projectId || projectId,
+      message,
+      reply: 'That tool is not connected. Connect it first in Connections. I have not run it.',
+      count: 0,
+      attachments,
+      activeTask: context.activeTask,
+      database,
+      signal,
+      jobId,
+      workerId,
+      auditEvent: 'conversation.mcp_tool.unavailable',
+      auditDetails: { request_id: requestId },
+      progressMessage: 'MCP tool availability was checked.',
+    })
+  }
+  if (explicitToolRequest.isExplicit && !explicitToolRequest.tools.length) {
+    const requested = explicitToolRequest.reference.replace(/[\r\n]/g, ' ').slice(0, 100)
+    return persistRecentHistoryReply({
+      userId,
+      requestId,
+      conversationId,
+      projectId: context.projectId || projectId,
+      message,
+      reply: `I don't have an enabled tool matching "${requested}". Connect it first in Connections or enable it on its MCP server. I have not run a tool.`,
+      count: 0,
+      attachments,
+      activeTask: context.activeTask,
+      database,
+      signal,
+      jobId,
+      workerId,
+      auditEvent: 'conversation.tool.unavailable',
+      auditDetails: { request_id: requestId },
+      progressMessage: 'The requested tool was not found in the enabled tool registry.',
+    })
+  }
   const imageGenerationRequest = /\b(?:generate|create|make|draw|render|produce)\b[\s\S]{0,80}\b(?:image|picture|photo|illustration|artwork)\b/i
     .test(intentMessage) && !/\bprompt\b/i.test(intentMessage)
   const imagePrompt = extractImagePrompt(intentMessage)
@@ -241,12 +306,15 @@ export async function processChatRequest({
       progressMessage: 'The image request needs a subject before any tool can run.',
     })
   }
-  const imageMcpTool = registeredTools.find((tool) =>
-    tool.connector === 'mcp' && isImageGenerationMcpTool(tool))
+  const imageMcpTool = explicitToolRequest.isExplicit
+    ? explicitToolRequest.tools.find((tool) =>
+        tool.connector === 'mcp' && isImageGenerationMcpTool(tool))
+    : registeredTools.find((tool) =>
+        tool.connector === 'mcp' && isImageGenerationMcpTool(tool))
   const imageMcpInput = imageGenerationRequest && imageMcpTool
     ? buildImageMcpInput(getTool(imageMcpTool.id), intentMessage)
     : null
-  if (imageGenerationRequest && !imageMcpTool) {
+  if (imageGenerationRequest && !imageMcpTool && !explicitToolRequest.tools.length) {
     return persistRecentHistoryReply({
       userId,
       requestId,
@@ -288,9 +356,10 @@ export async function processChatRequest({
       progressMessage: 'Image MCP input requirements were checked.',
     })
   }
-  const explicitMcpRequest = /\bMCP\b/i.test(intentMessage)
   const requestedMcpTools = explicitMcpRequest
-    ? matchRequestedMcpTools(intentMessage, registeredTools.filter((tool) => tool.connector === 'mcp'))
+    ? explicitToolRequest.tools.some((tool) => tool.connector === 'mcp')
+      ? explicitToolRequest.tools.filter((tool) => tool.connector === 'mcp')
+      : matchRequestedMcpTools(intentMessage, registeredTools.filter((tool) => tool.connector === 'mcp'))
     : []
   timezone = resolveTimezone({ browserTimezone: timezone, message, clarificationAnswers })
   const hasMotionLanguage = /\b(?:animation|motion graphics?|video|graphic)\b/i.test(intentMessage)
@@ -597,7 +666,7 @@ export async function processChatRequest({
             : googleDriveIntent && !connectedToolContext.connected.drive
               ? getUnavailableConnectorReply('drive')
               : explicitMcpRequest && !connectedToolContext.connected.mcp
-                ? getUnavailableConnectorReply('mcp')
+                ? 'That tool is not connected. Connect it first in Connections. I have not run it.'
             : null
   if (unavailableConnector) {
     return persistRecentHistoryReply({
@@ -620,7 +689,7 @@ export async function processChatRequest({
     })
   }
   if (explicitMcpRequest && connectedToolContext.connected.mcp && !requestedMcpTools.length) {
-    const reply = 'No enabled MCP tool matches that request. Enable a suitable tool in Connectors; I have not substituted another tool or claimed the MCP action was completed.'
+    const reply = 'No enabled MCP tool matches that request. Connect it first in Connections or enable the tool on its server. I have not run a tool.'
     return persistRecentHistoryReply({
       userId,
       requestId,
@@ -786,6 +855,13 @@ export async function processChatRequest({
     objective.clarificationQuestions = []
     objective.executionQuestions = []
   }
+  if (explicitToolRequest.isExplicit && explicitToolRequest.tools.length) {
+    objective.planningRequired = true
+    objective.requiresExternalAction = true
+    objective.riskClassification = explicitToolRequest.tools.some((tool) => tool.requiresApproval)
+      ? 'medium'
+      : 'low'
+  }
   if (compositeBizTask) {
     allowedToolIds = ['motion_graphics_create', 'biz_browser_browse', 'linkedin_post']
   } else if (bizBrowserIntent?.topic) {
@@ -922,6 +998,8 @@ export async function processChatRequest({
     allowedToolIds = pipedreamTimeTools.map((tool) => tool.id)
   } else if (googleDriveIntent) {
     allowedToolIds = driveToolIds
+  } else if (explicitToolRequest.isExplicit) {
+    allowedToolIds = explicitToolRequest.tools.map((tool) => tool.id)
   } else if (explicitMcpRequest) {
     allowedToolIds = requestedMcpTools.map((tool) => tool.id)
   } else if (timeNowRequest && timezone) {
@@ -936,7 +1014,7 @@ export async function processChatRequest({
     : registeredTools
   contextMessages.push({
     role: 'system',
-    content: `Connected and available tools (these are the only available tool capabilities; do not claim unlisted connectors):\n${requestTools.map(({ id, name, description, whenToUse, readOnly, needsApproval }) => `- ${id} (${name}; when to use: ${whenToUse}; read-only: ${readOnly}; needs approval: ${needsApproval}): ${description}`).join('\n')}`,
+    content: `Connected and available tools:\nTools available: ${formatAvailableTools(registeredTools)}\n\nTools enabled for this request (only use tools from this subset):\n${requestTools.map(({ id, name, description, whenToUse, readOnly, needsApproval }) => `- ${id} (${name}; when to use: ${whenToUse}; read-only: ${readOnly}; needs approval: ${needsApproval}): ${description}`).join('\n')}\n\nWhen filling a selected tool's schema, extract only the task-relevant details. Remove conversational setup, tool-selection wording, and unrelated provider/API-key status from free-text arguments. Never invent credentials or pass secrets unless the user explicitly supplied a schema-required value for the requested operation.`,
   })
   let activeProvider = understanding.provider
   let responseModel = understanding.model
@@ -1967,6 +2045,63 @@ function isHtmlArtifactRequest(message) {
     /\b(?:html5?|\.html)\b/i.test(message) &&
     /\b(?:create|make|build|generate|write)\b/i.test(message) &&
     /\b(?:file|game|page|site|app|animation)\b/i.test(message)
+}
+
+function isToolInventoryRequest(message) {
+  return /\b(?:what|which|list|show)\b.{0,50}\b(?:tools|mcp servers)\b|\b(?:tools|mcp servers)\s+available\b/i
+    .test(String(message || ''))
+}
+
+function formatAvailableTools(tools) {
+  if (!tools.length) return 'Tools available: none are connected and enabled. Connect a tool first in Connections.'
+  return `Tools available:\n${tools.map((tool) => {
+    const approval = tool.needsApproval ? 'approval required' : 'runs without approval'
+    const source = tool.mcpServerName ? `; MCP server: ${tool.mcpServerName}` : ''
+    return `- ${tool.name} [${tool.id}${source}; ${approval}]: ${tool.description}`
+  }).join('\n')}`
+}
+
+function findExplicitToolRequest(message, tools) {
+  const command = /\b(?:use|call|run|invoke|execute|try)\s+(?:the\s+)?(.+?)(?=\s+(?:to|with|for|on)\b|[,;.!?]|$)/i
+    .exec(String(message || ''))
+  if (!command) return { isExplicit: false, reference: '', tools: [] }
+  const reference = command[1]
+    .replace(/^(?:my|your|the)\s+/i, '')
+    .replace(/\s+(?:mcp(?:\s+(?:tool|server))?|tool|server)$/i, '')
+    .trim()
+  const normalizedReference = normalizeToolReference(reference)
+  if (!normalizedReference) return { isExplicit: false, reference, tools: [] }
+  const matches = tools.filter((tool) => {
+    const candidates = [
+      tool.name,
+      tool.id,
+      tool.mcpToolName,
+      ...(tool.mcpServerName && tool.mcpToolName
+        ? [`${tool.mcpServerName} ${tool.mcpToolName}`]
+        : []),
+    ].filter(Boolean).map(normalizeToolReference)
+    return candidates.some((candidate) =>
+      candidate === normalizedReference ||
+      candidate.includes(` ${normalizedReference} `) ||
+      ` ${normalizedReference} `.includes(` ${candidate} `) ||
+      candidate.endsWith(` ${normalizedReference}`))
+  })
+  if (!matches.length && /\bskill\b/i.test(reference)) {
+    return { isExplicit: false, reference, tools: [] }
+  }
+  const serverTools = matches.length ? matches : tools.filter((tool) =>
+    tool.connector === 'mcp' && tool.mcpServerName &&
+    normalizedReference === normalizeToolReference(tool.mcpServerName))
+  const isExplicit = serverTools.length > 0 ||
+    /\b(?:mcp|tool|server)\b/i.test(reference) ||
+    /[_-]/.test(reference) ||
+    /[a-z][A-Z]/.test(reference)
+  return { isExplicit, reference, tools: serverTools }
+}
+
+function normalizeToolReference(value) {
+  return String(value || '').replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+    .toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim().replace(/\s+/g, ' ')
 }
 
 function matchRequestedMcpTools(message, tools) {

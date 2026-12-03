@@ -1944,6 +1944,40 @@ test('capability questions receive the registered tool list without planning an 
     content.includes('describe general assistant capabilities and the connected tools confirmed in context')))
 })
 
+test('tool inventory requests show every enabled tool in the current account registry', async () => {
+  const unregisterMcpTool = registerTool({
+    id: 'mcp:test-server:search_repos',
+    name: 'github__search_repos',
+    connector: 'mcp',
+    mcpServerName: 'GitHub',
+    mcpToolName: 'search_repos',
+    description: 'Search repositories on the connected GitHub server.',
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+    permissions: ['tool:read'],
+    requiresApproval: false,
+    validate: () => true,
+    execute: async () => ({ repositories: [] }),
+  })
+  try {
+    const database = createDatabase()
+    const { registry, calls } = createRegistry()
+    const result = await request({
+      database,
+      registry,
+      message: 'What tools are available?',
+      skillResolver: async () => [],
+    })
+
+    assert.match(result.reply, /^Tools available:/)
+    assert.match(result.reply, /github__search_repos/)
+    assert.match(result.reply, /Search repositories on the connected GitHub server/)
+    assert.equal(calls.length, 0)
+    assert.equal(database.state.toolExecutions.length, 0)
+  } finally {
+    unregisterMcpTool()
+  }
+})
+
 test('Calendar creation clarification stops planning until the time and timezone are known', async () => {
   const database = createDatabase()
   const { registry, calls } = createRegistry()
@@ -2359,7 +2393,7 @@ test('an unmatched request uses normal chat without injecting an unrelated Skill
     content.includes('Matched optional skill birthday-card@1.0.0'))), false)
 })
 
-test('unmatched requests can use per-user MCP tools without needing a Skill', async () => {
+test('named MCP tools run without requiring the MCP acronym or a matching Skill', async () => {
   const unregister = registerTool({
     id: 'mcp_readonly_test',
     name: 'Read connected source',
@@ -2411,7 +2445,7 @@ test('unmatched requests can use per-user MCP tools without needing a Skill', as
     const result = await request({
       database,
       registry,
-      message: 'Look up the latest account summary from my connected source.',
+      message: 'Use read_connected_source to look up the latest account summary.',
       skillResolver: async () => [],
     })
 
@@ -2433,29 +2467,31 @@ test('unmatched requests can use per-user MCP tools without needing a Skill', as
   }
 })
 
-test('explicit MCP requests fail honestly when no MCP is connected', async () => {
+test('explicitly named unavailable tools prompt for Connections without claiming success', async () => {
   const database = createDatabase({ connectedConnectors: [] })
   const { registry } = createRegistry()
 
   const result = await request({
     database,
     registry,
-    message: 'Make a video with my video-generator MCP.',
+    message: 'Use video-generator tool to make a video.',
     skillResolver: async () => [],
   })
 
-  assert.match(result.reply, /MCP is not connected yet/)
-  assert.match(result.reply, /Connectors/)
+  assert.match(result.reply, /Connect it first in Connections/)
+  assert.match(result.reply, /have not run (?:it|a tool)/)
   assert.doesNotMatch(result.reply, /created|generated|done/i)
   assert.equal(database.state.toolExecutions.length, 0)
 })
 
-test('explicit MCP requests plan only matching connected MCP tools and preserve approval', async () => {
+test('explicit tool names select the matching MCP tool without requiring the MCP acronym', async () => {
   let executions = 0
   const unregisterVideo = registerTool({
     id: 'mcp_test_video_generate',
     name: 'Video Generator',
     connector: 'mcp',
+    mcpServerName: 'Video Service',
+    mcpToolName: 'generate_video',
     description: 'Generate a video file from a prompt using the connected video service.',
     inputSchema: {
       type: 'object',
@@ -2490,9 +2526,11 @@ test('explicit MCP requests plan only matching connected MCP tools and preserve 
             text: JSON.stringify(objective({ planningRequired: true })),
           }),
           planning: ({ messages }) => {
-            const toolCatalog = messages[0].content
+            const toolCatalog = messages.map(({ content }) => content).join('\n')
+            assert.match(toolCatalog, /Tools available:/)
             assert.match(toolCatalog, /mcp_test_video_generate/)
-            assert.doesNotMatch(toolCatalog, /mcp_test_calendar_list/)
+            assert.match(toolCatalog, /Tools enabled for this request/)
+            assert.match(toolCatalog, /mcp_test_calendar_list/)
             return {
               text: JSON.stringify({
                 tasks: [task('generate-video', {
@@ -2516,7 +2554,7 @@ test('explicit MCP requests plan only matching connected MCP tools and preserve 
     const result = await request({
       database,
       registry,
-      message: 'Make a video with my video-generator MCP.',
+      message: 'Use generate_video tool to make a short cinematic video.',
       skillResolver: async () => [],
     })
 
@@ -2524,6 +2562,9 @@ test('explicit MCP requests plan only matching connected MCP tools and preserve 
     assert.equal(database.state.toolExecutions[0].toolId, 'mcp_test_video_generate')
     assert.equal(executions, 0)
     assert.ok(calls.some(({ stage }) => stage === 'planning'))
+    assert.ok(calls.some(({ stage, messages }) =>
+      stage === 'planning' && messages.some(({ content }) =>
+        content.includes('mcp_test_calendar_list'))))
   } finally {
     unregisterVideo()
     unregisterCalendar()

@@ -448,6 +448,8 @@ function createMcpTool(
     id: toolId,
     name: exposedName,
     connector: 'mcp',
+    mcpServerName: server.name,
+    mcpToolName: tool.name,
     description: `${tool.description} (MCP server: ${server.name})`.slice(0, 2000),
     inputSchema: tool.inputSchema,
     permissions: [requiredPermission],
