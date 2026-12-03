@@ -9,7 +9,9 @@ const CONNECTOR_LABELS = Object.freeze({
   gmail: 'Gmail',
   calendar: 'Calendar',
   sheets: 'Sheets',
+  drive: 'Drive',
   linkedin: 'LinkedIn',
+  mcp: 'MCP',
 })
 
 const BUILTIN_LABELS = Object.freeze({
@@ -54,6 +56,7 @@ export async function getConnectedToolContext({ userId, database, tools = [] }) 
       (mcpConnected && mcpMatches(/\b(?:calendar|event|meeting)\b/i)),
     sheets: oauth.get('sheets') === 'connected' ||
       (mcpConnected && mcpMatches(/\b(?:sheets?|spreadsheet)\b/i)),
+    drive: mcpConnected && mcpMatches(/\b(?:google\s*)?drive\b/i),
     linkedin: Boolean(linkedinResult.rows?.length),
     mcp: mcpConnected,
   }
@@ -78,8 +81,6 @@ export async function getConnectedToolContext({ userId, database, tools = [] }) 
   const notConnected = Object.entries(CONNECTOR_LABELS)
     .filter(([connector]) => !connected[connector])
     .map(([, label]) => label)
-  if (!connected.mcp) notConnected.push('MCP')
-
   return {
     connected,
     tools: filteredTools,

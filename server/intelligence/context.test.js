@@ -109,12 +109,53 @@ test('retrieval keeps global preferences and selects keyword-relevant memories',
   ])
 })
 
+test('context returns the account profile name and a preferred first name', async () => {
+  const context = await retrieveContext({
+    userId: 'user-1',
+    database: {
+      async query(sql) {
+        if (sql.includes('FROM memory_records')) return { rows: [] }
+        if (sql.includes('FROM "user"')) {
+          return { rows: [{ name: '  Daniel   Thompson  ' }] }
+        }
+        return { rows: [] }
+      },
+    },
+  })
+
+  assert.equal(context.profileName, 'Daniel Thompson')
+  assert.equal(context.preferredName, 'Daniel')
+})
+
+test('memory recall requests include all available account and selected-project memories', async () => {
+  const memories = [
+    { project_id: null, kind: 'preference', content: 'Prefers direct answers.', source: 'chat:auto' },
+    { project_id: null, kind: 'fact', content: 'Works in product design.', source: 'chat:auto' },
+    { project_id: 'project-1', kind: 'project_context', content: 'SkinSnap targets the UK.', source: 'chat:auto' },
+  ]
+  const context = await retrieveContext({
+    userId: 'user-1',
+    projectId: 'project-1',
+    message: 'What do you remember about me?',
+    database: {
+      async query(sql) {
+        if (sql.includes('FROM projects')) return { rowCount: 1, rows: [{ name: 'SkinSnap' }] }
+        if (sql.includes('FROM memory_records')) return { rows: memories }
+        return { rows: [] }
+      },
+    },
+  })
+
+  assert.deepEqual(context.memories.map(({ content }) => content), memories.map(({ content }) => content))
+})
+
 test('context retrieval rejects a project not owned by the user', async () => {
   const database = {
     async query(sql) {
       if (sql.includes('FROM projects')) return { rowCount: 0, rows: [] }
       if (sql.includes('FROM tasks')) return { rows: [] }
       if (sql.includes('FROM attachments')) return { rows: [] }
+      if (sql.includes('FROM "user"')) return { rows: [] }
       assert.fail('Must not retrieve context for an unowned project')
     },
   }

@@ -1,5 +1,7 @@
 import express from 'express'
 import multer from 'multer'
+import { createReadStream } from 'node:fs'
+import path from 'node:path'
 import { fromNodeHeaders, toNodeHandler } from 'better-auth/node'
 import { auth } from '../auth/auth.js'
 import { requireUser } from '../auth/session.js'
@@ -45,6 +47,7 @@ import {
 } from '../google/oauth.js'
 import { getIntegrationCredentials, storeIntegrationCredentials, revokeIntegration } from '../integrations/service.js'
 import { registerFileTools } from '../tools/file-tools.js'
+import { resolveWorkspaceTarget } from '../tools/workspace.js'
 import { registerMotionGraphicsTool } from '../tools/motion-graphics.js'
 import { registerSkillCreateTool } from '../skills/skill-create.js'
 import { registerSkillTools } from '../skills/tools.js'
@@ -837,6 +840,52 @@ app.post('/api/files', requireUser, upload.single('file'), async (req, res, next
   try {
     if (!req.file) return res.status(400).json({ error: 'A file is required.' })
     res.status(201).json(await saveUpload({ userId: req.user.id, file: req.file }))
+  } catch (error) {
+    next(error)
+  }
+})
+
+app.get('/api/workspace/files', requireUser, async (req, res, next) => {
+  try {
+    const file = await resolveWorkspaceTarget({
+      workspaceDir: config.workspaceDir,
+      userId: req.user.id,
+      relativePath: req.query.path,
+    })
+    if (!file.stat.isFile()) return res.status(404).json({ error: 'Workspace file not found.' })
+    const filename = path.basename(file.relativePath)
+    res.set({
+      'Content-Type': 'application/octet-stream',
+      'Content-Length': file.stat.size,
+      'Content-Disposition': `attachment; filename*=UTF-8''${encodeURIComponent(filename)}`,
+      'X-Content-Type-Options': 'nosniff',
+      'Cache-Control': 'private, no-store',
+    })
+    createReadStream(file.path).on('error', next).pipe(res)
+  } catch (error) {
+    next(error)
+  }
+})
+
+app.get('/api/workspace/files/preview', requireUser, async (req, res, next) => {
+  try {
+    const file = await resolveWorkspaceTarget({
+      workspaceDir: config.workspaceDir,
+      userId: req.user.id,
+      relativePath: req.query.path,
+    })
+    if (!file.stat.isFile() || path.extname(file.relativePath).toLowerCase() !== '.html') {
+      return res.status(415).json({ error: 'Only workspace HTML files can be previewed.' })
+    }
+    res.set({
+      'Content-Type': 'text/html; charset=utf-8',
+      'Content-Length': file.stat.size,
+      'Content-Disposition': 'inline',
+      'Content-Security-Policy': "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; media-src data: blob:; font-src data:; connect-src 'none'; object-src 'none'; frame-src 'none'; worker-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'",
+      'X-Content-Type-Options': 'nosniff',
+      'Cache-Control': 'private, no-store',
+    })
+    createReadStream(file.path).on('error', next).pipe(res)
   } catch (error) {
     next(error)
   }

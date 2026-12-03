@@ -6,3 +6,9 @@ export function isBizIdentityQuestion(message) {
   return /^(?:(?:hi|hello|hey)[,!. ]+)?(?:what(?:'s| is) your name|who are you|are you (?:chatgpt|an? ai|a bot))[?.! ]*$/i
     .test(message.trim())
 }
+
+export function isUserNameQuestion(message) {
+  if (typeof message !== 'string') return false
+  return /^(?:what(?:'s| is) my name|do you know my name|what name should you call me)[?.! ]*$/i
+    .test(message.trim())
+}

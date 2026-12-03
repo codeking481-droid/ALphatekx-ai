@@ -172,7 +172,7 @@ test('Biz Browser searches, reads, and reports bounded evidence without enabling
     },
     waitForTimeout: async () => {},
     url: () => page.currentUrl,
-    locator: () => ({ innerText: async () => 'Pricing\nFree plan available for personal projects.' }),
+    locator: () => ({ innerText: async () => 'Pricing\nFree plan available for personal projects.\nPro costs $18 per month.' }),
   }
   const browser = {
     newContext: async (options) => {
@@ -197,6 +197,7 @@ test('Biz Browser searches, reads, and reports bounded evidence without enabling
 
   assert.equal(result.free, 'yes')
   assert.match(result.free_evidence[0], /Free plan/)
+  assert.ok(result.free_evidence.some((line) => line.includes('$18 per month')))
   assert.equal(result.url, 'https://dreamina.example/pricing')
   assert.ok(result.screenshot_bytes <= MAX_BIZ_BROWSER_SCREENSHOT_BYTES)
   assert.equal(javaScriptEnabled, false)

@@ -886,7 +886,8 @@ function getFreeEvidence(text) {
   const lines = text.split(/\r?\n/).map((line) => line.trim()).filter(Boolean)
   const evidence = lines.filter((line) =>
     /\b(?:free plan|free tier|free forever|free to use|free version|start free|free trial|no cost)\b/i.test(line) ||
-    /\b(?:paid plans?|pricing starts|starts at \$|subscription required)\b/i.test(line))
+    /\b(?:paid plans?|pricing starts|starts at \$|subscription required)\b/i.test(line) ||
+    /(?:[$€£]\s?\d[\d,.]*(?:\s*(?:\/|per)\s*(?:month|year|mo|yr))?|\b\d[\d,.]*\s*(?:USD|EUR|GBP)\b)/i.test(line))
     .slice(0, 5)
     .map((line) => line.slice(0, 280))
   if (evidence.some((line) => /\b(?:free plan|free tier|free forever|free to use|free version|start free|free trial|no cost)\b/i.test(line))) {

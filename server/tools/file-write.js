@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { rename, rm, writeFile } from 'node:fs/promises'
+import { readFile, rename, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { config } from '../config.js'
 import { registerTool } from './registry.js'
@@ -8,7 +8,7 @@ import { createWorkspaceTemporaryPath, getWorkspaceApprovalScope, isValidWorkspa
 export function registerFileWriteTool({ workspaceDir = config.workspaceDir } = {}) {
   return registerTool({
     id: 'file_write',
-    description: 'Create or replace a UTF-8 text file inside the current user workspace.',
+    description: 'Create a UTF-8 file in the current user workspace; new files are written directly and replacing an existing file requires approval.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -20,6 +20,14 @@ export function registerFileWriteTool({ workspaceDir = config.workspaceDir } = {
     },
     permissions: ['tool:approved'],
     requiresApproval: true,
+    requiresApprovalForInput: async ({ input, userId }) => {
+      const target = await prepareWorkspaceWriteTarget({
+        workspaceDir,
+        userId,
+        relativePath: input.path,
+      })
+      return target.exists
+    },
     retrySafe: false,
     approvalScope: getWorkspaceApprovalScope(workspaceDir),
     describeAction: (input) => `Write ${input.path} (${Buffer.byteLength(input.content, 'utf8')} bytes) in this workspace.`,
@@ -40,27 +48,39 @@ export function registerFileWriteTool({ workspaceDir = config.workspaceDir } = {
         userId,
         relativePath: input.path,
       })
-      const parent = path.dirname(target.path)
-      const temporaryPath = createWorkspaceTemporaryPath(parent)
-      try {
-        await writeFile(temporaryPath, input.content, { encoding: 'utf8', flag: 'wx', mode: 0o600 })
-        await rename(temporaryPath, target.path)
-      } catch (error) {
-        await rm(temporaryPath, { force: true })
-        throw error
+      if (target.exists) {
+        const temporaryPath = createWorkspaceTemporaryPath(path.dirname(target.path))
+        try {
+          await writeFile(temporaryPath, input.content, { encoding: 'utf8', flag: 'wx', mode: 0o600 })
+          await rename(temporaryPath, target.path)
+        } catch (error) {
+          await rm(temporaryPath, { force: true })
+          throw error
+        }
+      } else {
+        await writeFile(target.path, input.content, { encoding: 'utf8', flag: 'wx', mode: 0o600 })
       }
       const bytes = Buffer.byteLength(input.content, 'utf8')
+      const sha256 = createHash('sha256').update(input.content).digest('hex')
+      const persistedHash = createHash('sha256').update(await readFile(target.path)).digest('hex')
+      if (persistedHash !== sha256) throw new Error('Workspace file verification failed after writing.')
+      const url = `/api/workspace/files?path=${encodeURIComponent(target.relativePath)}`
+      const isHtml = path.extname(target.relativePath).toLowerCase() === '.html'
       return {
         path: target.relativePath,
         bytes,
-        sha256: createHash('sha256').update(input.content).digest('hex'),
+        sha256,
         action: target.exists ? 'updated' : 'created',
+        url,
+        ...(isHtml ? { previewUrl: `/api/workspace/files/preview?path=${encodeURIComponent(target.relativePath)}` } : {}),
       }
     },
     verifyResult: (result) => Boolean(result &&
       typeof result.path === 'string' &&
       Number.isInteger(result.bytes) &&
       /^[a-f0-9]{64}$/.test(result.sha256) &&
-      ['created', 'updated'].includes(result.action)),
+      ['created', 'updated'].includes(result.action) &&
+      typeof result.url === 'string' &&
+      (path.extname(result.path).toLowerCase() !== '.html' || typeof result.previewUrl === 'string')),
   })
 }

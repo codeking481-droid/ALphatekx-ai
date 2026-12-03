@@ -38,7 +38,13 @@ export async function executeTool({
   }
   const executionInput = JSON.parse(serializedInput)
   assertToolInput(tool, executionInput)
-  const preview = tool.requiresApproval && tool.prepareApproval
+  let approvalRequired = forceApproval || (tool.requiresApprovalForInput
+    ? await tool.requiresApprovalForInput({ userId, input: executionInput, database, signal })
+    : tool.requiresApproval)
+  if (typeof approvalRequired !== 'boolean') {
+    throw new TypeError(`Tool "${tool.id}" returned an invalid approval requirement.`)
+  }
+  const preview = approvalRequired && tool.prepareApproval
     ? await tool.prepareApproval({ userId, input: executionInput, database, signal })
     : null
   if (preview !== null && (!preview || typeof preview !== 'object' ||
@@ -49,7 +55,6 @@ export async function executeTool({
   const client = await database.connect()
   let execution
   let approvalId
-  let approvalRequired = tool.requiresApproval
   try {
     await client.query('BEGIN')
     const agent = await client.query(

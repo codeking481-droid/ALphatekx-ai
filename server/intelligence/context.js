@@ -46,7 +46,7 @@ export async function retrieveContext({ userId, conversationId, projectId = null
     projectTasks = tasks.rows || []
     projectFiles = files.rows || []
   }
-  const [history, pendingApprovalResult, memoryResult] = await Promise.all([
+  const [history, pendingApprovalResult, memoryResult, profileResult] = await Promise.all([
     conversationId
       ? database.query(
           `SELECT m.id, m.role, m.content, m.metadata
@@ -84,6 +84,10 @@ export async function retrieveContext({ userId, conversationId, projectId = null
          updated_at DESC LIMIT 100`,
       [userId, contextProjectId],
     ),
+    database.query(
+      'SELECT name FROM "user" WHERE id = $1',
+      [userId],
+    ),
   ])
   const messages = history.rows.reverse().map(({ id, role, content, metadata }) => ({
     id,
@@ -95,7 +99,14 @@ export async function retrieveContext({ userId, conversationId, projectId = null
   const activeTask = persistedTask.found
     ? persistedTask.task
     : activeTaskFromApproval(pendingApprovalResult.rows[0], messages)
-  const memories = selectRelevantMemories(memoryResult.rows, message, projectName, limit)
+  const recallingMemories = isMemoryRecallRequest(message)
+  const memories = selectRelevantMemories(
+    memoryResult.rows,
+    recallingMemories ? '' : message,
+    recallingMemories ? '' : projectName,
+    limit,
+  )
+  const profileName = normalizeProfileName(profileResult.rows?.[0]?.name)
   return {
     messages,
     pendingQuestion: findPendingQuestion(messages),
@@ -108,12 +119,25 @@ export async function retrieveContext({ userId, conversationId, projectId = null
       files: projectFiles,
     } : null,
     memories,
+    profileName,
+    preferredName: profileName?.split(' ')[0] || null,
     globalMemories: memories.filter((item) => item.project_id === null),
     projectMemories: contextProjectId
       ? memories.filter((item) => item.project_id === contextProjectId)
       : [],
     projectId: contextProjectId,
   }
+}
+
+function isMemoryRecallRequest(message) {
+  return typeof message === 'string' &&
+    /\b(?:what do you remember about me|what do you know about me|what have you remembered)\b/i.test(message)
+}
+
+function normalizeProfileName(value) {
+  if (typeof value !== 'string') return null
+  const name = value.trim().replace(/\s+/g, ' ').slice(0, 160)
+  return name || null
 }
 
 function findPendingQuestion(messages) {

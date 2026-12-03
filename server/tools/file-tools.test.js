@@ -35,6 +35,16 @@ test('file_write creates nested workspace files and file_read returns their text
 
     assert.equal(written.action, 'created')
     assert.equal(written.path, 'site/index.html')
+    assert.equal(written.url, `/api/workspace/files?path=${encodeURIComponent('site/index.html')}`)
+    assert.equal(written.previewUrl, `/api/workspace/files/preview?path=${encodeURIComponent('site/index.html')}`)
+    assert.equal(await getTool('file_write').requiresApprovalForInput({
+      userId,
+      input: { path: 'site/new.html', content: '<h1>New</h1>' },
+    }), false)
+    assert.equal(await getTool('file_write').requiresApprovalForInput({
+      userId,
+      input: { path: 'site/index.html', content: '<h1>Replacement</h1>' },
+    }), true)
     assert.equal(read.content, '<button>Hello AlphaTekx</button>')
     assert.equal(read.bytes, Buffer.byteLength(read.content))
     assert.equal(await readFile(path.join(userWorkspace(workspaceDir, userId), 'site', 'index.html'), 'utf8'), read.content)
@@ -109,6 +119,7 @@ test('file_write is approval-gated and internal tool metadata is not exposed to 
       /site\/index\.html/,
     )
     assert.equal(Object.hasOwn(tools.file_write, 'approvalScope'), false)
+    assert.equal(Object.hasOwn(tools.file_write, 'requiresApprovalForInput'), false)
     assert.equal(tools.file_read.requiresApproval, false)
     assert.equal(tools.file_list.requiresApproval, false)
     assert.equal(getTool('file_write').validate({ path: '../outside.txt', content: 'blocked' }), false)

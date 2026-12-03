@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { createHash, randomUUID } from 'node:crypto'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { ProviderError } from '../providers/errors.js'
@@ -111,6 +112,7 @@ function createDatabase({
   history = [],
   memories = [],
   attachments = [],
+  profileName = null,
   pendingApprovalContext = null,
   connectedConnectors = ['gmail', 'calendar', 'sheets', 'linkedin', 'mcp'],
 } = {}) {
@@ -149,6 +151,9 @@ function createDatabase({
       return { rows: state.pendingApprovalContext ? [state.pendingApprovalContext] : [] }
     }
     if (sql.includes('FROM memory_records')) return { rows: memories }
+    if (sql.includes('FROM "user"')) {
+      return { rows: profileName ? [{ name: profileName }] : [] }
+    }
     if (sql.includes('FROM oauth_tokens')) {
       return {
         rows: state.connectedConnectors
@@ -771,6 +776,19 @@ test('Biz Computer sends bare domains directly to the browser and routes follow-
     assert.equal(directDatabase.state.toolExecutions[0].input.url, 'https://muse.ai/')
     assert.equal(directDatabase.state.toolExecutions[0].input.action, undefined)
 
+    const explicitBrowserDatabase = createDatabase()
+    const { registry: explicitBrowserRegistry } = createRegistry()
+    const explicitBrowser = await request({
+      database: explicitBrowserDatabase,
+      registry: explicitBrowserRegistry,
+      computerMode: 'laptop',
+      message: 'Open muse.ai in your browser and tell me its pricing.',
+    })
+
+    assert.equal(explicitBrowser.execution.status, 'awaiting_approval')
+    assert.equal(explicitBrowserDatabase.state.toolExecutions[0].toolId, 'biz_browser_browse')
+    assert.equal(explicitBrowserDatabase.state.toolExecutions[0].input.url, 'https://muse.ai/')
+
     const actionDatabase = createDatabase()
     const { registry: actionRegistry } = createRegistry()
     const followUp = await request({
@@ -827,6 +845,7 @@ test('completed Biz Browser result persists its screenshot in the assistant mess
     const assistantMessage = database.state.persistedMessages.find((item) => item.role === 'assistant')
 
     assert.equal(result.screenshot, screenshot)
+    assert.match(result.reply, /A real page screenshot is attached in chat/)
     assert.equal(assistantMessage.metadata.screenshot, screenshot)
     assert.equal(database.state.completedJobs[0].screenshot, screenshot)
   } finally {
@@ -1021,7 +1040,6 @@ test('real Biz answers name questions directly as Biz without calling an AI prov
 test('general creative requests are answered directly without an unnecessary tool plan', async () => {
   for (const [message, response] of [
     ['Write a story about a boy', 'A boy found a map beneath the old oak tree and followed it home.'],
-    ['Make an HTML game', '```html\n<!doctype html><title>Little Game</title>\n```'],
   ]) {
     const database = createDatabase({ connectedConnectors: [] })
     const { registry, calls } = createRegistry({
@@ -1045,6 +1063,59 @@ test('general creative requests are answered directly without an unnecessary too
     const objectivePrompt = understanding.messages[0].content
     assert.doesNotMatch(objectivePrompt, /"id":"gmail_send"/)
     assert.match(objectivePrompt, /"id":"motion_graphics_create"/)
+  }
+})
+
+test('HTML game requests create and verify a downloadable workspace file', async () => {
+  const filename = `test-game-${randomUUID()}.html`
+  const userHash = createHash('sha256').update(USER_ID).digest('hex')
+  const filePath = path.join(config.workspaceDir, 'users', userHash, filename)
+  const html = '<!doctype html><html><body><button id="play">Play</button><script>document.querySelector("#play").addEventListener("click", event => { event.currentTarget.textContent = "Playing"; })</script></body></html>'
+  const database = createDatabase({ connectedConnectors: [] })
+  const { registry, calls } = createRegistry({
+    handlers: {
+      'mock-primary': {
+        understanding: () => ({ text: JSON.stringify(objective({ planningRequired: true })) }),
+        planning: ({ messages }) => {
+          assert.match(messages[0].content, /downloadable HTML artifact request/)
+          return {
+            text: JSON.stringify({
+              tasks: [task('create-game-file', {
+                type: 'tool',
+                requiredInputs: [{
+                  kind: 'tool_output',
+                  description: 'Created HTML game file.',
+                  toolId: 'file_write',
+                }],
+                requiredCapability: 'tool_execution',
+                specialistRole: 'execution',
+                toolInput: { path: filename, content: html },
+              })],
+            }),
+          }
+        },
+      },
+    },
+  })
+
+  try {
+    const result = await request({
+      database,
+      registry,
+      message: 'Make an HTML game file',
+      skillResolver: async () => [],
+    })
+
+    assert.equal(result.execution.complete, true)
+    assert.match(result.reply, new RegExp(`Created and verified \`${filename}\``))
+    assert.match(result.reply, new RegExp(`/api/workspace/files\\?path=${encodeURIComponent(filename)}`))
+    assert.match(result.reply, /Preview in Biz/)
+    assert.equal(await readFile(filePath, 'utf8'), html)
+    assert.equal(database.state.toolExecutions[0].toolId, 'file_write')
+    assert.equal(database.state.toolExecutions[0].status, 'completed')
+    assert.ok(calls.some(({ stage }) => stage === 'planning'))
+  } finally {
+    await rm(filePath, { force: true })
   }
 })
 
@@ -2024,6 +2095,103 @@ test('unmatched requests can use per-user MCP tools without needing a Skill', as
   }
 })
 
+test('explicit MCP requests fail honestly when no MCP is connected', async () => {
+  const database = createDatabase({ connectedConnectors: [] })
+  const { registry } = createRegistry()
+
+  const result = await request({
+    database,
+    registry,
+    message: 'Make a video with my video-generator MCP.',
+    skillResolver: async () => [],
+  })
+
+  assert.match(result.reply, /MCP is not connected yet/)
+  assert.match(result.reply, /Connectors/)
+  assert.doesNotMatch(result.reply, /created|generated|done/i)
+  assert.equal(database.state.toolExecutions.length, 0)
+})
+
+test('explicit MCP requests plan only matching connected MCP tools and preserve approval', async () => {
+  let executions = 0
+  const unregisterVideo = registerTool({
+    id: 'mcp_test_video_generate',
+    name: 'Video Generator',
+    connector: 'mcp',
+    description: 'Generate a video file from a prompt using the connected video service.',
+    inputSchema: {
+      type: 'object',
+      properties: { prompt: { type: 'string', minLength: 1 } },
+      required: ['prompt'],
+      additionalProperties: false,
+    },
+    permissions: ['tool:approved'],
+    requiresApproval: true,
+    validate: (input) => typeof input?.prompt === 'string' && input.prompt.trim().length > 0,
+    execute: async () => { executions += 1; return { status: 'ready' } },
+    verifyResult: (result) => result?.status === 'ready',
+  })
+  const unregisterCalendar = registerTool({
+    id: 'mcp_test_calendar_list',
+    name: 'List Calendar Events',
+    connector: 'mcp',
+    description: 'List events from the connected calendar.',
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+    permissions: ['tool:read'],
+    readOnly: true,
+    requiresApproval: false,
+    validate: () => true,
+    execute: async () => ({ events: [] }),
+  })
+  try {
+    const database = createDatabase()
+    const { registry, calls } = createRegistry({
+      handlers: {
+        'mock-primary': {
+          understanding: () => ({
+            text: JSON.stringify(objective({ planningRequired: true })),
+          }),
+          planning: ({ messages }) => {
+            const toolCatalog = messages[0].content
+            assert.match(toolCatalog, /mcp_test_video_generate/)
+            assert.doesNotMatch(toolCatalog, /mcp_test_calendar_list/)
+            return {
+              text: JSON.stringify({
+                tasks: [task('generate-video', {
+                  type: 'tool',
+                  requiredInputs: [{
+                    kind: 'tool_output',
+                    description: 'Video generation result.',
+                    toolId: 'mcp_test_video_generate',
+                  }],
+                  requiredCapability: 'tool_execution',
+                  specialistRole: 'execution',
+                  toolInput: { prompt: 'A short cinematic video' },
+                })],
+              }),
+            }
+          },
+        },
+      },
+    })
+
+    const result = await request({
+      database,
+      registry,
+      message: 'Make a video with my video-generator MCP.',
+      skillResolver: async () => [],
+    })
+
+    assert.equal(result.execution.status, 'awaiting_approval')
+    assert.equal(database.state.toolExecutions[0].toolId, 'mcp_test_video_generate')
+    assert.equal(executions, 0)
+    assert.ok(calls.some(({ stage }) => stage === 'planning'))
+  } finally {
+    unregisterVideo()
+    unregisterCalendar()
+  }
+})
+
 test('multiple deliverables create independent tasks and explicit dependent tasks', async () => {
   const database = createDatabase()
   const { registry, calls } = createRegistry({
@@ -2503,9 +2671,98 @@ test('send-email intent with no Gmail connection returns connector guidance with
   assert.equal(database.state.approvals.length, 0)
 })
 
+test('Google Drive requests are not fabricated when no Drive connector is available', async () => {
+  const database = createDatabase({ connectedConnectors: [] })
+  const { registry } = createRegistry()
+
+  const result = await request({
+    database,
+    registry,
+    message: 'Find the launch brief in my Google Drive.',
+    skillResolver: async () => [],
+  })
+
+  assert.match(result.reply, /Drive is not connected yet\. Go to Connectors, connect Drive/i)
+  assert.equal(database.state.toolExecutions.length, 0)
+  assert.equal(database.state.approvals.length, 0)
+})
+
+test('Google Drive requests execute a matching connected Drive MCP tool', async () => {
+  const unregisterDriveTool = registerTool({
+    id: 'mcp_test_drive_search_files',
+    name: 'Google Drive: Search files',
+    connector: 'mcp',
+    description: 'Find files and folders in Google Drive by name or search query.',
+    inputSchema: {
+      type: 'object',
+      properties: { query: { type: 'string', minLength: 1 } },
+      required: ['query'],
+      additionalProperties: false,
+    },
+    permissions: ['tool:read'],
+    readOnly: true,
+    requiresApproval: false,
+    validate: (input) => typeof input?.query === 'string' && input.query.trim().length > 0,
+    execute: async ({ input }) => ({
+      files: [{ id: 'file-123', name: 'Launch brief', query: input.query }],
+    }),
+    verifyResult: (result) => Array.isArray(result?.files),
+  })
+  try {
+    const database = createDatabase()
+    const { registry, calls } = createRegistry({
+      handlers: {
+        'mock-primary': {
+          understanding: () => ({
+            text: JSON.stringify(objective({ planningRequired: false })),
+          }),
+          planning: ({ messages }) => {
+            assert.match(messages[0].content, /mcp_test_drive_search_files/)
+            return {
+              text: JSON.stringify({
+                tasks: [task('search-drive', {
+                  type: 'tool',
+                  requiredInputs: [{
+                    kind: 'tool_output',
+                    description: 'Google Drive search results.',
+                    toolId: 'mcp_test_drive_search_files',
+                  }],
+                  requiredCapability: 'tool_execution',
+                  specialistRole: 'execution',
+                  toolInput: { query: 'launch brief' },
+                })],
+              }),
+            }
+          },
+        },
+      },
+    })
+
+    const result = await request({
+      database,
+      registry,
+      message: 'Find the launch brief in my Google Drive.',
+      skillResolver: async () => [],
+    })
+
+    assert.equal(result.execution.complete, true)
+    assert.equal(database.state.toolExecutions[0].toolId, 'mcp_test_drive_search_files')
+    assert.deepEqual(result.execution.tasks[0].output.files, [{
+      id: 'file-123',
+      name: 'Launch brief',
+      query: 'launch brief',
+    }])
+    assert.match(result.reply, /Google Drive: Search files verified \(execution ID: tool-execution-1\)/)
+    assert.ok(calls.some(({ stage }) => stage === 'planning'))
+  } finally {
+    unregisterDriveTool()
+  }
+})
+
 test('conversation history and project memory reach every applicable model stage', async () => {
   const database = createDatabase({
     history: [{ role: 'user', content: 'The launch targets small businesses.' }],
+    profileName: 'Daniel Thompson',
     memories: [
       { project_id: PROJECT_ID, kind: 'project_context', content: 'Use a conservative first-quarter budget.', source: 'planning' },
       { project_id: null, kind: 'preference', content: 'Prefer concise summaries.', source: 'settings' },
@@ -2540,9 +2797,32 @@ test('conversation history and project memory reach every applicable model stage
       item.content.includes('Use a conservative first-quarter budget.')))
     assert.ok(call.messages.some((item) => item.content.includes('Retrieved global user memories') &&
       item.content.includes('Prefer concise summaries.')))
+    assert.ok(call.messages.some((item) => item.content.includes('"preferredName":"Daniel"')))
     assert.ok(call.messages.some((item) => item.content.includes('Using memories:')))
   }
   assert.ok(result.memoriesUsed.some(({ content }) => content === 'Prefer concise summaries.'))
+  assert.ok(result.memoriesUsed.some(({ content }) => content ===
+    'Account name: Daniel Thompson; preferred name: Daniel.'))
+})
+
+test('Biz answers the user name from the signed-in profile and marks that memory as used', async () => {
+  const database = createDatabase({ profileName: 'Daniel Thompson' })
+  const { registry, calls } = createRegistry()
+
+  const result = await request({
+    database,
+    registry,
+    message: 'What is my name?',
+  })
+
+  assert.equal(result.reply, "Your name is Daniel Thompson. I'll call you Daniel.")
+  assert.deepEqual(result.memoriesUsed, [{
+    kind: 'preference',
+    content: 'Account name: Daniel Thompson; preferred name: Daniel.',
+  }])
+  assert.equal(calls.length, 0)
+  const assistantMessage = database.state.persistedMessages.find(({ role }) => role === 'assistant')
+  assert.deepEqual(assistantMessage.metadata.memoriesUsed, result.memoriesUsed)
 })
 
 test('a later turn recalls the LinkedIn request from its own conversation history', async () => {
@@ -2874,6 +3154,7 @@ test('LinkedIn topic requests create a complete generated draft for approval bef
   assert.ok(database.state.auditEvents.some((event) => event[1] === 'conversation.message.awaiting_approval'))
   assert.ok(JSON.parse(database.state.approvals[0].description).description.includes(generatedDraft))
   assert.match(result.reply, /Draft ready in Approvals/)
+  assert.match(result.reply, /\(approval ID: approval-1\)/)
   assert.match(result.reply, /\[Go to Approvals\]\(\/approvals\)/)
   assert.ok(result.reply.includes(generatedDraft))
 })

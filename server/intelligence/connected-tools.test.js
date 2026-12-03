@@ -32,6 +32,7 @@ test('connected tool context exposes only connected connector tools and built-in
     gmail: true,
     calendar: false,
     sheets: true,
+    drive: false,
     linkedin: true,
     mcp: false,
   })
@@ -44,7 +45,7 @@ test('connected tool context exposes only connected connector tools and built-in
     'file_read',
   ])
   assert.match(result.context, /Connected: Gmail, Sheets, LinkedIn, Motion Graphics, Search, Files/)
-  assert.match(result.context, /Not connected: Calendar, MCP/)
+  assert.match(result.context, /Not connected: Calendar, Drive, MCP/)
 })
 
 test('connected MCP tools are retained and unavailable connectors have direct guidance', async () => {
@@ -61,6 +62,34 @@ test('connected MCP tools are retained and unavailable connectors have direct gu
 
   assert.equal(result.connected.mcp, true)
   assert.equal(result.connected.calendar, true)
+  assert.equal(result.connected.drive, false)
   assert.deepEqual(result.tools, [tool])
   assert.match(getUnavailableConnectorReply('gmail'), /Gmail is not connected yet/)
+  assert.match(getUnavailableConnectorReply('drive'), /Drive is not connected yet/)
+  assert.match(getUnavailableConnectorReply('mcp'), /MCP is not connected yet/)
+})
+
+test('a Drive MCP tool marks Drive connected without conflating it with local Files', async () => {
+  const tool = {
+    id: 'mcp:drive:search',
+    name: 'Google Drive: Search files',
+    description: 'Find documents in Google Drive.',
+    connector: 'mcp',
+  }
+  const result = await getConnectedToolContext({
+    userId: 'user-1',
+    database: {
+      async query(sql) {
+        if (sql.includes('FROM oauth_tokens')) return { rows: [] }
+        if (sql.includes('FROM integration_accounts')) return { rows: [{ provider_id: 'mcp:drive' }] }
+        if (sql.includes('FROM linkedin_connections')) return { rows: [] }
+        throw new Error(`Unexpected query: ${sql}`)
+      },
+    },
+    tools: [tool],
+  })
+
+  assert.equal(result.connected.drive, true)
+  assert.deepEqual(result.tools, [tool])
+  assert.match(result.context, /Connected: Drive, MCP, Google Drive: Search files/)
 })
