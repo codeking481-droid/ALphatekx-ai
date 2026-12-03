@@ -24,6 +24,7 @@ import { registerCalendarTools } from '../tools/calendar.js'
 import { registerGmailTools } from '../tools/gmail.js'
 import { registerCoderTools } from '../tools/coder.js'
 import { registerAutomationTool } from '../automations/service.js'
+import { saveUpload } from '../files/service.js'
 import { processChatRequest, resumeExecutionAfterApproval } from './orchestrator.js'
 import { BIZ_CORE_SYSTEM_PROMPT } from './biz-core.js'
 import { createLinkedInDraft } from './linkedin-draft.js'
@@ -1100,6 +1101,44 @@ test('image requests clearly require a real Image MCP when none is connected', a
   assert.equal(calls.length, 0)
 })
 
+test('image configuration-only requests ask for a subject before any approval or tool call', async () => {
+  const database = createDatabase()
+  let executions = 0
+  const unregister = registerTool({
+    id: 'mcp_image_configuration_only',
+    name: 'Generate image',
+    connector: 'mcp',
+    description: 'Generate an image from a prompt.',
+    inputSchema: {
+      type: 'object',
+      properties: { prompt: { type: 'string' } },
+      required: ['prompt'],
+      additionalProperties: false,
+    },
+    permissions: ['tool:approved'],
+    requiresApproval: true,
+    validate: (input) => typeof input?.prompt === 'string' && input.prompt.trim().length > 0,
+    execute: async () => { executions += 1; return { content: [] } },
+  })
+  const { registry, calls } = createRegistry({ ids: [] })
+  try {
+    const result = await request({
+      database,
+      registry,
+      message: 'using gemini api key',
+      skillResolver: async () => [],
+    })
+
+    assert.equal(result.reply, 'What image do you want me to make? e.g. a red car')
+    assert.equal(executions, 0)
+    assert.equal(calls.length, 0)
+    assert.equal(database.state.approvals.length, 0)
+    assert.equal(database.state.toolExecutions.length, 0)
+  } finally {
+    unregister()
+  }
+})
+
 test('connected image MCP requests execute without an AI planner and return a real preview and download', async () => {
   const png = Buffer.from(
     'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/rXcAAAAASUVORK5CYII=',
@@ -1122,14 +1161,30 @@ test('connected image MCP requests execute without an AI planner and return a re
     requiresApproval: false,
     retrySafe: true,
     validate: (input) => typeof input?.prompt === 'string' && input.prompt.trim().length > 0,
-    execute: async ({ input }) => {
+    execute: async ({ input, userId, database: fileDatabase }) => {
       executions += 1
       assert.equal(input.prompt, 'a red car')
+      const file = await saveUpload({
+        userId,
+        database: fileDatabase,
+        file: {
+          originalname: 'generated-a-red-car.png',
+          mimetype: 'image/png',
+          buffer: png,
+          size: png.length,
+        },
+      })
       return {
-        content: [{ type: 'image', mimeType: 'image/png', data: png.toString('base64') }],
+        content: [{ type: 'text', text: 'Image created.' }],
+        imageArtifact: {
+          fileId: file.id,
+          name: file.name,
+          previewUrl: `${file.url}/preview`,
+          downloadUrl: file.url,
+        },
       }
     },
-    verifyResult: (result) => result?.content?.some((item) => item.type === 'image') === true,
+    verifyResult: (result) => result?.imageArtifact?.fileId != null,
   })
   const database = createDatabase()
   const { registry, calls } = createRegistry({ ids: [] })
@@ -1138,15 +1193,17 @@ test('connected image MCP requests execute without an AI planner and return a re
     const result = await request({
       database,
       registry,
-      message: 'Use generateImage to make image of a red car',
+      message: 'Using Gemini API key, use generateImage, make image of a red car',
       skillResolver: async () => [],
     })
 
     assert.equal(executions, 1)
     assert.equal(calls.length, 0)
-    assert.match(result.reply, /Generated and verified with \*\*Generate image\*\*/)
+    assert.match(result.reply, /^Image created\./)
+    assert.match(result.reply, /File ID: `[a-f0-9-]{36}`/)
+    assert.match(result.reply, /!\[Generated image\]\(\/api\/files\/[a-f0-9-]{36}\/preview\)/)
+    assert.match(result.reply, /\[Preview\]\(\/api\/files\/[a-f0-9-]{36}\/preview\) · \[Download generated-a-red-car\.png\]\(\/api\/files\/[a-f0-9-]{36}\)/)
     assert.match(result.reply, /\/api\/files\/[a-f0-9-]{36}\/preview/)
-    assert.match(result.reply, /\[Download generated-a-red-car\.png\]\(\/api\/files\/[a-f0-9-]{36}\)/)
     assert.equal(database.state.generatedFiles.length, 1)
     const savedFile = database.state.generatedFiles[0]
     savedFileId = savedFile.id
@@ -1210,13 +1267,29 @@ test('image MCP actions that require approval are not executed before the user a
       agent_status: 'running',
       input: run.input,
     }
+    const savedFile = await saveUpload({
+      userId: USER_ID,
+      database,
+      file: {
+        originalname: 'generated-cat.png',
+        mimetype: 'image/png',
+        buffer: png,
+        size: png.length,
+      },
+    })
     const resumed = await resumeExecutionAfterApproval({
       userId: USER_ID,
       approvalId: approval.id,
       approvalResult: {
         status: 'verified',
         result: {
-          content: [{ type: 'image', mimeType: 'image/png', data: png.toString('base64') }],
+          content: [{ type: 'text', text: 'Image created.' }],
+          imageArtifact: {
+            fileId: savedFile.id,
+            name: savedFile.name,
+            previewUrl: `${savedFile.url}/preview`,
+            downloadUrl: savedFile.url,
+          },
         },
         verification: { method: 'MCP image bytes verified.' },
         evidence: [{ kind: 'tool_execution', toolId: execution.toolId, status: 'verified' }],
@@ -1226,10 +1299,10 @@ test('image MCP actions that require approval are not executed before the user a
       database,
     })
 
-    assert.match(resumed.reply, /Generated and verified with \*\*Generate image\*\*/)
+    assert.match(resumed.reply, /Image created\./)
     assert.match(resumed.reply, /\/api\/files\/[a-f0-9-]{36}\/preview/)
     assert.equal(calls.length, 0)
-    savedFileId = database.state.generatedFiles[0].id
+    savedFileId = savedFile.id
   } finally {
     unregister()
     if (savedFileId) await rm(path.join(config.uploadDir, savedFileId), { force: true })

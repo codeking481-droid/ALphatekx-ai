@@ -1,5 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import Jimp from 'jimp'
+import { completeAgentTask } from '../agents/manager.js'
 import { decryptCredential, encryptCredential } from '../integrations/credential-vault.js'
 import { getTool, listTools, withScopedTools } from '../tools/registry.js'
 import { connectMcpConfig, connectMcpServer, listMcpServers, loadUserMcpTools, setMcpToolEnabled } from './registry.js'
@@ -235,7 +237,7 @@ test('stdio MCP config without a paired runner is saved without cloud execution 
   assert.equal(JSON.stringify(result).includes('secret-only-here'), false)
 })
 
-test('image-generation MCP tools fail unless the real image bytes are returned', async () => {
+test('image-generation MCP saves large image bytes and returns an agent-safe artifact', async () => {
   const imageServer = encryptCredential(JSON.stringify({
     serverId,
     name: 'Image MCP',
@@ -260,12 +262,32 @@ test('image-generation MCP tools fail unless the real image bytes are returned',
       }
     },
   }
-  const imageData = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVR4AWP4DwQACfsD/c8LaHIAAAAASUVORK5CYII='
+  const generatedImage = new Jimp(256, 256)
+  let seed = 1
+  for (let y = 0; y < 256; y += 1) {
+    for (let x = 0; x < 256; x += 1) {
+      seed = (seed * 1664525 + 1013904223) >>> 0
+      generatedImage.setPixelColor(((seed & 0xffffff00) | 0xff) >>> 0, x, y)
+    }
+  }
+  const imageData = (await generatedImage.getBufferAsync(Jimp.MIME_PNG)).toString('base64')
+  assert.ok(Buffer.byteLength(imageData, 'utf8') > 64 * 1024)
   let toolResult = { content: [{ type: 'text', text: 'Image generated.' }] }
+  let savedImage
   const tools = await loadUserMcpTools({
     userId: 'user-1',
     database,
     callTool: async () => toolResult,
+    saveImageImpl: async (request) => {
+      savedImage = request
+      return {
+        id: '18a6ef67-1f12-46ce-86a3-987d41a3b95d',
+        name: request.file.originalname,
+        url: '/api/files/18a6ef67-1f12-46ce-86a3-987d41a3b95d',
+        type: request.file.mimetype,
+        size: request.file.size,
+      }
+    },
   })
   await withScopedTools(tools, async () => {
     const tool = listTools().find(({ connector }) => connector === 'mcp')
@@ -279,8 +301,29 @@ test('image-generation MCP tools fail unless the real image bytes are returned',
       userId: 'user-1',
       database,
     })
-    assert.deepEqual(execution.content, toolResult.content)
+    assert.deepEqual(execution.content, [{ type: 'text', text: 'Image created.' }])
+    assert.deepEqual(execution.imageArtifact, {
+      fileId: '18a6ef67-1f12-46ce-86a3-987d41a3b95d',
+      name: 'generated-a-cat.png',
+      previewUrl: '/api/files/18a6ef67-1f12-46ce-86a3-987d41a3b95d/preview',
+      downloadUrl: '/api/files/18a6ef67-1f12-46ce-86a3-987d41a3b95d',
+    })
+    assert.deepEqual(savedImage.file.buffer, Buffer.from(imageData, 'base64'))
+    assert.ok(Buffer.byteLength(JSON.stringify(execution)) < 64 * 1024)
+    assert.equal(JSON.stringify(execution).includes(imageData), false)
     assert.equal(getTool(tool.id).verifyResult(execution), true)
+    let completedPayload
+    await completeAgentTask('run-image', {
+      status: 'completed',
+      result: execution,
+      database: {
+        async query(_sql, values) {
+          completedPayload = values[2]
+          return { rowCount: 1, rows: [] }
+        },
+      },
+    })
+    assert.ok(Buffer.byteLength(completedPayload, 'utf8') < 64 * 1024)
   })
 })
 
@@ -321,6 +364,13 @@ test('image-generation MCP accepts a verified Pollinations media link', async ()
       fetchedResult = result
       return { mimeType: 'image/png', data: imageData }
     },
+    saveImageImpl: async ({ file }) => ({
+      id: '18a6ef67-1f12-46ce-86a3-987d41a3b95d',
+      name: file.originalname,
+      url: '/api/files/18a6ef67-1f12-46ce-86a3-987d41a3b95d',
+      type: file.mimetype,
+      size: file.size,
+    }),
   })
 
   await withScopedTools(tools, async () => {
@@ -331,10 +381,14 @@ test('image-generation MCP accepts a verified Pollinations media link', async ()
       database,
     })
     assert.match(fetchedResult.content[0].text, /media\.pollinations\.ai/)
-    assert.deepEqual(result.content[1], {
-      type: 'image',
-      mimeType: 'image/png',
-      data: imageData,
+    assert.deepEqual(result, {
+      content: [{ type: 'text', text: 'Image created.' }],
+      imageArtifact: {
+        fileId: '18a6ef67-1f12-46ce-86a3-987d41a3b95d',
+        name: 'generated-a-red-car.png',
+        previewUrl: '/api/files/18a6ef67-1f12-46ce-86a3-987d41a3b95d/preview',
+        downloadUrl: '/api/files/18a6ef67-1f12-46ce-86a3-987d41a3b95d',
+      },
     })
     assert.equal(getTool(tool.id).verifyResult(result), true)
   })

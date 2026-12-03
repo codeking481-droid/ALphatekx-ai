@@ -3,7 +3,7 @@ import path from 'node:path'
 import { pool } from '../db/pool.js'
 import { audit } from '../observability/audit.js'
 import { getSpecialistAttemptLimit, runSpecialistTask } from '../agents/specialist-runner.js'
-import { getAttachmentText, saveUpload } from '../files/service.js'
+import { getAttachmentText } from '../files/service.js'
 import { retrieveContext } from './context.js'
 import { createLinkedInPostObjective, parseObjectiveSpec, understandObjective } from './objective.js'
 import { createMotionGraphicsPlan, createPlanGraph } from './planner.js'
@@ -218,6 +218,29 @@ export async function processChatRequest({
     computerMode !== 'biz' || !id.startsWith('computer_'))
   const imageGenerationRequest = /\b(?:generate|create|make|draw|render|produce)\b[\s\S]{0,80}\b(?:image|picture|photo|illustration|artwork)\b/i
     .test(intentMessage) && !/\bprompt\b/i.test(intentMessage)
+  const imagePrompt = extractImagePrompt(intentMessage)
+  const imageSubjectMissing = (imageGenerationRequest || isImageConfigurationOnly(intentMessage)) &&
+    !hasImageSubject(imagePrompt)
+  if (imageSubjectMissing) {
+    return persistRecentHistoryReply({
+      userId,
+      requestId,
+      conversationId,
+      projectId: context.projectId || projectId,
+      message,
+      reply: 'What image do you want me to make? e.g. a red car',
+      count: 0,
+      attachments,
+      activeTask: context.activeTask,
+      database,
+      signal,
+      jobId,
+      workerId,
+      auditEvent: 'conversation.image_mcp.subject_missing',
+      auditDetails: { request_id: requestId },
+      progressMessage: 'The image request needs a subject before any tool can run.',
+    })
+  }
   const imageMcpTool = registeredTools.find((tool) =>
     tool.connector === 'mcp' && isImageGenerationMcpTool(tool))
   const imageMcpInput = imageGenerationRequest && imageMcpTool
@@ -1178,9 +1201,6 @@ export async function processChatRequest({
         tool: imageMcpTool,
         planGraph,
         executionReport,
-        prompt: imageMcpInput.prompt,
-        userId,
-        database,
       })
     : null
   const workspaceFileOutput = getFileWriteOutput(planGraph, executionReport)
@@ -1714,9 +1734,6 @@ export async function resumeExecutionAfterApproval({
         tool: approvedImageTool,
         planGraph: continuation.planGraph,
         executionReport,
-        prompt: extractImagePrompt(continuation.request),
-        userId,
-        database,
       })
     : null
   const verifiedExternalAction = hasVerifiedExternalAction(executionReport)
@@ -2422,7 +2439,7 @@ function buildImageMcpInput(tool, message) {
   }
   const prompt = extractImagePrompt(message)
   if (!prompt) {
-    return { error: 'What should the image show? I found the connected image tool, but did not call it without an image prompt.' }
+    return { error: 'What image do you want me to make? e.g. a red car' }
   }
   const properties = tool.inputSchema.properties || {}
   const promptFields = Object.entries(properties).filter(([name, schema]) =>
@@ -2472,14 +2489,35 @@ function buildImageMcpInput(tool, message) {
 }
 
 function extractImagePrompt(message) {
-  return String(message || '')
+  const prompt = String(message || '')
     .trim()
-    .replace(/^(?:(?:please|can you|could you)\s+)*use\s+[a-z][\w.-]*(?:\s+tool)?\s+to\s+/i, '')
+    .replace(/\n+\s*User clarification:\s*/i, ' ')
+    .replace(/\b(?:using|with)\s+(?:(?:the|my|your)\s+)?(?:(?:connected|available)\s+)?(?:(?:gemini|pollinations|openai|image)\s+)?(?:api\s*key|mcp(?:\s+server)?|image\s+tool|tool|gemini)(?:\s+(?:already\s+)?connected)?(?=\s*(?:[,;.!?]|$))/gi, ' ')
+    .replace(/^[\s,;:]+|[\s,;:]+$/g, '')
+    .replace(/^(?:(?:please|can you|could you)\s+)*use\s+[a-z][\w.-]*(?:\s+tool)?(?:\s*,|\s+to)\s*/i, '')
     .replace(/^(?:(?:please|can you|could you)\s+)*(?:generate|create|make|draw|render|produce)\s+(?:me\s+)?(?:an?\s+)?(?:image|picture|photo|illustration|artwork)\s*(?:(?:of|for|showing|depicting)\s+)?/i, '')
-    .replace(/\s+(?:using|with)\s+(?:(?:the|your|my)\s+)?(?:(?:connected|available)\s+)?(?:image\s+)?(?:mcp\s+)?tool\b[\s\S]*$/i, '')
+    .replace(/\s+(?:using|with)\s+(?:(?:the|your|my)\s+)?(?:(?:connected|available)\s+)?(?:image\s+)?(?:mcp\s+)?tool(?=\s*[,;.!?]|$)[,;.!?]?/i, '')
     .replace(/[.!?\s]+$/, '')
     .trim()
     .slice(0, 4000)
+  return hasImageSubject(prompt) ? prompt : ''
+}
+
+function isImageConfigurationOnly(message) {
+  return !extractImagePrompt(message) &&
+    /\b(?:api\s*key|mcp|tool|gemini|already\s+connected)\b/i.test(message)
+}
+
+function hasImageSubject(prompt) {
+  const ignored = new Set([
+    'a', 'an', 'the', 'of', 'for', 'with', 'using', 'please', 'make', 'create',
+    'generate', 'draw', 'render', 'produce', 'image', 'picture', 'photo',
+    'illustration', 'artwork', 'tool', 'mcp', 'server', 'api', 'key', 'gemini',
+    'pollinations', 'openai', 'connected', 'available', 'already', 'me', 'showing',
+    'depicting', 'to',
+  ])
+  return (String(prompt || '').toLowerCase().match(/[a-z0-9]+/g) || [])
+    .some((word) => !ignored.has(word))
 }
 
 function createImageMcpObjective(message) {
@@ -2524,42 +2562,18 @@ function createImageMcpPlan(tool, toolInput, message) {
   }, { allowedToolIds: [tool.id] })
 }
 
-async function renderImageMcpResult({ tool, planGraph, executionReport, prompt, userId, database }) {
+async function renderImageMcpResult({ tool, planGraph, executionReport }) {
   const plannedTask = planGraph.tasks.find((task) =>
     task.requiredInputs.some((input) => input.kind === 'tool_output' && input.toolId === tool.id))
   const executionTask = executionReport.tasks.find((task) =>
     task.taskId === plannedTask?.id && task.status === 'verified')
-  const image = Array.isArray(executionTask?.output?.content)
-    ? executionTask.output.content.find((item) =>
-        item?.type === 'image' && /^image\/(?:png|jpeg)$/.test(item.mimeType || '') &&
-        typeof item.data === 'string')
-    : null
-  if (!image || !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(image.data)) {
-    return `The connected image tool "${tool.name}" completed, but its result did not contain verifiable image data. No downloadable image was saved.`
+  const artifact = executionTask?.output?.imageArtifact
+  if (!artifact || !/^[a-f0-9-]{36}$/i.test(artifact.fileId || '') ||
+    artifact.downloadUrl !== `/api/files/${artifact.fileId}` ||
+    artifact.previewUrl !== `${artifact.downloadUrl}/preview`) {
+    return `The connected image tool "${tool.name}" completed, but its result did not include a verified saved image.`
   }
-  const buffer = Buffer.from(image.data, 'base64')
-  if (!buffer.length || buffer.length > 768 * 1024) {
-    return `The connected image tool "${tool.name}" returned image data outside the supported size limit. No downloadable image was saved.`
-  }
-  const extension = image.mimeType === 'image/png' ? 'png' : 'jpg'
-  const filenamePrompt = prompt.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40)
-  const filename = `generated-${filenamePrompt || 'image'}.${extension}`
-  try {
-    const file = await saveUpload({
-      userId,
-      database,
-      file: {
-        originalname: filename,
-        mimetype: image.mimeType,
-        buffer,
-        size: buffer.length,
-      },
-    })
-    const alt = prompt.replace(/[\[\]\\\r\n]/g, ' ').trim().slice(0, 180) || 'generated image'
-    return `Generated and verified with **${tool.name}**.\n\n![Generated image: ${alt}](${file.url}/preview)\n\n[Download ${file.name}](${file.url})`
-  } catch (error) {
-    return `The connected image tool "${tool.name}" returned a verified image, but saving it for preview/download failed: ${error.message || 'file storage failed'}.`
-  }
+  return `Image created.\n\nFile ID: \`${artifact.fileId}\`\n\n![Generated image](${artifact.previewUrl})\n\n[Preview](${artifact.previewUrl}) · [Download ${artifact.name}](${artifact.downloadUrl})`
 }
 
 function createAutomationApprovalPlan(intent, projectId = null, conversationId = null) {

@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto'
 import Jimp from 'jimp'
+import { saveUpload } from '../files/service.js'
 import { decryptCredential, encryptCredential } from '../integrations/credential-vault.js'
 import { syncToolDefinitions } from '../tools/sync.js'
 import { validateJsonSchema } from '../tools/schema-validation.js'
@@ -29,6 +30,7 @@ export async function loadUserMcpTools({
   callTool = callMcpTool,
   callStdioTool = callMcpRunner,
   fetchImageImpl = fetchPollinationsImage,
+  saveImageImpl = saveUpload,
 }) {
   const callBudget = { calls: 0, maximum: 10 }
   const { rows } = await database.query(
@@ -63,7 +65,9 @@ export async function loadUserMcpTools({
       : basePrefix
     return server.tools
       .filter((tool) => tool.enabled !== false)
-      .map((tool) => createMcpTool(server, tool, callTool, callBudget, prefix, callStdioTool, fetchImageImpl))
+      .map((tool) => createMcpTool(
+        server, tool, callTool, callBudget, prefix, callStdioTool, fetchImageImpl, saveImageImpl,
+      ))
   })
 }
 
@@ -426,7 +430,16 @@ async function storeNewMcpServer({ userId, credentials, database }) {
   )
 }
 
-function createMcpTool(server, tool, callTool, callBudget, namePrefix, callStdioTool, fetchImageImpl) {
+function createMcpTool(
+  server,
+  tool,
+  callTool,
+  callBudget,
+  namePrefix,
+  callStdioTool,
+  fetchImageImpl,
+  saveImageImpl,
+) {
   const toolId = mcpToolId(server.serverId, tool.name)
   const requiredPermission = tool.requiresApproval ? 'tool:approved' : 'tool:read'
   const exposedName = mcpToolExposedName(namePrefix, tool.name)
@@ -542,6 +555,41 @@ function createMcpTool(server, tool, callTool, callBudget, namePrefix, callStdio
             'Image MCP tool did not return verifiable image data. No image was generated.',
           ), { code: 'MCP_IMAGE_RESULT_MISSING' })
         }
+        if (imageGeneration) {
+          if (!userId || !database) {
+            throw new Error('The verified image cannot be saved without an authenticated user and file store.')
+          }
+          const image = verifiedResponse.content.find((item) =>
+            item?.type === 'image' && hasVerifiedImage({ content: [item] }))
+          const buffer = Buffer.from(image.data, 'base64')
+          const extension = image.mimeType === 'image/png' ? 'png' : 'jpg'
+          const prompt = Object.entries(tool.inputSchema.properties || {})
+            .filter(([name, schema]) => schema?.type === 'string' &&
+              /\b(?:prompt|description|text)\b/i.test(`${name} ${schema.description || ''}`))
+            .map(([name]) => input[name])
+            .find((value) => typeof value === 'string' && value.trim()) || 'image'
+          const slug = prompt.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40)
+          const file = await saveImageImpl({
+            userId,
+            database,
+            file: {
+              originalname: `generated-${slug || 'image'}.${extension}`,
+              mimetype: image.mimeType,
+              buffer,
+              size: buffer.length,
+            },
+          })
+          const filePath = `/api/files/${file.id}`
+          verifiedResponse = {
+            content: [{ type: 'text', text: 'Image created.' }],
+            imageArtifact: {
+              fileId: file.id,
+              name: file.name,
+              previewUrl: `${filePath}/preview`,
+              downloadUrl: filePath,
+            },
+          }
+        }
         if (isGmailSend && duplicate) {
           await recordGmailSend({ userId, fingerprint: duplicate.fingerprint, database })
         }
@@ -618,10 +666,20 @@ function createMcpTool(server, tool, callTool, callBudget, namePrefix, callStdio
         })
       }
     },
-    verifyResult: (result) => Boolean(
-      result && result.isError !== true && (!imageGeneration || hasVerifiedImage(result)),
-    ),
+    verifyResult: (result) => Boolean(result && result.isError !== true &&
+      (!imageGeneration || isSavedImageArtifact(result))),
   }
+}
+
+function isSavedImageArtifact(result) {
+  const file = result?.imageArtifact
+  if (!file || typeof file.fileId !== 'string' ||
+    !/^[a-f0-9-]{36}$/i.test(file.fileId)) return false
+  const path = `/api/files/${file.fileId}`
+  return file.downloadUrl === path && file.previewUrl === `${path}/preview` &&
+    typeof file.name === 'string' && file.name.length > 0 &&
+    result.content?.length === 1 && result.content[0]?.type === 'text' &&
+    result.content[0].text === 'Image created.'
 }
 
 function isImageGenerationTool(tool) {
