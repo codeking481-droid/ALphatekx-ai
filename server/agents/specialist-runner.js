@@ -58,7 +58,20 @@ export async function runSpecialistTask({
   }
   if (signal?.aborted) throw createAbortError(signal)
 
-  const agentInput = { task, objective, request, contextMessages, attachmentContext, dependencyOutputs, attempt, workflowContext }
+  const toolTask = task.type === 'tool'
+  const persistedTask = toolTask
+    ? Object.fromEntries(Object.entries(task).filter(([key]) => key !== 'toolInput'))
+    : task
+  const agentInput = {
+    task: persistedTask,
+    objective,
+    request,
+    contextMessages: toolTask ? [] : contextMessages,
+    attachmentContext: toolTask ? '' : attachmentContext,
+    dependencyOutputs: toolTask ? {} : dependencyOutputs,
+    attempt,
+    workflowContext: compactWorkflowContext(workflowContext),
+  }
   assertAgentInput(definition, agentInput)
   const agentRunId = await assignAgentTask({
     agentId: definition.id,
@@ -494,6 +507,23 @@ function assertAgentOutput(definition, output) {
     definition.outputContract.some((key) => !Object.hasOwn(output, key))) {
     throw new Error(`Output does not match specialist "${definition.id}" contract.`)
   }
+}
+
+function compactWorkflowContext(context) {
+  if (!context || typeof context !== 'object' || Array.isArray(context)) return context
+  const keys = [
+    'version',
+    'objectiveId',
+    'planId',
+    'requestId',
+    'jobId',
+    'providerId',
+    'timezone',
+    'allowedToolIds',
+  ]
+  return Object.fromEntries(keys
+    .filter((key) => Object.hasOwn(context, key))
+    .map((key) => [key, context[key]]))
 }
 
 function parseSpecialistOutput(text) {

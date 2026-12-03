@@ -1404,7 +1404,8 @@ test('real Biz reports provider failure instead of creating a motion template', 
 test('Christmas motion graphics returns downloadable file with preview', async () => {
   const database = createDatabase()
   const outputDir = await mkdtemp(path.join(os.tmpdir(), 'biz-christmas-motion-'))
-  const generatedHtml = '<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="theme-color" content="#064e3b"><style>@keyframes snowfall { from { transform: translateY(-20px); opacity: 0 } to { transform: translateY(20px); opacity: 1 } } .snow { animation: snowfall 2s ease-in-out infinite alternate }</style></head><body><main><h1 class="snow">Merry Christmas</h1><script>const onSnowflake = true;</script></main></body></html>'
+  const generatedHtml = `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="theme-color" content="#064e3b"><style>@keyframes snowfall { from { transform: translateY(-20px); opacity: 0 } to { transform: translateY(20px); opacity: 1 } } .snow { animation: snowfall 2s ease-in-out infinite alternate }</style></head><body><main><h1 class="snow">Merry Christmas</h1><script>const onSnowflake = true;</script></main><!--${'x'.repeat(70 * 1024)}--></html>`
+  assert.ok(Buffer.byteLength(generatedHtml) > 64 * 1024)
   const { registry, calls } = createRegistry({
     ids: ['groq'],
     handlers: {
@@ -1453,6 +1454,8 @@ test('Christmas motion graphics returns downloadable file with preview', async (
     assert.match(savedHtml, /Content-Security-Policy/)
     assert.match(savedHtml, /@keyframes snowfall/)
     assert.equal(database.state.toolExecutions[0].status, 'completed')
+    assert.equal(database.state.agentRuns[0].input.task.toolInput, undefined)
+    assert.ok(Buffer.byteLength(JSON.stringify(database.state.agentRuns[0].input)) < 64 * 1024)
   } finally {
     unregisterMotion()
     unregisterMotionGraphicsTool = registerMotionGraphicsTool()
