@@ -19,4 +19,7 @@ test('motion graphics regeneration is recognized only when the conversation has 
   assert.equal(isMotionGraphicsRequest('Create motion graphics stuff', []), true)
   assert.equal(isMotionGraphicsRequest('Make a GIF for my launch', []), true)
   assert.equal(isMotionGraphicsRequest('Create a short video intro', []), true)
+  assert.equal(isMotionGraphicsRequest('Use the skills to create a stickman video of never giving up.', []), true)
+  assert.equal(isMotionGraphicsRequest('Write a stickman video script about never giving up.', []), false)
+  assert.equal(isMotionGraphicsRequest('Create a video script about never giving up.', []), false)
 })

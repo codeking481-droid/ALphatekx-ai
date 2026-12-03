@@ -5,6 +5,7 @@ import { assertProviderContract } from './interface.js'
 import { createOpenAICompatibleProvider } from './openai-compatible.js'
 import { createCloudflareWorkerProvider } from './cloudflare-worker.js'
 import { createCloudflareWorkersAiProvider } from './cloudflare-workers-ai.js'
+import { createProviderKeyPool, parseProviderApiKeys } from './key-pool.js'
 
 const OPENROUTER_FREE_MODELS = [
   'google/gemma-4-31b-it:free',
@@ -25,6 +26,7 @@ const compatibleProviders = [
     name: 'Groq',
     baseUrl: 'https://api.groq.com/openai/v1',
     key: 'GROQ_API_KEY',
+    keys: 'GROQ_API_KEYS',
     defaultModel: GROQ_FREE_MODEL,
   },
   { id: 'xai', name: 'xAI', baseUrl: 'https://api.x.ai/v1', key: 'XAI_API_KEY' },
@@ -33,6 +35,7 @@ const compatibleProviders = [
     name: 'OpenRouter',
     baseUrl: 'https://openrouter.ai/api/v1',
     key: 'OPENROUTER_API_KEY',
+    keys: 'OPENROUTER_API_KEYS',
     defaultModel: OPENROUTER_FREE_MODELS[0],
     fallbackModels: OPENROUTER_FREE_MODELS.slice(1),
     headers: { 'HTTP-Referer': process.env.WEB_ORIGIN || 'http://localhost:5173', 'X-Title': 'Biz' },
@@ -56,19 +59,31 @@ export function createProviderRegistry(env = process.env) {
 
   for (const definition of compatibleProviders) {
     metrics.set(definition.id, providerMetrics(definition.id, env))
-    providers.set(definition.id, createOpenAICompatibleProvider({
-      ...definition,
-      apiKey: env[definition.key],
-      model: definition.id === 'openrouter'
+    const model = definition.id === 'openrouter'
         ? definition.defaultModel
         : definition.id === 'groq'
           ? GROQ_FREE_MODEL
-          : env[`AI_MODEL_${definition.id.toUpperCase()}`],
+          : env[`AI_MODEL_${definition.id.toUpperCase()}`]
+    const createProvider = (apiKey) => createOpenAICompatibleProvider({
+      ...definition,
+      apiKey,
+      model,
       fallbackModels: definition.fallbackModels,
       timeoutMs,
       extraHeaders: definition.headers,
       supports: definition.supports,
-    }))
+    })
+    const apiKeys = definition.keys
+      ? parseProviderApiKeys(env, definition.keys, definition.key)
+      : [typeof env[definition.key] === 'string' ? env[definition.key].trim() : ''].filter(Boolean)
+    providers.set(definition.id, definition.keys
+      ? createProviderKeyPool({
+          id: definition.id,
+          name: definition.name,
+          keys: apiKeys,
+          createProvider,
+        })
+      : createProvider(apiKeys[0] || ''))
   }
   for (const definition of [
     { id: 'worker1', name: 'AI Worker 1', urlEnv: 'AI_PROVIDER_URL_1' },
@@ -87,10 +102,16 @@ export function createProviderRegistry(env = process.env) {
     timeoutMs,
   }))
   metrics.set('anthropic', providerMetrics('anthropic', env))
-  providers.set('gemini', createGeminiProvider({
-    apiKey: env.GEMINI_API_KEY,
-    model: GEMINI_FREE_MODEL,
-    timeoutMs,
+  const geminiKeys = parseProviderApiKeys(env, 'GEMINI_API_KEYS', 'GEMINI_API_KEY')
+  providers.set('gemini', createProviderKeyPool({
+    id: 'gemini',
+    name: 'Google Gemini',
+    keys: geminiKeys,
+    createProvider: (apiKey) => createGeminiProvider({
+      apiKey,
+      model: GEMINI_FREE_MODEL,
+      timeoutMs,
+    }),
   }))
   metrics.set('gemini', providerMetrics('gemini', env))
 
@@ -106,18 +127,25 @@ export function createProviderRegistry(env = process.env) {
       }
     },
     list() {
-      return [...providers.values()].map(({ id, name, model, capabilities, isAvailable }) => ({
-        id,
-        name,
-        model: model || null,
-        capabilities,
-        available: isAvailable,
-        keySuffix: providerKeySuffix(id, env),
-        secretSource: ['openrouter', 'gemini'].includes(id) && providerKeySuffix(id, env)
-          ? 'Set in server environment'
-          : null,
-        ...metrics.get(id),
-      }))
+      return [...providers.values()].map((provider) => {
+        const configured = provider.isConfigured ?? provider.isAvailable
+        const isPooled = Number.isInteger(provider.keysCount)
+        return {
+          provider: provider.id,
+          id: provider.id,
+          name: provider.name,
+          model: provider.model || null,
+          capabilities: provider.capabilities,
+          configured,
+          available: provider.isAvailable,
+          keysCount: isPooled ? provider.keysCount : (configured ? 1 : 0),
+          lastError: provider.lastError || null,
+          secretSource: ['groq', 'openrouter', 'gemini'].includes(provider.id) && configured
+            ? 'Set in server environment'
+            : null,
+          ...metrics.get(provider.id),
+        }
+      })
     },
     get(id) {
       return providers.get(id)
@@ -159,13 +187,4 @@ function providerMetrics(id, env) {
 function score(value) {
   const parsed = Number(value)
   return Number.isFinite(parsed) ? Math.min(5, Math.max(1, parsed)) : 3
-}
-
-function providerKeySuffix(id, env) {
-  const keyName = {
-    openrouter: 'OPENROUTER_API_KEY',
-    gemini: 'GEMINI_API_KEY',
-    groq: 'GROQ_API_KEY',
-  }[id]
-  return keyName && env[keyName]?.trim() ? env[keyName].trim().slice(-4) : null
 }

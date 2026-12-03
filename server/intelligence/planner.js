@@ -137,6 +137,7 @@ export async function createMotionGraphicsPlan(registry, provider, {
           'Create one original, polished motion graphic as a standalone HTML5 document.',
           'Output only the complete HTML document, beginning with <!doctype html> and ending with </html>; do not use Markdown fences or explanations.',
           'Make the composition, palette, typography, visible copy, and animated elements specific to the user request and supplied context. Use sensible creative defaults without asking optional style questions.',
+          'Follow relevant creative instructions from the selected Skill and use its supplied references or assets. For character or story requests, show a coherent sequence of visible animated story beats, preserve the named character and requested actions, and do not replace the story with a generic title card.',
           'The document must contain genuine motion: use inline CSS @keyframes with an animation declaration, SVG animate elements, or local requestAnimationFrame/Web Animations API code.',
           'Use only inline CSS and local inline JavaScript. A UTF-8 charset meta tag and a normal viewport meta tag are allowed; never add other meta tags, remote resources, network requests, event-handler attributes, workers, forms, iframes, or code that reads browser storage or cookies.',
           'Include responsive layout, readable contrast, and a prefers-reduced-motion rule. Keep the whole document under 200 KB.',

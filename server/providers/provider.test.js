@@ -6,6 +6,7 @@ import { selectProvider } from '../intelligence/provider-selector.js'
 import { assertProviderContract } from './interface.js'
 import { createAnthropicProvider } from './anthropic.js'
 import { createProviderRegistry } from './registry.js'
+import { createProviderKeyPool, PROVIDER_KEY_COOLDOWN_MS } from './key-pool.js'
 
 const makeProvider = (options = {}) => createOpenAICompatibleProvider({
   id: 'test-provider',
@@ -51,6 +52,210 @@ test('Groq uses its configured primary model with low reasoning effort', async (
   } finally {
     globalThis.fetch = originalFetch
   }
+})
+
+test('provider key pools try the next key immediately without exposing credentials', async () => {
+  const firstKey = 'gsk_pool-first-secret'
+  const secondKey = 'gsk_pool-second-secret'
+  const registry = createProviderRegistry({
+    GROQ_API_KEYS: ` ${firstKey}, , ${secondKey} `,
+    GROQ_API_KEY: 'gsk_legacy-key-is-not-added',
+  })
+  const originalFetch = globalThis.fetch
+  const originalWarn = console.warn
+  const calls = []
+  const logs = []
+  globalThis.fetch = async (_url, options) => {
+    const authorization = options.headers.Authorization
+    calls.push(authorization)
+    if (authorization === `Bearer ${firstKey}`) {
+      return new Response(JSON.stringify({ error: { message: 'Rate limited' } }), { status: 429 })
+    }
+    if (authorization === `Bearer ${secondKey}`) {
+      return new Response(JSON.stringify({
+        choices: [{ message: { content: 'Key two succeeded' } }],
+      }))
+    }
+    throw new Error('Unexpected provider credential.')
+  }
+  console.warn = (entry) => logs.push(String(entry))
+  try {
+    const result = await registry.get('groq').generate({
+      messages: [{ role: 'user', content: 'hello' }],
+    })
+    const groqStatus = registry.list().find(({ id }) => id === 'groq')
+
+    assert.equal(result.text, 'Key two succeeded')
+    assert.deepEqual(calls, [`Bearer ${firstKey}`, `Bearer ${secondKey}`])
+    assert.equal(groqStatus.provider, 'groq')
+    assert.equal(groqStatus.keysCount, 2)
+    assert.equal(groqStatus.available, true)
+    assert.equal(groqStatus.lastError.key, 'groq-key-1')
+    assert.equal(groqStatus.lastError.code, 'rate_limited')
+    assert.equal(groqStatus.lastError.upstreamStatus, 429)
+    assert.equal(Number.isNaN(Date.parse(groqStatus.lastError.occurredAt)), false)
+    const serializedStatus = JSON.stringify(registry.list())
+    assert.equal(serializedStatus.includes(firstKey), false)
+    assert.equal(serializedStatus.includes(secondKey), false)
+    assert.equal(serializedStatus.includes('keySuffix'), false)
+    const keyFailureLog = logs.map((entry) => JSON.parse(entry))
+      .find(({ event }) => event === 'ai.provider.key_failed')
+    assert.equal(keyFailureLog.key, 'groq-key-1')
+    assert.equal(keyFailureLog.code, 'rate_limited')
+    assert.equal(JSON.stringify(logs).includes(firstKey), false)
+    assert.equal(JSON.stringify(logs).includes(secondKey), false)
+  } finally {
+    globalThis.fetch = originalFetch
+    console.warn = originalWarn
+  }
+})
+
+test('provider registry accepts plural key variables for Groq, Gemini, and OpenRouter', () => {
+  const credentials = [
+    'groq-key-one', 'groq-key-two',
+    'gemini-key-one', 'gemini-key-two',
+    'openrouter-key-one', 'openrouter-key-two',
+  ]
+  const registry = createProviderRegistry({
+    GROQ_API_KEYS: 'groq-key-one, groq-key-two',
+    GEMINI_API_KEYS: 'gemini-key-one, gemini-key-two',
+    OPENROUTER_API_KEYS: 'openrouter-key-one, openrouter-key-two',
+  })
+  const statuses = registry.list()
+
+  for (const id of ['groq', 'gemini', 'openrouter']) {
+    assert.equal(statuses.find((provider) => provider.id === id).keysCount, 2)
+  }
+  const serializedStatus = JSON.stringify(statuses)
+  for (const credential of credentials) assert.equal(serializedStatus.includes(credential), false)
+})
+
+test('provider key pools cool down keys after 403 and 500 responses', async (t) => {
+  for (const status of [403, 500]) {
+    await t.test(`HTTP ${status}`, async () => {
+      const calls = []
+      const pool = createProviderKeyPool({
+        id: 'groq',
+        name: 'Groq',
+        keys: ['key-one-secret', 'key-two-secret'],
+        now: () => 1_000,
+        logger: () => {},
+        createProvider: (key) => ({
+          model: 'test-model',
+          async generate() {
+            calls.push(key)
+            if (key === 'key-one-secret') {
+              throw new ProviderError('Provider failure', {
+                provider: 'groq',
+                status: 502,
+                upstreamStatus: status,
+                retryable: false,
+              })
+            }
+            return { text: 'Key two succeeded' }
+          },
+        }),
+      })
+
+      assert.equal((await pool.generate({ messages: [] })).text, 'Key two succeeded')
+      assert.equal((await pool.generate({ messages: [] })).text, 'Key two succeeded')
+      assert.deepEqual(calls, ['key-one-secret', 'key-two-secret', 'key-two-secret'])
+    })
+  }
+})
+
+test('all failed Groq keys are cooled down and return a sanitized rate-limit error', async () => {
+  const firstKey = 'gsk_all-first-secret'
+  const secondKey = 'gsk_all-second-secret'
+  const registry = createProviderRegistry({ GROQ_API_KEYS: `${firstKey},${secondKey}` })
+  const originalFetch = globalThis.fetch
+  const originalWarn = console.warn
+  const calls = []
+  const logs = []
+  globalThis.fetch = async (_url, options) => {
+    calls.push(options.headers.Authorization)
+    return new Response(JSON.stringify({ error: { message: 'Rate limited' } }), { status: 429 })
+  }
+  console.warn = (entry) => logs.push(String(entry))
+  try {
+    await assert.rejects(
+      registry.get('groq').generate({ messages: [{ role: 'user', content: 'hello' }] }),
+      (error) => {
+        assert.match(error.message, /All Groq API keys are currently rate limited/i)
+        assert.equal(error.upstreamStatus, 429)
+        assert.equal(error.code, 'rate_limited')
+        return true
+      },
+    )
+    assert.deepEqual(calls, [`Bearer ${firstKey}`, `Bearer ${secondKey}`])
+    const groqStatus = registry.list().find(({ id }) => id === 'groq')
+    assert.equal(groqStatus.available, false)
+    assert.equal(groqStatus.configured, true)
+    assert.equal(groqStatus.lastError.key, 'groq-key-2')
+    assert.equal(JSON.stringify(groqStatus).includes(firstKey), false)
+    assert.equal(JSON.stringify(groqStatus).includes(secondKey), false)
+    assert.equal(JSON.stringify(logs).includes(firstKey), false)
+    assert.equal(JSON.stringify(logs).includes(secondKey), false)
+  } finally {
+    globalThis.fetch = originalFetch
+    console.warn = originalWarn
+  }
+})
+
+test('a cooled provider key becomes available again after five minutes', async () => {
+  let time = 0
+  const calls = []
+  const pool = createProviderKeyPool({
+    id: 'groq',
+    name: 'Groq',
+    keys: ['key-one-secret', 'key-two-secret'],
+    now: () => time,
+    logger: () => {},
+    createProvider: (key) => ({
+      id: 'groq',
+      name: 'Groq',
+      model: 'test-model',
+      models: ['test-model'],
+      capabilities: {
+        textGeneration: true,
+        streaming: false,
+        structuredOutput: false,
+        toolCalling: false,
+        imageUnderstanding: false,
+        fileProcessing: false,
+        embeddings: false,
+      },
+      isAvailable: true,
+      async generate() {
+        calls.push(key)
+        if (key === 'key-one-secret' && time < PROVIDER_KEY_COOLDOWN_MS) {
+          throw new ProviderError('Rate limited', {
+            provider: 'groq',
+            status: 503,
+            upstreamStatus: 429,
+            retryable: true,
+            code: 'rate_limited',
+          })
+        }
+        return { text: `${key} succeeded` }
+      },
+      async discoverModels() {
+        return ['test-model']
+      },
+    }),
+  })
+
+  assert.equal((await pool.generate({ messages: [] })).text, 'key-two-secret succeeded')
+  assert.equal(pool.isAvailable, true)
+  time = PROVIDER_KEY_COOLDOWN_MS - 1
+  assert.equal((await pool.generate({ messages: [] })).text, 'key-two-secret succeeded')
+  time = PROVIDER_KEY_COOLDOWN_MS
+  assert.equal((await pool.generate({ messages: [] })).text, 'key-one-secret succeeded')
+  assert.deepEqual(calls, [
+    'key-one-secret', 'key-two-secret',
+    'key-two-secret',
+    'key-one-secret',
+  ])
 })
 
 test('compatible provider errors include sanitized upstream details', async () => {
@@ -259,11 +464,13 @@ test('primary chain models stay on the configured free-tier model IDs', () => {
   ])
   assert.equal(registry.get('groq').model, 'openai/gpt-oss-120b')
   const providers = registry.list()
-  assert.equal(providers.find(({ id }) => id === 'openrouter').keySuffix, 'abcd')
-  assert.equal(providers.find(({ id }) => id === 'gemini').keySuffix, 'abcd')
-  assert.equal(providers.find(({ id }) => id === 'groq').keySuffix, '-key')
+  assert.equal(providers.find(({ id }) => id === 'openrouter').keysCount, 1)
+  assert.equal(providers.find(({ id }) => id === 'gemini').keysCount, 1)
+  assert.equal(providers.find(({ id }) => id === 'groq').keysCount, 1)
+  assert.equal(providers.some(({ keySuffix }) => keySuffix !== undefined), false)
   assert.equal(JSON.stringify(providers).includes('sk-or-v1'), false)
   assert.equal(JSON.stringify(providers).includes('AIzaSy'), false)
+  assert.equal(JSON.stringify(providers).includes('gsk_test-secret-key'), false)
 })
 
 test('provider selector respects the configured fallback order', () => {
@@ -282,13 +489,13 @@ test('provider selector respects the configured fallback order', () => {
     OPENROUTER_API_KEY: 'sk-or-v1-test-secret',
     GEMINI_API_KEY: 'AIzaSy1234567890abcd',
   })
-  assert.equal(selectProvider(workersRegistry).id, 'workers_ai')
+  assert.equal(selectProvider(workersRegistry).id, 'gemini')
 
   const openrouterRegistry = createProviderRegistry({
     OPENROUTER_API_KEY: 'sk-or-v1-test-secret',
     GEMINI_API_KEY: 'AIzaSy1234567890abcd',
   })
-  assert.equal(selectProvider(openrouterRegistry).id, 'openrouter')
+  assert.equal(selectProvider(openrouterRegistry).id, 'gemini')
 
   const geminiRegistry = createProviderRegistry({ GEMINI_API_KEY: 'AIzaSy1234567890abcd' })
   assert.equal(selectProvider(geminiRegistry).id, 'gemini')

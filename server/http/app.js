@@ -723,7 +723,7 @@ app.post('/api/providers/:providerId/test', requireUser, async (req, res, next) 
         statusCode: 404,
         body: { error: 'AI provider was not found.' },
       }
-      if (!provider.isAvailable) return {
+      if (!provider.isAvailable && provider.isConfigured !== true) return {
         statusCode: 503,
         body: {
           provider: provider.id,
@@ -754,7 +754,9 @@ app.post('/api/providers/:providerId/test', requireUser, async (req, res, next) 
             provider: provider.id,
             status: 'failed',
             upstreamStatus: error.upstreamStatus || null,
-            error: freeQuotaFailureMessage(provider.id, error.upstreamStatus) ||
+            error: error.code === 'rate_limited'
+              ? error.message
+              : freeQuotaFailureMessage(provider.id, error.upstreamStatus) ||
               error.message || 'The provider test failed.',
           },
         }

@@ -65,7 +65,7 @@ Set on the API and worker:
 
 ### AI providers and web search
 
-- API and worker: `GROQ_API_KEY`, `OPENROUTER_API_KEY`, `GEMINI_API_KEY`, `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN`.
+- API and worker: `GROQ_API_KEYS` (or legacy `GROQ_API_KEY`), `GEMINI_API_KEYS` (or legacy `GEMINI_API_KEY`), `OPENROUTER_API_KEYS` (or legacy `OPENROUTER_API_KEY`), `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN`.
 - Worker: `TAVILY_API_KEY` (optional server-side fallback; per-user keys can instead be saved and tested in Settings → Web Search and are encrypted in PostgreSQL).
 - Optional provider endpoint configuration: `AI_PROVIDER_URL_1`, `AI_PROVIDER_URL_2`.
 - Optional/legacy provider credentials and model names from `.env.example`: `AI_MODEL_OPENAI`, `OPENAI_API_KEY`, `AI_MODEL_ANTHROPIC`, `ANTHROPIC_API_KEY`, `AI_MODEL_DEEPSEEK`, `DEEPSEEK_API_KEY`, `AI_MODEL_MISTRAL`, `MISTRAL_API_KEY`, `AI_MODEL_XAI`, `XAI_API_KEY`. The free primary chain remains fixed; do not set these unless the corresponding supported integration is intentionally used.

@@ -1158,9 +1158,9 @@ test('LinkedIn planner leakage is replaced with a generated topic draft before a
   assert.equal(database.state.approvals[0].status, 'pending')
 })
 
-test('motion generation saves a standalone HTML animation after intent fallback', async () => {
+test('motion generation uses a matched Skill for a stickman video request', async () => {
   const database = createDatabase()
-  const generatedHtml = '<!doctype html><html><head><style>@keyframes intro { from {opacity:0} to {opacity:1} } h1 { animation: intro 2s ease }</style></head><body><h1>Coffee launch</h1></body></html>'
+  const generatedHtml = '<!doctype html><html><head><style>@keyframes intro { from {opacity:0} to {opacity:1} } h1 { animation: intro 2s ease }</style></head><body><h1>Never Give Up</h1></body></html>'
   unregisterMotionGraphicsTool()
   const unregisterMockMotionGraphics = registerTool({
     id: 'motion_graphics_create',
@@ -1204,7 +1204,12 @@ test('motion generation saves a standalone HTML animation after intent fallback'
             })
           },
           motion_graphics: ({ messages }) => {
-            assert.ok(messages.some(({ content }) => content.includes('Matched optional skill motion-graphics@1.0.0')))
+            const skillContext = messages.find(({ content }) =>
+              content.includes('Matched optional skill stickman@1.0.0'))
+            assert.ok(skillContext)
+            assert.match(skillContext.content, /A stickman falls, gets back up, and keeps climbing/)
+            assert.ok(messages.some(({ content }) =>
+              content.includes('Use the skills to create a stickman video of never giving up.')))
             return { text: generatedHtml }
           },
         },
@@ -1214,15 +1219,15 @@ test('motion generation saves a standalone HTML animation after intent fallback'
     const result = await request({
       database,
       registry,
-      message: 'Create a motion graphics video for Christmas.',
+      message: 'Use the skills to create a stickman video of never giving up.',
       skillResolver: async () => [{
-        name: 'motion-graphics',
-        description: 'Create animated intros, animated text, logo animations, and motion graphics.',
-        keywords: ['motion graphics', 'animation', 'video'],
+        name: 'stickman',
+        description: 'Create animated stickman stories as short videos.',
+        keywords: ['stickman', 'never give up', 'animation', 'video'],
         creates: ['file', 'animation'],
         tools: ['motion_graphics_create'],
         version: '1.0.0',
-        body: 'Create a complete, original HTML animation with a polished visual design.',
+        body: 'A stickman falls, gets back up, and keeps climbing toward the goal. End with the words Never Give Up.',
         enabled: true,
       }],
     })
@@ -1231,7 +1236,7 @@ test('motion generation saves a standalone HTML animation after intent fallback'
     assert.ok(calls.some(({ stage }) => stage === 'motion_graphics'))
     assert.equal(result.provider, 'groq')
     assert.equal(result.execution.complete, true)
-    assert.deepEqual(result.skill, { name: 'motion-graphics', version: '1.0.0' })
+    assert.deepEqual(result.skill, { name: 'stickman', version: '1.0.0' })
     assert.equal(database.state.toolExecutions[0].toolId, 'motion_graphics_create')
     assert.equal(database.state.toolExecutions[0].status, 'completed')
     assert.match(database.state.toolExecutions[0].input.filename, /\.html$/)

@@ -84,6 +84,7 @@ test('motion graphics are generated as standalone HTML, then validated as an ani
 
     assert.match(invocation.messages[0].content, /Output only the complete HTML document/)
     assert.match(invocation.messages[0].content, /genuine motion/)
+    assert.match(invocation.messages[0].content, /coherent sequence of visible animated story beats/)
     assert.equal(result.planGraph.tasks[0].requiredInputs[0].toolId, 'motion_graphics_create')
     assert.equal(result.planGraph.tasks[0].toolInput.html, html)
     assert.equal(getTool('motion_graphics_create').validate(result.planGraph.tasks[0].toolInput), true)

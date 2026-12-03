@@ -8,7 +8,7 @@ import { createLinkedInDraft as createLinkedInDraftFromTopic } from '../intellig
 
 const MAX_RATE_LIMIT_RETRY_WAIT_MS = 15_000
 
-export const FALLBACK_PROVIDER_IDS = ['groq', 'workers_ai', 'openrouter', 'gemini', 'worker1']
+export const FALLBACK_PROVIDER_IDS = ['groq', 'gemini', 'openrouter', 'workers_ai', 'worker1']
 export const PRIMARY_PROVIDER_IDS = FALLBACK_PROVIDER_IDS.filter((id) => id !== 'worker1')
 
 export const localFallbackProvider = {
@@ -77,7 +77,7 @@ export async function invokeFallbackChain(registry, preferredProvider, messages,
   }
 
   for (const provider of ordered) {
-    if (provider.isAvailable === false) {
+    if (provider.isAvailable === false && provider.isConfigured !== true) {
       trace.push({
         name: provider.name,
         provider: provider.id,
@@ -189,7 +189,9 @@ export async function invokeFallbackChain(registry, preferredProvider, messages,
   return {
     provider: localFallbackProvider,
     result: {
-      text: createLocalFallback(messages),
+      text: allConfiguredProvidersRateLimited(trace)
+        ? 'All configured AI providers are currently rate limited. Please try again later.'
+        : createLocalFallback(messages),
       toolCalls: [],
       usage: null,
       model: null,
@@ -197,6 +199,11 @@ export async function invokeFallbackChain(registry, preferredProvider, messages,
     fallbackUsed: true,
     fallbackTrace: trace,
   }
+}
+
+function allConfiguredProvidersRateLimited(trace) {
+  const failures = trace.filter((item) => item.status === 'failed')
+  return failures.length > 0 && failures.every((item) => item.upstreamStatus === 429)
 }
 
 function shorterRequestSignal(signal, timeoutMs) {

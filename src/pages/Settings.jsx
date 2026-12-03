@@ -39,9 +39,9 @@ const THEMES = [
 
 const AI_PROVIDER_ORDER = [
   { id: "groq", label: "Primary" },
-  { id: "workers_ai", label: "Fallback 1" },
+  { id: "gemini", label: "Fallback 1" },
   { id: "openrouter", label: "Fallback 2" },
-  { id: "gemini", label: "Fallback 3" },
+  { id: "workers_ai", label: "Fallback 3" },
   { id: "worker1", label: "Fallback 4" },
 ];
 
@@ -810,13 +810,16 @@ export default function Settings() {
             if (!provider) return null;
             const status = providerStatus[provider.id];
             const busy = providerTestBusy === provider.id;
-            const initialStatus = !status && provider.available
-              ? "not_tested"
-              : !status
+            const configured = provider.configured ?? provider.available;
+            const initialStatus = status
+              ? status.status
+              : !configured
                 ? "not_configured"
-                : status.status;
+                : provider.available
+                  ? "not_tested"
+                  : "failed";
             const saved = savedKeys.find((item) => item.provider === provider.id);
-            const keySuffix = saved?.keySuffix || provider.keySuffix;
+            const keySuffix = saved?.keySuffix;
             return (
               <div key={provider.id} className="rounded-xl border border-border/70 p-3.5">
                 <div className="flex flex-wrap items-center justify-between gap-3">
@@ -831,9 +834,12 @@ export default function Settings() {
                     </p>
                     <p className="mt-1 text-[11px] text-muted-foreground">
                       {provider.model || (provider.id === "worker1"
-                        ? provider.available ? "Configured Worker endpoint" : "Worker URL not configured"
+                        ? configured ? "Configured Worker endpoint" : "Worker URL not configured"
                         : "Model not configured")}
                       {provider.secretSource ? ` · ${provider.secretSource}` : ""}
+                      {provider.keysCount > 0
+                        ? ` · ${provider.keysCount} server key${provider.keysCount === 1 ? "" : "s"}`
+                        : ""}
                       {keySuffix ? ` · key ending in ${keySuffix}` : ""}
                     </p>
                   </div>
@@ -845,7 +851,10 @@ export default function Settings() {
                     )}
                     {initialStatus === "failed" && (
                       <span className="max-w-[220px] text-right text-[11.5px] text-destructive">
-                        Failed{status.upstreamStatus ? ` · HTTP ${status.upstreamStatus}` : ""}
+                        Temporarily unavailable
+                        {(status?.upstreamStatus || provider.lastError?.upstreamStatus)
+                          ? ` · HTTP ${status?.upstreamStatus || provider.lastError.upstreamStatus}`
+                          : ""}
                       </span>
                     )}
                     {initialStatus === "not_configured" && (
@@ -873,6 +882,12 @@ export default function Settings() {
                 {status?.status === "failed" && status.error && (
                   <p className="mt-2 text-[11.5px] text-destructive">{status.error}</p>
                 )}
+                {provider.lastError && (
+                  <p className="mt-2 text-[11px] text-muted-foreground">
+                    Last key error · {provider.lastError.key}: {provider.lastError.code}
+                    {provider.lastError.upstreamStatus ? ` (HTTP ${provider.lastError.upstreamStatus})` : ""}
+                  </p>
+                )}
               </div>
             );
           })}
@@ -896,8 +911,8 @@ export default function Settings() {
                     <p className="mt-1 text-[11px] text-muted-foreground">
                       {saved
                         ? `Saved key ending in ${saved.keySuffix}`
-                        : serverGroq?.keySuffix
-                          ? `Server key ending in ${serverGroq.keySuffix}`
+                        : serverGroq?.configured
+                          ? `${serverGroq.keysCount} server key${serverGroq.keysCount === 1 ? "" : "s"} configured`
                           : "Optional · free key"}
                     </p>
                   </div>

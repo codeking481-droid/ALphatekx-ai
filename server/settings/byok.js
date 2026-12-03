@@ -120,8 +120,10 @@ export async function withUserProviderRegistry({ userId, database, registry, env
     list: () => [
       ...registry.list().filter(({ id }) => !mergedProviders.has(id)),
       ...[...mergedProviders.values()].map(({ id, name, model, capabilities, isAvailable }) => ({
-        id, name, model, capabilities, available: isAvailable,
-        keySuffix: null,
+        provider: id, id, name, model, capabilities, available: isAvailable,
+        configured: isAvailable,
+        keysCount: isAvailable ? 1 : 0,
+        lastError: null,
         qualityScore: 3, latencyScore: 3, costScore: 3,
       })),
     ],

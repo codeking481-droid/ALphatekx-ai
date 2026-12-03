@@ -129,15 +129,23 @@ test('unconfigured providers are identified when the chain advances past them', 
     throw new Error('Unavailable providers must not be called.')
   })
   workersAi.isAvailable = false
-  const openrouter = mockProvider('openrouter', 'OpenRouter', () => ({ text: 'OpenRouter answer' }))
-  const result = await invokeFallbackChain(mockRegistry([groq, workersAi, openrouter]), groq, [
+  const openrouter = mockProvider('openrouter', 'OpenRouter', () => {
+    throw new ProviderError('Unavailable', {
+      provider: 'openrouter',
+      retryable: false,
+      upstreamStatus: 401,
+      status: 502,
+    })
+  })
+  const worker1 = mockProvider('worker1', 'AI Worker 1', () => ({ text: 'Worker answer' }))
+  const result = await invokeFallbackChain(mockRegistry([groq, workersAi, openrouter, worker1]), groq, [
     { role: 'user', content: 'hello' },
   ], { database: { query: async () => ({ rowCount: 1 }) } })
 
-  assert.equal(result.provider.id, 'openrouter')
+  assert.equal(result.provider.id, 'worker1')
   assert.equal(result.fallbackUsed, true)
   assert.match(formatFallbackTrace(result.fallbackTrace), /Cloudflare Workers AI not configured/)
-  assert.match(formatFallbackTrace(result.fallbackTrace), /OpenRouter fallback succeeded/)
+  assert.match(formatFallbackTrace(result.fallbackTrace), /AI Worker 1 fallback succeeded/)
 })
 
 test('provider quota failures skip retries and advance in the configured free-tier order', async () => {
@@ -182,7 +190,7 @@ test('provider quota failures skip retries and advance in the configured free-ti
     { role: 'user', content: 'hello' },
   ], { database: { query: async () => ({ rowCount: 1 }) } })
 
-  assert.deepEqual(calls, ['groq', 'workers_ai', 'openrouter', 'gemini'])
+  assert.deepEqual(calls, ['groq', 'gemini', 'openrouter', 'workers_ai'])
   assert.equal(result.provider.id, 'local-fallback')
   assert.match(formatFallbackTrace(result.fallbackTrace), /OpenRouter free quota used/)
   assert.match(formatFallbackTrace(result.fallbackTrace), /Google Gemini free quota used/)
@@ -220,10 +228,35 @@ test('configured AI Worker 1 is tried after Gemini and before the local response
     { database: { query: async () => ({ rowCount: 1 }) } },
   )
 
-  assert.deepEqual(calls, ['groq', 'workers_ai', 'openrouter', 'gemini', 'worker1'])
+  assert.deepEqual(calls, ['groq', 'gemini', 'openrouter', 'workers_ai', 'worker1'])
   assert.equal(result.provider.id, 'worker1')
   assert.equal(result.result.text, 'Worker 1 generated answer')
   assert.match(formatFallbackTrace(result.fallbackTrace), /AI Worker 1 fallback succeeded/)
+})
+
+test('all configured providers rate-limited returns an honest retry message', async () => {
+  const calls = []
+  const rateLimited = (id, name) => mockProvider(id, name, () => {
+    calls.push(id)
+    throw new ProviderError(`${name} is rate limited`, {
+      provider: id,
+      status: 503,
+      upstreamStatus: 429,
+      retryable: false,
+      code: 'rate_limited',
+    })
+  })
+  const registry = mockRegistry([
+    rateLimited('openrouter', 'OpenRouter'),
+    rateLimited('gemini', 'Google Gemini'),
+    rateLimited('groq', 'Groq'),
+  ])
+  const result = await invokeFallbackChain(registry, registry.get('groq'), [
+    { role: 'user', content: 'Create a useful animation.' },
+  ], { database: { query: async () => ({ rowCount: 1 }) } })
+
+  assert.deepEqual(calls, ['groq', 'gemini', 'openrouter'])
+  assert.match(result.result.text, /All configured AI providers are currently rate limited/i)
 })
 
 test('fallback trace distinguishes provider failures from the successful fallback', () => {
