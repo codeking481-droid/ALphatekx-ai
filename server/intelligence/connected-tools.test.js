@@ -35,6 +35,12 @@ test('connected tool context exposes only connected connector tools and built-in
     drive: false,
     linkedin: true,
     mcp: false,
+    slack: false,
+    discord: false,
+    whatsapp: false,
+    telegram: false,
+    notion: false,
+    trello: false,
   })
   assert.deepEqual(result.tools.map(({ id }) => id), [
     'gmail_read',
@@ -45,7 +51,7 @@ test('connected tool context exposes only connected connector tools and built-in
     'file_read',
   ])
   assert.match(result.context, /Connected: Gmail, Sheets, LinkedIn, Motion Graphics, Search, Files/)
-  assert.match(result.context, /Not connected: Calendar, Drive, MCP/)
+  assert.match(result.context, /Not connected: Calendar, Drive, MCP, Slack, Discord, WhatsApp, Telegram, Notion, Trello/)
 })
 
 test('connected MCP tools are retained and unavailable connectors have direct guidance', async () => {
@@ -64,9 +70,9 @@ test('connected MCP tools are retained and unavailable connectors have direct gu
   assert.equal(result.connected.calendar, true)
   assert.equal(result.connected.drive, false)
   assert.deepEqual(result.tools, [tool])
-  assert.match(getUnavailableConnectorReply('gmail'), /Gmail is not connected yet/)
-  assert.match(getUnavailableConnectorReply('drive'), /Drive is not connected yet/)
-  assert.match(getUnavailableConnectorReply('mcp'), /MCP is not connected yet/)
+  assert.match(getUnavailableConnectorReply('gmail'), /Gmail is not connected yet\. Go to Connections/)
+  assert.match(getUnavailableConnectorReply('drive'), /Drive is not connected yet\. Go to Connections/)
+  assert.match(getUnavailableConnectorReply('mcp'), /MCP is not connected yet\. Go to Connections/)
 })
 
 test('a Drive MCP tool marks Drive connected without conflating it with local Files', async () => {

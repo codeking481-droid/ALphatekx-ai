@@ -2487,6 +2487,30 @@ test('explicitly named unavailable tools prompt for Connections without claiming
   assert.equal(database.state.toolExecutions.length, 0)
 })
 
+test('unconnected messaging services get direct connect guidance and never claim delivery', async () => {
+  const services = ['Slack', 'Discord', 'WhatsApp', 'Telegram', 'Notion', 'Trello']
+  for (const service of services) {
+    const database = createDatabase({ connectedConnectors: [] })
+    const { registry, calls } = createRegistry()
+
+    const result = await request({
+      database,
+      registry,
+      message: `Send message to ${service}`,
+    })
+
+    assert.match(result.reply, new RegExp(`${service} never connected yet bro`, 'i'))
+    assert.match(result.reply, /Connections page/i)
+    assert.match(result.reply, /I haven't sent anything/i)
+    assert.match(result.reply, /draft your message here/i)
+    assert.match(result.reply, /Gmail\/LinkedIn draft/i)
+    assert.match(result.reply, /Approve click in Approvals/i)
+    assert.doesNotMatch(result.reply, /can't answer|can't help|try again shortly|sent successfully/i)
+    assert.equal(calls.length, 0)
+    assert.equal(database.state.toolExecutions.length, 0)
+  }
+})
+
 test('explicit tool names select the matching MCP tool without requiring the MCP acronym', async () => {
   let executions = 0
   const unregisterVideo = registerTool({
@@ -3029,7 +3053,7 @@ test('Gmail requests with no connection tell the user to connect Gmail without d
       skillResolver: async () => [],
     })
 
-    assert.match(result.reply, /Gmail is not connected yet\. Go to Connectors, connect Gmail/i)
+    assert.match(result.reply, /Gmail is not connected yet\. Go to Connections, connect Gmail/i)
     assert.equal(database.state.toolExecutions.length, 0)
     assert.equal(database.state.approvals.length, 0)
   } finally {
@@ -3048,7 +3072,7 @@ test('send-email intent with no Gmail connection returns connector guidance with
     skillResolver: async () => [],
   })
 
-  assert.match(result.reply, /Gmail is not connected yet\. Go to Connectors, connect Gmail/i)
+  assert.match(result.reply, /Gmail is not connected yet\. Go to Connections, connect Gmail/i)
   assert.equal(database.state.toolExecutions.length, 0)
   assert.equal(database.state.approvals.length, 0)
 })
@@ -3064,7 +3088,7 @@ test('Google Drive requests are not fabricated when no Drive connector is availa
     skillResolver: async () => [],
   })
 
-  assert.match(result.reply, /Drive is not connected yet\. Go to Connectors, connect Drive/i)
+  assert.match(result.reply, /Drive is not connected yet\. Go to Connections, connect Drive/i)
   assert.equal(database.state.toolExecutions.length, 0)
   assert.equal(database.state.approvals.length, 0)
 })
@@ -3175,19 +3199,23 @@ test('conversation history and project memory reach every applicable model stage
     const call = calls.find((item) => item.stage === stage)
     assert.ok(call, `Expected ${stage} stage to run`)
     assert.ok(call.messages.some((item) => item.content.includes('The launch targets small businesses.')))
-    assert.ok(call.messages.some((item) => item.content.includes('Selected project context') &&
+    assert.ok(call.messages.some((item) => item.content.includes('Private selected-project reference data') &&
       item.content.includes('Use a conservative first-quarter budget.')))
-    assert.ok(call.messages.some((item) => item.content.includes('Retrieved global user memories') &&
+    assert.ok(call.messages.some((item) => item.content.includes('Private user preference/reference data') &&
       item.content.includes('Prefer concise summaries.')))
-    assert.ok(call.messages.some((item) => item.content.includes('"preferredName":"Daniel"')))
-    assert.ok(call.messages.some((item) => item.content.includes('Using memories:')))
+    assert.ok(call.messages.some((item) => item.content.includes('Preferred form of address: "Daniel"')))
+    assert.equal(call.messages.some((item) => item.content.includes('Using memories:')), false)
+    assert.ok(call.messages.some((item) => item.role === 'system' &&
+      item.content.includes('Private selected-project reference data') &&
+      item.content.includes('Use a conservative first-quarter budget.')))
+    assert.ok(call.messages.some((item) => item.role === 'system' &&
+      item.content.includes('Signed-in profile name: "Daniel Thompson"')))
   }
-  assert.ok(result.memoriesUsed.some(({ content }) => content === 'Prefer concise summaries.'))
-  assert.ok(result.memoriesUsed.some(({ content }) => content ===
-    'Account name: Daniel Thompson; preferred name: Daniel.'))
+  assert.equal(Object.hasOwn(result, 'memoriesUsed'), false)
+  assert.doesNotMatch(result.reply, /Using memories:|Account name:|preferred name:/i)
 })
 
-test('Biz answers the user name from the signed-in profile and marks that memory as used', async () => {
+test('Biz answers the user name from the signed-in profile without exposing memory metadata', async () => {
   const database = createDatabase({ profileName: 'Daniel Thompson' })
   const { registry, calls } = createRegistry()
 
@@ -3198,13 +3226,27 @@ test('Biz answers the user name from the signed-in profile and marks that memory
   })
 
   assert.equal(result.reply, "Your name is Daniel Thompson. I'll call you Daniel.")
-  assert.deepEqual(result.memoriesUsed, [{
-    kind: 'preference',
-    content: 'Account name: Daniel Thompson; preferred name: Daniel.',
-  }])
+  assert.equal(Object.hasOwn(result, 'memoriesUsed'), false)
   assert.equal(calls.length, 0)
   const assistantMessage = database.state.persistedMessages.find(({ role }) => role === 'assistant')
-  assert.deepEqual(assistantMessage.metadata.memoriesUsed, result.memoriesUsed)
+  assert.equal(Object.hasOwn(assistantMessage.metadata, 'memoriesUsed'), false)
+})
+
+test('Biz does not use a saved identity memory instead of the signed-in profile', async () => {
+  const database = createDatabase({
+    memories: [{ project_id: null, kind: 'fact', content: 'User name: YouTube', source: 'chat' }],
+  })
+  const { registry, calls } = createRegistry()
+
+  const result = await request({
+    database,
+    registry,
+    message: 'What is my name?',
+  })
+
+  assert.equal(result.reply, 'I do not have your name in your signed-in profile yet.')
+  assert.doesNotMatch(result.reply, /YouTube/)
+  assert.equal(calls.length, 0)
 })
 
 test('a later turn recalls the LinkedIn request from its own conversation history', async () => {

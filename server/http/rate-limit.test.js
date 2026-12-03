@@ -24,6 +24,8 @@ test('rate limit is applied per user and resets after the configured window', ()
   limiter({ user: { id: 'user-1' }, requestId: 'request-1' }, blocked, () => { nextCalls += 1 })
   assert.equal(blocked.statusCode, 429)
   assert.equal(blocked.body.requestId, 'request-1')
+  assert.match(blocked.body.error, /request limit was reached/i)
+  assert.doesNotMatch(blocked.body.error, /try again shortly/i)
   assert.equal(blocked.headers['Retry-After'], '1')
 
   time += 1000

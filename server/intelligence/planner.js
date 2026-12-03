@@ -244,8 +244,10 @@ export async function createMotionGraphicsPlan(registry, provider, {
 }
 
 function getMotionGenerationFailure(completion, html, tool) {
-  if (completion.provider.id === 'local-fallback') return 'No AI provider returned a usable motion graphic.'
-  if (!tool) return 'The motion graphics file tool is unavailable.'
+  if (completion.provider.id === 'local-fallback') {
+    return 'No AI provider returned a usable motion graphic. Check the AI provider connection in Settings; I can still help refine the brief.'
+  }
+  if (!tool) return 'The motion graphics file tool is unavailable. Enable the tool in Connections; I can still help refine the brief.'
   const safetyIssue = getMotionHtmlSafetyIssue(html)
   if (safetyIssue) return `The generated HTML was rejected because ${safetyIssue}.`
   if (!isAnimatedMotionHtml(html)) return 'The generated HTML does not contain a supported animation.'

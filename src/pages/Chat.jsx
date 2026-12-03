@@ -390,7 +390,6 @@ export default function Chat() {
           isTyping: false,
           ...(typeof job.result?.screenshot === "string" ? { screenshot: job.result.screenshot } : {}),
           skill: job.result?.skill || null,
-          memoriesUsed: job.result?.memoriesUsed || [],
           approvalId: job.result?.pending_approval_id || null,
         };
         const existingIndex = updated.findIndex((message) => message.id === assistantMessageId);
@@ -407,7 +406,6 @@ export default function Chat() {
               isTyping: false,
               ...(typeof job.result?.screenshot === "string" ? { screenshot: job.result.screenshot } : {}),
               skill: job.result?.skill || null,
-              memoriesUsed: job.result?.memoriesUsed || [],
               approvalId: job.result?.pending_approval_id || null,
               approval: null,
             }
@@ -515,14 +513,14 @@ export default function Chat() {
       } catch (requestError) {
         if (!submittedJobId) {
           setMessages((prev) => prev.filter((message) => message.id !== tempId && message.id !== assistantId));
-          setError(requestError.message || "That message didn't go through. Please try again.");
+          setError(requestError.message || "The message could not be submitted. Check your connection, then send it again.");
           setSending(false);
           return false;
         }
         if (requestError.name !== "AbortError") {
           setMessages((previous) => previous.map((message) =>
             message.id === assistantId
-              ? { ...message, content: `Task submitted, but its status couldn't be refreshed: ${requestError.message || "try again shortly."}` }
+              ? { ...message, content: `Task submitted, but Biz could not refresh its status: ${requestError.message || "check the Jobs page or refresh the conversation to see whether it is still running."}` }
               : message
           ));
           setError(requestError.message || "The task was submitted, but its status couldn't be refreshed.");

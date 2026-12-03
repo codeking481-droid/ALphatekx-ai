@@ -127,6 +127,25 @@ test('context returns the account profile name and a preferred first name', asyn
   assert.equal(context.preferredName, 'Daniel')
 })
 
+test('identity-shaped saved memories are not used in context', async () => {
+  const context = await retrieveContext({
+    userId: 'user-1',
+    database: {
+      async query(sql) {
+        if (sql.includes('FROM memory_records')) {
+          return { rows: [
+            { project_id: null, kind: 'fact', content: 'Account name: YouTube Algorithm', source: 'chat' },
+            { project_id: null, kind: 'preference', content: 'Use plain English.', source: 'settings' },
+          ] }
+        }
+        return { rows: [] }
+      },
+    },
+  })
+
+  assert.deepEqual(context.globalMemories.map(({ content }) => content), ['Use plain English.'])
+})
+
 test('memory recall requests include all available account and selected-project memories', async () => {
   const memories = [
     { project_id: null, kind: 'preference', content: 'Prefers direct answers.', source: 'chat:auto' },

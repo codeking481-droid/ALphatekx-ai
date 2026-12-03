@@ -214,7 +214,9 @@ function activeTaskFromApproval(row, messages) {
 function selectRelevantMemories(memories, message, projectName, limit) {
   const queryTokens = tokenize(`${message} ${projectName}`)
   const ranked = memories
-    .filter((memory) => !containsSensitiveMemoryData(memory.content))
+    .filter((memory) =>
+      !containsSensitiveMemoryData(memory.content) &&
+      !isIdentityMemory(memory.content))
     .map((memory, index) => {
       const kind = normalizeMemoryKind(memory.kind)
       const tokens = tokenize(memory.content)
@@ -231,6 +233,11 @@ function selectRelevantMemories(memories, message, projectName, limit) {
     .sort((left, right) => Number(right.isPreference) - Number(left.isPreference) ||
       right.score - left.score || left.index - right.index)
   return ranked.slice(0, Math.min(Math.max(limit, 1), 24)).map(({ memory }) => memory)
+}
+
+function isIdentityMemory(content) {
+  return /^(?:(?:user(?:'s)?|account|profile|preferred)\s+)?(?:name|display name)\s*:/i
+    .test(String(content || '').trim())
 }
 
 function tokenize(value) {

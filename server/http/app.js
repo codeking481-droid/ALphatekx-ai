@@ -147,7 +147,11 @@ const skillUpload = multer({
   storage: multer.memoryStorage(),
   limits: { fileSize: MAX_SKILL_UPLOAD_BYTES, files: 9, fields: 3, fieldSize: 4096 },
 })
-const chatRateLimit = createRateLimiter({ limit: 10, windowMs: 60_000 })
+const chatRateLimit = createRateLimiter({
+  limit: 10,
+  windowMs: 60_000,
+  errorMessage: 'Chat limit reached for this minute. Wait for it to reset; you can still review existing conversations and Approvals.',
+})
 const guestChatRateLimit = createRateLimiter({
   limit: 5,
   windowMs: 10 * 60_000,

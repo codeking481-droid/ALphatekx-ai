@@ -12,6 +12,12 @@ const CONNECTOR_LABELS = Object.freeze({
   drive: 'Drive',
   linkedin: 'LinkedIn',
   mcp: 'MCP',
+  slack: 'Slack',
+  discord: 'Discord',
+  whatsapp: 'WhatsApp',
+  telegram: 'Telegram',
+  notion: 'Notion',
+  trello: 'Trello',
 })
 
 const BUILTIN_LABELS = Object.freeze({
@@ -59,6 +65,12 @@ export async function getConnectedToolContext({ userId, database, tools = [] }) 
     drive: mcpConnected && mcpMatches(/\b(?:google\s*)?drive\b/i),
     linkedin: Boolean(linkedinResult.rows?.length),
     mcp: mcpConnected,
+    slack: mcpConnected && mcpMatches(/\bslack\b/i),
+    discord: mcpConnected && mcpMatches(/\bdiscord\b/i),
+    whatsapp: mcpConnected && mcpMatches(/\bwhats\s?app\b/i),
+    telegram: mcpConnected && mcpMatches(/\btelegram\b/i),
+    notion: mcpConnected && mcpMatches(/\bnotion\b/i),
+    trello: mcpConnected && mcpMatches(/\btrello\b/i),
   }
   const filteredTools = tools.filter((tool) => {
     const connector = CONNECTOR_TOOL_MAP[tool.connector]
@@ -87,7 +99,7 @@ export async function getConnectedToolContext({ userId, database, tools = [] }) 
     context: [
       `Connected: ${[...connectedLabels].join(', ') || 'none'}.`,
       `Not connected: ${notConnected.join(', ') || 'none'}.`,
-      'Only use tools listed as connected or registered built-in capabilities. If a requested connector is not connected, say which connector is missing and direct the user to Connectors; do not claim the action was done.',
+      'Only use tools listed as connected or registered built-in capabilities. If a requested connector is not connected, say which connector is missing and direct the user to Connections; do not claim the action was done.',
     ].join(' '),
   }
 }
@@ -95,5 +107,5 @@ export async function getConnectedToolContext({ userId, database, tools = [] }) 
 export function getUnavailableConnectorReply(connector) {
   const label = CONNECTOR_LABELS[connector]
   if (!label) return null
-  return `${label} is not connected yet. Go to Connectors, connect ${label}, then I can help. I have not accessed or changed anything.`
+  return `${label} is not connected yet. Go to Connections, connect ${label}, then I can help. I have not accessed or changed anything.`
 }

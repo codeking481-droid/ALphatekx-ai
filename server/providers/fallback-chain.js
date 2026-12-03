@@ -190,7 +190,7 @@ export async function invokeFallbackChain(registry, preferredProvider, messages,
     provider: localFallbackProvider,
     result: {
       text: allConfiguredProvidersRateLimited(trace)
-        ? 'All configured AI providers are currently rate limited. Please try again later.'
+        ? 'All configured AI providers are rate-limited, so I could not complete this request. Next step: check the AI provider connection in Settings. I can still show your available tools or help organize the request into a short outline here.'
         : createLocalFallback(messages),
       toolCalls: [],
       usage: null,
@@ -348,7 +348,7 @@ function createLocalFallback(messages) {
     return `The requested AI-generated motion graphic is ready.\n\n[Preview the animation](${fileUrl}/preview) · [Download the HTML](${fileUrl})`
   }
   if (isMotionGraphicsRequest(userMessage, messages)) {
-    return 'I couldn’t generate this motion graphic because no AI provider returned a usable response. No animation file or template was created. Once a provider is available, I can generate it with the motion-graphics tool.'
+    return 'I couldn’t generate this motion graphic because no AI provider returned a usable response, so no animation file or template was created. Next step: check the AI provider connection in Settings. I can still help refine the animation brief here.'
   }
   if (/\blinkedin\b/i.test(userMessage) && /\b(?:draft|write|create|compose)\b/i.test(userMessage)) {
     return createLinkedInDraft(userMessage)
@@ -360,8 +360,8 @@ function createLocalFallback(messages) {
   const conversationalResponse = createBasicConversationalResponse(quotedRequest)
   if (conversationalResponse) return conversationalResponse
   return quotedRequest
-    ? 'I can’t answer that reliably right now. Please try again shortly.'
-    : 'I’m temporarily unable to respond. Please try again shortly.'
+    ? 'My AI providers did not return a usable response, so I could not complete this request. Next step: check the AI provider connection in Settings. I can still show your available tools or help organize the request into a short outline here.'
+    : 'My AI providers did not return a usable response. Next step: check the AI provider connection in Settings. I can still show your available tools or help organize a request into a short outline here.'
 }
 
 function createBasicConversationalResponse(message) {

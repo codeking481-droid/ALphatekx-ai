@@ -234,7 +234,7 @@ test('configured AI Worker 1 is tried after Gemini and before the local response
   assert.match(formatFallbackTrace(result.fallbackTrace), /AI Worker 1 fallback succeeded/)
 })
 
-test('all configured providers rate-limited returns an honest retry message', async () => {
+test('all configured providers rate-limited returns an actionable, helpful message', async () => {
   const calls = []
   const rateLimited = (id, name) => mockProvider(id, name, () => {
     calls.push(id)
@@ -256,7 +256,10 @@ test('all configured providers rate-limited returns an honest retry message', as
   ], { database: { query: async () => ({ rowCount: 1 }) } })
 
   assert.deepEqual(calls, ['groq', 'gemini', 'openrouter'])
-  assert.match(result.result.text, /All configured AI providers are currently rate limited/i)
+  assert.match(result.result.text, /All configured AI providers are rate-limited/i)
+  assert.match(result.result.text, /Next step: check the AI provider connection in Settings/i)
+  assert.match(result.result.text, /I can still show your available tools/i)
+  assert.doesNotMatch(result.result.text, /can't answer|can't help|try again shortly/i)
 })
 
 test('fallback trace distinguishes provider failures from the successful fallback', () => {
@@ -329,7 +332,10 @@ test('no provider keys configured still returns a local response instead of cras
   ], { database: { query: async () => ({ rowCount: 1 }) } })
 
   assert.equal(result.provider.id, 'local-fallback')
-  assert.equal(result.result.text, 'I can’t answer that reliably right now. Please try again shortly.')
+  assert.match(result.result.text, /AI providers did not return a usable response/i)
+  assert.match(result.result.text, /Next step:/i)
+  assert.match(result.result.text, /I can still show your available tools/i)
+  assert.doesNotMatch(result.result.text, /can't answer|can't help|try again shortly/i)
   assert.doesNotMatch(result.result.text, /Help me draft a reply/)
 })
 
@@ -439,8 +445,11 @@ test('unsupported local fallback requests explain the limitation without repeati
     { role: 'user', content: 'Explain the latest changes in quantum networking.' },
   ], { database: { query: async () => ({ rowCount: 1 }) } })
 
-  assert.equal(result.result.text, 'I can’t answer that reliably right now. Please try again shortly.')
+  assert.match(result.result.text, /AI providers did not return a usable response/i)
+  assert.match(result.result.text, /Next step:/i)
+  assert.match(result.result.text, /I can still show your available tools/i)
   assert.doesNotMatch(result.result.text, /quantum networking/)
+  assert.doesNotMatch(result.result.text, /can't answer|can't help|try again shortly/i)
 })
 
 test('provider failures refuse to fabricate a motion graphic', async () => {
@@ -455,7 +464,7 @@ test('provider failures refuse to fabricate a motion graphic', async () => {
 
   assert.equal(result.provider.id, 'local-fallback')
   assert.match(result.result.text, /couldn’t generate this motion graphic/)
-  assert.match(result.result.text, /No animation file or template was created/)
+  assert.match(result.result.text, /no animation file or template was created/i)
   assert.doesNotMatch(result.result.text, /Preview the animation|Download the HTML/)
   assert.match(formatFallbackTrace(result.fallbackTrace), /local fallback response/)
 })

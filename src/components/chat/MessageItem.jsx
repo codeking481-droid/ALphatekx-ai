@@ -72,11 +72,6 @@ export default function MessageItem({ message, onApprovalDecision, onApprovalEdi
   return (
     <div className={`${animateIn ? "chat-message-enter " : ""}group relative`}>
       <div className="min-w-0 pt-px pr-8">
-        {message.memoriesUsed?.length > 0 && (
-          <p className="mb-2 text-[10px] text-muted-foreground">
-            Using memories: {message.memoriesUsed.map((memory) => memory.content).join("; ")}
-          </p>
-        )}
         {usedSkill && (
           <span className="mb-2 inline-flex items-center gap-1.5 rounded-full border border-primary/20 bg-primary/[0.06] px-2.5 py-1 text-[11px] font-medium text-primary">
             <Sparkles className="h-3 w-3" strokeWidth={1.8} />
