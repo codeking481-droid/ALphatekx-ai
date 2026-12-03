@@ -5,12 +5,15 @@ import { syncToolDefinitions } from '../tools/sync.js'
 import { validateJsonSchema } from '../tools/schema-validation.js'
 import { withScopedTools } from '../tools/registry.js'
 import { callMcpTool, discoverMcpServer, normalizeMcpTool, validateMcpHeaders, validateMcpUrl } from './client.js'
+import { fetchPollinationsImage } from './pollinations-image.js'
 import { callMcpRunner, getMcpRunnerStatus } from './runner-gateway.js'
 import { validateStdioServerConfig } from './stdio-config.js'
 import { blockRecentGmailDuplicate, recordGmailSend } from '../tools/gmail-duplicate.js'
 import { blockRecentSheetsDuplicate, recordSheetsWrite } from '../tools/sheets-duplicate.js'
 import { extractSpreadsheetId } from '../tools/sheets.js'
 import { log } from '../observability/logger.js'
+
+const MAX_VERIFIED_IMAGE_BYTES = 8 * 1024 * 1024
 
 export async function withUserMcpTools({ userId, database }, operation) {
   const tools = await loadUserMcpTools({ userId, database })
@@ -25,6 +28,7 @@ export async function loadUserMcpTools({
   database,
   callTool = callMcpTool,
   callStdioTool = callMcpRunner,
+  fetchImageImpl = fetchPollinationsImage,
 }) {
   const callBudget = { calls: 0, maximum: 10 }
   const { rows } = await database.query(
@@ -59,7 +63,7 @@ export async function loadUserMcpTools({
       : basePrefix
     return server.tools
       .filter((tool) => tool.enabled !== false)
-      .map((tool) => createMcpTool(server, tool, callTool, callBudget, prefix, callStdioTool))
+      .map((tool) => createMcpTool(server, tool, callTool, callBudget, prefix, callStdioTool, fetchImageImpl))
   })
 }
 
@@ -422,7 +426,7 @@ async function storeNewMcpServer({ userId, credentials, database }) {
   )
 }
 
-function createMcpTool(server, tool, callTool, callBudget, namePrefix, callStdioTool) {
+function createMcpTool(server, tool, callTool, callBudget, namePrefix, callStdioTool, fetchImageImpl) {
   const toolId = mcpToolId(server.serverId, tool.name)
   const requiredPermission = tool.requiresApproval ? 'tool:approved' : 'tool:read'
   const exposedName = mcpToolExposedName(namePrefix, tool.name)
@@ -519,7 +523,21 @@ function createMcpTool(server, tool, callTool, callBudget, namePrefix, callStdio
             `MCP tool ${tool.name} reported an execution error${detail ? `: ${detail}` : '.'}`,
           ), { code: 'MCP_TOOL_ERROR' })
         }
-        if (imageGeneration && (!hasVerifiedImage(response) || !await hasDecodableImage(response))) {
+        let verifiedResponse = response
+        if (imageGeneration && !hasVerifiedImage(verifiedResponse)) {
+          const image = await fetchImageImpl(response, { signal })
+          if (image) {
+            verifiedResponse = {
+              ...response,
+              content: [...(Array.isArray(response?.content) ? response.content : []), {
+                type: 'image',
+                mimeType: image.mimeType,
+                data: image.data,
+              }],
+            }
+          }
+        }
+        if (imageGeneration && (!hasVerifiedImage(verifiedResponse) || !await hasDecodableImage(verifiedResponse))) {
           throw Object.assign(new Error(
             'Image MCP tool did not return verifiable image data. No image was generated.',
           ), { code: 'MCP_IMAGE_RESULT_MISSING' })
@@ -555,7 +573,7 @@ function createMcpTool(server, tool, callTool, callBudget, namePrefix, callStdio
           tool: tool.name,
           resultBytes: Buffer.byteLength(JSON.stringify(response), 'utf8'),
         })
-        return response
+        return verifiedResponse
       } catch (cause) {
         const detail = safeMcpErrorMessage(cause, server.apiKey, server.headers, Object.values(server.env || {}))
         const offline = detail.startsWith('Local MCP server needs Paired Runner.') ||
@@ -619,7 +637,7 @@ function hasVerifiedImage(result) {
       !/^image\/(?:png|jpeg)$/.test(item.mimeType || '') ||
       !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(item.data)) return false
     const bytes = Buffer.from(item.data, 'base64')
-    if (!bytes.length || bytes.length > 768 * 1024) return false
+    if (!bytes.length || bytes.length > MAX_VERIFIED_IMAGE_BYTES) return false
     const dimensions = item.mimeType === 'image/png'
       ? getPngDimensions(bytes)
       : getJpegDimensions(bytes)

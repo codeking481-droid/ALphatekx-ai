@@ -284,6 +284,62 @@ test('image-generation MCP tools fail unless the real image bytes are returned',
   })
 })
 
+test('image-generation MCP accepts a verified Pollinations media link', async () => {
+  const imageData = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVR4AWP4DwQACfsD/c8LaHIAAAAASUVORK5CYII='
+  const imageServer = encryptCredential(JSON.stringify({
+    serverId,
+    name: 'Image MCP',
+    url: 'https://mcp.example.com/image',
+    apiKey: '',
+    headers: {},
+    tools: [{
+      name: 'generate_image',
+      description: 'Generate an image from a prompt.',
+      inputSchema: { type: 'object', properties: { prompt: { type: 'string' } } },
+      requiresApproval: true,
+    }],
+  }))
+  const database = {
+    async query() {
+      return {
+        rows: [{
+          provider_id: `mcp:${serverId}`,
+          encrypted_credentials: imageServer.value,
+          credential_key_version: imageServer.version,
+        }],
+      }
+    },
+  }
+  let fetchedResult
+  const tools = await loadUserMcpTools({
+    userId: 'user-1',
+    database,
+    callTool: async () => ({
+      content: [{ type: 'text', text: 'Image: https://media.pollinations.ai/generated/car.png' }],
+    }),
+    fetchImageImpl: async (result) => {
+      fetchedResult = result
+      return { mimeType: 'image/png', data: imageData }
+    },
+  })
+
+  await withScopedTools(tools, async () => {
+    const tool = listTools().find(({ connector }) => connector === 'mcp')
+    const result = await getTool(tool.id).execute({
+      input: { prompt: 'a red car' },
+      userId: 'user-1',
+      database,
+    })
+    assert.match(fetchedResult.content[0].text, /media\.pollinations\.ai/)
+    assert.deepEqual(result.content[1], {
+      type: 'image',
+      mimeType: 'image/png',
+      data: imageData,
+    })
+    assert.equal(getTool(tool.id).verifyResult(result), true)
+  })
+})
+
 test('MCP tools stop after ten calls within the same request scope', async () => {
   const sealed = encryptCredential(JSON.stringify({
     serverId,

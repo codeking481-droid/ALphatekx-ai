@@ -1124,7 +1124,7 @@ test('connected image MCP requests execute without an AI planner and return a re
     validate: (input) => typeof input?.prompt === 'string' && input.prompt.trim().length > 0,
     execute: async ({ input }) => {
       executions += 1
-      assert.equal(input.prompt, 'a red vintage car')
+      assert.equal(input.prompt, 'a red car')
       return {
         content: [{ type: 'image', mimeType: 'image/png', data: png.toString('base64') }],
       }
@@ -1138,7 +1138,7 @@ test('connected image MCP requests execute without an AI planner and return a re
     const result = await request({
       database,
       registry,
-      message: 'Generate image of a red vintage car using your connected tool',
+      message: 'Use generateImage to make image of a red car',
       skillResolver: async () => [],
     })
 
@@ -1146,7 +1146,7 @@ test('connected image MCP requests execute without an AI planner and return a re
     assert.equal(calls.length, 0)
     assert.match(result.reply, /Generated and verified with \*\*Generate image\*\*/)
     assert.match(result.reply, /\/api\/files\/[a-f0-9-]{36}\/preview/)
-    assert.match(result.reply, /\[Download generated-a-red-vintage-car\.png\]\(\/api\/files\/[a-f0-9-]{36}\)/)
+    assert.match(result.reply, /\[Download generated-a-red-car\.png\]\(\/api\/files\/[a-f0-9-]{36}\)/)
     assert.equal(database.state.generatedFiles.length, 1)
     const savedFile = database.state.generatedFiles[0]
     savedFileId = savedFile.id

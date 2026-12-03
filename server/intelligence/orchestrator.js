@@ -2474,6 +2474,7 @@ function buildImageMcpInput(tool, message) {
 function extractImagePrompt(message) {
   return String(message || '')
     .trim()
+    .replace(/^(?:(?:please|can you|could you)\s+)*use\s+[a-z][\w.-]*(?:\s+tool)?\s+to\s+/i, '')
     .replace(/^(?:(?:please|can you|could you)\s+)*(?:generate|create|make|draw|render|produce)\s+(?:me\s+)?(?:an?\s+)?(?:image|picture|photo|illustration|artwork)\s*(?:(?:of|for|showing|depicting)\s+)?/i, '')
     .replace(/\s+(?:using|with)\s+(?:(?:the|your|my)\s+)?(?:(?:connected|available)\s+)?(?:image\s+)?(?:mcp\s+)?tool\b[\s\S]*$/i, '')
     .replace(/[.!?\s]+$/, '')
