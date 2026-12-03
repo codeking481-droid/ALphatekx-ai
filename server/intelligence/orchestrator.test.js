@@ -127,6 +127,7 @@ function createDatabase({
     persistedMemories: [],
     persistedTasks: [],
     toolExecutions: [],
+    generatedFiles: [],
     approvals: [],
     automationApprovals: [],
     completedJobs: [],
@@ -183,6 +184,17 @@ function createDatabase({
     }
     if (sql.includes('INSERT INTO ai_usage_events')) {
       state.modelUsage.push(values)
+      return { rowCount: 1, rows: [] }
+    }
+    if (sql.includes('INSERT INTO attachments')) {
+      state.generatedFiles.push({
+        id: values[0],
+        userId: values[1],
+        originalName: values[2],
+        mimeType: values[3],
+        size: values[4],
+        storageKey: values[5],
+      })
       return { rowCount: 1, rows: [] }
     }
     if (sql.includes('INSERT INTO agent_definitions')) {
@@ -1086,6 +1098,142 @@ test('image requests clearly require a real Image MCP when none is connected', a
   })
   assert.equal(result.reply, 'No real Image MCP connected. Paste Image MCP URL in Settings.')
   assert.equal(calls.length, 0)
+})
+
+test('connected image MCP requests execute without an AI planner and return a real preview and download', async () => {
+  const png = Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/rXcAAAAASUVORK5CYII=',
+    'base64',
+  )
+  let executions = 0
+  const unregister = registerTool({
+    id: 'mcp_image_generate',
+    name: 'Generate image',
+    connector: 'mcp',
+    description: 'Generate an image from a text prompt.',
+    inputSchema: {
+      type: 'object',
+      properties: { prompt: { type: 'string', minLength: 1 } },
+      required: ['prompt'],
+      additionalProperties: false,
+    },
+    permissions: ['tool:read'],
+    readOnly: true,
+    requiresApproval: false,
+    retrySafe: true,
+    validate: (input) => typeof input?.prompt === 'string' && input.prompt.trim().length > 0,
+    execute: async ({ input }) => {
+      executions += 1
+      assert.equal(input.prompt, 'a red vintage car')
+      return {
+        content: [{ type: 'image', mimeType: 'image/png', data: png.toString('base64') }],
+      }
+    },
+    verifyResult: (result) => result?.content?.some((item) => item.type === 'image') === true,
+  })
+  const database = createDatabase()
+  const { registry, calls } = createRegistry({ ids: [] })
+  let savedFileId = null
+  try {
+    const result = await request({
+      database,
+      registry,
+      message: 'Generate image of a red vintage car using your connected tool',
+      skillResolver: async () => [],
+    })
+
+    assert.equal(executions, 1)
+    assert.equal(calls.length, 0)
+    assert.match(result.reply, /Generated and verified with \*\*Generate image\*\*/)
+    assert.match(result.reply, /\/api\/files\/[a-f0-9-]{36}\/preview/)
+    assert.match(result.reply, /\[Download generated-a-red-vintage-car\.png\]\(\/api\/files\/[a-f0-9-]{36}\)/)
+    assert.equal(database.state.generatedFiles.length, 1)
+    const savedFile = database.state.generatedFiles[0]
+    savedFileId = savedFile.id
+    assert.equal(savedFile.mimeType, 'image/png')
+    assert.deepEqual(await readFile(path.join(config.uploadDir, savedFile.storageKey)), png)
+  } finally {
+    unregister()
+    if (savedFileId) await rm(path.join(config.uploadDir, savedFileId), { force: true })
+  }
+})
+
+test('image MCP actions that require approval are not executed before the user approves', async () => {
+  const png = Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/rXcAAAAASUVORK5CYII=',
+    'base64',
+  )
+  let executions = 0
+  const unregister = registerTool({
+    id: 'mcp_image_generate_approval',
+    name: 'Generate image',
+    connector: 'mcp',
+    description: 'Generate an image from a text prompt.',
+    inputSchema: {
+      type: 'object',
+      properties: { prompt: { type: 'string', minLength: 1 } },
+      required: ['prompt'],
+      additionalProperties: false,
+    },
+    permissions: ['tool:approved'],
+    requiresApproval: true,
+    validate: (input) => typeof input?.prompt === 'string' && input.prompt.trim().length > 0,
+    execute: async () => { executions += 1; return { content: [] } },
+  })
+  const database = createDatabase()
+  const { registry, calls } = createRegistry({ ids: [] })
+  let savedFileId = null
+  try {
+    const result = await request({
+      database,
+      registry,
+      message: 'Generate an image of a cat using your connected tool',
+      skillResolver: async () => [],
+    })
+
+    assert.equal(executions, 0)
+    assert.equal(calls.length, 0)
+    assert.equal(database.state.approvals.length, 1)
+    assert.match(result.reply, /approval created for Generate image/)
+    assert.match(result.reply, /Approvals/)
+    assert.doesNotMatch(result.reply, /can’t answer that reliably/i)
+
+    const approval = database.state.approvals[0]
+    const execution = database.state.toolExecutions[0]
+    const run = database.state.agentRuns[0]
+    database.state.pendingApprovalContext = {
+      approval_status: 'approved',
+      tool_status: 'completed',
+      tool_id: execution.toolId,
+      tool_input: execution.input,
+      agent_run_id: run.id,
+      agent_status: 'running',
+      input: run.input,
+    }
+    const resumed = await resumeExecutionAfterApproval({
+      userId: USER_ID,
+      approvalId: approval.id,
+      approvalResult: {
+        status: 'verified',
+        result: {
+          content: [{ type: 'image', mimeType: 'image/png', data: png.toString('base64') }],
+        },
+        verification: { method: 'MCP image bytes verified.' },
+        evidence: [{ kind: 'tool_execution', toolId: execution.toolId, status: 'verified' }],
+        agentRunId: run.id,
+      },
+      registry,
+      database,
+    })
+
+    assert.match(resumed.reply, /Generated and verified with \*\*Generate image\*\*/)
+    assert.match(resumed.reply, /\/api\/files\/[a-f0-9-]{36}\/preview/)
+    assert.equal(calls.length, 0)
+    savedFileId = database.state.generatedFiles[0].id
+  } finally {
+    unregister()
+    if (savedFileId) await rm(path.join(config.uploadDir, savedFileId), { force: true })
+  }
 })
 
 test('HTML game requests create and verify a downloadable workspace file', async () => {

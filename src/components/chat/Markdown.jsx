@@ -65,6 +65,17 @@ export default function Markdown({ content, className, enableCodePreview = false
               {children}
             </a>
           ),
+          img: ({ src, alt }) => /^\/api\/files\/[a-f0-9-]{36}\/preview$/i.test(src || "")
+            ? (
+              <img
+                src={src}
+                alt={alt || "Generated image"}
+                loading="lazy"
+                decoding="async"
+                className="my-3 max-h-[32rem] max-w-full rounded-xl border border-border/70 object-contain"
+              />
+            )
+            : null,
           blockquote: ({ children }) => (
             <blockquote className="my-3 border-l-2 border-border pl-4 text-muted-foreground">
               {children}

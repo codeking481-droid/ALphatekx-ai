@@ -3,9 +3,9 @@ import path from 'node:path'
 import { pool } from '../db/pool.js'
 import { audit } from '../observability/audit.js'
 import { getSpecialistAttemptLimit, runSpecialistTask } from '../agents/specialist-runner.js'
-import { getAttachmentText } from '../files/service.js'
+import { getAttachmentText, saveUpload } from '../files/service.js'
 import { retrieveContext } from './context.js'
-import { createLinkedInPostObjective, understandObjective } from './objective.js'
+import { createLinkedInPostObjective, parseObjectiveSpec, understandObjective } from './objective.js'
 import { createMotionGraphicsPlan, createPlanGraph } from './planner.js'
 import { selectProvider } from './provider-selector.js'
 import { evaluateProviderResult } from './result-evaluator.js'
@@ -218,11 +218,12 @@ export async function processChatRequest({
     computerMode !== 'biz' || !id.startsWith('computer_'))
   const imageGenerationRequest = /\b(?:generate|create|make|draw|render|produce)\b[\s\S]{0,80}\b(?:image|picture|photo|illustration|artwork)\b/i
     .test(intentMessage) && !/\bprompt\b/i.test(intentMessage)
-  const imageMcpAvailable = registeredTools.some((tool) =>
-    tool.connector === 'mcp' &&
-    /\b(?:generate|create|make|draw|render|produce)\b/i.test(`${tool.name} ${tool.description}`) &&
-    /\b(?:image|picture|photo|illustration|artwork)\b/i.test(`${tool.name} ${tool.description}`))
-  if (imageGenerationRequest && !imageMcpAvailable) {
+  const imageMcpTool = registeredTools.find((tool) =>
+    tool.connector === 'mcp' && isImageGenerationMcpTool(tool))
+  const imageMcpInput = imageGenerationRequest && imageMcpTool
+    ? buildImageMcpInput(getTool(imageMcpTool.id), intentMessage)
+    : null
+  if (imageGenerationRequest && !imageMcpTool) {
     return persistRecentHistoryReply({
       userId,
       requestId,
@@ -240,6 +241,28 @@ export async function processChatRequest({
       auditEvent: 'conversation.image_mcp.unavailable',
       auditDetails: { request_id: requestId },
       progressMessage: 'Image MCP availability was checked.',
+    })
+  }
+  if (imageGenerationRequest && imageMcpTool && !imageMcpInput?.input) {
+    const reply = imageMcpInput?.error ||
+      `I found the connected image tool "${imageMcpTool.name}", but could not prepare its required inputs safely. The tool was not called.`
+    return persistRecentHistoryReply({
+      userId,
+      requestId,
+      conversationId,
+      projectId: context.projectId || projectId,
+      message,
+      reply,
+      count: 0,
+      attachments,
+      activeTask: context.activeTask,
+      database,
+      signal,
+      jobId,
+      workerId,
+      auditEvent: 'conversation.image_mcp.input_unavailable',
+      auditDetails: { request_id: requestId, tool_id: imageMcpTool.id },
+      progressMessage: 'Image MCP input requirements were checked.',
     })
   }
   const explicitMcpRequest = /\bMCP\b/i.test(intentMessage)
@@ -472,6 +495,15 @@ export async function processChatRequest({
         signal,
         onProgress,
       })
+    : imageGenerationRequest && imageMcpTool
+    ? {
+        objective: createImageMcpObjective(intentMessage),
+        provider,
+        model: provider.model,
+        usage: null,
+        fallbackUsed: false,
+        objectiveFallback: false,
+      }
     : linkedinPostIntent
     ? {
         objective: createLinkedInPostObjective({
@@ -739,6 +771,8 @@ export async function processChatRequest({
     allowedToolIds = []
   } else if (coderWorkflow) {
     allowedToolIds = coderToolIds
+  } else if (imageGenerationRequest && imageMcpTool) {
+    allowedToolIds = [imageMcpTool.id]
   } else if (linkedinPostIntent?.kind === 'post' || linkedinPostIntent?.kind === 'compose') {
     objective.clarificationRequired = false
     objective.clarificationQuestions = []
@@ -834,6 +868,8 @@ export async function processChatRequest({
     allowedToolIds = []
   } else if (coderWorkflow) {
     allowedToolIds = coderToolIds
+  } else if (imageGenerationRequest && imageMcpTool) {
+    allowedToolIds = [imageMcpTool.id]
   } else if (linkedinPostIntent?.kind === 'post' || linkedinPostIntent?.kind === 'compose') {
     allowedToolIds = ['linkedin_post']
   } else if (generatedAnimationRequest) {
@@ -937,6 +973,13 @@ export async function processChatRequest({
         : gmailReadIntent
           ? {
               planGraph: createGmailReadPlan(gmailReadIntent),
+              provider: activeProvider,
+              model: activeProvider.model,
+              fallbackUsed: false,
+            }
+        : imageGenerationRequest && imageMcpTool
+          ? {
+              planGraph: createImageMcpPlan(imageMcpTool, imageMcpInput.input, intentMessage),
               provider: activeProvider,
               model: activeProvider.model,
               fallbackUsed: false,
@@ -1075,7 +1118,7 @@ export async function processChatRequest({
     if (executionReport?.status === 'awaiting_approval') {
       await onProgress({ stage: 'awaiting_approval', message: 'Waiting for approval before using the requested tool.' })
     }
-    const reviewProviderIds = executionReport?.complete
+    const reviewProviderIds = executionReport?.complete && !(imageGenerationRequest && imageMcpTool)
       ? (process.env.AI_REVIEW_PROVIDERS || '').split(',').map((id) => id.trim()).filter(Boolean)
       : []
     if (new Set(reviewProviderIds).size >= 2) {
@@ -1130,6 +1173,16 @@ export async function processChatRequest({
   const motionGraphicsReply = generatedAnimationRequest && !compositeBizTask
     ? renderMotionGraphicsResult(planGraph, executionReport)
     : null
+  const imageMcpReply = imageGenerationRequest && imageMcpTool && executionReport?.complete
+    ? await renderImageMcpResult({
+        tool: imageMcpTool,
+        planGraph,
+        executionReport,
+        prompt: imageMcpInput.prompt,
+        userId,
+        database,
+      })
+    : null
   const workspaceFileOutput = getFileWriteOutput(planGraph, executionReport)
   const workspaceFileReply = htmlArtifactRequest
     ? renderFileWriteResult(workspaceFileOutput)
@@ -1143,7 +1196,7 @@ export async function processChatRequest({
     ? 'Pipedream Time MCP is not connected or its Time tool is disabled. Add the Pipedream MCP URL in Connections, enable the Time tool, then retry.'
     : motionGenerationUnavailable
       ? motionGenerationFailureMessage
-    : compositeReply || motionGraphicsReply || workspaceFileReply || gmailConnectionReply || bizBrowserReply || webSearchReply || scheduleUpdateReply || clarificationReply || (executionReport && !executionReport.complete
+    : compositeReply || motionGraphicsReply || imageMcpReply || workspaceFileReply || gmailConnectionReply || bizBrowserReply || webSearchReply || scheduleUpdateReply || clarificationReply || (executionReport && !executionReport.complete
     ? renderIncompleteExecution(executionReport, planGraph, objective.requiresExternalAction && !verifiedExternalAction)
     : objective.requiresExternalAction && !verifiedExternalAction
       ? renderUnverifiedExternalAction(executionReport)
@@ -1654,9 +1707,21 @@ export async function resumeExecutionAfterApproval({
   const bizBrowserReply = executionReport.complete
     ? renderBizBrowserResult(bizBrowserOutput)
     : null
+  const approvedImageTool = getTool(stored.tool_id)
+  const imageMcpReply = executionReport.complete && approvedImageTool?.connector === 'mcp' &&
+    isImageGenerationMcpTool(approvedImageTool)
+    ? await renderImageMcpResult({
+        tool: approvedImageTool,
+        planGraph: continuation.planGraph,
+        executionReport,
+        prompt: extractImagePrompt(continuation.request),
+        userId,
+        database,
+      })
+    : null
   const verifiedExternalAction = hasVerifiedExternalAction(executionReport)
   const seriesDay = /\bDay\s+\d+\/\d+\b/i.exec(continuation.request)?.[0]
-  let reply = compositeReply || bizBrowserReply || (
+  let reply = compositeReply || bizBrowserReply || imageMcpReply || (
     executionReport.complete && !(continuation.objective.requiresExternalAction && !verifiedExternalAction)
       ? null
       : renderIncompleteExecution(
@@ -2340,6 +2405,160 @@ function renderVerifiedToolProof(planGraph, executionReport) {
     return [`- ${getTool(toolId)?.name || toolId} verified (execution ID: ${evidence.executionId}).`]
   }) || []
   return proofs.length ? `Verified tool execution:\n${proofs.join('\n')}` : null
+}
+
+function isImageGenerationMcpTool(tool) {
+  const description = `${tool.name} ${tool.description}`
+    .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+    .replace(/[_.:-]+/g, ' ')
+  const imageAction = /\b(?:generate|create|make|draw|render|produce|image generation|image generator|text to image)\b/i
+  const imageType = /\b(?:image|picture|photo|illustration|artwork)\b/i
+  return imageAction.test(description) && imageType.test(description)
+}
+
+function buildImageMcpInput(tool, message) {
+  if (!tool?.inputSchema || !tool?.validate) {
+    return { error: 'The connected image tool is missing its registered input schema. The tool was not called.' }
+  }
+  const prompt = extractImagePrompt(message)
+  if (!prompt) {
+    return { error: 'What should the image show? I found the connected image tool, but did not call it without an image prompt.' }
+  }
+  const properties = tool.inputSchema.properties || {}
+  const promptFields = Object.entries(properties).filter(([name, schema]) =>
+    schema?.type === 'string' &&
+    /\b(?:prompt|description|text|query|instruction)\b/i.test(
+      `${name} ${schema.description || ''}`
+        .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+        .replace(/[_-]+/g, ' '),
+    ))
+  const promptField = promptFields.find(([name]) => /\bprompt\b/i.test(name)) ||
+    (promptFields.length === 1 ? promptFields[0] : null)
+  if (!promptField) {
+    return {
+      error: `I found the connected image tool "${tool.name}", but its input schema has no unambiguous text-prompt field. The tool was not called.`,
+    }
+  }
+  const input = { [promptField[0]]: prompt }
+  const missing = []
+  for (const name of tool.inputSchema.required || []) {
+    if (Object.hasOwn(input, name)) continue
+    const schema = properties[name]
+    if (schema && Object.hasOwn(schema, 'default')) {
+      input[name] = schema.default
+    } else if (Array.isArray(schema?.enum) && schema.enum.length === 1) {
+      input[name] = schema.enum[0]
+    } else {
+      missing.push(name)
+    }
+  }
+  if (missing.length) {
+    return {
+      error: `I found the connected image tool "${tool.name}", but it requires input Biz cannot safely infer: ${missing.join(', ')}. The tool was not called.`,
+    }
+  }
+  try {
+    if (!tool.validate(input)) {
+      return {
+        error: `The connected image tool "${tool.name}" rejected the prompt input. Its schema needs additional required values; the tool was not called.`,
+      }
+    }
+  } catch (error) {
+    return {
+      error: `The connected image tool "${tool.name}" could not validate its prompt input: ${error.message}. The tool was not called.`,
+    }
+  }
+  return { input, prompt }
+}
+
+function extractImagePrompt(message) {
+  return String(message || '')
+    .trim()
+    .replace(/^(?:(?:please|can you|could you)\s+)*(?:generate|create|make|draw|render|produce)\s+(?:me\s+)?(?:an?\s+)?(?:image|picture|photo|illustration|artwork)\s*(?:(?:of|for|showing|depicting)\s+)?/i, '')
+    .replace(/\s+(?:using|with)\s+(?:(?:the|your|my)\s+)?(?:(?:connected|available)\s+)?(?:image\s+)?(?:mcp\s+)?tool\b[\s\S]*$/i, '')
+    .replace(/[.!?\s]+$/, '')
+    .trim()
+    .slice(0, 4000)
+}
+
+function createImageMcpObjective(message) {
+  return parseObjectiveSpec(JSON.stringify({
+    goal: `Generate the requested image using the connected MCP tool: ${message.slice(0, 700)}`,
+    deliverables: ['A verified image returned by the connected image MCP tool'],
+    resources: ['Connected image MCP'],
+    scopeConstraints: ['Use only the enabled image-generation MCP tool selected from this account.'],
+    timeConstraints: [],
+    instructions: ['Use the user-provided prompt and safe schema defaults only.'],
+    successCriteria: ['The MCP tool returns a verifiable PNG or JPEG image.'],
+    missingInformation: [],
+    ambiguities: [],
+    assumptions: [],
+    riskClassification: 'low',
+    planningRequired: true,
+    requiresExternalAction: true,
+  }))
+}
+
+function createImageMcpPlan(tool, toolInput, message) {
+  return validatePlanGraph({
+    tasks: [{
+      id: 'generate-image',
+      description: `Generate the requested image with ${tool.name}.`,
+      type: 'tool',
+      requiredInputs: [{
+        kind: 'tool_output',
+        description: `Verified image result from ${tool.name}.`,
+        toolId: tool.id,
+      }],
+      dependencies: [],
+      expectedOutput: 'A verifiable generated PNG or JPEG image.',
+      acceptanceCriteria: ['The connected MCP tool returns a verifiable image.'],
+      riskClassification: 'low',
+      requiredCapability: 'tool_execution',
+      specialistRole: 'execution',
+      maxAttempts: 1,
+      completionConditions: ['The image result is verified and available to the user.'],
+      toolInput,
+    }],
+  }, { allowedToolIds: [tool.id] })
+}
+
+async function renderImageMcpResult({ tool, planGraph, executionReport, prompt, userId, database }) {
+  const plannedTask = planGraph.tasks.find((task) =>
+    task.requiredInputs.some((input) => input.kind === 'tool_output' && input.toolId === tool.id))
+  const executionTask = executionReport.tasks.find((task) =>
+    task.taskId === plannedTask?.id && task.status === 'verified')
+  const image = Array.isArray(executionTask?.output?.content)
+    ? executionTask.output.content.find((item) =>
+        item?.type === 'image' && /^image\/(?:png|jpeg)$/.test(item.mimeType || '') &&
+        typeof item.data === 'string')
+    : null
+  if (!image || !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(image.data)) {
+    return `The connected image tool "${tool.name}" completed, but its result did not contain verifiable image data. No downloadable image was saved.`
+  }
+  const buffer = Buffer.from(image.data, 'base64')
+  if (!buffer.length || buffer.length > 768 * 1024) {
+    return `The connected image tool "${tool.name}" returned image data outside the supported size limit. No downloadable image was saved.`
+  }
+  const extension = image.mimeType === 'image/png' ? 'png' : 'jpg'
+  const filenamePrompt = prompt.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40)
+  const filename = `generated-${filenamePrompt || 'image'}.${extension}`
+  try {
+    const file = await saveUpload({
+      userId,
+      database,
+      file: {
+        originalname: filename,
+        mimetype: image.mimeType,
+        buffer,
+        size: buffer.length,
+      },
+    })
+    const alt = prompt.replace(/[\[\]\\\r\n]/g, ' ').trim().slice(0, 180) || 'generated image'
+    return `Generated and verified with **${tool.name}**.\n\n![Generated image: ${alt}](${file.url}/preview)\n\n[Download ${file.name}](${file.url})`
+  } catch (error) {
+    return `The connected image tool "${tool.name}" returned a verified image, but saving it for preview/download failed: ${error.message || 'file storage failed'}.`
+  }
 }
 
 function createAutomationApprovalPlan(intent, projectId = null, conversationId = null) {

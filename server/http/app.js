@@ -1012,7 +1012,21 @@ app.get('/api/files/:fileId/preview', requireUser, async (req, res, next) => {
     if (!isUuid(req.params.fileId)) return res.status(400).json({ error: 'The file ID is invalid.' })
     const file = await getOwnedFile({ userId: req.user.id, fileId: req.params.fileId })
     if (!file) return res.status(404).json({ error: 'File not found.' })
-    if (file.mime_type !== 'text/html') return res.status(415).json({ error: 'Only HTML files can be previewed.' })
+    if (['image/png', 'image/jpeg'].includes(file.mime_type)) {
+      res.set({
+        'Content-Type': file.mime_type,
+        'Content-Length': file.size_bytes,
+        'Content-Disposition': 'inline',
+        'Content-Security-Policy': "default-src 'none'; script-src 'none'; style-src 'none'; img-src 'self'; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'",
+        'X-Content-Type-Options': 'nosniff',
+        'Cache-Control': 'private, no-store',
+      })
+      file.stream.on('error', next)
+      return file.stream.pipe(res)
+    }
+    if (file.mime_type !== 'text/html') {
+      return res.status(415).json({ error: 'Only HTML files and PNG/JPEG images can be previewed.' })
+    }
     res.set({
       'Content-Type': 'text/html; charset=utf-8',
       'Content-Length': file.size_bytes,
