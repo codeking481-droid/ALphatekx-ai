@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { saveUpload } from '../files/service.js'
+import { getOwnedFile, saveUpload } from '../files/service.js'
 import { registerTool } from './registry.js'
 
 export const MAX_MOTION_HTML_BYTES = 256 * 1024
@@ -21,25 +21,47 @@ function getMotionTitle(message) {
   return title.slice(0, 80) || 'Biz'
 }
 
-export function isSafeMotionHtml(value) {
-  if (typeof value !== 'string' || Buffer.byteLength(value, 'utf8') > MAX_MOTION_HTML_BYTES ||
-    !/^\s*<!doctype html>/i.test(value) || !/<html\b[\s\S]*<\/html>\s*$/i.test(value)) return false
+export function getMotionHtmlSafetyIssue(value) {
+  if (typeof value !== 'string') return 'the provider returned no HTML document'
+  if (Buffer.byteLength(value, 'utf8') > MAX_MOTION_HTML_BYTES) return 'the HTML document exceeds the size limit'
+  if (!/^\s*<!doctype html>/i.test(value) || !/<html\b[\s\S]*<\/html>\s*$/i.test(value)) {
+    return 'the provider did not return a complete HTML document'
+  }
+
   const metaTags = value.match(/<\s*meta\b[^>]*>/gi) || []
-  const safeMetaTags = [
-    /^<\s*meta\s+charset\s*=\s*["']?utf-?8["']?\s*\/?>$/i,
-    /^<\s*meta\s+name\s*=\s*["']viewport["']\s+content\s*=\s*["'][a-z0-9.,%:=\- ]+["']\s*\/?>$/i,
-    /^<\s*meta\s+content\s*=\s*["'][a-z0-9.,%:=\- ]+["']\s+name\s*=\s*["']viewport["']\s*\/?>$/i,
-  ]
-  if (metaTags.some((tag) => !safeMetaTags.some((pattern) => pattern.test(tag)))) return false
+  if (metaTags.some((tag) => /\bhttp-equiv\s*=/i.test(tag))) {
+    return 'active meta http-equiv directives are not allowed'
+  }
+
   const withoutMetaTags = value.replace(/<\s*meta\b[^>]*>/gi, '')
-  return !/<\s*(iframe|object|embed|form|base|meta|foreignobject)\b/i.test(withoutMetaTags) &&
-    !/<script\b[^>]*\bsrc\s*=/i.test(value) &&
-    !/\son[a-z]+\s*=/i.test(value) &&
-    !/\bjavascript\s*:/i.test(value) &&
-    !/\b(?:src|href)\s*=\s*["']\s*(?:https?:|\/\/|data:text\/html)/i.test(value) &&
-    !/\b(?:src|href)\s*=\s*(?:https?:|\/\/|data:text\/html)/i.test(value) &&
-    !/@import\b/i.test(value) &&
-    !/url\(\s*['"]?\s*(?:https?:|\/\/)/i.test(value)
+  if (/<\s*(iframe|object|embed|form|base|meta|foreignobject)\b/i.test(withoutMetaTags)) {
+    return 'embedded content, forms, and foreign objects are not allowed'
+  }
+  if (/<script\b[^>]*\bsrc\s*=/i.test(value)) return 'external scripts are not allowed'
+  if (/<[a-z][^>]*\son[a-z][\w:-]*\s*=/i.test(value)) {
+    return 'HTML event-handler attributes are not allowed'
+  }
+  if (/<[^>]+\b(?:src|href|xlink:href)\s*=\s*(?:"\s*(?:https?:|\/\/|data:text\/html|javascript\s*:)|'\s*(?:https?:|\/\/|data:text\/html|javascript\s*:)|(?:https?:|\/\/|data:text\/html|javascript\s*:))/i.test(value)) {
+    return 'remote or active HTML resources are not allowed'
+  }
+  const css = getInlineCss(value).replace(/\/\*[\s\S]*?\*\//g, '')
+  if (/@import\b/i.test(css)) return 'CSS imports are not allowed'
+  if (/url\(\s*['"]?\s*(?:https?:|\/\/)/i.test(css)) return 'remote CSS resources are not allowed'
+  return null
+}
+
+function getInlineCss(value) {
+  const styleBlocks = [...value.matchAll(/<style\b[^>]*>([\s\S]*?)<\/style\s*>/gi)]
+    .map((match) => match[1])
+  const tags = value.match(/<[a-z][^>]*>/gi) || []
+  const styleAttributes = tags.flatMap((tag) =>
+    [...tag.matchAll(/\bstyle\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/gi)]
+      .map((match) => match[1] || match[2] || match[3] || ''))
+  return [...styleBlocks, ...styleAttributes].join('\n')
+}
+
+export function isSafeMotionHtml(value) {
+  return getMotionHtmlSafetyIssue(value) === null
 }
 
 export function isAnimatedMotionHtml(value) {
@@ -51,7 +73,7 @@ export function isAnimatedMotionHtml(value) {
   return cssAnimation || svgAnimation || scriptedAnimation
 }
 
-export function registerMotionGraphicsTool({ save = saveUpload } = {}) {
+export function registerMotionGraphicsTool({ save = saveUpload, getSavedFile = getOwnedFile } = {}) {
   return registerTool({
     id: 'motion_graphics_create',
     name: 'Create motion graphic',
@@ -87,11 +109,12 @@ export function registerMotionGraphicsTool({ save = saveUpload } = {}) {
     validate: (input) => typeof input?.filename === 'string' &&
       /^[a-z0-9][a-z0-9-]{0,80}\.html$/i.test(input.filename) &&
       isSafeMotionHtml(input.html) && isAnimatedMotionHtml(input.html),
-    execute: async ({ input, userId }) => {
+    execute: async ({ input, userId, database }) => {
       const html = applyMotionGraphicsCsp(input.html)
       const file = Buffer.from(html, 'utf8')
       const artifact = await save({
         userId,
+        database,
         file: {
           buffer: file,
           originalname: input.filename,
@@ -99,17 +122,45 @@ export function registerMotionGraphicsTool({ save = saveUpload } = {}) {
           size: file.length,
         },
       })
+      if (!artifact || typeof artifact.id !== 'string' || !/^[a-f0-9-]{36}$/i.test(artifact.id)) {
+        throw new Error('File storage did not return a valid animation file ID.')
+      }
+      if (typeof artifact.name !== 'string' || !artifact.name ||
+        artifact.url !== `/api/files/${artifact.id}` || artifact.size !== file.length) {
+        throw new Error('File storage returned inconsistent animation file details.')
+      }
+
+      const savedFile = await getSavedFile({ userId, fileId: artifact.id, database })
+      if (!savedFile || savedFile.mime_type !== 'text/html' || !savedFile.stream) {
+        throw new Error('The saved animation could not be reopened for verification.')
+      }
+      const chunks = []
+      for await (const chunk of savedFile.stream) chunks.push(Buffer.from(chunk))
+      const savedContent = Buffer.concat(chunks)
+      const savedSha256 = createHash('sha256').update(savedContent).digest('hex')
+      const expectedSha256 = createHash('sha256').update(file).digest('hex')
+      if (savedContent.length === 0 || savedFile.size_bytes !== savedContent.length ||
+        savedContent.length !== file.length || savedSha256 !== expectedSha256) {
+        throw new Error('The saved animation failed its size or content verification.')
+      }
+
       return {
+        id: artifact.id,
         name: artifact.name,
         url: artifact.url,
         previewUrl: `${artifact.url}/preview`,
-        size: artifact.size,
+        size: savedContent.length,
+        sha256: savedSha256,
         message: 'A new AI-generated motion graphic is ready. Preview it in Biz or download the standalone file.',
       }
     },
     verifyResult: (result) => Boolean(result &&
+      typeof result.id === 'string' &&
+      /^[a-f0-9-]{36}$/i.test(result.id) &&
       typeof result.name === 'string' &&
-      typeof result.url === 'string' &&
-      typeof result.previewUrl === 'string'),
+      result.url === `/api/files/${result.id}` &&
+      result.previewUrl === `/api/files/${result.id}/preview` &&
+      Number.isInteger(result.size) && result.size > 0 &&
+      /^[a-f0-9]{64}$/i.test(result.sha256)),
   })
 }

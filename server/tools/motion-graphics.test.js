@@ -33,8 +33,8 @@ test('motion graphic output permits isolated inline animation scripts and reject
   }
 })
 
-test('motion graphic validation allows inert charset and viewport metadata but blocks active metadata', () => {
-  const animatedHtml = '<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><style>@keyframes intro { from {opacity:0} to {opacity:1} } h1 { animation: intro 2s ease }</style></head><body><h1>Biz</h1></body></html>'
+test('motion graphic validation allows inert metadata and script identifiers while blocking active metadata', () => {
+  const animatedHtml = '<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="theme-color" content="#064e3b"><style>@keyframes intro { from {opacity:0} to {opacity:1} } h1 { animation: intro 2s ease }</style></head><body><h1>Biz</h1><script>const onSnowflake = true; const reference = "https://example.com";</script></body></html>'
   const activeMetaHtml = animatedHtml.replace(
     '<meta charset="utf-8">',
     '<meta http-equiv="refresh" content="0;url=https://example.com">',
@@ -42,6 +42,7 @@ test('motion graphic validation allows inert charset and viewport metadata but b
 
   assert.equal(isSafeMotionHtml(animatedHtml), true)
   assert.equal(isSafeMotionHtml(activeMetaHtml), false)
+  assert.equal(isSafeMotionHtml(animatedHtml.replace('</body>', '<a href="javascript:alert(1)">open</a></body>')), false)
 })
 
 test('motion plans reject missing or unsafe generated HTML rather than silently using a template', () => {

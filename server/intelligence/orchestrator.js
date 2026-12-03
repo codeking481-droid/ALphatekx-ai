@@ -960,9 +960,12 @@ export async function processChatRequest({
         task.type === 'tool' && task.requiredInputs.some((input) =>
           input.kind === 'tool_output' && input.toolId === 'motion_graphics_create'))
       motionGenerationUnavailable = !hasMotionToolTask || Boolean(planning.generationFailure)
-      motionGenerationFailureMessage = planning.generationFailure
-        ? `${planning.generationFailure} No animation file was created.`
-        : 'The motion graphic could not be prepared as a safe downloadable animation.'
+      const generationFailure = planning.generationFailure || (!hasMotionToolTask
+        ? 'The motion planner did not return a motion-graphics file task.'
+        : null)
+      motionGenerationFailureMessage = generationFailure
+        ? `${generationFailure} No animation file was created.`
+        : null
     }
     if (linkedinPostIntent?.kind === 'compose') {
       await ensureCompleteLinkedInDrafts(
@@ -2242,6 +2245,7 @@ function renderMotionGraphicsResult(planGraph, executionReport) {
     `Created your animated HTML file: **${artifact.name || task.toolInput?.filename || 'motion-graphic.html'}**.`,
     artifact.url ? `[Download the HTML file](${artifact.url})` : 'The file was created, but a download link was not returned.',
     artifact.previewUrl ? `[Preview the animation in Biz](${artifact.previewUrl})` : '',
+    artifact.id ? `Verified file ID: \`${artifact.id}\`. Approval is not required for local file creation.` : '',
     'The animation is a standalone HTML file and plays in your browser.',
   ].filter(Boolean).join('\n\n')
 }

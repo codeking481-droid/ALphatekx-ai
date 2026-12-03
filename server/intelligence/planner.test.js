@@ -162,11 +162,51 @@ test('motion graphics reject unusable provider HTML instead of substituting a te
     })
 
     assert.equal(result.planGraph, null)
-    assert.match(result.generationFailure, /safe, genuinely animated HTML document/)
+    assert.match(result.generationFailure, /failed validation after one regeneration attempt/)
+    assert.match(result.generationFailure, /supported animation/)
     assert.equal(getTool('motion_graphics_create').validate({
       filename: 'biz-intro.html',
       html: '<!doctype html><html><head></head><body><h1>Static result</h1></body></html>',
     }), false)
+  } finally {
+    unregister()
+  }
+})
+
+test('motion planner retries one rejected document and accepts the corrected animation', async () => {
+  const unregister = registerMotionGraphicsTool()
+  try {
+    const invalidHtml = '<!doctype html><html><head></head><body><h1>Static result</h1></body></html>'
+    const validHtml = '<!doctype html><html><head><meta name="theme-color" content="#064e3b"><style>@keyframes intro { from {opacity:0} to {opacity:1} } h1 { animation: intro 2s ease }</style></head><body><h1>Christmas</h1><script>const onSnowflake = true;</script></body></html>'
+    let calls = 0
+    const provider = {
+      id: 'motion-retry-provider',
+      model: 'motion-retry-model',
+      capabilities: { structuredOutput: false },
+      async generate({ messages }) {
+        calls += 1
+        if (calls === 2) {
+          assert.ok(messages.some((item) => item.content.includes('Regenerate the entire HTML document')))
+          return { text: validHtml }
+        }
+        return { text: invalidHtml }
+      },
+    }
+    const registry = {
+      list: () => [{ id: provider.id, available: true, capabilities: provider.capabilities }],
+      get: (id) => id === provider.id ? provider : null,
+    }
+
+    const result = await createMotionGraphicsPlan(registry, provider, {
+      message: 'Create motion graphics for Christmas.',
+      objective: { goal: 'Create a Christmas animation.' },
+      userId: 'user-1',
+      database: { async query() { return { rowCount: 1 } } },
+    })
+
+    assert.equal(calls, 2)
+    assert.equal(result.generationFailure, undefined)
+    assert.equal(result.planGraph.tasks[0].toolInput.html, validHtml)
   } finally {
     unregister()
   }

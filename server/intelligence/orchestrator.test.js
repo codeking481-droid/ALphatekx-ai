@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createHash, randomUUID } from 'node:crypto'
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { Readable } from 'node:stream'
 import os from 'node:os'
 import path from 'node:path'
 import { ProviderError } from '../providers/errors.js'
@@ -1158,10 +1159,70 @@ test('real Biz reports provider failure instead of creating a motion template', 
   assert.equal(database.state.approvals.length, 0)
 })
 
+test('Christmas motion graphics returns downloadable file with preview', async () => {
+  const database = createDatabase()
+  const outputDir = await mkdtemp(path.join(os.tmpdir(), 'biz-christmas-motion-'))
+  const generatedHtml = '<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="theme-color" content="#064e3b"><style>@keyframes snowfall { from { transform: translateY(-20px); opacity: 0 } to { transform: translateY(20px); opacity: 1 } } .snow { animation: snowfall 2s ease-in-out infinite alternate }</style></head><body><main><h1 class="snow">Merry Christmas</h1><script>const onSnowflake = true;</script></main></body></html>'
+  const { registry, calls } = createRegistry({
+    ids: ['groq'],
+    handlers: {
+      groq: { motion_graphics: () => ({ text: generatedHtml }) },
+    },
+  })
+  unregisterMotionGraphicsTool()
+  const unregisterMotion = registerMotionGraphicsTool({
+    save: async ({ file }) => {
+      const id = randomUUID()
+      await writeFile(path.join(outputDir, id), file.buffer, { flag: 'wx' })
+      return {
+        id,
+        name: file.originalname,
+        url: `/api/files/${id}`,
+        size: file.size,
+      }
+    },
+    getSavedFile: async ({ fileId }) => {
+      const content = await readFile(path.join(outputDir, fileId))
+      return {
+        mime_type: 'text/html',
+        size_bytes: content.length,
+        stream: Readable.from([content]),
+      }
+    },
+  })
+
+  try {
+    const result = await request({
+      database,
+      registry,
+      message: 'Create motion graphics for Christmas.',
+      skillResolver: async () => [],
+      directMode: true,
+    })
+    const artifactId = result.reply.match(/Verified file ID: `([a-f0-9-]{36})`/)?.[1]
+    assert.ok(artifactId)
+    assert.equal(result.execution.complete, true)
+    assert.equal(calls.filter(({ stage }) => stage === 'motion_graphics').length, 1)
+    assert.match(result.reply, new RegExp(`\\[Download the HTML file\\]\\(/api/files/${artifactId}\\)`))
+    assert.match(result.reply, new RegExp(`\\[Preview the animation in Biz\\]\\(/api/files/${artifactId}/preview\\)`))
+    assert.match(result.reply, /Approval is not required for local file creation/)
+    const savedHtml = await readFile(path.join(outputDir, artifactId), 'utf8')
+    assert.ok(Buffer.byteLength(savedHtml) > 0)
+    assert.match(savedHtml, /Content-Security-Policy/)
+    assert.match(savedHtml, /@keyframes snowfall/)
+    assert.equal(database.state.toolExecutions[0].status, 'completed')
+  } finally {
+    unregisterMotion()
+    unregisterMotionGraphicsTool = registerMotionGraphicsTool()
+    await rm(outputDir, { recursive: true, force: true })
+  }
+})
+
 test('real motion generation uses the same server provider registry as Guest, not the user BYOK registry', async () => {
   const database = createDatabase()
   const generatedHtml = '<!doctype html><html><head><style>@keyframes intro { from {opacity:0} to {opacity:1} } h1 { animation: intro 2s ease }</style></head><body><h1>Christmas</h1></body></html>'
   const userRegistry = createRegistry({ ids: ['user-byok-provider'] })
+  const savedFiles = new Map()
   const serverRegistry = createRegistry({
     ids: ['groq'],
     handlers: {
@@ -1170,10 +1231,15 @@ test('real motion generation uses the same server provider registry as Guest, no
   })
   unregisterMotionGraphicsTool()
   const unregisterMotion = registerMotionGraphicsTool({
-    save: async ({ file }) => ({
-      name: file.originalname,
-      url: '/api/files/server-key-motion',
-      size: file.size,
+    save: async ({ file }) => {
+      const id = randomUUID()
+      savedFiles.set(id, Buffer.from(file.buffer))
+      return { id, name: file.originalname, url: `/api/files/${id}`, size: file.size }
+    },
+    getSavedFile: async ({ fileId }) => ({
+      mime_type: 'text/html',
+      size_bytes: savedFiles.get(fileId).length,
+      stream: Readable.from([savedFiles.get(fileId)]),
     }),
   })
 
@@ -1569,7 +1635,8 @@ test('composite request creates no motion template when provider HTML is rejecte
     })
 
     assert.match(motionPrompt, /7 LinkedIn drafts about Python/)
-    assert.match(result.reply, /Motion graphic failed: The AI provider did not return a safe, genuinely animated HTML document/)
+    assert.match(result.reply, /Motion graphic failed: The motion graphic still failed validation after one regeneration attempt/)
+    assert.match(result.reply, /generated HTML does not contain a supported animation/)
     assert.match(result.reply, /No animation file was created/)
     assert.doesNotMatch(result.reply, /built-in renderer|Motion graphic: biz-intro\.html/)
     assert.match(result.reply, /7 distinct drafts are waiting in Approvals/)
