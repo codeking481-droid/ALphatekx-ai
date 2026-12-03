@@ -72,7 +72,7 @@ export async function executeTool({
     if (!tool.permissions.every((permission) => grantedPermissions.includes(permission))) {
       throw Object.assign(new Error('Agent is not authorized to execute this tool.'), { status: 403 })
     }
-    if (!forceApproval && approvalRequired && tool.id !== 'linkedin_post' &&
+    if (!forceApproval && approvalRequired && tool.connector !== 'mcp' && tool.id !== 'linkedin_post' &&
       !tool.id.startsWith('computer_') && !tool.id.startsWith('biz_browser_') &&
       await hasToolPermissionGrant({ userId, tool, database: client })) {
       approvalRequired = false

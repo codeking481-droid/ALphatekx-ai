@@ -88,8 +88,23 @@ export default function Connections() {
   const [mcpUrl, setMcpUrl] = useState("");
   const [mcpApiKey, setMcpApiKey] = useState("");
   const [mcpHeaders, setMcpHeaders] = useState("");
+  const [mcpConfigText, setMcpConfigText] = useState("");
   const [mcpError, setMcpError] = useState("");
   const [mcpNotice, setMcpNotice] = useState("");
+  const [mcpRunnerStatus, setMcpRunnerStatus] = useState({
+    id: null,
+    status: "not_paired",
+    connected: false,
+    runnerName: null,
+    apiUrl: "",
+    pairingId: null,
+  });
+  const [mcpRunnerPairing, setMcpRunnerPairing] = useState(null);
+  const [mcpRunnerBusy, setMcpRunnerBusy] = useState(false);
+  const [mcpRunnerError, setMcpRunnerError] = useState("");
+  const [mcpRunnerNotice, setMcpRunnerNotice] = useState("");
+  const [mcpImageUrl, setMcpImageUrl] = useState("");
+  const [mcpImageApiKey, setMcpImageApiKey] = useState("");
   const [visibleTools, setVisibleTools] = useState(null);
   const [toolsLoading, setToolsLoading] = useState(false);
   const [gmailStatus, setGmailStatus] = useState({ directConnected: false, email: null, method: null });
@@ -134,6 +149,34 @@ export default function Connections() {
       });
     return () => { active = false; };
   }, []);
+
+  useEffect(() => {
+    let active = true;
+    const refreshStatus = () => {
+      api.mcp.runnerStatus()
+        .then((status) => {
+          if (!active) return;
+          setMcpRunnerStatus(status);
+        })
+        .catch((requestError) => {
+          if (active) setMcpRunnerError(requestError.message || "MCP runner status couldn't be loaded.");
+        });
+    };
+    refreshStatus();
+    const interval = window.setInterval(refreshStatus, 3000);
+    return () => {
+      active = false;
+      window.clearInterval(interval);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (mcpRunnerStatus.connected &&
+      mcpRunnerPairing &&
+      mcpRunnerStatus.pairingId === mcpRunnerPairing.id) {
+      setMcpRunnerPairing(null);
+    }
+  }, [mcpRunnerPairing, mcpRunnerStatus]);
 
   useEffect(() => {
     let active = true;
@@ -251,9 +294,121 @@ export default function Connections() {
       setMcpServers((current) => [...current.filter((item) => item.id !== server.id), server]);
       setMcpApiKey("");
       setMcpHeaders("");
-      setMcpNotice(`${server.name} connected with ${server.toolsCount} tools.`);
+      if (server.status === "connected") {
+        setMcpNotice(`${server.name} connected with ${server.toolsCount} tools.`);
+      } else {
+        setMcpError(`${server.name} failed to connect: ${server.lastError || "The server returned no connection details."}`);
+      }
     } catch (requestError) {
       setMcpError(requestError.message || "MCP server couldn't be connected.");
+    } finally {
+      setMcpBusy(false);
+    }
+  };
+
+  const importMcpConfig = async () => {
+    if (mcpBusy) return;
+    setMcpBusy(true);
+    setMcpError("");
+    setMcpNotice("");
+    try {
+      let config;
+      try {
+        config = JSON.parse(mcpConfigText);
+      } catch {
+        throw new Error("MCP configuration must be valid JSON.");
+      }
+      const { items } = await api.mcp.importConfig(config);
+      setMcpServers((current) => [
+        ...current.filter((item) => !items.some((server) => server.id === item.id)),
+        ...items,
+      ]);
+      setMcpConfigText("");
+      const failed = items.filter((server) => server.status !== "connected");
+      if (failed.length) {
+        setMcpError(failed.map((server) => `${server.name}: ${server.lastError || "connection failed"}`).join(" · "));
+      } else {
+        setMcpNotice(`Connected ${items.length} MCP server${items.length === 1 ? "" : "s"}.`);
+      }
+    } catch (requestError) {
+      setMcpError(requestError.message || "MCP configuration couldn't be imported.");
+    } finally {
+      setMcpBusy(false);
+    }
+  };
+
+  const pairMcpRunner = async () => {
+    setMcpRunnerBusy(true);
+    setMcpRunnerError("");
+    setMcpRunnerNotice("");
+    try {
+      const pairing = await api.mcp.createRunnerPairing();
+      setMcpRunnerPairing(pairing);
+      setMcpRunnerStatus({
+        id: pairing.id,
+        status: pairing.status,
+        connected: false,
+        runnerName: null,
+        apiUrl: pairing.apiUrl,
+        pairingId: null,
+      });
+      setMcpRunnerNotice("Pairing code created. Run the command below on your laptop.");
+    } catch (requestError) {
+      setMcpRunnerError(requestError.message || "MCP runner pairing couldn't be started.");
+    } finally {
+      setMcpRunnerBusy(false);
+    }
+  };
+
+  const revokeMcpRunner = async () => {
+    const pairingId = mcpRunnerStatus.connected && mcpRunnerStatus.pairingId
+      ? mcpRunnerStatus.pairingId
+      : mcpRunnerStatus.id;
+    if (!pairingId) return;
+    setMcpRunnerBusy(true);
+    setMcpRunnerError("");
+    setMcpRunnerNotice("");
+    try {
+      await api.mcp.revokeRunnerPairing(pairingId);
+      setMcpRunnerPairing(null);
+      setMcpRunnerStatus({
+        id: null,
+        status: "not_paired",
+        connected: false,
+        runnerName: null,
+        apiUrl: "",
+        pairingId: null,
+      });
+      setMcpRunnerNotice("The MCP runner was unpaired.");
+    } catch (requestError) {
+      setMcpRunnerError(requestError.message || "MCP runner couldn't be unpaired.");
+    } finally {
+      setMcpRunnerBusy(false);
+    }
+  };
+
+  const connectImageMcp = async (event) => {
+    event.preventDefault();
+    if (mcpBusy || !mcpImageUrl.trim()) return;
+    setMcpBusy(true);
+    setMcpError("");
+    setMcpNotice("");
+    try {
+      const server = await api.mcp.connect({
+        name: "Image MCP",
+        url: mcpImageUrl.trim(),
+        apiKey: mcpImageApiKey,
+        headers: {},
+      });
+      setMcpServers((current) => [...current.filter((item) => item.id !== server.id), server]);
+      setMcpImageApiKey("");
+      if (server.status === "connected") {
+        setMcpNotice(`Image MCP connected with ${server.toolsCount} tools.`);
+      } else {
+        setMcpError(`Image MCP failed to connect: ${server.lastError || "The server returned no connection details."}`);
+      }
+    } catch (requestError) {
+      setMcpError(requestError.message || "Image MCP couldn't be connected.");
     } finally {
       setMcpBusy(false);
     }
@@ -266,7 +421,11 @@ export default function Connections() {
     try {
       const updated = await api.mcp.test(server.id);
       setMcpServers((current) => current.map((item) => item.id === server.id ? updated : item));
-      setMcpNotice(`${server.name} is reachable; ${updated.toolsCount} tools are available.`);
+      if (updated.status === "connected") {
+        setMcpNotice(`${server.name} is reachable; ${updated.toolsCount} tools are available.`);
+      } else {
+        setMcpError(`${server.name} connection failed: ${updated.lastError || "The server could not be reached."}`);
+      }
     } catch (requestError) {
       setMcpServers((current) => current.map((item) => item.id === server.id
         ? { ...item, status: "failed", lastError: requestError.message || "The server could not be reached." }
@@ -294,6 +453,9 @@ export default function Connections() {
         }
         : item));
     } catch (requestError) {
+      setMcpServers((current) => current.map((item) => item.id === server.id
+        ? { ...item, status: "failed", lastError: requestError.message || "MCP tools couldn't be loaded." }
+        : item));
       setMcpError(requestError.message || "MCP tools couldn't be loaded.");
     } finally {
       setToolsLoading(false);
@@ -448,10 +610,123 @@ export default function Connections() {
           <div>
             <h2 className="text-sm font-semibold">MCP servers</h2>
             <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
-              Connect your own Model Context Protocol server. Biz validates public HTTPS endpoints and encrypts the optional API key.
+              Connect remote Streamable HTTP servers or run allowlisted stdio servers on a paired laptop. MCP credentials are encrypted and never written to logs.
             </p>
           </div>
         </div>
+        <div className="mt-4 rounded-xl border border-border/70 p-3.5">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <p className="text-xs font-semibold">Paired local MCP runner</p>
+              <p className={`mt-1 text-xs ${mcpRunnerStatus.connected ? "text-primary" : "text-muted-foreground"}`}>
+                {mcpRunnerPairing?.status === "pending"
+                  ? `Pairing code waiting${mcpRunnerStatus.connected ? " · Existing runner still connected" : ""}`
+                  : mcpRunnerStatus.connected
+                  ? `Paired · Connected${mcpRunnerStatus.runnerName ? ` · ${mcpRunnerStatus.runnerName}` : ""}`
+                  : mcpRunnerStatus.status === "paired"
+                    ? `Paired · Not connected${mcpRunnerStatus.runnerName ? ` · ${mcpRunnerStatus.runnerName}` : ""}`
+                    : mcpRunnerStatus.status === "pending"
+                      ? "Pairing code waiting for the local runner"
+                      : "Not Paired"}
+              </p>
+            </div>
+            <div className="flex gap-2">
+              <button
+                type="button"
+                disabled={mcpRunnerBusy}
+                onClick={pairMcpRunner}
+                className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-border px-3 text-xs font-medium disabled:opacity-50"
+              >
+                {mcpRunnerBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Plus className="h-3.5 w-3.5" />}
+                Pair to Laptop
+              </button>
+              {mcpRunnerStatus.id && (
+                <button
+                  type="button"
+                  disabled={mcpRunnerBusy}
+                  onClick={revokeMcpRunner}
+                  className="rounded-lg border border-border px-3 text-xs text-muted-foreground disabled:opacity-50"
+                >
+                  Unpair
+                </button>
+              )}
+            </div>
+          </div>
+          {mcpRunnerPairing?.status === "pending" && (
+            <div className="mt-3 space-y-2 rounded-lg bg-muted/40 p-3">
+              <p className="text-xs text-muted-foreground">Run this command from the project folder on your laptop:</p>
+              <code className="block break-all rounded-md border border-border/70 bg-background p-2 text-[11px]">
+                npm run mcp:runner -- --pair-code {mcpRunnerPairing.code} --api-url {mcpRunnerPairing.apiUrl}
+              </code>
+              <button
+                type="button"
+                onClick={() => navigator.clipboard.writeText(
+                  `npm run mcp:runner -- --pair-code ${mcpRunnerPairing.code} --api-url ${mcpRunnerPairing.apiUrl}`,
+                ).then(() => setMcpRunnerNotice("Local MCP runner command copied."))
+                  .catch(() => setMcpRunnerError("Could not copy the command. Select and copy it manually."))}
+                className="rounded-lg border border-border px-2.5 py-1.5 text-xs font-medium"
+              >
+                Copy command
+              </button>
+              <p className="text-[11px] text-muted-foreground">
+                The pairing code expires {new Date(mcpRunnerPairing.expiresAt).toLocaleTimeString()}. The runner stores its private token on this laptop.
+              </p>
+            </div>
+          )}
+          {mcpRunnerStatus.status === "paired" && !mcpRunnerStatus.connected && !mcpRunnerPairing && mcpRunnerStatus.apiUrl && (
+            <p className="mt-2 text-[11px] text-muted-foreground">
+              Start the saved local runner with <code>npm run mcp:runner -- --api-url {mcpRunnerStatus.apiUrl}</code>.
+            </p>
+          )}
+          {(mcpRunnerError || mcpRunnerNotice) && (
+            <p role={mcpRunnerError ? "alert" : "status"} className={`mt-2 text-xs ${mcpRunnerError ? "text-destructive" : "text-primary"}`}>
+              {mcpRunnerError || mcpRunnerNotice}
+            </p>
+          )}
+        </div>
+        <form onSubmit={connectImageMcp} className="mt-4 grid gap-3 rounded-xl border border-border/70 p-3.5">
+          <div>
+            <p className="text-xs font-semibold">Image MCP (optional)</p>
+            <p className="mt-1 text-[11px] leading-relaxed text-muted-foreground">
+              Connect a real image-generation MCP server. Biz only confirms image generation when the tool returns verifiable image bytes.
+            </p>
+          </div>
+          <label className="text-xs font-medium text-foreground/80">
+            Image MCP URL
+            <input
+              type="url"
+              value={mcpImageUrl}
+              onChange={(event) => setMcpImageUrl(event.target.value)}
+              maxLength={2048}
+              placeholder="https://your-image-mcp.example/mcp"
+              className="mt-1.5 h-10 w-full rounded-xl border border-border/80 bg-background px-3 text-sm text-foreground placeholder:text-muted-foreground/70 focus:outline-none focus:ring-2 focus:ring-ring/20"
+            />
+          </label>
+          <label className="text-xs font-medium text-foreground/80">
+            IMAGE_API_KEY <span className="font-normal text-muted-foreground">(private; encrypted and never sent in chat)</span>
+            <input
+              type="password"
+              autoComplete="new-password"
+              value={mcpImageApiKey}
+              onChange={(event) => setMcpImageApiKey(event.target.value)}
+              maxLength={2000}
+              placeholder="Optional image server API key"
+              className="mt-1.5 h-10 w-full rounded-xl border border-border/80 bg-background px-3 text-sm text-foreground placeholder:text-muted-foreground/70 focus:outline-none focus:ring-2 focus:ring-ring/20"
+            />
+          </label>
+          <button
+            type="submit"
+            disabled={mcpBusy || !mcpImageUrl.trim()}
+            className="inline-flex h-9 items-center justify-center gap-2 justify-self-start rounded-lg border border-border px-3 text-xs font-medium disabled:opacity-50"
+          >
+            {mcpBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Plus className="h-3.5 w-3.5" />}
+            Connect Image MCP
+          </button>
+          {!mcpImageUrl.trim() && !mcpServers.some((server) =>
+            server.name.trim().toLowerCase() === "image mcp" && server.status === "connected") && (
+            <p className="text-[11px] text-muted-foreground">Without a configured server, an image request gets: “No real Image MCP connected. Paste Image MCP URL in Settings.”</p>
+          )}
+        </form>
         <form id="mcp-connect-form" onSubmit={addMcpServer} className="mt-4 grid gap-3 sm:grid-cols-2">
           <label className="text-xs font-medium text-foreground/80">
             Server name
@@ -509,6 +784,29 @@ export default function Connections() {
             </button>
           </div>
         </form>
+
+        <details className="mt-4 rounded-xl border border-border/70 p-3">
+          <summary className="cursor-pointer text-xs font-medium">Import MCP JSON configuration</summary>
+          <p className="mt-2 text-[11px] leading-relaxed text-muted-foreground">
+            Paste a configuration containing <code>mcpServers</code>. Remote HTTP entries connect from Biz; local stdio entries are saved but run only on a paired laptop, never on the cloud API.
+          </p>
+          <textarea
+            value={mcpConfigText}
+            onChange={(event) => setMcpConfigText(event.target.value)}
+            rows={5}
+            placeholder={'{"mcpServers":{"my-server":{"url":"https://example.com/mcp","type":"http"}}}'}
+            className="mt-2 w-full resize-y rounded-xl border border-border/80 bg-background px-3 py-2 font-mono text-xs text-foreground placeholder:text-muted-foreground/70 focus:outline-none focus:ring-2 focus:ring-ring/20"
+          />
+          <button
+            type="button"
+            disabled={mcpBusy || !mcpConfigText.trim()}
+            onClick={importMcpConfig}
+            className="mt-2 inline-flex h-9 items-center gap-2 rounded-xl border border-border px-3 text-xs font-medium disabled:opacity-50"
+          >
+            {mcpBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Plus className="h-3.5 w-3.5" />}
+            Import configuration
+          </button>
+        </details>
 
         <div className="mt-4">
           <p className="text-[11px] font-medium uppercase tracking-[0.12em] text-muted-foreground">Pipedream MCP</p>

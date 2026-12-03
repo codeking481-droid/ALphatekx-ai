@@ -1,12 +1,16 @@
 import { createHash, randomUUID } from 'node:crypto'
+import Jimp from 'jimp'
 import { decryptCredential, encryptCredential } from '../integrations/credential-vault.js'
 import { syncToolDefinitions } from '../tools/sync.js'
 import { validateJsonSchema } from '../tools/schema-validation.js'
 import { withScopedTools } from '../tools/registry.js'
-import { callMcpTool, listMcpTools, validateMcpHeaders, validateMcpUrl } from './client.js'
+import { callMcpTool, discoverMcpServer, normalizeMcpTool, validateMcpHeaders, validateMcpUrl } from './client.js'
+import { callMcpRunner, getMcpRunnerStatus } from './runner-gateway.js'
+import { validateStdioServerConfig } from './stdio-config.js'
 import { blockRecentGmailDuplicate, recordGmailSend } from '../tools/gmail-duplicate.js'
 import { blockRecentSheetsDuplicate, recordSheetsWrite } from '../tools/sheets-duplicate.js'
 import { extractSpreadsheetId } from '../tools/sheets.js'
+import { log } from '../observability/logger.js'
 
 export async function withUserMcpTools({ userId, database }, operation) {
   const tools = await loadUserMcpTools({ userId, database })
@@ -16,21 +20,46 @@ export async function withUserMcpTools({ userId, database }, operation) {
   })
 }
 
-export async function loadUserMcpTools({ userId, database, callTool = callMcpTool }) {
+export async function loadUserMcpTools({
+  userId,
+  database,
+  callTool = callMcpTool,
+  callStdioTool = callMcpRunner,
+}) {
+  const callBudget = { calls: 0, maximum: 10 }
   const { rows } = await database.query(
     `SELECT provider_id, encrypted_credentials, credential_key_version
      FROM integration_accounts WHERE user_id = $1 AND provider_id LIKE 'mcp:%'`,
     [userId],
   )
-  return rows.flatMap((row) => {
-    const server = JSON.parse(decryptCredential({
-      value: row.encrypted_credentials,
-      version: row.credential_key_version,
-    }))
-    if (!Array.isArray(server.tools)) return []
+  const servers = []
+  for (const row of rows) {
+    try {
+      const server = JSON.parse(decryptCredential({
+        value: row.encrypted_credentials,
+        version: row.credential_key_version,
+      }))
+      if (Array.isArray(server.tools)) servers.push(server)
+    } catch (error) {
+      log('error', 'mcp.server.load_failed', {
+        providerId: row.provider_id,
+        message: error.message || 'The saved MCP configuration could not be loaded.',
+      })
+    }
+  }
+  const prefixCounts = new Map()
+  for (const server of servers) {
+    const prefix = mcpToolNamePrefix(server.name)
+    prefixCounts.set(prefix, (prefixCounts.get(prefix) || 0) + 1)
+  }
+  return servers.flatMap((server) => {
+    const basePrefix = mcpToolNamePrefix(server.name)
+    const prefix = prefixCounts.get(basePrefix) > 1
+      ? `${basePrefix}_${createHash('sha256').update(server.serverId).digest('hex').slice(0, 8)}`
+      : basePrefix
     return server.tools
       .filter((tool) => tool.enabled !== false)
-      .map((tool) => createMcpTool(server, tool, callTool))
+      .map((tool) => createMcpTool(server, tool, callTool, callBudget, prefix, callStdioTool))
   })
 }
 
@@ -41,101 +70,280 @@ export async function connectMcpServer({
   apiKey = '',
   headers = {},
   database,
-  listToolsImpl = listMcpTools,
+  listToolsImpl = null,
+  discoverServerImpl = discoverMcpServer,
+  validateUrlImpl = validateMcpUrl,
 }) {
   const serverName = validateName(name)
   const secret = validateApiKey(apiKey)
   const safeHeaders = validateMcpHeaders(headers)
-  let tools
-  try {
-    tools = await listToolsImpl({ url, apiKey: secret, headers: safeHeaders })
-  } catch (error) {
-    throw Object.assign(new Error(
-      `${serverName}: the MCP server could not be reached or returned an invalid response. Next step: check the Pipedream URL, optional API key, and server status in Connections.`,
-    ), { status: 502, cause: error })
-  }
-  const serverId = randomUUID()
-  const providerId = `mcp:${serverId}`
-  const validatedUrl = await validateMcpUrl(url)
+  const validatedUrl = await validateUrlImpl(url)
   const credentials = {
-    serverId,
+    serverId: randomUUID(),
     name: serverName,
     url: validatedUrl.url.toString(),
     apiKey: secret,
     headers: safeHeaders,
-    tools,
-    connectionStatus: 'connected',
+    tools: [],
+    resources: [],
+    prompts: [],
+    connectionStatus: 'failed',
     lastError: null,
     lastTestedAt: new Date().toISOString(),
   }
-  const sealed = encryptCredential(JSON.stringify(credentials))
-  await database.query(
-    `INSERT INTO integration_accounts (user_id, provider_id, encrypted_credentials, credential_key_version)
-     VALUES ($1, $2, $3, $4)
-     ON CONFLICT (user_id, provider_id) DO UPDATE SET encrypted_credentials = EXCLUDED.encrypted_credentials,
-       credential_key_version = EXCLUDED.credential_key_version, updated_at = now()`,
-    [userId, providerId, sealed.value, sealed.version],
-  )
+  log('info', 'mcp.server.connect.started', { name: serverName, hostname: validatedUrl.url.hostname })
+  try {
+    const discovery = listToolsImpl
+      ? { tools: await listToolsImpl({ url: validatedUrl.url.toString(), apiKey: secret, headers: safeHeaders }) }
+      : await discoverServerImpl({
+          url: validatedUrl.url.toString(),
+          apiKey: secret,
+          headers: safeHeaders,
+        })
+    credentials.tools = discovery.tools || []
+    credentials.resources = discovery.resources || []
+    credentials.prompts = discovery.prompts || []
+    credentials.protocolVersion = discovery.protocolVersion || null
+    credentials.serverInfo = discovery.serverInfo || null
+    credentials.connectionStatus = 'connected'
+    credentials.lastTestedAt = new Date().toISOString()
+    await storeNewMcpServer({ userId, credentials, database })
+    log('info', 'mcp.server.connected', {
+      name: serverName,
+      toolsCount: credentials.tools.length,
+      resourcesCount: credentials.resources.length,
+      promptsCount: credentials.prompts.length,
+      protocolVersion: credentials.protocolVersion,
+    })
+  } catch (error) {
+    credentials.lastError = safeMcpErrorMessage(error, secret, safeHeaders)
+    credentials.lastTestedAt = new Date().toISOString()
+    await storeNewMcpServer({ userId, credentials, database })
+    log('error', 'mcp.server.connect.failed', {
+      name: serverName,
+      code: error.code || null,
+      status: error.status || null,
+      message: credentials.lastError,
+    })
+  }
   return publicServer(credentials)
+}
+
+export async function connectMcpConfig({
+  userId,
+  config,
+  database,
+  connectImpl = connectMcpServer,
+  connectStdioImpl = connectMcpStdioServer,
+}) {
+  if (!isPlainObject(config) || !isPlainObject(config.mcpServers)) {
+    throw Object.assign(new Error('MCP config must contain an object named "mcpServers".'), { status: 400 })
+  }
+  const entries = Object.entries(config.mcpServers)
+  if (entries.length < 1 || entries.length > 10) {
+    throw Object.assign(new Error('MCP config must contain between 1 and 10 servers.'), { status: 400 })
+  }
+  const servers = entries.map(([name, definition]) => {
+    if (!isPlainObject(definition)) {
+      throw Object.assign(new Error(`MCP server "${name}" must have an object configuration.`), { status: 400 })
+    }
+    if (typeof definition.command === 'string') {
+      let localConfig
+      try {
+        localConfig = validateStdioServerConfig({
+          serverName: name,
+          command: definition.command,
+          args: definition.args || [],
+          env: definition.env || {},
+        })
+      } catch (error) {
+        throw Object.assign(error, { status: 400 })
+      }
+      return {
+        transport: 'stdio',
+        name,
+        ...localConfig,
+      }
+    }
+    if (typeof definition.url !== 'string' ||
+      (definition.type !== undefined && !['http', 'streamable-http'].includes(definition.type))) {
+      throw Object.assign(new Error(
+        `MCP server "${name}" must use a supported remote HTTP URL and type "http".`,
+      ), { status: 400 })
+    }
+    return {
+      name,
+      url: definition.url,
+      apiKey: definition.apiKey || '',
+      headers: definition.headers || {},
+    }
+  })
+  const items = []
+  for (const server of servers) {
+    if (server.transport === 'stdio') {
+      items.push(await connectStdioImpl({ userId, database, ...server }))
+    } else {
+      items.push(await connectImpl({ userId, database, ...server }))
+    }
+  }
+  return { items }
 }
 
 export async function listMcpServers({ userId, database }) {
   const servers = await readMcpServers({ userId, database })
-  return servers.map(publicServer)
+  const runnerStatus = getMcpRunnerStatus(userId)
+  return servers.map((server) => publicServer(server, runnerStatus))
 }
 
 export async function refreshMcpServer({ userId, serverId, database }) {
   const server = await getMcpServer({ userId, serverId, database })
-  let refreshedTools
+  let discovery
   try {
-    refreshedTools = await listMcpTools({ url: server.url, apiKey: server.apiKey, headers: server.headers })
+    discovery = await discoverServerTools({ userId, server })
   } catch (error) {
+    const reason = safeMcpErrorMessage(error, server.apiKey, server.headers, Object.values(server.env || {}))
     const updated = {
       ...server,
       connectionStatus: 'failed',
-      lastError: error.message || 'The server could not be reached.',
+      lastError: reason,
       lastTestedAt: new Date().toISOString(),
     }
     await storeMcpServer({ userId, serverId, credentials: updated, database })
-    throw Object.assign(new Error(`${server.name}: ${updated.lastError}`), { status: 502, cause: error })
+    log('error', 'mcp.server.test.failed', {
+      name: server.name,
+      transport: server.transport || 'http',
+      status: error.status || null,
+      message: reason,
+    })
+    return publicServer(updated, getMcpRunnerStatus(userId))
   }
   const previousTools = new Map((server.tools || []).map((tool) => [tool.name, tool.enabled !== false]))
-  const tools = refreshedTools.map((tool) => ({ ...tool, enabled: previousTools.get(tool.name) ?? true }))
+  const tools = discovery.tools.map((tool) => ({ ...tool, enabled: previousTools.get(tool.name) ?? true }))
   const updated = {
     ...server,
     tools,
+    resources: discovery.resources,
+    prompts: discovery.prompts,
+    protocolVersion: discovery.protocolVersion,
+    serverInfo: discovery.serverInfo,
     connectionStatus: 'connected',
     lastError: null,
     lastTestedAt: new Date().toISOString(),
   }
   await storeMcpServer({ userId, serverId, credentials: updated, database })
-  return publicServer(updated)
+  log('info', 'mcp.server.test.succeeded', {
+    name: server.name,
+    toolsCount: tools.length,
+    resourcesCount: updated.resources.length,
+    promptsCount: updated.prompts.length,
+    protocolVersion: updated.protocolVersion,
+  })
+  return publicServer(updated, getMcpRunnerStatus(userId))
 }
 
 export async function getMcpServerTools({ userId, serverId, database }) {
   const server = await getMcpServer({ userId, serverId, database })
-  let refreshedTools
+  let discovery
   try {
-    refreshedTools = await listMcpTools({ url: server.url, apiKey: server.apiKey, headers: server.headers })
+    discovery = await discoverServerTools({ userId, server })
   } catch (error) {
-    const reason = error.message || 'The server could not be reached.'
+    const reason = safeMcpErrorMessage(error, server.apiKey, server.headers, Object.values(server.env || {}))
     await storeMcpServer({
       userId,
       serverId,
       credentials: { ...server, connectionStatus: 'failed', lastError: reason, lastTestedAt: new Date().toISOString() },
       database,
     })
-    throw Object.assign(new Error(`${server.name}: ${reason}`), { status: 502, cause: error })
+    throw Object.assign(new Error(reason), { status: 502, cause: error })
   }
   const enabledByName = new Map((server.tools || []).map((tool) => [tool.name, tool.enabled !== false]))
-  const tools = refreshedTools.map((tool) => ({ ...tool, enabled: enabledByName.get(tool.name) ?? true }))
+  const tools = discovery.tools.map((tool) => ({ ...tool, enabled: enabledByName.get(tool.name) ?? true }))
   await storeMcpServer({
     userId,
     serverId,
-    credentials: { ...server, tools, connectionStatus: 'connected', lastError: null, lastTestedAt: new Date().toISOString() },
+    credentials: {
+      ...server,
+      tools,
+      resources: discovery.resources,
+      prompts: discovery.prompts,
+      protocolVersion: discovery.protocolVersion,
+      serverInfo: discovery.serverInfo,
+      connectionStatus: 'connected',
+      lastError: null,
+      lastTestedAt: new Date().toISOString(),
+    },
     database,
   })
-  return { items: tools.map(({ name, description, requiresApproval, enabled }) => ({ name, description, requiresApproval, enabled })) }
+  return {
+    items: tools.map(({ name, description, requiresApproval, enabled }) => ({ name, description, requiresApproval, enabled })),
+    resources: discovery.resources,
+    prompts: discovery.prompts,
+  }
+}
+
+async function connectMcpStdioServer({ userId, name, command, args = [], env = {}, database }) {
+  const serverName = validateName(name)
+  const localConfig = validateStdioServerConfig({ serverName, command, args, env })
+  const credentials = {
+    serverId: randomUUID(),
+    name: serverName,
+    transport: 'stdio',
+    ...localConfig,
+    tools: [],
+    resources: [],
+    prompts: [],
+    connectionStatus: 'failed',
+    lastError: null,
+    lastTestedAt: new Date().toISOString(),
+  }
+  log('info', 'mcp.server.connect.started', { name: serverName, transport: 'stdio' })
+  try {
+    const discovery = await discoverServerTools({ userId, server: credentials })
+    credentials.tools = discovery.tools
+    credentials.resources = discovery.resources
+    credentials.prompts = discovery.prompts
+    credentials.connectionStatus = 'connected'
+  } catch (error) {
+    credentials.lastError = safeMcpErrorMessage(error, '', {}, Object.values(credentials.env))
+    log('error', 'mcp.server.connect.failed', {
+      name: serverName,
+      transport: 'stdio',
+      code: error.code || null,
+      message: credentials.lastError,
+    })
+  }
+  credentials.lastTestedAt = new Date().toISOString()
+  await storeNewMcpServer({ userId, credentials, database })
+  return publicServer(credentials, getMcpRunnerStatus(userId))
+}
+
+async function discoverServerTools({ userId, server }) {
+  if (server.transport !== 'stdio') {
+    return discoverMcpServer({ url: server.url, apiKey: server.apiKey, headers: server.headers })
+  }
+  const result = await callMcpRunner({
+    userId,
+    serverName: server.name,
+    command: server.command,
+    args: server.args,
+    env: server.env,
+    method: 'tools/list',
+    toolArguments: {},
+  })
+  if (!Array.isArray(result.tools) || result.tools.length > 5000) {
+    throw new Error('Local MCP server returned an invalid or oversized tools list.')
+  }
+  const tools = result.tools.map(normalizeMcpTool)
+  if (new Set(tools.map((tool) => tool.name)).size !== tools.length) {
+    throw new Error('Local MCP server returned duplicate tool names.')
+  }
+  return {
+    tools,
+    resources: [],
+    prompts: [],
+    protocolVersion: null,
+    serverInfo: null,
+  }
 }
 
 export async function setMcpToolEnabled({ userId, serverId, toolName, enabled, database }) {
@@ -174,15 +382,26 @@ async function getMcpServer({ userId, serverId, database }) {
 
 async function readMcpServers({ userId, database }) {
   const { rows } = await database.query(
-    `SELECT encrypted_credentials, credential_key_version
+    `SELECT provider_id, encrypted_credentials, credential_key_version
      FROM integration_accounts WHERE user_id = $1 AND provider_id LIKE 'mcp:%'
      ORDER BY created_at`,
     [userId],
   )
-  return rows.map((row) => JSON.parse(decryptCredential({
-    value: row.encrypted_credentials,
-    version: row.credential_key_version,
-  })))
+  const servers = []
+  for (const row of rows) {
+    try {
+      servers.push(JSON.parse(decryptCredential({
+        value: row.encrypted_credentials,
+        version: row.credential_key_version,
+      })))
+    } catch (error) {
+      log('error', 'mcp.server.load_failed', {
+        providerId: row.provider_id,
+        message: error.message || 'The saved MCP configuration could not be loaded.',
+      })
+    }
+  }
+  return servers
 }
 
 async function storeMcpServer({ userId, serverId, credentials, database }) {
@@ -194,12 +413,23 @@ async function storeMcpServer({ userId, serverId, credentials, database }) {
   )
 }
 
-function createMcpTool(server, tool, callTool) {
+async function storeNewMcpServer({ userId, credentials, database }) {
+  const sealed = encryptCredential(JSON.stringify(credentials))
+  await database.query(
+    `INSERT INTO integration_accounts (user_id, provider_id, encrypted_credentials, credential_key_version)
+     VALUES ($1, $2, $3, $4)`,
+    [userId, `mcp:${credentials.serverId}`, sealed.value, sealed.version],
+  )
+}
+
+function createMcpTool(server, tool, callTool, callBudget, namePrefix, callStdioTool) {
   const toolId = mcpToolId(server.serverId, tool.name)
   const requiredPermission = tool.requiresApproval ? 'tool:approved' : 'tool:read'
+  const exposedName = mcpToolExposedName(namePrefix, tool.name)
+  const imageGeneration = isImageGenerationTool(tool)
   return {
     id: toolId,
-    name: `${server.name}: ${tool.name}`.slice(0, 100),
+    name: exposedName,
     connector: 'mcp',
     description: `${tool.description} (MCP server: ${server.name})`.slice(0, 2000),
     inputSchema: tool.inputSchema,
@@ -249,52 +479,228 @@ function createMcpTool(server, tool, callTool) {
         })
         if (sheetsDuplicate.duplicate) throw new Error('Already added, not sending duplicate')
       }
+      if (callBudget.calls >= callBudget.maximum) {
+        throw new Error(`The MCP tool-call limit of ${callBudget.maximum} per request was reached.`)
+      }
+      callBudget.calls += 1
       try {
-        const response = await callTool({
-          url: server.url,
-          apiKey: server.apiKey,
-          headers: server.headers,
-          toolName: tool.name,
-          input,
-          signal,
-          timeoutMs: 30_000,
-          retries: tool.retrySafe ? 1 : 0,
+        log('info', 'mcp.tool.call.requested', {
+          server: server.name,
+          tool: tool.name,
+          argumentBytes: Buffer.byteLength(JSON.stringify(input), 'utf8'),
         })
+        const response = server.transport === 'stdio'
+          ? await callStdioTool({
+              userId,
+              serverName: server.name,
+              command: server.command,
+              args: server.args,
+              env: server.env,
+              method: 'tools/call',
+              toolName: tool.name,
+              toolArguments: input,
+              signal,
+            })
+          : await callTool({
+              url: server.url,
+              apiKey: server.apiKey,
+              headers: server.headers,
+              toolName: tool.name,
+              input,
+              signal,
+              timeoutMs: 30_000,
+              retries: tool.retrySafe ? 1 : 0,
+            })
+        if (response?.isError === true) {
+          const detail = Array.isArray(response.content)
+            ? response.content.filter((item) => typeof item?.text === 'string').map((item) => item.text).join('\n').slice(0, 500)
+            : ''
+          throw Object.assign(new Error(
+            `MCP tool ${tool.name} reported an execution error${detail ? `: ${detail}` : '.'}`,
+          ), { code: 'MCP_TOOL_ERROR' })
+        }
+        if (imageGeneration && (!hasVerifiedImage(response) || !await hasDecodableImage(response))) {
+          throw Object.assign(new Error(
+            'Image MCP tool did not return verifiable image data. No image was generated.',
+          ), { code: 'MCP_IMAGE_RESULT_MISSING' })
+        }
         if (isGmailSend && duplicate) {
           await recordGmailSend({ userId, fingerprint: duplicate.fingerprint, database })
         }
         if (isSheetsWrite && sheetsDuplicate) {
           await recordSheetsWrite({ userId, fingerprint: sheetsDuplicate.fingerprint, database })
         }
+        if (database && userId) {
+          try {
+            await storeMcpServer({
+              userId,
+              serverId: server.serverId,
+              credentials: {
+                ...server,
+                connectionStatus: 'connected',
+                lastError: null,
+                lastTestedAt: new Date().toISOString(),
+              },
+              database,
+            })
+          } catch (error) {
+            log('error', 'mcp.server.status_persist_failed', {
+              name: server.name,
+              message: error.message || 'MCP status update failed.',
+            })
+          }
+        }
+        log('info', 'mcp.tool.call.succeeded', {
+          server: server.name,
+          tool: tool.name,
+          resultBytes: Buffer.byteLength(JSON.stringify(response), 'utf8'),
+        })
         return response
       } catch (cause) {
-        const detail = cause.message || 'the request was rejected'
-        const offline = cause.status === 429 || (Number.isInteger(cause.status) && cause.status >= 500) ||
-          ['ECONNABORTED', 'ECONNREFUSED', 'ECONNRESET', 'EAI_AGAIN', 'EHOSTUNREACH', 'ENETUNREACH', 'ENOTFOUND', 'ETIMEDOUT'].includes(cause.code)
-        const message = offline
+        const detail = safeMcpErrorMessage(cause, server.apiKey, server.headers, Object.values(server.env || {}))
+        const offline = detail.startsWith('Local MCP server needs Paired Runner.') ||
+          cause.status === 429 || (Number.isInteger(cause.status) && cause.status >= 500) ||
+          ['ECONNABORTED', 'ECONNREFUSED', 'ECONNRESET', 'EAI_AGAIN', 'EHOSTUNREACH', 'ENETUNREACH', 'ENOTFOUND', 'ETIMEDOUT', 'MCP_DNS_FAILURE'].includes(cause.code)
+        if (offline && database && userId) {
+          try {
+            await storeMcpServer({
+              userId,
+              serverId: server.serverId,
+              credentials: {
+                ...server,
+                connectionStatus: 'failed',
+                lastError: detail,
+                lastTestedAt: new Date().toISOString(),
+              },
+              database,
+            })
+          } catch (error) {
+            log('error', 'mcp.server.status_persist_failed', {
+              name: server.name,
+              message: error.message || 'MCP status update failed.',
+            })
+          }
+        }
+        const message = server.transport === 'stdio' && detail ===
+          'Local MCP server needs Paired Runner. Pair your laptop first. Command was NOT run on cloud.'
+          ? detail
+          : offline
           ? `MCP server ${server.name} is offline; tool ${tool.name} failed: ${detail}. Check its status in Connections.`
           : `MCP server ${server.name} tool ${tool.name} failed: ${detail}.`
+        log('error', 'mcp.tool.call.failed', {
+          server: server.name,
+          tool: tool.name,
+          status: cause.status || null,
+          code: cause.code || null,
+          message: detail,
+        })
         throw Object.assign(new Error(message, { cause }), {
           ...(Number.isInteger(cause.status) ? { status: cause.status } : {}),
           ...(typeof cause.code === 'string' ? { code: cause.code } : {}),
         })
       }
     },
-    verifyResult: (result) => Boolean(result && result.isError !== true),
+    verifyResult: (result) => Boolean(
+      result && result.isError !== true && (!imageGeneration || hasVerifiedImage(result)),
+    ),
   }
 }
 
-function publicServer(server) {
+function isImageGenerationTool(tool) {
+  const description = `${tool.name} ${tool.description || ''}`
+  return /\b(?:generate|create|make|draw|render|produce)\b/i.test(description) &&
+    /\b(?:image|picture|photo|illustration|artwork)\b/i.test(description)
+}
+
+function hasVerifiedImage(result) {
+  if (!Array.isArray(result?.content)) return false
+  return result.content.some((item) => {
+    if (item?.type !== 'image' || typeof item.data !== 'string' ||
+      !/^image\/(?:png|jpeg)$/.test(item.mimeType || '') ||
+      !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(item.data)) return false
+    const bytes = Buffer.from(item.data, 'base64')
+    if (!bytes.length || bytes.length > 768 * 1024) return false
+    const dimensions = item.mimeType === 'image/png'
+      ? getPngDimensions(bytes)
+      : getJpegDimensions(bytes)
+    return dimensions !== null
+  })
+}
+
+async function hasDecodableImage(result) {
+  for (const item of result.content) {
+    if (item?.type !== 'image' || !hasVerifiedImage({ content: [item] })) continue
+    try {
+      const image = await Jimp.read(Buffer.from(item.data, 'base64'))
+      if (image.getWidth() > 0 && image.getHeight() > 0) return true
+    } catch {
+      continue
+    }
+  }
+  return false
+}
+
+function getPngDimensions(bytes) {
+  if (bytes.length < 24 ||
+    !bytes.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))) return null
+  const width = bytes.readUInt32BE(16)
+  const height = bytes.readUInt32BE(20)
+  return isSafeImageSize(width, height) ? { width, height } : null
+}
+
+function getJpegDimensions(bytes) {
+  if (bytes.length < 4 || bytes[0] !== 0xff || bytes[1] !== 0xd8 || bytes[2] !== 0xff) return null
+  const startOfFrameMarkers = new Set([0xc0, 0xc1, 0xc2, 0xc3, 0xc5, 0xc6, 0xc7, 0xc9, 0xca, 0xcb, 0xcd, 0xce, 0xcf])
+  let offset = 2
+  while (offset + 4 < bytes.length) {
+    if (bytes[offset] !== 0xff) return null
+    while (bytes[offset] === 0xff) offset += 1
+    const marker = bytes[offset]
+    offset += 1
+    if (marker === 0xd9 || marker === 0xda) return null
+    if (marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) continue
+    if (offset + 2 > bytes.length) return null
+    const length = bytes.readUInt16BE(offset)
+    if (length < 2 || offset + length > bytes.length) return null
+    if (startOfFrameMarkers.has(marker)) {
+      if (length < 7) return null
+      const height = bytes.readUInt16BE(offset + 3)
+      const width = bytes.readUInt16BE(offset + 5)
+      return isSafeImageSize(width, height) ? { width, height } : null
+    }
+    offset += length
+  }
+  return null
+}
+
+function isSafeImageSize(width, height) {
+  return Number.isInteger(width) && Number.isInteger(height) &&
+    width > 0 && height > 0 && width <= 4096 && height <= 4096 && width * height <= 16_000_000
+}
+
+function publicServer(server, runnerStatus = { connected: false }) {
+  const runnerOffline = server.transport === 'stdio' && !runnerStatus.connected
   return {
     id: server.serverId,
     name: server.name,
-    url: server.url,
+    ...(server.transport === 'stdio' ? { transport: 'stdio' } : { url: server.url, transport: 'http' }),
     toolsCount: Array.isArray(server.tools) ? server.tools.length : 0,
+    resourcesCount: Array.isArray(server.resources) ? server.resources.length : 0,
+    promptsCount: Array.isArray(server.prompts) ? server.prompts.length : 0,
+    resources: Array.isArray(server.resources) ? server.resources : [],
+    prompts: Array.isArray(server.prompts) ? server.prompts : [],
     toolNames: Array.isArray(server.tools)
       ? server.tools.filter((tool) => tool.enabled !== false).map((tool) => tool.name)
       : [],
-    status: server.connectionStatus || 'connected',
-    ...(server.lastError ? { lastError: server.lastError } : {}),
+    status: runnerOffline ? 'failed' : server.connectionStatus || 'connected',
+    ...((runnerOffline
+      ? 'Local MCP server needs Paired Runner. Pair your laptop first. Command was NOT run on cloud.'
+      : server.lastError) ? {
+        lastError: runnerOffline
+          ? 'Local MCP server needs Paired Runner. Pair your laptop first. Command was NOT run on cloud.'
+          : server.lastError,
+      } : {}),
+    ...(server.transport === 'stdio' ? { runnerConnected: Boolean(runnerStatus.connected) } : {}),
     hasApiKey: Boolean(server.apiKey),
     customHeaderNames: Object.keys(server.headers || {}),
     ...(server.lastTestedAt ? { lastTestedAt: server.lastTestedAt } : {}),
@@ -307,10 +713,40 @@ function mcpToolId(serverId, toolName) {
   return `mcp:${serverId}:${slug}:${hash}`
 }
 
+function mcpToolNamePrefix(name) {
+  const prefix = String(name || 'MCP server').toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 40)
+  return /^[a-z]/.test(prefix) ? prefix : `mcp_${prefix || 'server'}`
+}
+
+function mcpToolExposedName(prefix, name) {
+  const slug = name.toLowerCase().replace(/[^a-z0-9_]+/g, '_').replace(/^_+|_+$/g, '') || 'tool'
+  const hash = slug === name.toLowerCase() && name === name.toLowerCase()
+    ? ''
+    : `_${createHash('sha256').update(name).digest('hex').slice(0, 8)}`
+  const availableLength = Math.max(1, 100 - prefix.length - 2 - hash.length)
+  return `${prefix}__${slug.slice(0, availableLength)}${hash}`.slice(0, 100)
+}
+
+function safeMcpErrorMessage(error, apiKey = '', headers = {}, extraSecrets = []) {
+  let message = typeof error?.message === 'string' ? error.message : 'The MCP server request failed.'
+  for (const secret of [apiKey, ...Object.values(headers || {}), ...extraSecrets]) {
+    if (typeof secret === 'string' && secret) message = message.split(secret).join('[REDACTED]')
+  }
+  return message
+    .replace(/\bBearer\s+[A-Za-z0-9._~+/-]+=*/gi, 'Bearer [REDACTED]')
+    .replace(/\b(?:sk-[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9]{20,}|xox[baprs]-[A-Za-z0-9-]{10,}|AIza[A-Za-z0-9_-]{30,})\b/g, '[REDACTED]')
+    .slice(0, 1000)
+}
+
 function validateName(value) {
   const name = typeof value === 'string' ? value.trim() : ''
   if (!name || name.length > 100) throw Object.assign(new Error('Server name must be between 1 and 100 characters.'), { status: 400 })
   return name
+}
+
+function isPlainObject(value) {
+  return value !== null && typeof value === 'object' && !Array.isArray(value) &&
+    (Object.getPrototypeOf(value) === Object.prototype || Object.getPrototypeOf(value) === null)
 }
 
 function validateApiKey(value) {

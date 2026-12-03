@@ -58,9 +58,16 @@ export const api = {
   },
   mcp: {
     list: () => request('/api/mcp/servers'),
+    runnerStatus: () => request('/api/mcp/runner/status'),
+    createRunnerPairing: () => request('/api/mcp/runner/pairings', { method: 'POST', body: {} }),
+    revokeRunnerPairing: (id) => request(`/api/mcp/runner/pairings/${encodeURIComponent(id)}`, { method: 'DELETE' }),
     connect: ({ name, url, apiKey, headers }) => request('/api/mcp/servers', {
       method: 'POST',
       body: { name, url, api_key: apiKey, headers },
+    }),
+    importConfig: (config) => request('/api/mcp/servers/import', {
+      method: 'POST',
+      body: { config },
     }),
     tools: (id) => request(`/api/mcp/servers/${encodeURIComponent(id)}/tools`),
     setToolEnabled: (id, name, enabled) => request(

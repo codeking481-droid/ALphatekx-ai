@@ -4,7 +4,7 @@ import { decideApproval, deleteResolvedApproval, editPendingApproval, executeToo
 import { getTool, registerTool, serializeApprovalDescription } from './registry.js'
 import { registerLinkedInTools } from '../linkedin/tools.js'
 
-function createTool(id) {
+function createTool(id, overrides = {}) {
   return registerTool({
     id,
     description: 'Test action requiring an authorized agent.',
@@ -12,6 +12,7 @@ function createTool(id) {
     permissions: ['tool:approved'],
     validate: (input) => typeof input?.value === 'string',
     execute: async () => ({ completed: true }),
+    ...overrides,
   })
 }
 
@@ -430,8 +431,11 @@ test('LinkedIn posts still require a fresh approval even when a permission grant
   }
 })
 
-test('MCP-forced approval does not honor a saved permission grant', async () => {
-  const unregister = createTool('test-mcp-forced-approval')
+test('MCP approval does not honor a saved permission grant', async () => {
+  const unregister = createTool('test-mcp-forced-approval', {
+    connector: 'mcp',
+    requiresApproval: true,
+  })
   let grantChecked = false
   let approvalCreated = false
   const database = {
@@ -467,7 +471,6 @@ test('MCP-forced approval does not honor a saved permission grant', async () => 
       agentRunId: 'run-1',
       input: { value: 'write' },
       database,
-      forceApproval: true,
     })
     assert.equal(execution.status, 'pending_approval')
     assert.equal(approvalCreated, true)

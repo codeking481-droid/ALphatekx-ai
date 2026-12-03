@@ -95,6 +95,7 @@ import {
 } from '../linkedin/service.js'
 import { registerLinkedInTools } from '../linkedin/tools.js'
 import {
+  connectMcpConfig,
   connectMcpServer,
   getMcpServerTools,
   listMcpServers,
@@ -103,6 +104,13 @@ import {
   removeMcpServer,
   setMcpToolEnabled,
 } from '../mcp/registry.js'
+import {
+  claimMcpRunnerPairing,
+  createMcpRunnerPairing,
+  getMcpRunnerPairing,
+  revokeMcpRunnerPairing,
+} from '../mcp/runner-pairings.js'
+import { getMcpRunnerStatus } from '../mcp/runner-gateway.js'
 import { createMcpCorsMiddleware, createMcpRequireUser, createMcpRouter } from '../mcp/server.js'
 import {
   listSupportedApiKeyProviders,
@@ -151,6 +159,12 @@ const computerPairingRateLimit = createRateLimiter({
   windowMs: 60_000,
   key: (req) => req.ip,
   errorMessage: 'Too many pairing attempts. Wait a minute before trying again.',
+})
+const mcpRunnerPairingRateLimit = createRateLimiter({
+  limit: 10,
+  windowMs: 60_000,
+  key: (req) => req.ip,
+  errorMessage: 'Too many MCP runner pairing attempts. Wait a minute before trying again.',
 })
 registerWebSearchTool()
 registerTimeNowTool()
@@ -236,6 +250,72 @@ app.post('/api/computer/pairings', requireUser, requireObjectBody, async (req, r
       code: pairing.code,
       status: pairing.status,
       expires_at: pairing.expires_at,
+    })
+
+    app.get('/api/mcp/runner/status', requireUser, async (req, res, next) => {
+      try {
+        const pairing = await getMcpRunnerPairing({ userId: req.user.id, database: pool })
+        res.json({
+          ...pairing,
+          ...getMcpRunnerStatus(req.user.id),
+          apiUrl: config.mcpRunnerApiUrl,
+        })
+      } catch (error) {
+        next(error)
+      }
+    })
+
+    app.post('/api/mcp/runner/pairings', requireUser, mcpRunnerPairingRateLimit, requireObjectBody, async (req, res, next) => {
+      try {
+        const pairing = await createMcpRunnerPairing({ userId: req.user.id, database: pool })
+        res.status(201).json({
+          id: pairing.id,
+          code: pairing.code,
+          status: pairing.status,
+          expiresAt: pairing.expiresAt,
+          apiUrl: config.mcpRunnerApiUrl,
+        })
+      } catch (error) {
+        next(error)
+      }
+    })
+
+    app.post('/api/mcp/runner/claim', mcpRunnerPairingRateLimit, requireObjectBody, async (req, res, next) => {
+      try {
+        const pairing = await claimMcpRunnerPairing({
+          code: req.body.code,
+          runnerName: req.body.runner_name,
+          database: pool,
+        })
+        app.get('mcpRunnerGateway')?.disconnectUser(pairing.userId)
+        res.json({
+          pairingId: pairing.pairingId,
+          token: pairing.token,
+          runnerName: pairing.runnerName,
+          expiresAt: pairing.expiresAt,
+        })
+      } catch (error) {
+        if (error.status === 400 || error.status === 410) {
+          return res.status(error.status).json({ error: error.message })
+        }
+        next(error)
+      }
+    })
+
+    app.delete('/api/mcp/runner/pairings/:pairingId', requireUser, async (req, res, next) => {
+      try {
+        if (!isUuid(req.params.pairingId)) return res.status(400).json({ error: 'The MCP runner pairing ID is invalid.' })
+        const removed = await revokeMcpRunnerPairing({
+          userId: req.user.id,
+          pairingId: req.params.pairingId,
+          database: pool,
+        })
+        if (!removed) return res.status(404).json({ error: 'MCP runner pairing not found.' })
+        app.get('mcpRunnerGateway')?.disconnect(req.params.pairingId)
+        res.status(204).end()
+      } catch (error) {
+        next(error)
+      }
     })
   } catch (error) {
     next(error)
@@ -588,6 +668,19 @@ app.post('/api/mcp/servers', requireUser, requireObjectBody, async (req, res, ne
     })
     res.status(201).json(server)
   } catch (error) {
+    next(error)
+  }
+})
+
+app.post('/api/mcp/servers/import', requireUser, requireObjectBody, async (req, res, next) => {
+  try {
+    res.json(await connectMcpConfig({
+      userId: req.user.id,
+      config: req.body.config,
+      database: pool,
+    }))
+  } catch (error) {
+    if (error.status === 400) return res.status(400).json({ error: error.message })
     next(error)
   }
 })

@@ -3,6 +3,7 @@ import { createServer } from 'node:http'
 import { fromNodeHeaders } from 'better-auth/node'
 import { auth } from './auth/auth.js'
 import { attachBizBrowserStreamServer } from './computer/biz-browser-stream.js'
+import { attachMcpRunnerGateway } from './mcp/runner-gateway.js'
 
 validateConfig()
 const [
@@ -43,7 +44,9 @@ try {
       return ownership.rowCount ? userId : null
     },
   })
+  const mcpRunnerGateway = attachMcpRunnerGateway(server)
   app.set('bizBrowserStreamServer', bizBrowserStreamServer)
+  app.set('mcpRunnerGateway', mcpRunnerGateway)
   server.listen(config.port, '0.0.0.0', () => {
     log('info', 'api.started', { port: config.port, nodeEnv: config.nodeEnv })
   })

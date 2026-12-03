@@ -3,8 +3,11 @@ import https from 'node:https'
 import { validateHeaderName, validateHeaderValue } from 'node:http'
 import net from 'node:net'
 
-const PROTOCOL_VERSION = '2025-03-26'
+const PROTOCOL_VERSION = '2025-11-25'
+const SUPPORTED_PROTOCOL_VERSIONS = new Set([PROTOCOL_VERSION, '2025-06-18', '2025-03-26'])
 const MAX_RESPONSE_BYTES = 1024 * 1024
+const MAX_TOOL_PAGES = 100
+const MAX_TOOLS_PER_SERVER = 5000
 export const MCP_OPERATION_TIMEOUT_MS = 30_000
 const REQUEST_TIMEOUT_MS = MCP_OPERATION_TIMEOUT_MS
 const DEFAULT_RETRY_COUNT = 1
@@ -26,8 +29,10 @@ export async function validateMcpUrl(value, { lookup = dns.lookup } = {}) {
   let addresses
   try {
     addresses = await lookup(hostname, { all: true, verbatim: true })
-  } catch {
-    throw new Error('The MCP server hostname could not be resolved.')
+  } catch (cause) {
+    throw Object.assign(new Error('The MCP server hostname could not be resolved.', { cause }), {
+      code: cause.code || 'MCP_DNS_FAILURE',
+    })
   }
   if (!Array.isArray(addresses) || addresses.length === 0 || addresses.some(({ address }) => !isPublicAddress(address))) {
     throw new Error('The MCP server must resolve only to public IP addresses.')
@@ -36,6 +41,12 @@ export async function validateMcpUrl(value, { lookup = dns.lookup } = {}) {
 }
 
 export async function listMcpTools({
+  ...options
+} = {}) {
+  return (await discoverMcpServer(options)).tools
+}
+
+export async function discoverMcpServer({
   url,
   apiKey = '',
   headers = {},
@@ -57,20 +68,99 @@ export async function listMcpTools({
       signal: requestSignal,
     })
     try {
-      const response = await sendRpc({
+      const tools = []
+      const resources = []
+      const prompts = []
+      tools.push(...await listPagedItems({
         session,
         method: 'tools/list',
-        params: {},
+        field: 'tools',
         requestImpl,
         lookup,
         signal: requestSignal,
-      })
-      if (!Array.isArray(response.tools)) throw new Error('MCP server returned an invalid tools list.')
-      return response.tools.map(normalizeRemoteTool)
+        normalize: normalizeMcpTool,
+      }))
+      if (session.capabilities.resources) {
+        resources.push(...await listPagedItems({
+          session,
+          method: 'resources/list',
+          field: 'resources',
+          requestImpl,
+          lookup,
+          signal: requestSignal,
+          normalize: normalizeRemoteDescriptor,
+        }))
+      }
+      if (session.capabilities.prompts) {
+        prompts.push(...await listPagedItems({
+          session,
+          method: 'prompts/list',
+          field: 'prompts',
+          requestImpl,
+          lookup,
+          signal: requestSignal,
+          normalize: normalizeRemoteDescriptor,
+        }))
+      }
+      return {
+        tools,
+        resources,
+        prompts,
+        protocolVersion: session.protocolVersion,
+        serverInfo: session.serverInfo,
+      }
     } finally {
       await closeSession(session, requestImpl, lookup, requestSignal)
     }
   })
+}
+
+async function listPagedItems({ session, method, field, requestImpl, lookup, signal, normalize }) {
+  const items = []
+  const names = new Set()
+  const cursors = new Set()
+  let cursor
+  for (let page = 0; page < MAX_TOOL_PAGES; page += 1) {
+    const response = await sendRpc({
+      session,
+      method,
+      params: cursor === undefined ? {} : { cursor },
+      requestImpl,
+      lookup,
+      signal,
+    })
+    if (!Array.isArray(response[field])) throw new Error(`MCP server returned an invalid ${field} list.`)
+    for (const entry of response[field]) {
+      const item = normalize(entry)
+      const key = item.name || item.uri
+      if (names.has(key)) throw new Error(`MCP server returned duplicate ${field} entries.`)
+      names.add(key)
+      items.push(item)
+      if (items.length > MAX_TOOLS_PER_SERVER) {
+        throw new Error(`MCP server exceeded the ${MAX_TOOLS_PER_SERVER}-item limit for ${field}.`)
+      }
+    }
+    if (response.nextCursor === undefined) return items
+    if (typeof response.nextCursor !== 'string' || !response.nextCursor || response.nextCursor.length > 1000 ||
+      cursors.has(response.nextCursor)) {
+      throw new Error(`MCP server returned an invalid ${field} cursor.`)
+    }
+    cursors.add(response.nextCursor)
+    cursor = response.nextCursor
+  }
+  throw new Error(`MCP server exceeded the ${MAX_TOOL_PAGES}-page ${field} limit.`)
+}
+
+function normalizeRemoteDescriptor(value) {
+  if (!isJsonObject(value) ||
+    (value.name !== undefined && (typeof value.name !== 'string' || value.name.length > 200)) ||
+    (value.uri !== undefined && (typeof value.uri !== 'string' || value.uri.length > 2048)) ||
+    (value.description !== undefined && (typeof value.description !== 'string' || value.description.length > 2000)) ||
+    (!value.name && !value.uri) ||
+    Buffer.byteLength(JSON.stringify(value), 'utf8') > 32_000) {
+    throw new Error('MCP server returned an invalid resource or prompt definition.')
+  }
+  return value
 }
 
 export async function callMcpTool({
@@ -127,7 +217,6 @@ async function initializeSession({ url, apiKey, headers, requestImpl, lookup, si
     url: target.url,
     addresses: target.addresses,
     method: 'POST',
-    headers: makeHeaders(apiKey, null, headers),
     body: JSON.stringify({
       jsonrpc: '2.0',
       id: 1,
@@ -138,10 +227,11 @@ async function initializeSession({ url, apiKey, headers, requestImpl, lookup, si
         clientInfo: { name: 'Biz', version: '1.0.0' },
       },
     }),
+    headers: makeHeaders(apiKey, null, headers, PROTOCOL_VERSION),
     signal,
   })
   const initialized = parseRpcResponse(response.body, 1)
-  if (!initialized?.protocolVersion || !initialized.capabilities) {
+  if (!SUPPORTED_PROTOCOL_VERSIONS.has(initialized?.protocolVersion) || !isJsonObject(initialized.capabilities)) {
     throw new Error('MCP server returned an invalid initialization response.')
   }
   const session = {
@@ -149,6 +239,9 @@ async function initializeSession({ url, apiKey, headers, requestImpl, lookup, si
     addresses: target.addresses,
     apiKey,
     headers,
+    protocolVersion: initialized.protocolVersion,
+    capabilities: initialized.capabilities,
+    serverInfo: initialized.serverInfo,
     sessionId: response.headers['mcp-session-id'] || response.headers['Mcp-Session-Id'] || null,
     requestImpl,
     lookup,
@@ -163,7 +256,7 @@ async function sendRpc({ session, method, params, requestImpl, lookup, signal })
     url: target.url,
     addresses: target.addresses,
     method: 'POST',
-    headers: makeHeaders(session.apiKey, session.sessionId, session.headers),
+    headers: makeHeaders(session.apiKey, session.sessionId, session.headers, session.protocolVersion),
     body: JSON.stringify({ jsonrpc: '2.0', id: 2, method, params }),
     signal,
   })
@@ -175,7 +268,7 @@ async function sendNotification(session, method, signal) {
     url: session.url,
     addresses: session.addresses,
     method: 'POST',
-    headers: makeHeaders(session.apiKey, session.sessionId, session.headers),
+    headers: makeHeaders(session.apiKey, session.sessionId, session.headers, session.protocolVersion),
     body: JSON.stringify({ jsonrpc: '2.0', method }),
     signal,
   })
@@ -190,7 +283,7 @@ async function closeSession(session, requestImpl, lookup, signal) {
       url: target.url,
       addresses: target.addresses,
       method: 'DELETE',
-      headers: makeHeaders(session.apiKey, session.sessionId, session.headers),
+      headers: makeHeaders(session.apiKey, session.sessionId, session.headers, session.protocolVersion),
       body: '',
       signal,
     })
@@ -237,11 +330,11 @@ export function createPinnedLookup(addresses) {
   }
 }
 
-function makeHeaders(apiKey, sessionId = null, customHeaders = {}) {
+function makeHeaders(apiKey, sessionId = null, customHeaders = {}, protocolVersion = PROTOCOL_VERSION) {
   const headers = {
     Accept: 'application/json, text/event-stream',
     'Content-Type': 'application/json',
-    'MCP-Protocol-Version': PROTOCOL_VERSION,
+    'MCP-Protocol-Version': protocolVersion,
   }
   if (apiKey) headers.Authorization = `Bearer ${apiKey}`
   if (sessionId) headers['Mcp-Session-Id'] = sessionId
@@ -288,11 +381,11 @@ function parseRpcResponse(body, id) {
   let data
   try {
     const trimmed = body.trim()
-    data = trimmed.startsWith('{')
-      ? JSON.parse(trimmed)
-      : trimmed.split(/\r?\n/).filter((line) => line.startsWith('data:'))
-        .map((line) => JSON.parse(line.slice(5).trim()))
-        .find((event) => event.id === id)
+    if (trimmed.startsWith('{')) {
+      data = JSON.parse(trimmed)
+    } else {
+      data = parseSseEvents(trimmed).find((event) => event.id === id)
+    }
   } catch (cause) {
     throw new Error('MCP server returned invalid JSON.', { cause })
   }
@@ -304,7 +397,23 @@ function parseRpcResponse(body, id) {
   return data.result
 }
 
-function normalizeRemoteTool(tool) {
+function parseSseEvents(body) {
+  const events = []
+  for (const frame of body.split(/\r?\n\r?\n/)) {
+    const dataLines = frame.split(/\r?\n/)
+      .filter((line) => line.startsWith('data:'))
+      .map((line) => line.slice(5).replace(/^ /, ''))
+    if (!dataLines.length || dataLines.every((line) => !line)) continue
+    try {
+      events.push(JSON.parse(dataLines.join('\n')))
+    } catch (cause) {
+      throw new Error('MCP server returned invalid SSE JSON.', { cause })
+    }
+  }
+  return events
+}
+
+export function normalizeMcpTool(tool) {
   if (!tool || typeof tool.name !== 'string' || !/^[a-zA-Z0-9._:-]{1,100}$/.test(tool.name) ||
     (tool.description !== undefined && (typeof tool.description !== 'string' || tool.description.length > 2000)) ||
     !isJsonObject(tool.inputSchema) || tool.inputSchema.type !== 'object' ||
