@@ -218,6 +218,7 @@ export function registerTool(tool) {
   if (typeof tool?.id !== 'string' || !/^[a-z0-9][a-z0-9._:-]{0,127}$/i.test(tool.id) ||
     typeof tool.description !== 'string' || !tool.description.trim() ||
     (tool.name !== undefined && (typeof tool.name !== 'string' || !tool.name.trim() || tool.name.length > 100)) ||
+    (tool.whenToUse !== undefined && (typeof tool.whenToUse !== 'string' || !tool.whenToUse.trim() || tool.whenToUse.length > 500)) ||
     (tool.connector !== undefined && (typeof tool.connector !== 'string' || !/^[a-z0-9][a-z0-9_-]{0,63}$/i.test(tool.connector))) ||
     !tool.inputSchema || typeof tool.inputSchema !== 'object' || Array.isArray(tool.inputSchema) ||
     typeof tool.execute !== 'function' ||
@@ -250,10 +251,12 @@ export function registerTool(tool) {
   tools.set(tool.id, Object.freeze({
     ...tool,
     name: tool.name?.trim() || humanizeToolId(tool.id),
+    whenToUse: tool.whenToUse?.trim() || tool.description.trim(),
     connector: tool.connector || 'builtin',
     inputSchema,
     permissions: Object.freeze([...tool.permissions]),
     requiresApproval: tool.requiresApproval !== false,
+    needsApproval: tool.requiresApproval !== false,
     readOnly: tool.readOnly === true,
     retrySafe: tool.retrySafe === true,
     timeoutMs: tool.timeoutMs || 30000,

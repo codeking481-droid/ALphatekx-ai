@@ -70,8 +70,8 @@ export function buildPlanMessages({ message, objective, contextMessages = [], at
   const coderWorkflow = toolContext.coderWorkflow || {}
   const tools = listTools()
     .filter(({ id }) => !allowed || allowed.has(id))
-    .map(({ id, name, connector, description, inputSchema, permissions, readOnly, requiresApproval }) => ({
-    id, name, connector, description, inputSchema, permissions, readOnly, requiresApproval,
+    .map(({ id, name, connector, description, whenToUse, inputSchema, permissions, readOnly, requiresApproval, needsApproval }) => ({
+    id, name, connector, description, whenToUse, inputSchema, permissions, readOnly, requiresApproval, needsApproval,
   }))
   return [
     {
@@ -106,7 +106,7 @@ export function buildPlanMessages({ message, objective, contextMessages = [], at
         'When a requested external action or tool-backed task matches a registered tool, represent it as a tool task using that tool instead of claiming the work or replacing it with analysis.',
         'For task_output inputs, provide sourceTaskId and include that task in dependencies. For tool_output inputs, provide a registered toolId.',
         'For a read-only tool that needs a value from an earlier task, use the complete string marker {{task-output:<task-id>#<JSON-pointer>}} for that toolInput field. The source must appear in both dependencies and a task_output input. Use # with no pointer for a source task’s whole string output; use an RFC 6901 JSON Pointer such as #/content/0/text for a field. If extraction is needed, add a reasoning task that outputs only the exact value. Markers are data references, never code, and are not allowed for state-changing tools.',
-        `Available tools: ${JSON.stringify(tools)}`,
+        `Connected and available tools: ${JSON.stringify(tools)}`,
         'Do not invent resources, facts, tools, or capabilities. Include unresolved execution inputs as explicit requiredInputs.',
       ].join('\n'),
     },

@@ -23,6 +23,8 @@ test('tool registry exposes connector metadata and generic redacted approval pre
     const listed = listTools().find(({ id }) => id === 'gmail_send')
     assert.equal(listed.name, 'Send Gmail Message')
     assert.equal(listed.connector, 'gmail')
+    assert.equal(listed.whenToUse, 'Send an email.')
+    assert.equal(listed.needsApproval, true)
     assert.equal(getTool('gmail_send').name, 'Send Gmail Message')
 
     const approval = parseApprovalDescription(serializeApprovalDescription(getTool('gmail_send'), {
@@ -52,6 +54,7 @@ test('tool registry supplies generic display metadata when optional labels are o
     const [tool] = listTools().filter(({ id }) => id === 'sample_connector_action')
     assert.equal(tool.name, 'Sample Connector Action')
     assert.equal(tool.connector, 'builtin')
+    assert.equal(tool.needsApproval, true)
   } finally {
     unregister()
   }

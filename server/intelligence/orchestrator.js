@@ -41,6 +41,7 @@ import { parseWebSearchRequest, renderWebSearchResults } from '../tools/web-sear
 import { normalizeBizBrowserUrl } from '../computer/biz-browser.js'
 import { formatRecentMessages, parseRecentMessagesRequest } from './conversation-history.js'
 import { BIZ_CORE_SYSTEM_PROMPT, generateBizCoreResponse } from './biz-core.js'
+import { getConnectedToolContext, getUnavailableConnectorReply } from './connected-tools.js'
 
 const SYSTEM_PROMPT = BIZ_CORE_SYSTEM_PROMPT
 
@@ -161,6 +162,13 @@ export async function processChatRequest({
   const provider = selectProvider(registry)
   const motionProviderRegistry = motionRegistry || registry
   const motionProvider = motionProviderRegistry === registry ? provider : selectProvider(motionProviderRegistry)
+  const connectedToolContext = await getConnectedToolContext({
+    userId,
+    database,
+    tools: listTools().filter(({ id }) => computerMode !== 'biz' || !id.startsWith('computer_')),
+  })
+  const registeredTools = connectedToolContext.tools.filter(({ id }) =>
+    computerMode !== 'biz' || !id.startsWith('computer_'))
   timezone = resolveTimezone({ browserTimezone: timezone, message, clarificationAnswers })
   const hasMotionLanguage = /\b(?:animation|motion graphics?|video|graphic)\b/i.test(intentMessage)
   const continuingLinkedInTask = !hasMotionLanguage && isLinkedInTaskFollowUp(message, context.activeTask)
@@ -176,6 +184,7 @@ export async function processChatRequest({
       role: 'system',
       content:       "Known Biz product context for drafting: Biz is a general AI assistant for business owners, creators, and busy people; it can answer questions, research with available tools, create text and files, generate HTML animations, and use user-configured connectors when present. LinkedIn is one connected action, not Biz's only purpose. Its cloud-hosted service can keep working independently of the user's laptop, and external actions use approval. Use this context for requests about Biz without asking for its audience or basic features. Do not claim a connector is connected or a tool is available unless the current context confirms it.",
     },
+    { role: 'system', content: connectedToolContext.context },
     ...(computerMode === 'biz' ? [{
       role: 'system',
       content: 'Computer mode is Biz Computer, an isolated headless browser for public-web browsing. You CAN browse the public web using biz_browser_browse. For requests to search, open, visit, or browse a public website, use biz_browser_browse; exact domains must be opened directly, not searched. For follow-up click, type, scroll, or screenshot requests, use the last-opened Biz Browser page rather than searching again. Never choose a similar-name site when the match is uncertain; show the candidate names and ask which one. Never refuse browsing or tell the user to switch to My Laptop for browsing. Do not use computer_* tools in this mode. My Laptop is only for paired-laptop or local desktop actions.',
@@ -322,7 +331,6 @@ export async function processChatRequest({
   const skillMetadata = selectedSkill
     ? { name: selectedSkill.name, version: selectedSkill.version }
     : null
-  const registeredTools = listTools().filter(({ id }) => computerMode !== 'biz' || !id.startsWith('computer_'))
   let allowedToolIds = registeredTools
     .filter(({ id }) => id !== 'linkedin_post' || linkedinPostIntent)
     .map(({ id }) => id)
@@ -358,6 +366,7 @@ export async function processChatRequest({
         contextMessages,
         attachmentContext,
         scheduleIntent,
+        availableTools: registeredTools,
         userId,
         requestId,
         database,
@@ -381,6 +390,7 @@ export async function processChatRequest({
         contextMessages,
         attachmentContext,
         scheduleIntent,
+        availableTools: registeredTools,
         userId,
         requestId,
         database,
@@ -395,7 +405,7 @@ export async function processChatRequest({
       isTimeNowRequest(context.pendingQuestion.previousUserMessage))
   )
   const pipedreamTimeTools = pipedreamTimeRequest
-    ? listTools().filter((tool) =>
+    ? registeredTools.filter((tool) =>
         tool.connector === 'mcp' &&
         /\b(?:time|clock|timezone)\b/i.test(`${tool.id} ${tool.name} ${tool.description}`))
     : []
@@ -414,6 +424,36 @@ export async function processChatRequest({
   const gmailReadIntent = webSearchIntent || gmailIntent ? null : parseGmailReadRequest(intentMessage)
   const sheetsIntent = webSearchIntent ? null : parseSheetsRequest(intentMessage, context)
   const calendarIntent = webSearchIntent ? null : parseCalendarRequest(intentMessage, { context, timezone, now })
+  const unavailableConnector =
+    (gmailIntent || gmailReadIntent) && !connectedToolContext.connected.gmail
+      ? getUnavailableConnectorReply('gmail')
+      : calendarIntent && !connectedToolContext.connected.calendar
+        ? getUnavailableConnectorReply('calendar')
+        : sheetsIntent && !connectedToolContext.connected.sheets
+          ? getUnavailableConnectorReply('sheets')
+          : linkedinPostIntent && !connectedToolContext.connected.linkedin
+            ? getUnavailableConnectorReply('linkedin')
+            : null
+  if (unavailableConnector) {
+    return persistRecentHistoryReply({
+      userId,
+      requestId,
+      conversationId,
+      projectId: context.projectId || projectId,
+      message,
+      reply: unavailableConnector,
+      count: 0,
+      attachments,
+      activeTask: context.activeTask,
+      database,
+      signal,
+      jobId,
+      workerId,
+      auditEvent: 'conversation.connector.unavailable',
+      auditDetails: { request_id: requestId },
+      progressMessage: 'Connector availability was checked.',
+    })
+  }
   const compositeBizTask = compositeBizTaskRequested && Boolean(bizBrowserIntent?.url)
   if (timeNowRequest) {
     understanding.objective.clarificationRequired = !timezone
@@ -663,7 +703,7 @@ export async function processChatRequest({
   }
   contextMessages.push({
     role: 'system',
-    content: `Currently registered tools (these are the only available tool capabilities; do not claim unlisted connectors):\n${registeredTools.map(({ id, name, description, readOnly, requiresApproval }) => `- ${id} (${name}; read-only: ${readOnly}; approval required: ${requiresApproval}): ${description}`).join('\n')}`,
+    content: `Connected and available tools (these are the only available tool capabilities; do not claim unlisted connectors):\n${registeredTools.map(({ id, name, description, whenToUse, readOnly, needsApproval }) => `- ${id} (${name}; when to use: ${whenToUse}; read-only: ${readOnly}; needs approval: ${needsApproval}): ${description}`).join('\n')}`,
   })
   let activeProvider = understanding.provider
   let responseModel = understanding.model

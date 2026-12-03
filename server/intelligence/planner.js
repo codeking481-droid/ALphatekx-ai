@@ -226,6 +226,17 @@ function buildMotionContextMessages(contextMessages) {
     })
   }
 
+  const connectedTools = messages.find((message) =>
+    message?.role === 'system' &&
+    typeof message.content === 'string' &&
+    message.content.startsWith('Connected: '))
+  if (connectedTools) {
+    result.push({
+      role: 'system',
+      content: connectedTools.content.slice(0, 2_000),
+    })
+  }
+
   const skill = messages.find((message) =>
     message?.role === 'system' &&
     typeof message.content === 'string' &&

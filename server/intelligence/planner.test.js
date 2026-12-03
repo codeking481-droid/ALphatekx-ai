@@ -115,6 +115,7 @@ test('motion generation keeps relevant Skill guidance but excludes unrelated sys
       objective: { goal: 'Create a Christmas animation.' },
       contextMessages: [
         { role: 'system', content: 'You are Biz. Keep actions approval-first.' },
+        { role: 'system', content: 'Connected: Motion Graphics, Files. Not connected: Gmail, Calendar, Sheets.' },
         { role: 'system', content: 'Currently registered tools: dozens of tools unrelated to motion.' },
         { role: 'system', content: 'Matched optional skill motion-graphics@1.0.0. Creation types: file, animation. Suggested tools: motion_graphics_create.\nSKILL.md instructions:\nCreate a standalone, original HTML animation.' },
         { role: 'user', content: 'Create a Christmas animation.' },
@@ -127,6 +128,7 @@ test('motion generation keeps relevant Skill guidance but excludes unrelated sys
 
     const messages = invocation.messages
     assert.ok(messages.some((item) => item.content.includes('Matched optional skill motion-graphics@1.0.0')))
+    assert.ok(messages.some((item) => item.content.startsWith('Connected: Motion Graphics, Files.')))
     assert.ok(messages.some((item) => item.content === 'Create a Christmas animation.'))
     assert.ok(messages.some((item) => item.content.includes('Use the supplied emerald logo.')))
     assert.equal(messages.some((item) => item.content.includes('Currently registered tools:')), false)

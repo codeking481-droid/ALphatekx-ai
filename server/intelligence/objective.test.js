@@ -22,13 +22,24 @@ function objective(overrides = {}) {
   }
 }
 
-test('objective prompt encourages useful registered tools and avoids optional creative questions', () => {
+test('objective prompt supports general tasks and prefers connected tools without asking users to choose', () => {
   const prompt = buildObjectiveMessages({
     message: 'Create a short animated intro.',
+    availableTools: [{
+      id: 'motion_graphics_create',
+      name: 'Create motion graphic',
+      connector: 'builtin',
+      description: 'Create a safe standalone animation.',
+      whenToUse: 'Use for requests to create animated visual content.',
+      needsApproval: false,
+    }],
   })[0].content
 
-  assert.match(prompt, /registered tool descriptions to identify when research, workspace\/file access, artifact creation/)
-  assert.match(prompt, /Set planningRequired for useful tool-backed or genuinely multi-step work, including read-only research/)
+  assert.match(prompt, /Use only connected and available tools from the supplied list/)
+  assert.match(prompt, /writing, code examples, explanations, translations, summaries, tables, and plans/)
+  assert.match(prompt, /Connected and available tools/)
+  assert.match(prompt, /motion_graphics_create/)
+  assert.doesNotMatch(prompt, /gmail_send/)
   assert.match(prompt, /treat unspecified style, length, and other reversible presentation choices as safe defaults/)
 })
 

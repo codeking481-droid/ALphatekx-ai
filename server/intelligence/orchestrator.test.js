@@ -107,7 +107,13 @@ function businessGraph() {
   }
 }
 
-function createDatabase({ history = [], memories = [], attachments = [], pendingApprovalContext = null } = {}) {
+function createDatabase({
+  history = [],
+  memories = [],
+  attachments = [],
+  pendingApprovalContext = null,
+  connectedConnectors = ['gmail', 'calendar', 'sheets', 'linkedin', 'mcp'],
+} = {}) {
   const state = {
     agentRuns: [],
     agentDefinitions: new Map(),
@@ -121,6 +127,7 @@ function createDatabase({ history = [], memories = [], attachments = [], pending
     approvals: [],
     completedJobs: [],
     pendingApprovalContext,
+    connectedConnectors,
     trace: [],
   }
   let nextRunId = 1
@@ -142,7 +149,24 @@ function createDatabase({ history = [], memories = [], attachments = [], pending
       return { rows: state.pendingApprovalContext ? [state.pendingApprovalContext] : [] }
     }
     if (sql.includes('FROM memory_records')) return { rows: memories }
-    if (sql.includes('FROM oauth_tokens') || sql.includes('FROM integration_accounts')) return { rows: [] }
+    if (sql.includes('FROM oauth_tokens')) {
+      return {
+        rows: state.connectedConnectors
+          .filter((connector) => ['gmail', 'calendar', 'sheets'].includes(connector))
+          .map((service) => ({ service, status: 'connected' })),
+      }
+    }
+    if (sql.includes('FROM integration_accounts')) {
+      return {
+        rows: [
+          ...(state.connectedConnectors.includes('gmail') ? [{ provider_id: 'gmail_direct' }] : []),
+          ...(state.connectedConnectors.includes('mcp') ? [{ provider_id: 'mcp:test-server' }] : []),
+        ],
+      }
+    }
+    if (sql.includes('FROM linkedin_connections')) {
+      return { rows: state.connectedConnectors.includes('linkedin') ? [{ '?column?': 1 }] : [] }
+    }
     if (sql.includes('FROM tasks')) return { rows: [] }
     if (sql.includes('FROM attachments')) return { rows: attachments }
     if (sql.includes('FROM user_skills')) return { rows: [] }
@@ -994,6 +1018,36 @@ test('real Biz answers name questions directly as Biz without calling an AI prov
   assert.equal(calls.length, 0)
 })
 
+test('general creative requests are answered directly without an unnecessary tool plan', async () => {
+  for (const [message, response] of [
+    ['Write a story about a boy', 'A boy found a map beneath the old oak tree and followed it home.'],
+    ['Make an HTML game', '```html\n<!doctype html><title>Little Game</title>\n```'],
+  ]) {
+    const database = createDatabase({ connectedConnectors: [] })
+    const { registry, calls } = createRegistry({
+      handlers: {
+        'mock-primary': {
+          synthesis: ({ messages }) => {
+            assert.match(messages[0].content, /general-purpose AI assistant/)
+            assert.match(messages[0].content, /Do not refuse an ordinary request/)
+            return { text: response }
+          },
+        },
+      },
+    })
+
+    const result = await request({ database, registry, message })
+
+    assert.equal(result.reply, response)
+    assert.equal(calls.some(({ stage }) => stage === 'planning'), false)
+    assert.equal(database.state.toolExecutions.length, 0)
+    const understanding = calls.find(({ stage }) => stage === 'understanding')
+    const objectivePrompt = understanding.messages[0].content
+    assert.doesNotMatch(objectivePrompt, /"id":"gmail_send"/)
+    assert.match(objectivePrompt, /"id":"motion_graphics_create"/)
+  }
+})
+
 test('real Biz reports provider failure instead of creating a motion template', async () => {
   const database = createDatabase()
   const ids = ['groq', 'workers_ai', 'openrouter', 'gemini', 'worker1']
@@ -1471,11 +1525,11 @@ test('capability questions receive the registered tool list without planning an 
   assert.deepEqual(calls.map(({ stage }) => stage), ['understanding', 'synthesis'])
   const synthesis = calls.find(({ stage }) => stage === 'synthesis')
   assert.ok(synthesis.messages.some(({ content }) =>
-    content.includes('Currently registered tools') &&
+    content.includes('Connected and available tools') &&
     content.includes('web_search') &&
     content.includes('linkedin_post')))
   assert.ok(synthesis.messages.some(({ content }) =>
-    content.includes('describe only capabilities in the currently registered tools')))
+    content.includes('describe general assistant capabilities and the connected tools confirmed in context')))
 })
 
 test('Calendar creation clarification stops planning until the time and timezone are known', async () => {
@@ -1550,7 +1604,7 @@ test('explicit web search runs read-only and shows only provider-returned links 
     const result = await request({
       database,
       registry,
-      message: 'Search web for SkinSnap competitors',
+      message: 'Search for best laptop',
       skillResolver: async () => [],
     })
 
@@ -1560,6 +1614,7 @@ test('explicit web search runs read-only and shows only provider-returned links 
     assert.equal(database.state.approvals.length, 0)
     assert.match(result.reply, /Web search results:/)
     assert.match(result.reply, /\[SkinSnap competitors\]\(https:\/\/example\.com\/competitors\)/)
+    assert.equal(database.state.toolExecutions[0].input.query, 'best laptop')
     assert.doesNotMatch(result.reply, /https:\/\/fake\.example/)
   } finally {
     unregisterMockSearch()
@@ -2407,25 +2462,40 @@ test('answering the timezone question runs time_now in the supplied zone', async
   assert.equal(result.execution?.status || null, 'completed')
 })
 
-test('Gmail read requests never invent emails when no provider is connected', async () => {
+test('Gmail requests with no connection tell the user to connect Gmail without dispatching a tool', async () => {
   const unregister = registerGmailTools()
-  const database = createDatabase()
+  const database = createDatabase({ connectedConnectors: [] })
   const { registry } = createRegistry()
   try {
     const result = await request({
       database,
       registry,
-      message: 'Check my latest Gmail emails',
+      message: 'Read my last email',
       skillResolver: async () => [],
     })
 
-    assert.equal(result.reply, 'Connect Gmail in Connections first. No email data was returned.')
-    assert.equal(database.state.toolExecutions[0].toolId, 'gmail_read')
-    assert.equal(database.state.toolExecutions[0].status, 'failed')
-    assert.doesNotMatch(result.reply, /@|birthday|team@|your name/i)
+    assert.match(result.reply, /Gmail is not connected yet\. Go to Connectors, connect Gmail/i)
+    assert.equal(database.state.toolExecutions.length, 0)
+    assert.equal(database.state.approvals.length, 0)
   } finally {
     unregister.forEach((remove) => remove())
   }
+})
+
+test('send-email intent with no Gmail connection returns connector guidance without approval', async () => {
+  const database = createDatabase({ connectedConnectors: [] })
+  const { registry } = createRegistry()
+
+  const result = await request({
+    database,
+    registry,
+    message: 'Send an email to John about the meeting',
+    skillResolver: async () => [],
+  })
+
+  assert.match(result.reply, /Gmail is not connected yet\. Go to Connectors, connect Gmail/i)
+  assert.equal(database.state.toolExecutions.length, 0)
+  assert.equal(database.state.approvals.length, 0)
 })
 
 test('conversation history and project memory reach every applicable model stage', async () => {
