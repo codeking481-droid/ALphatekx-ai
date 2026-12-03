@@ -8,7 +8,7 @@ test("Biz Buddy selects each chat activity state in priority order", () => {
   assert.equal(getBizBuddyState({ sending: true }), "thinking");
   assert.equal(getBizBuddyState({ activeJobId: "job-1", jobStage: "tool_call" }), "working");
   assert.equal(getBizBuddyState({ activeJobId: "job-1", jobStage: "synthesizing" }), "thinking");
-  assert.equal(getBizBuddyState({ replyTyping: true }), "typing");
+  assert.equal(getBizBuddyState({ replyTyping: true }), "responding");
   assert.equal(getBizBuddyState({ replyTyping: true, replyThinking: true }), "thinking");
   assert.equal(getBizBuddyState({ done: true }), "done");
 });

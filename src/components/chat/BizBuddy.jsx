@@ -15,7 +15,7 @@ export default function BizBuddy({ state = "idle", size = "compact", showBrandPi
   if (!state) return null;
   const label = STATUS_LABELS[state] || STATUS_LABELS.idle;
   const hero = size === "hero";
-  const isTyping = ["typing", "responding", "working"].includes(state);
+  const isTyping = ["responding", "working"].includes(state);
 
   return (
     <div
@@ -26,9 +26,16 @@ export default function BizBuddy({ state = "idle", size = "compact", showBrandPi
       aria-atomic="true"
     >
       <span className={`biz-buddy-avatar-frame${hero ? " biz-buddy-avatar-frame--hero" : ""}${isTyping ? " is-typing" : ""}`} data-state={state}>
-        <img className="biz-buddy-avatar" src="/images/biz-avatar.png" alt="" aria-hidden="true" />
+        <span className="biz-buddy-character" aria-hidden="true">
+          <img className="biz-buddy-avatar" src="/images/biz-avatar.png" alt="" />
+          <span className="biz-buddy-eyelids">
+            <i />
+            <i />
+          </span>
+        </span>
         {isTyping && (
           <span className="biz-buddy-key-lights" aria-hidden="true">
+            <i />
             <i />
             <i />
             <i />

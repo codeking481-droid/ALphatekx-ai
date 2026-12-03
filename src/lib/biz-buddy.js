@@ -30,7 +30,7 @@ export function getBizBuddyState({
 } = {}) {
   if (!enabled) return null;
   if (activeJobId) return THINKING_STAGES.has(jobStage) ? "thinking" : "working";
-  if (replyTyping) return replyThinking ? "thinking" : "typing";
+  if (replyTyping) return replyThinking ? "thinking" : "responding";
   if (sending) return "thinking";
   if (value.trim()) return "typing";
   if (done) return "done";
