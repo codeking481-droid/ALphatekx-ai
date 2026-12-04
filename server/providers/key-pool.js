@@ -45,6 +45,9 @@ export function createProviderKeyPool({
     model: initialProvider.model,
     models: initialProvider.models,
     capabilities: initialProvider.capabilities,
+    async generateVision(request) {
+      return invoke('generateVision', [request], request?.signal)
+    },
     get isAvailable() {
       return entries.some((entry) => entry.cooldownUntil <= now())
     },

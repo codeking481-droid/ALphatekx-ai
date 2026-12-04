@@ -35,6 +35,27 @@ test('provider adapter sends the selected model and returns normalized text', as
   }
 })
 
+test('vision calls use the configured vision model and pass image bytes as a data URL', async () => {
+  const originalFetch = globalThis.fetch
+  let request
+  globalThis.fetch = async (_url, options) => {
+    request = JSON.parse(options.body)
+    return new Response(JSON.stringify({ choices: [{ message: { content: 'A screenshot with an error.' } }] }))
+  }
+  try {
+    const provider = makeProvider({ supports: { imageUnderstanding: true }, visionModel: 'vision-model' })
+    const result = await provider.generateVision({
+      messages: [{ role: 'user', content: 'Read this screenshot.' }],
+      images: [{ mimeType: 'image/png', data: 'aW1hZ2U=' }],
+    })
+    assert.equal(result.text, 'A screenshot with an error.')
+    assert.equal(request.model, 'vision-model')
+    assert.equal(request.messages[0].content[1].image_url.url, 'data:image/png;base64,aW1hZ2U=')
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})
+
 test('Groq uses its configured primary model with low reasoning effort', async () => {
   const provider = createProviderRegistry({ GROQ_API_KEY: 'gsk_test-provider-secret' }).get('groq')
   const originalFetch = globalThis.fetch

@@ -4,7 +4,7 @@ import Jimp from 'jimp'
 import { completeAgentTask } from '../agents/manager.js'
 import { decryptCredential, encryptCredential } from '../integrations/credential-vault.js'
 import { getTool, listTools, withScopedTools } from '../tools/registry.js'
-import { connectMcpConfig, connectMcpServer, listMcpServers, loadUserMcpTools, setMcpToolEnabled } from './registry.js'
+import { connectMcpConfig, connectMcpServer, listMcpServers, loadUserMcpTools, setMcpToolEnabled, withUserMcpTools } from './registry.js'
 
 const serverId = 'c65d4ec2-bde4-4d4c-88b6-0d2f55b6022e'
 
@@ -61,6 +61,39 @@ test('per-user MCP tools share the registry and retain generic approval policy',
   })
   assert.equal(calls[0].toolName, 'create_page')
   assert.equal(calls[0].apiKey, 'secret-key')
+})
+
+test('loading scoped user MCP tools does not sync the full application catalog on every chat', async () => {
+  const sealed = encryptCredential(JSON.stringify({
+    serverId,
+    name: 'Workspace',
+    url: 'https://mcp.example.com/mcp',
+    apiKey: 'secret-key',
+    tools: [{
+      name: 'search_pages',
+      description: 'Search pages',
+      inputSchema: { type: 'object', properties: {} },
+      requiresApproval: false,
+    }],
+  }))
+  const database = {
+    async query(sql) {
+      if (sql.includes('FROM integration_accounts')) {
+        return {
+          rows: [{
+            provider_id: `mcp:${serverId}`,
+            encrypted_credentials: sealed.value,
+            credential_key_version: sealed.version,
+          }],
+        }
+      }
+      throw new Error(`Tool loading should not write application tool definitions: ${sql}`)
+    },
+  }
+  await withUserMcpTools({ userId: 'user-1', database }, async () => {
+    assert.ok(listTools().some(({ connector, mcpToolName }) =>
+      connector === 'mcp' && mcpToolName === 'search_pages'))
+  })
 })
 
 test('users can disable MCP tools and down-server errors name their connector', async () => {

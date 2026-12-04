@@ -14,8 +14,8 @@ import {
 
 const MAX_FILES_PER_MESSAGE = 5;
 const MAX_FILE_BYTES = 20 * 1024 * 1024;
-const READABLE_FILE_NAME = /\.(?:txt|md|csv|json|pdf|docx)$/i;
-const READABLE_FILE_FORMATS = "PDF, DOCX, TXT, Markdown, CSV, and JSON";
+const READABLE_FILE_NAME = /\.(?:txt|md|csv|json|pdf|docx|xlsx|png|jpe?g|webp|gif)$/i;
+const READABLE_FILE_FORMATS = "images, PDF, DOCX, XLSX, TXT, Markdown, CSV, and JSON";
 
 /**
  * @param {{
@@ -233,7 +233,7 @@ export default function Composer({
           <input
             ref={fileRef}
             type="file"
-            accept=".txt,.md,.csv,.json,.pdf,.docx,text/plain,text/markdown,text/csv,application/json,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+            accept=".txt,.md,.csv,.json,.pdf,.docx,.xlsx,.png,.jpg,.jpeg,.webp,.gif,text/plain,text/markdown,text/csv,application/json,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,image/*"
             multiple
             className="hidden"
             onChange={handleFiles}

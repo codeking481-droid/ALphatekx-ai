@@ -50,7 +50,8 @@ export async function getConnectedToolContext({ userId, database, tools = [] }) 
   const oauth = new Map((oauthResult.rows || []).map(({ service, status }) => [service, status]))
   const integrationIds = new Set((integrationResult.rows || []).map(({ provider_id }) => provider_id))
   const mcpTools = tools.filter((tool) => tool.connector === 'mcp')
-  const mcpConnected = [...integrationIds].some((id) => id.startsWith('mcp:'))
+  const mcpConnected = tools.some((tool) => tool.connector === 'mcp') &&
+    [...integrationIds].some((id) => id.startsWith('mcp:'))
   const mcpMatches = (pattern) => mcpTools.some((tool) =>
     pattern.test(`${tool.id} ${tool.name} ${tool.description}`))
 
@@ -107,5 +108,5 @@ export async function getConnectedToolContext({ userId, database, tools = [] }) 
 export function getUnavailableConnectorReply(connector) {
   const label = CONNECTOR_LABELS[connector]
   if (!label) return null
-  return `${label} is not connected yet. Go to Connections, connect ${label}, then I can help. I have not accessed or changed anything.`
+  return `${label} never connected yet bro. Connect am for Connections, then I go do am. Meanwhile, I fit help draft or prepare the details now. You want make I do am? No ${label} data has been accessed or changed.`
 }

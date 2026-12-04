@@ -12,6 +12,7 @@ const OPENROUTER_FREE_MODELS = [
 ]
 const GEMINI_FREE_MODEL = 'gemini-2.5-flash'
 const GROQ_FREE_MODEL = 'openai/gpt-oss-120b'
+const GROQ_VISION_MODEL = 'qwen/qwen3.8-27b'
 const WORKERS_AI_FREE_MODELS = [
   '@cf/meta/llama-3.3-70b-instruct-fp8-fast',
   '@cf/qwen/qwen2.5-coder-32b-instruct',
@@ -28,6 +29,7 @@ const compatibleProviders = [
     key: 'GROQ_API_KEY',
     keys: 'GROQ_API_KEYS',
     defaultModel: GROQ_FREE_MODEL,
+    supports: { textGeneration: true, streaming: true, toolCalling: true, imageUnderstanding: true },
   },
   { id: 'xai', name: 'xAI', baseUrl: 'https://api.x.ai/v1', key: 'XAI_API_KEY' },
   {
@@ -39,7 +41,7 @@ const compatibleProviders = [
     defaultModel: OPENROUTER_FREE_MODELS[0],
     fallbackModels: OPENROUTER_FREE_MODELS.slice(1),
     headers: { 'HTTP-Referer': process.env.WEB_ORIGIN || 'http://localhost:5173', 'X-Title': 'Biz' },
-    supports: { textGeneration: true, streaming: true, toolCalling: true, structuredOutput: true },
+    supports: { textGeneration: true, streaming: true, toolCalling: true, structuredOutput: true, imageUnderstanding: true },
   },
 ]
 
@@ -72,6 +74,7 @@ export function createProviderRegistry(env = process.env) {
       timeoutMs,
       extraHeaders: definition.headers,
       supports: definition.supports,
+      visionModel: definition.id === 'groq' ? GROQ_VISION_MODEL : null,
     })
     const apiKeys = definition.keys
       ? parseProviderApiKeys(env, definition.keys, definition.key)
@@ -85,6 +88,17 @@ export function createProviderRegistry(env = process.env) {
         })
       : createProvider(apiKeys[0] || ''))
   }
+  metrics.set('pollinations', providerMetrics('pollinations', env))
+  providers.set('pollinations', createOpenAICompatibleProvider({
+    id: 'pollinations',
+    name: 'Pollinations',
+    baseUrl: 'https://gen.pollinations.ai/v1',
+    apiKey: env.POLLINATIONS_API_KEY || '',
+    model: env.AI_MODEL_POLLINATIONS || 'openai/gpt-5.4-nano',
+    timeoutMs,
+    supports: { textGeneration: true, streaming: false, toolCalling: false, imageUnderstanding: true },
+    visionModel: env.AI_MODEL_POLLINATIONS || 'openai/gpt-5.4-nano',
+  }))
   for (const definition of [
     { id: 'worker1', name: 'AI Worker 1', urlEnv: 'AI_PROVIDER_URL_1' },
     { id: 'worker2', name: 'AI Worker 2', urlEnv: 'AI_PROVIDER_URL_2' },

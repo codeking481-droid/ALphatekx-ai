@@ -10,6 +10,7 @@ export function createOpenAICompatibleProvider({
   timeoutMs,
   extraHeaders = {},
   supports = { textGeneration: true, streaming: true, toolCalling: true },
+  visionModel = null,
 }) {
   const models = [...new Set([model, ...fallbackModels].filter((value) => typeof value === 'string' && value.trim()))]
   return {
@@ -22,16 +23,17 @@ export function createOpenAICompatibleProvider({
       streaming: Boolean(model) && Boolean(supports.streaming),
       structuredOutput: Boolean(model) && Boolean(supports.structuredOutput),
       toolCalling: Boolean(model) && Boolean(supports.toolCalling),
-      imageUnderstanding: false,
+      imageUnderstanding: Boolean(supports.imageUnderstanding),
       fileProcessing: false,
       embeddings: false,
     },
     isAvailable: Boolean(baseUrl && apiKey && model),
-    async generate({ messages, tools, jsonSchema, signal }) {
+    async generate({ messages, tools, jsonSchema, signal, images = [], modelOverride = null }) {
       if (!baseUrl || !apiKey || !model) throw new ProviderError(`${name} is not configured.`, { provider: id, status: 503 })
       let lastError
-      for (let index = 0; index < models.length; index += 1) {
-        const activeModel = models[index]
+      const activeModels = modelOverride ? [modelOverride] : models
+      for (let index = 0; index < activeModels.length; index += 1) {
+        const activeModel = activeModels[index]
         try {
           const response = await fetchProvider(id, `${baseUrl}/chat/completions`, {
             method: 'POST',
@@ -39,7 +41,7 @@ export function createOpenAICompatibleProvider({
             headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json', ...extraHeaders },
             body: JSON.stringify({
               model: activeModel,
-              messages,
+              messages: attachImages(messages, images),
               ...(['groq', 'openrouter'].includes(id) ? { temperature: 0.3 } : {}),
               ...(id === 'groq' ? { reasoning_effort: 'low' } : {}),
               ...(jsonSchema ? { response_format: { type: 'json_object' } } : {}),
@@ -62,10 +64,14 @@ export function createOpenAICompatibleProvider({
         } catch (error) {
           if (signal?.aborted) throw signal.reason || error
           lastError = error
-          if (index === models.length - 1 || !canTryAlternateModel(error)) throw error
+          if (index === activeModels.length - 1 || !canTryAlternateModel(error)) throw error
         }
       }
       throw lastError || new ProviderError(`${name} has no configured models.`, { provider: id, status: 503 })
+    },
+    async generateVision({ messages, images = [], signal }) {
+      if (!visionModel) throw new ProviderError(`${name} vision is not configured.`, { provider: id, status: 503 })
+      return this.generate({ messages, images, signal, modelOverride: visionModel })
     },
     async *stream({ messages }) {
       if (!baseUrl || !apiKey || !model) throw new ProviderError(`${name} is not configured.`, { provider: id, status: 503 })
@@ -100,6 +106,22 @@ export function createOpenAICompatibleProvider({
       return Array.isArray(data.data) ? data.data.map((item) => item.id).filter(Boolean) : []
     },
   }
+}
+
+function attachImages(messages, images) {
+  if (!images.length) return messages
+  const userIndex = messages.map((message) => message.role).lastIndexOf('user')
+  if (userIndex < 0) throw new ProviderError('Image analysis requires a user message.', { status: 400 })
+  return messages.map((message, index) => index === userIndex ? {
+    ...message,
+    content: [
+      { type: 'text', text: typeof message.content === 'string' ? message.content : '' },
+      ...images.map(({ mimeType, data }) => ({
+        type: 'image_url',
+        image_url: { url: `data:${mimeType};base64,${data}` },
+      })),
+    ],
+  } : message)
 }
 
 async function* readSseData(body) {

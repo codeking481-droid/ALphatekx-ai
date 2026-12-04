@@ -8,6 +8,7 @@ import path from 'node:path'
 import { ProviderError } from '../providers/errors.js'
 import { config } from '../config.js'
 import { registerTool } from '../tools/registry.js'
+import { encryptCredential } from '../integrations/credential-vault.js'
 import { registerWebSearchTool } from '../tools/web-search.js'
 import { registerFileTools } from '../tools/file-tools.js'
 import { registerSkillCreateTool } from '../skills/skill-create.js'
@@ -141,6 +142,7 @@ function createDatabase({
   let nextTaskId = 1
 
   async function query(sql, values = []) {
+    if (sql.includes('INSERT INTO tool_definitions')) return { rowCount: 1, rows: [] }
     if (sql.includes('SELECT project_id FROM conversations')) {
       return { rowCount: 1, rows: [{ project_id: PROJECT_ID }] }
     }
@@ -1097,7 +1099,8 @@ test('image requests clearly require a real Image MCP when none is connected', a
     registry,
     message: 'Generate an image of a cat',
   })
-  assert.equal(result.reply, 'No real Image MCP connected. Paste Image MCP URL in Settings.')
+  assert.match(result.reply, /Image MCP never connected yet bro\. Connect am for Connections/)
+  assert.match(result.reply, /write a detailed image prompt now/)
   assert.equal(calls.length, 0)
 })
 
@@ -1931,20 +1934,18 @@ test('composite request creates no motion template when provider HTML is rejecte
   }
 })
 
-test('capability questions receive the registered tool list without planning an action', async () => {
+test('capability questions list every enabled tool without planning an action', async () => {
   const database = createDatabase()
   const { registry, calls } = createRegistry()
 
-  await request({ database, registry, message: 'What can you do?' })
+  const result = await request({ database, registry, message: 'What can you do?' })
 
-  assert.deepEqual(calls.map(({ stage }) => stage), ['understanding', 'synthesis'])
-  const synthesis = calls.find(({ stage }) => stage === 'synthesis')
-  assert.ok(synthesis.messages.some(({ content }) =>
-    content.includes('Connected and available tools') &&
-    content.includes('web_search') &&
-    content.includes('linkedin_post')))
-  assert.ok(synthesis.messages.some(({ content }) =>
-    content.includes('describe general assistant capabilities and the connected tools confirmed in context')))
+  assert.match(result.reply, /I can help with writing, research/i)
+  assert.match(result.reply, /Tools available:/)
+  assert.match(result.reply, /web_search/)
+  assert.match(result.reply, /linkedin_post/)
+  assert.equal(calls.length, 0)
+  assert.equal(database.state.toolExecutions.length, 0)
 })
 
 test('tool inventory requests show every enabled tool in the current account registry', async () => {
@@ -1971,13 +1972,150 @@ test('tool inventory requests show every enabled tool in the current account reg
       skillResolver: async () => [],
     })
 
-    assert.match(result.reply, /^Tools available:/)
+    assert.match(result.reply, /Tools available:/)
     assert.match(result.reply, /github__search_repos/)
     assert.match(result.reply, /Search repositories on the connected GitHub server/)
     assert.equal(calls.length, 0)
     assert.equal(database.state.toolExecutions.length, 0)
   } finally {
     unregisterMcpTool()
+  }
+})
+
+test('the scoped chat request lists that account MCP tools without exposing credentials', async () => {
+  const sealed = encryptCredential(JSON.stringify({
+    serverId: 'mcp-account-scope-test',
+    name: 'search-projects',
+    url: 'https://mcp.example.com/mcp',
+    apiKey: 'server-secret',
+    tools: [{
+      name: 'search_projects',
+      description: 'Find and search projects using a project topic.',
+      inputSchema: {
+        type: 'object',
+        properties: { query: { type: 'string' } },
+        required: ['query'],
+        additionalProperties: false,
+      },
+      enabled: true,
+      requiresApproval: false,
+      readOnly: true,
+    }],
+  }))
+  const database = createDatabase({ connectedConnectors: ['mcp'] })
+  const { withScopedTools } = await import('../tools/registry.js')
+  const { loadUserMcpTools } = await import('../mcp/registry.js')
+  const tools = await loadUserMcpTools({
+    userId: 'user-1',
+    database: {
+      async query(sql) {
+        if (sql.includes('FROM integration_accounts')) return {
+          rows: [{
+            provider_id: 'mcp:account-scope-test',
+            encrypted_credentials: sealed.value,
+            credential_key_version: sealed.version,
+          }],
+        }
+        throw new Error(`Unexpected MCP tool query: ${sql}`)
+      },
+    },
+  })
+  const { registry, calls } = createRegistry()
+
+  const result = await withScopedTools(tools, async () => {
+    return request({ database, registry, message: 'What can you do?' })
+  })
+
+  assert.match(result.reply, /search_projects__search_projects/)
+  assert.match(result.reply, /MCP server: search-projects/)
+  assert.doesNotMatch(result.reply, /server-secret/)
+  assert.equal(calls.length, 0)
+})
+
+test('a natural language request selects a matching MCP tool without naming the connector', async () => {
+  let executions = 0
+  const unregister = registerTool({
+    id: 'mcp_test_repository_search',
+    name: 'Repository Bug Review',
+    connector: 'mcp',
+    mcpServerName: 'GitHub',
+    mcpToolName: 'search_repositories',
+    description: 'Inspect connected GitHub repositories for a bug in the user project.',
+    inputSchema: {
+      type: 'object',
+      properties: { query: { type: 'string', minLength: 1 } },
+      required: ['query'],
+      additionalProperties: false,
+    },
+    permissions: ['tool:read'],
+    readOnly: true,
+    requiresApproval: false,
+    validate: (input) => typeof input?.query === 'string' && input.query.trim().length > 0,
+    execute: async ({ input }) => {
+      executions += 1
+      return { repositories: [`Matched ${input.query}`] }
+    },
+    verifyResult: (result) => Array.isArray(result?.repositories),
+  })
+  try {
+    const database = createDatabase()
+    const { registry, calls } = createRegistry({
+      handlers: {
+        'mock-primary': {
+          understanding: () => ({
+            text: JSON.stringify(objective({
+              goal: 'Check the connected repository for a bug.',
+              planningRequired: true,
+            })),
+          }),
+          planning: ({ messages }) => {
+            const toolCatalog = messages.map(({ content }) => content).join('\n')
+            assert.match(toolCatalog, /mcp_test_repository_search/)
+            return {
+              text: JSON.stringify({
+                tasks: [task('search-repositories', {
+                  type: 'tool',
+                  requiredInputs: [{
+                    kind: 'tool_output',
+                    description: 'Matching repository results.',
+                    toolId: 'mcp_test_repository_search',
+                  }],
+                  requiredCapability: 'tool_execution',
+                  specialistRole: 'execution',
+                  toolInput: { query: 'Check my repository for a bug' },
+                })],
+              }),
+            }
+          },
+        },
+      },
+    })
+
+    const result = await request({
+      database,
+      registry,
+      message: 'Check my repo for bug.',
+      skillResolver: async () => [],
+    })
+
+    assert.equal(executions, 1)
+    assert.equal(database.state.toolExecutions[0].toolId, 'mcp_test_repository_search')
+    assert.equal(database.state.toolExecutions[0].status, 'completed')
+    assert.equal(result.execution.complete, true)
+    assert.ok(calls.some(({ stage }) => stage === 'planning'))
+
+    const genericMcpResult = await request({
+      database,
+      registry,
+      message: 'Use an MCP tool to check my repo for a bug.',
+      skillResolver: async () => [],
+    })
+
+    assert.equal(executions, 2, genericMcpResult.reply)
+    assert.equal(database.state.toolExecutions[1].toolId, 'mcp_test_repository_search')
+    assert.equal(genericMcpResult.execution.complete, true)
+  } finally {
+    unregister()
   }
 })
 
@@ -2481,8 +2619,9 @@ test('explicitly named unavailable tools prompt for Connections without claiming
     skillResolver: async () => [],
   })
 
-  assert.match(result.reply, /Connect it first in Connections/)
-  assert.match(result.reply, /have not run (?:it|a tool)/)
+  assert.match(result.reply, /video-generator never connected yet bro/i)
+  assert.match(result.reply, /Connect am for Connections/)
+  assert.match(result.reply, /Meanwhile, I fit help draft or plan the request now/)
   assert.doesNotMatch(result.reply, /created|generated|done/i)
   assert.equal(database.state.toolExecutions.length, 0)
 })
@@ -2500,11 +2639,9 @@ test('unconnected messaging services get direct connect guidance and never claim
     })
 
     assert.match(result.reply, new RegExp(`${service} never connected yet bro`, 'i'))
-    assert.match(result.reply, /Connections page/i)
-    assert.match(result.reply, /I haven't sent anything/i)
-    assert.match(result.reply, /draft your message here/i)
-    assert.match(result.reply, /Gmail\/LinkedIn draft/i)
-    assert.match(result.reply, /Approve click in Approvals/i)
+    assert.match(result.reply, /Connections/i)
+    assert.match(result.reply, /Nothing has been sent/i)
+    assert.match(result.reply, /draft your message now/i)
     assert.doesNotMatch(result.reply, /can't answer|can't help|try again shortly|sent successfully/i)
     assert.equal(calls.length, 0)
     assert.equal(database.state.toolExecutions.length, 0)
@@ -3053,7 +3190,7 @@ test('Gmail requests with no connection tell the user to connect Gmail without d
       skillResolver: async () => [],
     })
 
-    assert.match(result.reply, /Gmail is not connected yet\. Go to Connections, connect Gmail/i)
+    assert.match(result.reply, /Gmail never connected yet bro\. Connect am for Connections/i)
     assert.equal(database.state.toolExecutions.length, 0)
     assert.equal(database.state.approvals.length, 0)
   } finally {
@@ -3072,7 +3209,7 @@ test('send-email intent with no Gmail connection returns connector guidance with
     skillResolver: async () => [],
   })
 
-  assert.match(result.reply, /Gmail is not connected yet\. Go to Connections, connect Gmail/i)
+  assert.match(result.reply, /Gmail never connected yet bro\. Connect am for Connections/i)
   assert.equal(database.state.toolExecutions.length, 0)
   assert.equal(database.state.approvals.length, 0)
 })
@@ -3088,7 +3225,7 @@ test('Google Drive requests are not fabricated when no Drive connector is availa
     skillResolver: async () => [],
   })
 
-  assert.match(result.reply, /Drive is not connected yet\. Go to Connections, connect Drive/i)
+  assert.match(result.reply, /Drive never connected yet bro\. Connect am for Connections/i)
   assert.equal(database.state.toolExecutions.length, 0)
   assert.equal(database.state.approvals.length, 0)
 })
@@ -3335,7 +3472,7 @@ test('repeated invalid ObjectiveSpec output uses safe conversational handling wi
     handlers: { 'mock-primary': { understanding: () => ({ text: '{"goal":"incomplete"}' }) } },
   })
 
-  const result = await request({ database, registry, message: 'What can you do?' })
+  const result = await request({ database, registry, message: 'Tell me about yourself.' })
 
   assert.deepEqual(calls.map(({ stage }) => stage), ['understanding', 'understanding', 'synthesis'])
   assert.match(result.reply, /Here is the requested response/)

@@ -199,7 +199,7 @@ export async function processChatRequest({
   const registeredTools = connectedToolContext.tools.filter(({ id }) =>
     computerMode !== 'biz' || !id.startsWith('computer_'))
   if (isToolInventoryRequest(intentMessage)) {
-    const reply = formatAvailableTools(registeredTools)
+    const reply = formatBizCapabilities(registeredTools)
     return persistRecentHistoryReply({
       userId,
       requestId,
@@ -221,7 +221,7 @@ export async function processChatRequest({
   }
   const unavailableMessagingService = findUnavailableMessagingService(intentMessage, registeredTools)
   if (unavailableMessagingService) {
-    const reply = `${unavailableMessagingService} never connected yet bro. Go to the Connections page, connect ${unavailableMessagingService}, then I go do am. I haven't sent anything. I can draft your message here, or prepare a Gmail/LinkedIn draft if one is connected. Nothing will be sent without your Approve click in Approvals.`
+    const reply = `${unavailableMessagingService} never connected yet bro. Connect am for Connections, then I go do am. Meanwhile, I fit draft your message now. You want make I do am? Nothing has been sent.`
     return persistRecentHistoryReply({
       userId,
       requestId,
@@ -242,6 +242,7 @@ export async function processChatRequest({
     })
   }
   const explicitToolRequest = findExplicitToolRequest(intentMessage, registeredTools)
+  const hasEnabledMcpTools = registeredTools.some((tool) => tool.connector === 'mcp')
   const explicitMcpRequest = /\bMCP\b/i.test(intentMessage) ||
     explicitToolRequest.tools.some((tool) => tool.connector === 'mcp')
   if (explicitMcpRequest && !connectedToolContext.connected.mcp && !explicitToolRequest.tools.length) {
@@ -251,7 +252,7 @@ export async function processChatRequest({
       conversationId,
       projectId: context.projectId || projectId,
       message,
-      reply: 'That tool is not connected. Connect it first in Connections. I have not run it.',
+      reply: 'MCP tool never connected yet bro. Connect am for Connections, then I go do am. Meanwhile, I fit help draft or plan the request now. You want make I do am?',
       count: 0,
       attachments,
       activeTask: context.activeTask,
@@ -272,7 +273,7 @@ export async function processChatRequest({
       conversationId,
       projectId: context.projectId || projectId,
       message,
-      reply: `I don't have an enabled tool matching "${requested}". Connect it first in Connections or enable it on its MCP server. I have not run a tool.`,
+      reply: `${requested} never connected yet bro. Connect am for Connections, then I go do am. Meanwhile, I fit help draft or plan the request now. You want make I do am?`,
       count: 0,
       attachments,
       activeTask: context.activeTask,
@@ -288,6 +289,8 @@ export async function processChatRequest({
   const imageGenerationRequest = /\b(?:generate|create|make|draw|render|produce)\b[\s\S]{0,80}\b(?:image|picture|photo|illustration|artwork)\b/i
     .test(intentMessage) && !/\bprompt\b/i.test(intentMessage)
   const imagePrompt = extractImagePrompt(intentMessage)
+  const imageMcpCandidate = registeredTools.find((tool) =>
+    tool.connector === 'mcp' && isImageGenerationMcpTool(tool))
   const imageSubjectMissing = (imageGenerationRequest || isImageConfigurationOnly(intentMessage)) &&
     !hasImageSubject(imagePrompt)
   if (imageSubjectMissing) {
@@ -310,11 +313,10 @@ export async function processChatRequest({
       progressMessage: 'The image request needs a subject before any tool can run.',
     })
   }
-  const imageMcpTool = explicitToolRequest.isExplicit
+  const imageMcpTool = imageMcpCandidate || (explicitToolRequest.isExplicit
     ? explicitToolRequest.tools.find((tool) =>
         tool.connector === 'mcp' && isImageGenerationMcpTool(tool))
-    : registeredTools.find((tool) =>
-        tool.connector === 'mcp' && isImageGenerationMcpTool(tool))
+    : null)
   const imageMcpInput = imageGenerationRequest && imageMcpTool
     ? buildImageMcpInput(getTool(imageMcpTool.id), intentMessage)
     : null
@@ -325,7 +327,7 @@ export async function processChatRequest({
       conversationId,
       projectId: context.projectId || projectId,
       message,
-      reply: 'No real Image MCP connected. Paste Image MCP URL in Settings.',
+      reply: 'Image MCP never connected yet bro. Connect am for Connections, then I go do am. Meanwhile, I fit help write a detailed image prompt now. You want make I do am?',
       count: 0,
       attachments,
       activeTask: context.activeTask,
@@ -360,7 +362,7 @@ export async function processChatRequest({
       progressMessage: 'Image MCP input requirements were checked.',
     })
   }
-  const requestedMcpTools = explicitMcpRequest
+  const requestedMcpTools = hasEnabledMcpTools
     ? explicitToolRequest.tools.some((tool) => tool.connector === 'mcp')
       ? explicitToolRequest.tools.filter((tool) => tool.connector === 'mcp')
       : matchRequestedMcpTools(intentMessage, registeredTools.filter((tool) => tool.connector === 'mcp'))
@@ -374,7 +376,20 @@ export async function processChatRequest({
         content: `Signed-in profile name: ${JSON.stringify(context.profileName)}. Preferred form of address: ${JSON.stringify(context.preferredName)}. Use only when natural; never expose profile metadata or say it came from memory.`,
       }
     : null
-  const attachmentTexts = await Promise.all(attachments.map((file) => getAttachmentText({ userId, url: file.url, database })))
+  let attachmentTexts
+  try {
+    attachmentTexts = await Promise.all(attachments.map((file) => getAttachmentText({ userId, url: file.url, database, registry, signal, question: message })))
+  } catch (error) {
+    const reply = `I couldn't read the attachment: ${error.message || 'the extraction service failed.'}`
+    return persistRecentHistoryReply({
+      userId, requestId, conversationId, projectId: context.projectId || projectId,
+      message, reply, count: 0, attachments, activeTask: context.activeTask,
+      database, signal, jobId, workerId,
+      auditEvent: 'conversation.attachment.read_failed',
+      auditDetails: { request_id: requestId, status: error.status || 500 },
+      progressMessage: 'Attachment reading failed with a reported error.',
+    })
+  }
   const attachmentContext = attachmentTexts.map((file) => `Attachment: ${file.name}\n${file.content}`).join('\n\n')
   const contextMessages = [
     {
@@ -660,7 +675,7 @@ export async function processChatRequest({
             : googleDriveIntent && !connectedToolContext.connected.drive
               ? getUnavailableConnectorReply('drive')
               : explicitMcpRequest && !connectedToolContext.connected.mcp
-                ? 'That tool is not connected. Connect it first in Connections. I have not run it.'
+                ? 'MCP tool never connected yet bro. Connect am for Connections, then I go do am. Meanwhile, I fit help draft or plan the request now. You want make I do am?'
             : null
   if (unavailableConnector) {
     return persistRecentHistoryReply({
@@ -680,27 +695,6 @@ export async function processChatRequest({
       auditEvent: 'conversation.connector.unavailable',
       auditDetails: { request_id: requestId },
       progressMessage: 'Connector availability was checked.',
-    })
-  }
-  if (explicitMcpRequest && connectedToolContext.connected.mcp && !requestedMcpTools.length) {
-    const reply = 'No enabled MCP tool matches that request. Connect it first in Connections or enable the tool on its server. I have not run a tool.'
-    return persistRecentHistoryReply({
-      userId,
-      requestId,
-      conversationId,
-      projectId: context.projectId || projectId,
-      message,
-      reply,
-      count: 0,
-      attachments,
-      activeTask: context.activeTask,
-      database,
-      signal,
-      jobId,
-      workerId,
-      auditEvent: 'conversation.mcp_tool.unavailable',
-      auditDetails: { request_id: requestId },
-      progressMessage: 'MCP tool availability was checked.',
     })
   }
   const compositeBizTask = compositeBizTaskRequested && Boolean(bizBrowserIntent?.url)
@@ -994,14 +988,24 @@ export async function processChatRequest({
     allowedToolIds = driveToolIds
   } else if (explicitToolRequest.isExplicit) {
     allowedToolIds = explicitToolRequest.tools.map((tool) => tool.id)
-  } else if (explicitMcpRequest) {
+  } else if (requestedMcpTools.length) {
     allowedToolIds = requestedMcpTools.map((tool) => tool.id)
+  } else if (explicitMcpRequest) {
+    allowedToolIds = registeredTools
+      .filter((tool) => tool.connector === 'mcp')
+      .map((tool) => tool.id)
   } else if (timeNowRequest && timezone) {
     allowedToolIds = ['time_now']
   } else if (objective.requiresExternalAction) {
     allowedToolIds = registeredTools
       .filter(({ id }) => id !== 'linkedin_post' || linkedinPostIntent)
       .map(({ id }) => id)
+  }
+  if (objective.planningRequired && requestedMcpTools.length) {
+    const taskSpecificToolIds = new Set(allowedToolIds)
+    for (const tool of requestedMcpTools) {
+      if (!taskSpecificToolIds.has(tool.id)) allowedToolIds.push(tool.id)
+    }
   }
   const requestTools = objective.planningRequired
     ? registeredTools.filter(({ id }) => allowedToolIds.includes(id))
@@ -1280,11 +1284,11 @@ export async function processChatRequest({
     : null
   const gmailConnectionReply = gmailReadIntent && executionReport?.tasks.some((task) =>
     task.status === 'failed' && /Connect Gmail in Connections first/i.test(task.error || ''))
-    ? 'Connect Gmail in Connections first. No email data was returned.'
+    ? 'Gmail never connected yet bro. Connect am for Connections, then I go do am. Meanwhile, I fit help draft the search details now. You want make I do am? No email data was returned.'
     : null
   const verifiedExternalAction = hasVerifiedExternalAction(executionReport)
   let reply = mcpTimeUnavailable
-    ? 'Pipedream Time MCP is not connected or its Time tool is disabled. Add the Pipedream MCP URL in Connections, enable the Time tool, then retry.'
+    ? 'Pipedream Time never connected yet bro, or its Time tool is disabled. Connect Pipedream in Connections and enable the Time tool, then I go do am. Meanwhile, I fit help convert a time between timezones now. You want make I do am?'
     : motionGenerationUnavailable
       ? motionGenerationFailureMessage
     : compositeReply || motionGraphicsReply || imageMcpReply || workspaceFileReply || gmailConnectionReply || bizBrowserReply || webSearchReply || scheduleUpdateReply || clarificationReply || (executionReport && !executionReport.complete
@@ -2030,7 +2034,7 @@ function isHtmlArtifactRequest(message) {
 }
 
 function isToolInventoryRequest(message) {
-  return /\b(?:what|which|list|show)\b.{0,50}\b(?:tools|mcp servers)\b|\b(?:tools|mcp servers)\s+available\b/i
+  return /\b(?:what|which|list|show)\b.{0,50}\b(?:tools|mcp servers)\b|\b(?:tools|mcp servers)\s+available\b|\bwhat\s+can\s+(?:you|biz)\s+do\b|\bwhat\s+can\s+(?:you|biz)\s+help\s+me\s+with\b/i
     .test(String(message || ''))
 }
 
@@ -2062,6 +2066,14 @@ function formatAvailableTools(tools) {
   }).join('\n')}`
 }
 
+function formatBizCapabilities(tools) {
+  const capabilities = [
+    'I can help with writing, research, explanations, planning, coding, files, and other tasks supported by the tools connected to this account.',
+    formatAvailableTools(tools),
+  ]
+  return capabilities.join('\n\n')
+}
+
 function findExplicitToolRequest(message, tools) {
   const command = /\b(?:use|call|run|invoke|execute|try)\s+(?:the\s+)?(.+?)(?=\s+(?:to|with|for|on)\b|[,;.!?]|$)/i
     .exec(String(message || ''))
@@ -2072,6 +2084,9 @@ function findExplicitToolRequest(message, tools) {
     .trim()
   const normalizedReference = normalizeToolReference(reference)
   if (!normalizedReference) return { isExplicit: false, reference, tools: [] }
+  if (/^(?:mcp(?: server)?|tool|server)$/i.test(normalizedReference)) {
+    return { isExplicit: false, reference, tools: [] }
+  }
   const matches = tools.filter((tool) => {
     const candidates = [
       tool.name,

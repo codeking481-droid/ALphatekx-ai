@@ -2,7 +2,6 @@ import { createHash, randomUUID } from 'node:crypto'
 import Jimp from 'jimp'
 import { saveUpload } from '../files/service.js'
 import { decryptCredential, encryptCredential } from '../integrations/credential-vault.js'
-import { syncToolDefinitions } from '../tools/sync.js'
 import { validateJsonSchema } from '../tools/schema-validation.js'
 import { withScopedTools } from '../tools/registry.js'
 import { callMcpTool, discoverMcpServer, normalizeMcpTool, validateMcpHeaders, validateMcpUrl } from './client.js'
@@ -18,10 +17,7 @@ const MAX_VERIFIED_IMAGE_BYTES = 8 * 1024 * 1024
 
 export async function withUserMcpTools({ userId, database }, operation) {
   const tools = await loadUserMcpTools({ userId, database })
-  return withScopedTools(tools, async () => {
-    await syncToolDefinitions(database)
-    return operation()
-  })
+  return withScopedTools(tools, operation)
 }
 
 export async function loadUserMcpTools({
