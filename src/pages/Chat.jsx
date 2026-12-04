@@ -9,6 +9,7 @@ import Composer from "@/components/chat/Composer";
 import QuestionCard, { getClarificationQuestions } from "@/components/chat/QuestionCard";
 import VoiceMode from "@/components/voice/VoiceMode";
 import { BizBrowserPreview, mergeBizBrowserProgress } from "@/components/chat/LiveVideo.js";
+import BizComputerMonitor from "@/components/chat/BizComputerMonitor.jsx";
 import { useComputerAgent } from "@/components/computer/ComputerAgentContext";
 import { api } from "@/api/client";
 import { getBizBuddyEnabled, getBizBuddyState } from "@/lib/biz-buddy";
@@ -808,7 +809,8 @@ export default function Chat() {
                   retryDisabled={sending}
                 />
               )}
-              {bizBrowserProgress && (
+              <BizComputerMonitor enabled={computerMode === "biz"} />
+              {bizBrowserProgress && computerMode !== "biz" && (
                 <BizBrowserPreview
                   streamId={bizBrowserProgress.streamId || bizBrowserProgress.stream_id}
                   jobId={bizBrowserProgress.jobId || bizBrowserProgress.job_id}

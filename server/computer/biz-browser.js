@@ -628,6 +628,10 @@ function selectSearchResult(topic, results) {
   return bestMatches[0].item
 }
 
+export function selectBizBrowserSearchResult(topic, results) {
+  return selectSearchResult(topic, results)
+}
+
 function getSiteTokens(value) {
   return String(value || '')
     .toLowerCase()
@@ -883,7 +887,7 @@ export async function captureSmallScreenshot(page) {
   throw new Error('Biz Browser could not reduce its screenshot below 32 KB.')
 }
 
-function getFreeEvidence(text) {
+export function getFreeEvidence(text) {
   const lines = text.split(/\r?\n/).map((line) => line.trim()).filter(Boolean)
   const evidence = lines.filter((line) =>
     /\b(?:free plan|free tier|free forever|free to use|free version|start free|free trial|no cost)\b/i.test(line) ||

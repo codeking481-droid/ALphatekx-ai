@@ -2278,6 +2278,7 @@ function parseBizBrowserRequest(message) {
     action: 'open',
     topic: topic.slice(0, 400),
     ...(normalizeBizBrowserUrl(topic) ? { url: normalizeBizBrowserUrl(topic) } : {}),
+    ...(getBrowserSearchText(cleaned) ? { searchText: getBrowserSearchText(cleaned) } : {}),
   }
 }
 
@@ -2295,7 +2296,17 @@ function parsePublicWebsiteDomainRequest(message) {
   if (!match) return null
   const topic = match[1].replace(/[).]+$/g, '')
   const url = normalizeBizBrowserUrl(topic)
-  return url ? { action: 'open', topic, url } : null
+  return url ? {
+    action: 'open',
+    topic,
+    url,
+    ...(getBrowserSearchText(message) ? { searchText: getBrowserSearchText(message) } : {}),
+  } : null
+}
+
+function getBrowserSearchText(message) {
+  const match = /\b(pricing|prices?|costs?|plans?|features?|news|contact|support)\b/i.exec(String(message || ''))
+  return match?.[1]?.toLowerCase() || null
 }
 
 function renderBizBrowserFailure(executionReport, intent) {
@@ -2316,7 +2327,9 @@ function parseEmbeddedBizBrowserRequest(message) {
   const match = /\b(?:browse|open|visit)\s+((?:https?:\/\/)?(?:[a-z0-9-]+\.)+[a-z]{2,}(?:\/[^\s,;!?]*)?)/i.exec(message)
   if (!match) return null
   const topic = match[1].replace(/[).]+$/g, '')
-  return parseBizBrowserRequest(`Open ${topic}`)
+  const intent = parseBizBrowserRequest(`Open ${topic}`)
+  const searchText = getBrowserSearchText(message)
+  return intent && searchText ? { ...intent, searchText } : intent
 }
 
 function cleanBrowserTarget(value) {
@@ -2392,6 +2405,7 @@ function createBizBrowserPlan(intent) {
         ...(action !== 'open' ? { action } : {}),
         ...(intent.topic ? { topic: intent.topic } : {}),
         ...(intent.url ? { url: intent.url } : {}),
+        ...(intent.searchText ? { search_text: intent.searchText } : {}),
         ...(intent.target ? { target: intent.target } : {}),
         ...(intent.text ? { text: intent.text } : {}),
         ...(intent.direction ? { direction: intent.direction } : {}),
@@ -2548,11 +2562,11 @@ function getBizBrowserOutput(planGraph, executionReport) {
 
 function getBizBrowserScreenshot(result) {
   const match = typeof result?.screenshot === 'string'
-    ? /^data:image\/jpeg;base64,([A-Za-z0-9+/]+={0,2})$/.exec(result.screenshot)
+    ? /^data:image\/(?:jpeg|png);base64,([A-Za-z0-9+/]+={0,2})$/.exec(result.screenshot)
     : null
   if (!match) return null
   const bytes = Buffer.from(match[1], 'base64')
-  return bytes.length > 0 && bytes.length <= 32 * 1024 ? result.screenshot : null
+  return bytes.length > 0 && bytes.length <= 2 * 1024 * 1024 ? result.screenshot : null
 }
 
 function renderCompositeBizProgress(planGraph, executionReport, _scheduleIntent, motionGenerationFailure = null) {

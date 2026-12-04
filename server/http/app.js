@@ -54,6 +54,7 @@ import { registerSkillTools } from '../skills/tools.js'
 import { registerComputerTools } from '../computer/tools.js'
 import { registerBizBrowserTool } from '../tools/biz-browser.js'
 import { getBizBrowserHealth } from '../computer/biz-browser.js'
+import { bizComputer } from '../biz-computer.js'
 import { registerCoderTools } from '../tools/coder.js'
 import {
   claimNextComputerCommand,
@@ -169,6 +170,11 @@ const mcpRunnerPairingRateLimit = createRateLimiter({
   windowMs: 60_000,
   key: (req) => req.ip,
   errorMessage: 'Too many MCP runner pairing attempts. Wait a minute before trying again.',
+})
+const bizComputerRateLimit = createRateLimiter({
+  limit: 60,
+  windowMs: 60_000,
+  errorMessage: 'Biz Computer is busy. Wait for a moment, then retry the browser action.',
 })
 registerWebSearchTool()
 registerTimeNowTool()
@@ -394,6 +400,71 @@ app.get(['/api/computer/biz-browser/health', '/api/biz-browser/health'], async (
     streamEndpointActive: Boolean(streamServer),
     activeStreams: streamServer?.getActiveStreamCount?.() || 0,
   })
+})
+
+app.get('/api/biz-computer/status', requireUser, async (req, res, next) => {
+  try {
+    res.json(await bizComputer.status(req.user.id))
+  } catch (error) {
+    next(error)
+  }
+})
+
+app.get('/api/biz-computer/screenshot', requireUser, async (_req, res, next) => {
+  try {
+    const screenshot = await bizComputer.screenshot(_req.user.id)
+    res.status(200).type('png').set('Cache-Control', 'no-store').send(screenshot)
+  } catch (error) {
+    next(error)
+  }
+})
+
+app.post('/api/biz-computer/open', requireUser, bizComputerRateLimit, requireObjectBody, async (req, res, next) => {
+  try {
+    res.json(await bizComputer.open(req.body.url, req.user.id))
+  } catch (error) {
+    next(error)
+  }
+})
+
+app.post('/api/biz-computer/scroll', requireUser, bizComputerRateLimit, requireObjectBody, async (req, res, next) => {
+  try {
+    res.json(await bizComputer.scroll(req.body.pixels, req.user.id))
+  } catch (error) {
+    next(error)
+  }
+})
+
+app.post('/api/biz-computer/click', requireUser, bizComputerRateLimit, requireObjectBody, async (req, res, next) => {
+  try {
+    res.json(await bizComputer.click(req.body.x, req.body.y, req.user.id))
+  } catch (error) {
+    next(error)
+  }
+})
+
+app.post('/api/biz-computer/type', requireUser, bizComputerRateLimit, requireObjectBody, async (req, res, next) => {
+  try {
+    res.json(await bizComputer.type(req.body.text, req.body.target, req.user.id))
+  } catch (error) {
+    next(error)
+  }
+})
+
+app.get('/api/biz-computer/text', requireUser, async (_req, res, next) => {
+  try {
+    res.json(await bizComputer.getText(req.user.id))
+  } catch (error) {
+    next(error)
+  }
+})
+
+app.post('/api/biz-computer/find-text', requireUser, bizComputerRateLimit, requireObjectBody, async (req, res, next) => {
+  try {
+    res.json(await bizComputer.scrollUntilText(req.body.searchText, { ...req.body, userId: req.user.id }))
+  } catch (error) {
+    next(error)
+  }
 })
 
 app.get('/api/computer/live/:streamId', requireUser, async (req, res, next) => {

@@ -8,9 +8,14 @@ import {
   normalizeBizBrowserUrl,
   performBizBrowserAction,
   searchDuckDuckGo,
+  selectBizBrowserSearchResult,
 } from '../computer/biz-browser.js'
 import { createBizBrowserFramePublisher, getBizBrowserLiveFrameUrl } from '../computer/biz-browser-stream.js'
 import { log } from '../observability/logger.js'
+import { bizComputer } from '../biz-computer.js'
+import { getFreeEvidence } from '../computer/biz-browser.js'
+
+const desktopToolMode = (options) => !options.launchBrowser && !options.createFramePublisher && !options.fallbackSearch
 
 export function registerBizBrowserTool(options = {}) {
   return registerTool({
@@ -22,10 +27,11 @@ export function registerBizBrowserTool(options = {}) {
       properties: {
         topic: { type: 'string', minLength: 1, maxLength: 400 },
         url: { type: 'string', minLength: 1, maxLength: 2_000 },
-        action: { type: 'string', enum: ['open', 'click', 'type', 'scroll', 'screenshot'] },
+        action: { type: 'string', enum: ['open', 'click', 'type', 'scroll', 'screenshot'], default: 'open' },
         target: { type: 'string', minLength: 1, maxLength: 200 },
         text: { type: 'string', minLength: 1, maxLength: 2_000 },
         direction: { type: 'string', enum: ['up', 'down'] },
+        search_text: { type: 'string', minLength: 1, maxLength: 120 },
       },
       additionalProperties: false,
     },
@@ -35,21 +41,24 @@ export function registerBizBrowserTool(options = {}) {
     timeoutMs: 60_000,
     describeAction: (input) => {
       const action = input.action || 'open'
-      if (action === 'open') return `Biz Computer will open ${input.url || input.topic} in an isolated browser.`
+      if (action === 'open') return `Biz Computer will open ${input.url || input.topic} on the Oracle desktop${input.search_text ? ` and scroll until it finds ${input.search_text}` : ''}.`
       if (action === 'click') return `Biz Computer will click the visible control named "${input.target}" on the last-opened page.`
       if (action === 'type') return `Biz Computer will type ${JSON.stringify(input.text)} into the visible field "${input.target}" on the last-opened page.`
       if (action === 'scroll') return `Biz Computer will scroll ${input.direction || 'down'} on the last-opened page.`
       return 'Biz Computer will capture a screenshot of the last-opened page.'
     },
     prepareApproval: async ({ input, userId }) => ({
-      screenshot: (input?.action && input.action !== 'open')
-        ? await getBizBrowserSessionPreview(userId)
-        : await captureBizBrowserPreview(options.launchBrowser),
+      screenshot: desktopToolMode(options)
+        ? await bizComputer.approvalScreenshot(userId)
+        : (input?.action && input.action !== 'open')
+          ? await getBizBrowserSessionPreview(userId)
+          : await captureBizBrowserPreview(options.launchBrowser),
     }),
     auditDetails: ({ action = 'open', topic, url, target }) => ({ action, topic, url, target }),
     validate: (input) => {
       const action = input?.action || 'open'
       if (!['open', 'click', 'type', 'scroll', 'screenshot'].includes(action)) return false
+      if (input.search_text !== undefined && (typeof input.search_text !== 'string' || !input.search_text.trim() || input.search_text.length > 120)) return false
       if (action === 'open') {
         return (typeof input.topic === 'string' && input.topic.trim().length > 0 && input.topic.length <= 400) ||
           (typeof input.url === 'string' && normalizeBizBrowserUrl(input.url) && input.url.length <= 2_000)
@@ -62,6 +71,34 @@ export function registerBizBrowserTool(options = {}) {
     },
     execute: async ({ input, userId, database, signal, onProgress, jobId }) => {
       const action = input.action || 'open'
+      if (desktopToolMode(options)) {
+        if (signal?.aborted) throw signal.reason || new Error('Biz Computer request was cancelled.')
+        const sendProgress = typeof onProgress === 'function' ? onProgress : async () => {}
+        await sendProgress({ stage: 'biz_browser', message: action === 'open' ? 'Opening the Oracle Biz Computer desktop.' : 'Using the Oracle Biz Computer desktop.', steps: [...(input.topic ? [`Opening ${input.topic}`] : [])] })
+        const result = action === 'open'
+          ? await bizComputer.browse(await resolveTargetUrl(input, userId, database, signal), input.search_text, userId)
+          : await bizComputer.performAction({
+              action,
+              target: input.target,
+              text: input.text,
+              direction: input.direction,
+              userId,
+            })
+        const evidence = getFreeEvidence(result.text || '')
+        result.free = evidence.status
+        result.free_evidence = evidence.evidence
+        if (!result.title || !result.url || typeof result.text !== 'string') {
+          throw new Error('Biz Computer did not return the page title, URL, and readable page text.')
+        }
+        await sendProgress({
+          stage: 'biz_browser',
+          message: `Desktop updated at ${result.url || 'the current page'}.`,
+          screenshot: result.screenshot,
+          live_stream_unavailable: true,
+          steps: result.steps,
+        })
+        return result
+      }
       if (action !== 'open') {
         const result = await performBizBrowserAction({
           userId,
@@ -72,7 +109,7 @@ export function registerBizBrowserTool(options = {}) {
           signal,
           onProgress,
         })
-        if (typeof result.screenshot !== 'string' || result.screenshot_bytes > 32 * 1024) {
+        if (!isScreenshot(result.screenshot) || result.screenshot_bytes > 2 * 1024 * 1024) {
           throw new Error('Biz Browser returned an invalid screenshot.')
         }
         return result
@@ -156,7 +193,7 @@ export function registerBizBrowserTool(options = {}) {
           liveSessionDurationMs: options.liveSessionDurationMs,
           onLiveSessionRetained: () => { liveSessionRetained = true },
         })
-        if (typeof result.screenshot !== 'string' || screenshot_bytes > 32 * 1024) {
+        if (!isScreenshot(result.screenshot) || screenshot_bytes > 2 * 1024 * 1024) {
           throw new Error('Biz Browser returned an invalid screenshot.')
         }
         return result
@@ -169,7 +206,33 @@ export function registerBizBrowserTool(options = {}) {
       typeof result.title === 'string' &&
       typeof result.text === 'string' &&
       typeof result.screenshot === 'string' &&
-      /^data:image\/jpeg;base64,[A-Za-z0-9+/]+=*$/.test(result.screenshot) &&
-      ['yes', 'no', 'unclear'].includes(result.free)),
+      isScreenshot(result.screenshot) &&
+      Buffer.from(result.screenshot.split(',')[1] || '', 'base64').length <= 2 * 1024 * 1024 &&
+          ['yes', 'no', 'unclear'].includes(result.free) &&
+      Array.isArray(result.free_evidence)),
   })
+}
+
+async function resolveTargetUrl(input, userId, database, signal) {
+  const direct = normalizeBizBrowserUrl(input.url || input.topic)
+  if (direct) return direct
+  const topic = typeof input.topic === 'string' ? input.topic.trim() : ''
+  if (!topic) throw new Error('Provide a public website URL or site name to open.')
+  const searchTool = getTool('web_search')
+  let searchResult
+  if (searchTool) {
+    try {
+      searchResult = await searchTool.execute({ input: { query: topic, max_results: 5 }, userId, database, signal })
+    } catch (error) {
+      if (signal?.aborted) throw signal.reason || error
+    }
+  }
+  if (!searchResult?.results?.length) searchResult = await searchDuckDuckGo(topic)
+  const selected = selectBizBrowserSearchResult(topic, searchResult.results || [])
+  if (!selected?.url) throw new Error(`Biz Browser could not identify one exact public site for “${topic}”. Search candidates: ${(searchResult.results || []).slice(0, 4).map((item) => `${item.title} (${item.url})`).join('; ') || 'none found'}. Provide the exact domain.`)
+  return selected.url
+}
+
+function isScreenshot(value) {
+  return typeof value === 'string' && /^data:image\/(?:jpeg|png);base64,[A-Za-z0-9+/]+=*$/.test(value)
 }

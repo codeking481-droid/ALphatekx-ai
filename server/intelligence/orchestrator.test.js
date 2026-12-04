@@ -724,7 +724,7 @@ test('Biz Computer browser requests route directly to the approval-gated browser
     description: 'Browse public websites in Biz Computer.',
     inputSchema: {
       type: 'object',
-      properties: { topic: { type: 'string' } },
+      properties: { topic: { type: 'string' }, action: { type: 'string' }, search_text: { type: 'string' } },
       required: ['topic'],
       additionalProperties: false,
     },
@@ -770,7 +770,7 @@ test('browser failure for live pricing gives the true failure and never synthesi
     description: 'Open public websites in an isolated browser.',
     inputSchema: {
       type: 'object',
-      properties: { topic: { type: 'string' }, url: { type: 'string' } },
+      properties: { topic: { type: 'string' }, url: { type: 'string' }, action: { type: 'string' }, search_text: { type: 'string' } },
       required: ['topic', 'url'],
       additionalProperties: false,
     },
@@ -835,6 +835,7 @@ test('Biz Computer sends bare domains directly to the browser and routes follow-
         target: { type: 'string' },
         text: { type: 'string' },
         direction: { type: 'string' },
+        search_text: { type: 'string' },
       },
       additionalProperties: false,
     },

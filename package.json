@@ -13,6 +13,7 @@
     "dev:web": "vite",
     "start": "node server/index.js",
     "start:worker": "node server/job-worker.js",
+    "start:biz-computer": "node server/biz-computer.js",
     "agent:computer": "node server/computer/agent-cli.js",
     "mcp:runner": "node server/mcp/runner-cli.js",
     "db:migrate": "node server/db/migrate.js",

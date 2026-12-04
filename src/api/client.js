@@ -189,6 +189,31 @@ export const api = {
       const frame = await response.blob()
       return frame.size ? frame : null
     },
+    bizComputer: {
+      status: () => request('/api/biz-computer/status'),
+      screenshot: async (signal) => {
+        const response = await fetch(`${API_BASE_URL}/api/biz-computer/screenshot`, {
+          credentials: 'include',
+          cache: 'no-store',
+          signal,
+          headers: { accept: 'image/png' },
+        })
+        if (!response.ok) {
+          const body = await response.json().catch(() => ({}))
+          throw new Error(body.error || `Biz Computer screenshot returned HTTP ${response.status}.`)
+        }
+        return response.blob()
+      },
+      open: (url) => request('/api/biz-computer/open', { method: 'POST', body: { url } }),
+      scroll: (pixels) => request('/api/biz-computer/scroll', { method: 'POST', body: { pixels } }),
+      click: ({ x, y }) => request('/api/biz-computer/click', { method: 'POST', body: { x, y } }),
+      type: (text) => request('/api/biz-computer/type', { method: 'POST', body: { text } }),
+      text: () => request('/api/biz-computer/text'),
+      findText: (searchText) => request('/api/biz-computer/find-text', {
+        method: 'POST',
+        body: { searchText },
+      }),
+    },
     createPairing: () => request('/api/computer/pairings', { method: 'POST', body: {} }),
     pairingStatus: (id) => request(`/api/computer/pairings/${encodeURIComponent(id)}`),
     authorizePairing: ({ code, laptopName }) => request('/api/computer/pairings/authorize', {
