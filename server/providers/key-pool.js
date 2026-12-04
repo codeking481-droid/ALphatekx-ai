@@ -1,9 +1,9 @@
 import { log } from '../observability/logger.js'
 import { ProviderError } from './errors.js'
 
-export const PROVIDER_KEY_COOLDOWN_MS = 5 * 60 * 1000
+export const PROVIDER_KEY_COOLDOWN_MS = 60 * 1000
 
-const COOLDOWN_STATUSES = new Set([403, 429, 500])
+const COOLDOWN_STATUSES = new Set([400, 403, 429, 500])
 
 export function parseProviderApiKeys(env, listName, singleName) {
   const listed = typeof env[listName] === 'string'
@@ -56,6 +56,12 @@ export function createProviderKeyPool({
     },
     get keysCount() {
       return entries.length
+    },
+    get healthyKeysCount() {
+      return entries.filter((entry) => entry.cooldownUntil <= now()).length
+    },
+    get coolingDownKeysCount() {
+      return entries.filter((entry) => entry.cooldownUntil > now()).length
     },
     get lastError() {
       return lastError ? { ...lastError } : null
@@ -158,6 +164,13 @@ export function createProviderKeyPool({
         const status = recordError(candidate.entry, error)
         if (!COOLDOWN_STATUSES.has(status)) throw sanitizeProviderError(error, id, name, status)
         failures.push({ status })
+        const nextCandidate = getNextEntry(attempted)
+        if (nextCandidate) logger('info', 'ai.provider.key_rotation', {
+          provider: id,
+          failedKey: candidate.entry.label,
+          upstreamStatus: status,
+          nextKey: nextCandidate.entry.label,
+        })
       }
     }
     throw createUnavailableError(failures)

@@ -38,7 +38,7 @@ test('transient provider failures fall back once and record both attempts', asyn
   const result = await invokeWithProviderFallback(
     registry,
     primary,
-    { messages: [{ role: 'user', content: 'hello' }] },
+    { messages: [{ role: 'user', content: 'Explain a simple example.' }] },
     { userId: 'user-1', requestId: 'request-1', database },
   )
 
@@ -66,7 +66,7 @@ test('worker one falls back to worker two even when another provider ranks highe
   const result = await invokeWithProviderFallback(
     registry,
     primary,
-    { messages: [{ role: 'user', content: 'hello' }] },
+    { messages: [{ role: 'user', content: 'Explain a simple example.' }] },
     { database: telemetryDatabase() },
   )
 
@@ -75,11 +75,13 @@ test('worker one falls back to worker two even when another provider ranks highe
   assert.equal(result.fallbackUsed, true)
 })
 
-test('non-transient provider failures are not retried', async () => {
+test('non-transient provider failures move on and use a local response if all providers fail', async () => {
   const primary = provider('primary', () => {
     throw new ProviderError('Invalid request', { provider: 'primary', retryable: false, status: 502 })
   })
-  const fallback = provider('fallback', () => ({ text: 'must not run' }))
+  const fallback = provider('fallback', () => {
+    throw new ProviderError('Fallback unavailable', { provider: 'fallback', retryable: false, status: 502 })
+  })
   const registry = {
     list: () => [
       { id: 'primary', available: true, qualityScore: 5, latencyScore: 3, costScore: 3, capabilities: { textGeneration: true } },
@@ -89,11 +91,12 @@ test('non-transient provider failures are not retried', async () => {
   }
   const database = telemetryDatabase()
 
-  await assert.rejects(
-    invokeWithProviderFallback(registry, primary, { messages: [] }, { database }),
-    /Invalid request/,
-  )
-  assert.equal(database.calls.length, 1)
+  const result = await invokeWithProviderFallback(registry, primary, {
+    messages: [{ role: 'user', content: 'Explain a useful topic.' }],
+  }, { database })
+  assert.equal(result.provider.id, 'local-fallback')
+  assert.match(result.result.text, /Providers dey busy now/)
+  assert.equal(database.calls.length, 2)
 })
 
 test('cancelled model requests do not start a fallback provider', async () => {

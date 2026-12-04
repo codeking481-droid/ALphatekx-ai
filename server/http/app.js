@@ -799,6 +799,33 @@ app.patch('/api/profile', requireUser, requireObjectBody, async (req, res, next)
   }
 })
 
+app.get('/api/providers/health', requireUser, async (req, res, next) => {
+  try {
+    await withUserProviderRegistry({
+      userId: req.user.id,
+      database: pool,
+      registry: providerRegistry,
+    }, async (registry) => res.json({
+      providers: registry.list().map((provider) => ({
+        provider: provider.id,
+        name: provider.name,
+        configured: provider.configured,
+        available: provider.available,
+        keysCount: provider.keysCount,
+        healthyKeysCount: provider.healthyKeysCount,
+        coolingDownKeysCount: provider.coolingDownKeysCount,
+        lastError: provider.lastError ? {
+          code: provider.lastError.code,
+          upstreamStatus: provider.lastError.upstreamStatus,
+          occurredAt: provider.lastError.occurredAt,
+        } : null,
+      })),
+    }))
+  } catch (error) {
+    next(error)
+  }
+})
+
 app.get('/api/providers', requireUser, async (req, res, next) => {
   try {
     await withUserProviderRegistry({

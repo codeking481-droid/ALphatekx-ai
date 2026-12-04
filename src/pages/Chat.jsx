@@ -580,6 +580,13 @@ export default function Chat() {
     [applyJobResult, conversationId, navigate, selectedProjectId]
   );
 
+  const handleRetryMessage = useCallback((assistantMessageId) => {
+    const assistantIndex = messages.findIndex((message) => message.id === assistantMessageId)
+    if (assistantIndex < 0) return
+    const original = [...messages.slice(0, assistantIndex)].reverse().find((message) => message.role === "user")
+    if (original) void handleSend(original.content, original.attachments || [])
+  }, [handleSend, messages]);
+
   const handleApprovalEdit = useCallback(async (approval, input) => {
     const { approval: updated } = await api.approvals.edit(approval.id, input);
     setMessages((previous) => previous.map((message) =>
@@ -797,6 +804,8 @@ export default function Chat() {
                   hiddenMessageId={clarificationQuestions.length ? latestAssistant.id : null}
                   onApprovalDecision={handleApprovalDecision}
                   onApprovalEdit={handleApprovalEdit}
+                  onRetry={handleRetryMessage}
+                  retryDisabled={sending}
                 />
               )}
               {bizBrowserProgress && (

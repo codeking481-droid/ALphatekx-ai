@@ -48,6 +48,7 @@ import { normalizeBizBrowserUrl } from '../computer/biz-browser.js'
 import { formatRecentMessages, parseRecentMessagesRequest } from './conversation-history.js'
 import { BIZ_CORE_SYSTEM_PROMPT, generateBizCoreResponse } from './biz-core.js'
 import { getConnectedToolContext, getUnavailableConnectorReply } from './connected-tools.js'
+import { createLocalConversationalResponse } from '../providers/fallback-chain.js'
 
 const SYSTEM_PROMPT = BIZ_CORE_SYSTEM_PROMPT
 
@@ -166,6 +167,27 @@ export async function processChatRequest({
       auditEvent: 'conversation.user_name.answered',
       auditDetails: { request_id: requestId, used_profile: Boolean(context.profileName) },
       progressMessage: 'Signed-in profile checked.',
+    })
+  }
+  const localConversation = attachments.length ? null : createLocalConversationalResponse(message)
+  if (localConversation) {
+    return persistRecentHistoryReply({
+      userId,
+      requestId,
+      conversationId,
+      projectId: context.projectId || projectId,
+      message,
+      reply: localConversation,
+      count: 0,
+      attachments,
+      activeTask: context.activeTask,
+      database,
+      signal,
+      jobId,
+      workerId,
+      auditEvent: 'conversation.local_smalltalk.answered',
+      auditDetails: { request_id: requestId },
+      progressMessage: 'Local conversation reply prepared.',
     })
   }
   const intentMessage = mergeShortClarification(message, context.pendingQuestion)

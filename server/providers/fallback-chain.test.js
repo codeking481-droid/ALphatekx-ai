@@ -5,6 +5,7 @@ import { ProviderError } from './errors.js'
 import { parsePlanGraph } from '../intelligence/plan-graph.js'
 import { getTool } from '../tools/registry.js'
 import { registerLinkedInTools } from '../linkedin/tools.js'
+import { createProviderKeyPool } from './key-pool.js'
 
 function mockProvider(id, name, generate) {
   return {
@@ -34,7 +35,7 @@ test('Groq 500 falls back to Workers AI and records provider use', async () => {
   })
   const workersAi = mockProvider('workers_ai', 'Cloudflare Workers AI', () => ({ text: 'Workers AI answer' }))
   const result = await invokeFallbackChain(mockRegistry([workersAi, groq]), groq, [
-    { role: 'user', content: 'hello' },
+    { role: 'user', content: 'Explain how to test a server request.' },
   ], { database: { query: async () => ({ rowCount: 1 }) } })
 
   assert.equal(result.provider.id, 'workers_ai')
@@ -42,6 +43,50 @@ test('Groq 500 falls back to Workers AI and records provider use', async () => {
   assert.equal(result.fallbackUsed, true)
   assert.match(formatFallbackTrace(result.fallbackTrace), /Groq failed 500/)
   assert.match(formatFallbackTrace(result.fallbackTrace), /Cloudflare Workers AI fallback succeeded/)
+})
+
+test('failed AI Worker 1 advances to AI Worker 2 before local fallback', async () => {
+  const calls = []
+  const worker1 = mockProvider('worker1', 'AI Worker 1', () => {
+    calls.push('worker1')
+    throw new ProviderError('Worker unavailable', { provider: 'worker1', status: 503, upstreamStatus: 500, retryable: true })
+  })
+  const worker2 = mockProvider('worker2', 'AI Worker 2', () => {
+    calls.push('worker2')
+    return { text: 'Worker two answer' }
+  })
+  const result = await invokeFallbackChain(mockRegistry([worker1, worker2]), worker1, [
+    { role: 'user', content: 'Explain this simple example in detail.' },
+  ])
+  assert.deepEqual(calls, ['worker1', 'worker2'])
+  assert.equal(result.provider.id, 'worker2')
+  assert.equal(result.result.text, 'Worker two answer')
+})
+
+test('all ten Groq keys fail independently before Gemini is tried', async () => {
+  const attemptedKeys = []
+  const groq = createProviderKeyPool({
+    id: 'groq',
+    name: 'Groq',
+    keys: Array.from({ length: 10 }, (_, index) => `groq-${index + 1}`),
+    logger: () => {},
+    createProvider: (key) => ({
+      id: 'groq',
+      model: 'test-model',
+      capabilities: { textGeneration: true, structuredOutput: true, toolCalling: false },
+      async generate() {
+        attemptedKeys.push(key)
+        throw new ProviderError('Bad key request', { provider: 'groq', status: 502, upstreamStatus: 400, retryable: false })
+      },
+    }),
+  })
+  const gemini = mockProvider('gemini', 'Google Gemini', () => ({ text: 'Gemini answered after all Groq keys.' }))
+  const result = await invokeFallbackChain(mockRegistry([groq, gemini]), groq, [
+    { role: 'user', content: 'Explain a simple example.' },
+  ])
+  assert.deepEqual(attemptedKeys, Array.from({ length: 10 }, (_, index) => `groq-${index + 1}`))
+  assert.equal(result.provider.id, 'gemini')
+  assert.equal(result.result.text, 'Gemini answered after all Groq keys.')
 })
 
 test('a same-provider retry is reported as recovery, not as a fallback', async () => {
@@ -60,7 +105,7 @@ test('a same-provider retry is reported as recovery, not as a fallback', async (
     return { text: 'Recovered answer' }
   })
   const result = await invokeFallbackChain(mockRegistry([groq]), groq, [
-    { role: 'user', content: 'hello' },
+    { role: 'user', content: 'Explain how to test a server request.' },
   ], { database: { query: async () => ({ rowCount: 1 }) } })
 
   assert.equal(result.fallbackUsed, false)
@@ -86,7 +131,7 @@ test('a short Retry-After is respected before retrying Groq', async () => {
     return { text: 'Recovered answer' }
   })
   const result = await invokeFallbackChain(mockRegistry([groq]), groq, [
-    { role: 'user', content: 'hello' },
+    { role: 'user', content: 'Explain how to test a server request.' },
   ], { database: { query: async () => ({ rowCount: 1 }) } })
 
   assert.equal(result.result.text, 'Recovered answer')
@@ -109,7 +154,7 @@ test('a Groq 429 without Retry-After advances instead of retrying immediately', 
     return { text: 'Workers AI answer' }
   })
   const result = await invokeFallbackChain(mockRegistry([groq, workersAi]), groq, [
-    { role: 'user', content: 'hello' },
+    { role: 'user', content: 'Explain how to test a server request.' },
   ], { database: { query: async () => ({ rowCount: 1 }) } })
 
   assert.deepEqual(calls, ['groq', 'workers_ai'])
@@ -139,12 +184,12 @@ test('unconfigured providers are identified when the chain advances past them', 
   })
   const worker1 = mockProvider('worker1', 'AI Worker 1', () => ({ text: 'Worker answer' }))
   const result = await invokeFallbackChain(mockRegistry([groq, workersAi, openrouter, worker1]), groq, [
-    { role: 'user', content: 'hello' },
+    { role: 'user', content: 'Explain how to test a server request.' },
   ], { database: { query: async () => ({ rowCount: 1 }) } })
 
   assert.equal(result.provider.id, 'worker1')
   assert.equal(result.fallbackUsed, true)
-  assert.match(formatFallbackTrace(result.fallbackTrace), /Cloudflare Workers AI not configured/)
+  assert.doesNotMatch(formatFallbackTrace(result.fallbackTrace), /Cloudflare Workers AI/)
   assert.match(formatFallbackTrace(result.fallbackTrace), /AI Worker 1 fallback succeeded/)
 })
 
@@ -187,7 +232,7 @@ test('provider quota failures skip retries and advance in the configured free-ti
     })
   })
   const result = await invokeFallbackChain(mockRegistry([openrouter, gemini, workersAi, groq]), groq, [
-    { role: 'user', content: 'hello' },
+    { role: 'user', content: 'Explain how to test a server request.' },
   ], { database: { query: async () => ({ rowCount: 1 }) } })
 
   assert.deepEqual(calls, ['groq', 'gemini', 'openrouter', 'workers_ai'])
@@ -228,7 +273,7 @@ test('configured AI Worker 1 is tried after Gemini and before the local response
     { database: { query: async () => ({ rowCount: 1 }) } },
   )
 
-  assert.deepEqual(calls, ['groq', 'gemini', 'openrouter', 'workers_ai', 'worker1'])
+  assert.deepEqual(calls, ['groq', 'gemini', 'openrouter', 'worker1'])
   assert.equal(result.provider.id, 'worker1')
   assert.equal(result.result.text, 'Worker 1 generated answer')
   assert.match(formatFallbackTrace(result.fallbackTrace), /AI Worker 1 fallback succeeded/)
@@ -252,13 +297,14 @@ test('all configured providers rate-limited returns an actionable, helpful messa
     rateLimited('groq', 'Groq'),
   ])
   const result = await invokeFallbackChain(registry, registry.get('groq'), [
-    { role: 'user', content: 'Create a useful animation.' },
+    { role: 'user', content: 'Generate an image of a cat.' },
   ], { database: { query: async () => ({ rowCount: 1 }) } })
 
   assert.deepEqual(calls, ['groq', 'gemini', 'openrouter'])
-  assert.match(result.result.text, /All configured AI providers are rate-limited/i)
-  assert.match(result.result.text, /Next step: check the AI provider connection in Settings/i)
-  assert.match(result.result.text, /I can still show your available tools/i)
+  assert.match(result.result.text, /Image generation is unavailable/i)
+  assert.match(result.result.text, /HTTP 429/)
+  assert.match(result.result.text, /Try again in 1 min/i)
+  assert.match(result.result.text, /draft a detailed image prompt/i)
   assert.doesNotMatch(result.result.text, /can't answer|can't help|try again shortly/i)
 })
 
@@ -320,7 +366,7 @@ test('Workers AI and Groq down returns no fabricated motion graphic', async () =
   ], { database: { query: async () => ({ rowCount: 1 }) } })
 
   assert.equal(result.provider.id, 'local-fallback')
-  assert.match(result.result.text, /couldn’t generate this motion graphic/)
+  assert.match(result.result.text, /Motion generation is unavailable/)
   assert.doesNotMatch(result.result.text, /Preview the animation|Download the HTML/)
   assert.equal(result.fallbackUsed, true)
 })
@@ -332,9 +378,9 @@ test('no provider keys configured still returns a local response instead of cras
   ], { database: { query: async () => ({ rowCount: 1 }) } })
 
   assert.equal(result.provider.id, 'local-fallback')
-  assert.match(result.result.text, /AI providers did not return a usable response/i)
-  assert.match(result.result.text, /Next step:/i)
-  assert.match(result.result.text, /I can still show your available tools/i)
+  assert.match(result.result.text, /Providers dey busy now/i)
+  assert.match(result.result.text, /Try again in 1 min/i)
+  assert.match(result.result.text, /short outline/i)
   assert.doesNotMatch(result.result.text, /can't answer|can't help|try again shortly/i)
   assert.doesNotMatch(result.result.text, /Help me draft a reply/)
 })
@@ -424,19 +470,36 @@ test('local fallback responds naturally to a greeting', async () => {
     { role: 'user', content: 'hi' },
   ], { database: { query: async () => ({ rowCount: 1 }) } })
 
-  assert.equal(result.result.text, 'Hi! What can I help you with?')
+  assert.equal(result.result.text, 'Hi bro! I dey here, ready to help. Wetin you want make I do?')
+})
+
+test('simple conversation always uses local replies before unavailable providers', async () => {
+  let providerCalls = 0
+  const unavailable = mockProvider('groq', 'Groq', () => {
+    providerCalls += 1
+    throw new ProviderError('Unavailable', { provider: 'groq', retryable: true, status: 503, upstreamStatus: 503 })
+  })
+  const cases = [
+    ['are you mad?', /No bro, I no mad/],
+    ['are you smart?', /Yes bro, I try my best/],
+    ['are you okay?', /I dey okay bro/],
+    ['hello', /Hi bro/],
+    ['help', /I dey here to help/],
+  ]
+  for (const [message, expected] of cases) {
+    for (let attempt = 0; attempt < 10; attempt += 1) {
+      const result = await invokeFallbackChain(mockRegistry([unavailable]), unavailable, [{ role: 'user', content: message }])
+      assert.match(result.result.text, expected)
+      assert.equal(result.provider.id, 'local-fallback')
+    }
+  }
+  assert.equal(providerCalls, 0)
 })
 
 test('local fallback answers common small-talk and grammar questions instead of echoing them', async () => {
-  const ask = async (content) => {
-    const result = await invokeFallbackChain(mockRegistry([]), null, [
-      { role: 'user', content },
-    ], { database: { query: async () => ({ rowCount: 1 }) } })
-    return result.result.text
-  }
-
-  assert.match(await ask('How do you do?'), /I’m doing well and ready to help/)
-  assert.match(await ask('Are you fine?'), /thanks for asking/)
+  const ask = async (content) => (await invokeFallbackChain(mockRegistry([]), null, [{ role: 'user', content }])).result.text
+  assert.match(await ask('How do you do?'), /I dey okay bro/)
+  assert.match(await ask('Are you fine?'), /I dey okay bro/)
   assert.match(await ask('What is a noun?'), /names a person, place, thing, or idea/)
 })
 
@@ -445,9 +508,9 @@ test('unsupported local fallback requests explain the limitation without repeati
     { role: 'user', content: 'Explain the latest changes in quantum networking.' },
   ], { database: { query: async () => ({ rowCount: 1 }) } })
 
-  assert.match(result.result.text, /AI providers did not return a usable response/i)
-  assert.match(result.result.text, /Next step:/i)
-  assert.match(result.result.text, /I can still show your available tools/i)
+  assert.match(result.result.text, /Providers dey busy now/i)
+  assert.match(result.result.text, /Try again in 1 min/i)
+  assert.match(result.result.text, /short outline/i)
   assert.doesNotMatch(result.result.text, /quantum networking/)
   assert.doesNotMatch(result.result.text, /can't answer|can't help|try again shortly/i)
 })
@@ -463,8 +526,9 @@ test('provider failures refuse to fabricate a motion graphic', async () => {
   ], { database: { query: async () => ({ rowCount: 1 }) } })
 
   assert.equal(result.provider.id, 'local-fallback')
-  assert.match(result.result.text, /couldn’t generate this motion graphic/)
-  assert.match(result.result.text, /no animation file or template was created/i)
+  assert.match(result.result.text, /Motion generation is unavailable/)
+  assert.match(result.result.text, /Groq HTTP 503/)
+  assert.match(result.result.text, /Try again in 1 min/i)
   assert.doesNotMatch(result.result.text, /Preview the animation|Download the HTML/)
   assert.match(formatFallbackTrace(result.fallbackTrace), /local fallback response/)
 })
@@ -497,7 +561,7 @@ test('fallback results never expose provider secrets', async () => {
     throw new ProviderError(`Failed with ${secret}`, { provider: 'workers_ai', retryable: true, upstreamStatus: 500, status: 503 })
   })
   const result = await invokeFallbackChain(mockRegistry([workersAi]), workersAi, [
-    { role: 'user', content: 'hello' },
+    { role: 'user', content: 'Explain how to test a server request.' },
   ], { database: { query: async () => ({ rowCount: 1 }) } })
 
   assert.equal(JSON.stringify(result).includes(secret), false)

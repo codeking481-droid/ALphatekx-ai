@@ -8,8 +8,8 @@ import { createLinkedInDraft as createLinkedInDraftFromTopic } from '../intellig
 
 const MAX_RATE_LIMIT_RETRY_WAIT_MS = 15_000
 
-export const FALLBACK_PROVIDER_IDS = ['groq', 'gemini', 'openrouter', 'workers_ai', 'worker1']
-export const PRIMARY_PROVIDER_IDS = FALLBACK_PROVIDER_IDS.filter((id) => id !== 'worker1')
+export const FALLBACK_PROVIDER_IDS = ['groq', 'gemini', 'openrouter', 'worker1', 'worker2', 'workers_ai']
+export const PRIMARY_PROVIDER_IDS = FALLBACK_PROVIDER_IDS.filter((id) => !['worker1', 'worker2'].includes(id))
 
 export const localFallbackProvider = {
   id: 'local-fallback',
@@ -17,6 +17,27 @@ export const localFallbackProvider = {
   model: null,
   isAvailable: true,
   capabilities: { textGeneration: true, structuredOutput: false, toolCalling: false },
+}
+
+export function createLocalConversationalResponse(message) {
+  const normalized = String(message || '').trim().replace(/\s+/g, ' ').replace(/[.!?]+$/, '').toLowerCase()
+  if (!normalized) return null
+  if (/^(?:hi|hello|hey|good morning|good afternoon|good evening)(?: there)?$/i.test(normalized)) {
+    return 'Hi bro! I dey here, ready to help. Wetin you want make I do?'
+  }
+  if (/^(?:are you mad|are you angry|you mad)$/i.test(normalized)) {
+    return 'No bro, I no mad. I dey here, ready to help. Wetin we go work on?'
+  }
+  if (/^(?:are you smart|you smart)$/i.test(normalized)) {
+    return 'Yes bro, I try my best. I fit use all your connected tools. Wetin you want make I do?'
+  }
+  if (/^(?:are you okay|are you ok|are you fine|are you well|how are you|how are you doing|how do you do|how(?:'s| is) it going)$/i.test(normalized)) {
+    return 'I dey okay bro, ready to help. Wetin you want make I do?'
+  }
+  if (/^(?:help|help me|can you help me)$/i.test(normalized)) {
+    return 'I dey here to help with writing, research, files, coding, and your connected tools. Wetin you need?'
+  }
+  return null
 }
 
 export function formatFallbackTrace(trace) {
@@ -61,10 +82,22 @@ export async function invokeFallbackChain(registry, preferredProvider, messages,
     throw options.signal.reason || new Error('Model request was cancelled.')
   }
 
+  const userMessage = [...(messages || [])].reverse().find((item) => item.role === 'user')?.content
+  const localConversation = !expectsJson(messages || [])
+    ? createLocalConversationalResponse(userMessage)
+    : null
+  if (localConversation) {
+    return {
+      provider: localFallbackProvider,
+      result: { text: localConversation, toolCalls: [], usage: null, model: null },
+      fallbackUsed: true,
+      fallbackTrace: [{ name: 'Local fallback', provider: 'local-fallback', status: 'local', upstreamStatus: null }],
+    }
+  }
+
   const trace = []
   const ordered = []
   const hasPrimaryChain = PRIMARY_PROVIDER_IDS.some((id) => registry.get(id))
-  let lastError = null
   const candidateIds = hasPrimaryChain
     ? FALLBACK_PROVIDER_IDS
     : [preferredProvider?.id, ...registry.list().filter((item) => item.available !== false).map((item) => item.id)].filter(Boolean)
@@ -129,7 +162,6 @@ export async function invokeFallbackChain(registry, preferredProvider, messages,
         }
       } catch (error) {
         if (options.signal?.aborted) throw options.signal.reason || error
-        lastError = error
         const upstreamStatus = error.upstreamStatus || (error.status >= 400 ? error.status : null)
         const freeQuotaFailure = isFreeQuotaFailure(provider.id, upstreamStatus)
         if (error.code === 'invalid_json' && attempt === 1) {
@@ -148,6 +180,7 @@ export async function invokeFallbackChain(registry, preferredProvider, messages,
           provider: provider.id,
           status: 'failed',
           upstreamStatus,
+          code: error.code || null,
           attempt,
           latencyMs: Date.now() - startedAt,
         })
@@ -162,6 +195,7 @@ export async function invokeFallbackChain(registry, preferredProvider, messages,
             : redactSecrets(error.message || 'Provider request failed.'),
         })
         if (!freeQuotaFailure && error.retryable !== false && attempt === 1) {
+          if (/^worker[12]$/.test(provider.id) && upstreamStatus >= 500) break
           if (upstreamStatus === 429) {
             const retryDelayMs = parseRetryAfter(error.retryAfter)
             if (retryDelayMs === null) break
@@ -169,15 +203,9 @@ export async function invokeFallbackChain(registry, preferredProvider, messages,
           }
           continue
         }
-        if (!hasPrimaryChain && error.retryable === false) throw error
         break
       }
     }
-  }
-
-  if (!hasPrimaryChain && ordered.length && lastError &&
-    (lastError.retryable === false || lastError.code === 'invalid_json')) {
-    throw lastError
   }
 
   trace.push({ name: 'Local fallback', provider: 'local-fallback', status: 'local', upstreamStatus: null })
@@ -189,9 +217,7 @@ export async function invokeFallbackChain(registry, preferredProvider, messages,
   return {
     provider: localFallbackProvider,
     result: {
-      text: allConfiguredProvidersRateLimited(trace)
-        ? 'All configured AI providers are rate-limited, so I could not complete this request. Next step: check the AI provider connection in Settings. I can still show your available tools or help organize the request into a short outline here.'
-        : createLocalFallback(messages),
+      text: createLocalFallback(messages, trace),
       toolCalls: [],
       usage: null,
       model: null,
@@ -201,9 +227,20 @@ export async function invokeFallbackChain(registry, preferredProvider, messages,
   }
 }
 
-function allConfiguredProvidersRateLimited(trace) {
+function localFailureResponse(messages, trace) {
+  const userMessage = [...messages].reverse().find((message) => message.role === 'user')?.content || ''
   const failures = trace.filter((item) => item.status === 'failed')
-  return failures.length > 0 && failures.every((item) => item.upstreamStatus === 429)
+  const reason = failures
+    .map((item) => item.upstreamStatus ? `${item.name} HTTP ${item.upstreamStatus}` : `${item.name} ${item.code || 'request failed'}`)
+    .join(', ')
+  const cause = reason || 'no configured provider returned a usable response'
+  if (/\b(?:generate|make|create)\b.{0,30}\b(?:image|picture|photo|illustration)\b/i.test(userMessage)) {
+    return `Image generation is unavailable because ${cause}. Try again in 1 min, or I can draft a detailed image prompt now.`
+  }
+  if (/\b(?:motion graphics?|animation)\b/i.test(userMessage)) {
+    return `Motion generation is unavailable because ${cause}. Try again in 1 min, or I can help refine the animation brief.`
+  }
+  return `Providers dey busy now (${cause}), so I used local mode. I can still help with a draft or short outline. Try again in 1 min for full power.`
 }
 
 function shorterRequestSignal(signal, timeoutMs) {
@@ -278,7 +315,7 @@ function expectsJson(messages) {
   return /Extract an ObjectiveSpec as one JSON object|Create a PlanGraph as one JSON object|Return a valid PlanGraph/.test(firstSystemPrompt)
 }
 
-function createLocalFallback(messages) {
+function createLocalFallback(messages, trace = []) {
   const prompt = messages.map((message) => typeof message.content === 'string' ? message.content : '').join('\n')
   const userMessage = [...messages].reverse().find((message) => message.role === 'user')?.content || ''
   const firstSystemPrompt = messages.find((message) => message.role === 'system')?.content || ''
@@ -347,26 +384,21 @@ function createLocalFallback(messages) {
     const fileUrl = /\/api\/files\/[a-f0-9-]{36}/i.exec(prompt)?.[0]
     return `The requested AI-generated motion graphic is ready.\n\n[Preview the animation](${fileUrl}/preview) · [Download the HTML](${fileUrl})`
   }
-  if (isMotionGraphicsRequest(userMessage, messages)) {
-    return 'I couldn’t generate this motion graphic because no AI provider returned a usable response, so no animation file or template was created. Next step: check the AI provider connection in Settings. I can still help refine the animation brief here.'
-  }
+  if (isMotionGraphicsRequest(userMessage, messages)) return localFailureResponse(messages, trace)
   if (/\blinkedin\b/i.test(userMessage) && /\b(?:draft|write|create|compose)\b/i.test(userMessage)) {
     return createLinkedInDraft(userMessage)
   }
   const quotedRequest = String(userMessage).trim().replace(/\s+/g, ' ').slice(0, 1200)
-  if (/^(?:hi|hello|hey|good morning|good afternoon|good evening)[!. ]*$/i.test(quotedRequest)) {
-    return 'Hi! What can I help you with?'
-  }
+  const localConversation = createLocalConversationalResponse(quotedRequest)
+  if (localConversation) return localConversation
   const conversationalResponse = createBasicConversationalResponse(quotedRequest)
   if (conversationalResponse) return conversationalResponse
-  return quotedRequest
-    ? 'My AI providers did not return a usable response, so I could not complete this request. Next step: check the AI provider connection in Settings. I can still show your available tools or help organize the request into a short outline here.'
-    : 'My AI providers did not return a usable response. Next step: check the AI provider connection in Settings. I can still show your available tools or help organize a request into a short outline here.'
+  return localFailureResponse(messages, trace)
 }
 
 function createBasicConversationalResponse(message) {
-  if (/^(?:how do you do|how are you|are you (?:fine|okay|well)|how(?:'s| is) it going)[?.! ]*$/i.test(message)) {
-    return 'I’m doing well and ready to help—thanks for asking. What would you like to work on?'
+  if (/^(?:what can you do|what can you help me with)[?.! ]*$/i.test(message)) {
+    return 'I can help with writing, research, files, coding, and connected tools. Tell me what you want to do.'
   }
 
   const definitionMatch = /^(?:what is|what’s|define|meaning of)\s+(?:a|an|the\s+)?([a-z][a-z -]{0,30})[?.!]*$/i.exec(message)

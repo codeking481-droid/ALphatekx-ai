@@ -1,5 +1,5 @@
 import React, { useState } from "react";
-import { Check, Copy, Download, FileText, Sparkles } from "lucide-react";
+import { Check, Copy, Download, FileText, RotateCw, Sparkles } from "lucide-react";
 import Markdown from "@/components/chat/Markdown";
 import InlineApprovalCard from "@/components/chat/InlineApprovalCard";
 import { BizBrowserScreenshot } from "./LiveVideo.js";
@@ -28,7 +28,7 @@ function AttachmentChip({ file }) {
   );
 }
 
-export default function MessageItem({ message, onApprovalDecision, onApprovalEdit, animateIn = false }) {
+export default function MessageItem({ message, onApprovalDecision, onApprovalEdit, onRetry, retryDisabled = false, animateIn = false }) {
   const [copied, setCopied] = useState(false);
   const isUser = message.role === "user";
   const attachments = message.attachments || [];
@@ -79,6 +79,17 @@ export default function MessageItem({ message, onApprovalDecision, onApprovalEdi
           </span>
         )}
         <Markdown content={content} enableCodePreview />
+        {!isUser && /Providers dey busy now|Image generation is unavailable|Motion generation is unavailable/i.test(content) && onRetry && (
+          <button
+            type="button"
+            onClick={() => onRetry(message.id)}
+            disabled={retryDisabled}
+            className="mt-2 inline-flex items-center gap-1.5 rounded-lg border border-border/70 px-2.5 py-1.5 text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-50"
+          >
+            <RotateCw className="h-3.5 w-3.5" strokeWidth={1.8} />
+            Retry
+          </button>
+        )}
         {message.isTyping && <span className="reply-typing-cursor" aria-hidden="true">|</span>}
         <BizBrowserScreenshot screenshot={message.screenshot} />
         {message.approval && (

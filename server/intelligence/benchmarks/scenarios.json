@@ -600,11 +600,11 @@
       "expect": { "provider": "fallback", "calls": 3, "text": "fallback response" }
     },
     {
-      "id": "recovery-no-retry-nonretryable",
+      "id": "recovery-nonretryable-fallback",
       "kind": "fallback",
       "metrics": ["recovery_success_rate"],
       "primaryFailure": { "retryable": false },
-      "expect": { "provider": "primary", "calls": 1, "failed": true }
+      "expect": { "provider": "fallback", "calls": 2, "failed": false }
     },
     {
       "id": "recovery-uncertain-work-is-not-redispatched",

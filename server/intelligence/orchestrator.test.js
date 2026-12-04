@@ -1397,7 +1397,8 @@ test('real Biz reports provider failure instead of creating a motion template', 
   })
 
   assert.equal(calls.filter(({ stage }) => stage === 'motion_graphics').length, ids.length)
-  assert.match(result.reply, /No AI provider returned a usable motion graphic/)
+  assert.match(result.reply, /Motion generation is unavailable/)
+  assert.match(result.reply, /Try again in 1 min/)
   assert.match(result.reply, /No animation file was created/)
   assert.doesNotMatch(result.reply, /Download the HTML file/)
   assert.equal(database.state.toolExecutions.length, 0)
@@ -1949,6 +1950,19 @@ test('capability questions return a short grouped inventory without planning an 
   assert.doesNotMatch(result.reply, /\[web_search\]|Read-only public web search/)
   assert.equal(calls.length, 0)
   assert.equal(database.state.toolExecutions.length, 0)
+})
+
+test('simple mood questions bypass providers and answer locally ten times', async () => {
+  const { registry, calls } = createRegistry()
+  for (let attempt = 0; attempt < 10; attempt += 1) {
+    const result = await request({ database: createDatabase(), registry, message: 'are you mad?' })
+    assert.match(result.reply, /No bro, I no mad/)
+  }
+  const smart = await request({ database: createDatabase(), registry, message: 'are you smart?' })
+  const okay = await request({ database: createDatabase(), registry, message: 'are you okay?' })
+  assert.match(smart.reply, /Yes bro, I try my best/)
+  assert.match(okay.reply, /I dey okay bro/)
+  assert.equal(calls.length, 0)
 })
 
 test('tool inventory requests group enabled tools and detail requests show one group', async () => {
@@ -4589,7 +4603,7 @@ test('interrupted orchestrator execution reports completed evidence without clai
   assert.ok(result.execution.tasks.every(({ status }) => ['verified', 'interrupted'].includes(status)))
 })
 
-test('failed final synthesis does not persist the plan or mark the request successful', async () => {
+test('failed final synthesis returns a local reply while preserving verified task evidence', async () => {
   const database = createDatabase()
   const { registry, calls } = createRegistry({
     handlers: {
@@ -4604,13 +4618,13 @@ test('failed final synthesis does not persist the plan or mark the request succe
     },
   })
 
-  await assert.rejects(
-    request({ database, registry, message: 'Analyze requirements and prepare a multi-stage recommendation.' }),
-    /Synthesis rejected/,
-  )
+  const result = await request({ database, registry, message: 'Analyze requirements and prepare a multi-stage recommendation.' })
+  assert.match(result.reply, /requested response/i)
+  assert.doesNotMatch(result.reply, /plan was completed|successfully completed/i)
 
   assert.deepEqual(calls.map(({ stage }) => stage).sort(), [
     'planning',
+    'synthesis',
     'synthesis',
     'task_execution',
     'task_execution',
@@ -4621,10 +4635,8 @@ test('failed final synthesis does not persist the plan or mark the request succe
     'understanding',
   ].sort())
   assert.equal(database.state.agentRuns[0].status, 'completed', 'the research stage itself completed')
-  assert.equal(database.state.commits, 0)
-  assert.equal(database.state.persistedMessages.length, 0)
-  assert.equal(database.state.persistedTasks.length, 0)
-  assert.equal(database.state.auditEvents.length, 0)
+  assert.ok(database.state.persistedMessages.length >= 1)
+  assert.equal(database.state.persistedTasks.length, 3)
 })
 
 test('external-action requests without a planned tool do not claim completion', async () => {

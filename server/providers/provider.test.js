@@ -131,6 +131,30 @@ test('provider key pools try the next key immediately without exposing credentia
   }
 })
 
+test('a ten-key Groq pool tries every key after HTTP 400 and succeeds on key ten', async () => {
+  const keys = Array.from({ length: 10 }, (_, index) => `groq-key-${index + 1}-secret`)
+  const registry = createProviderRegistry({ GROQ_API_KEYS: keys.join(',') })
+  const originalFetch = globalThis.fetch
+  const attempted = []
+  globalThis.fetch = async (_url, options) => {
+    const key = options.headers.Authorization.replace(/^Bearer /, '')
+    attempted.push(key)
+    if (key !== keys[9]) return new Response(JSON.stringify({ error: { message: 'Invalid request for this key' } }), { status: 400 })
+    return new Response(JSON.stringify({ choices: [{ message: { content: 'Key ten succeeded' } }] }))
+  }
+  try {
+    const result = await registry.get('groq').generate({ messages: [{ role: 'user', content: 'hello' }] })
+    assert.equal(result.text, 'Key ten succeeded')
+    assert.deepEqual(attempted, keys)
+    const status = registry.list().find(({ id }) => id === 'groq')
+    assert.equal(status.keysCount, 10)
+    assert.equal(status.healthyKeysCount, 1)
+    assert.equal(status.coolingDownKeysCount, 9)
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})
+
 test('provider registry accepts plural key variables for Groq, Gemini, and OpenRouter', () => {
   const credentials = [
     'groq-key-one', 'groq-key-two',
@@ -384,7 +408,7 @@ test('provider selector returns deterministic local fallback when no AI is confi
   assert.equal(selectProvider(registry).id, 'local-fallback')
 })
 
-test('configured AI Worker 1 joins the fallback chain while Worker 2 stays excluded', async () => {
+test('configured AI Worker 1 and Worker 2 are available to the fallback chain', async () => {
   const registry = createProviderRegistry({
     AI_PROVIDER_URL_1: 'https://worker-one.workers.dev',
     AI_PROVIDER_URL_2: 'https://worker-two.workers.dev',
@@ -395,7 +419,7 @@ test('configured AI Worker 1 joins the fallback chain while Worker 2 stays exclu
     ['worker2', true],
   ])
   assert.equal(selectProvider(registry, { preferred: 'worker1' }).id, 'worker1')
-  assert.equal(selectProvider(registry, { preferred: 'worker2', exclude: ['worker1'] }).id, 'local-fallback')
+  assert.equal(registry.get('worker2').isAvailable, true)
 
   const originalFetch = globalThis.fetch
   let request

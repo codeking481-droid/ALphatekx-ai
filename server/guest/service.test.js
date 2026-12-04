@@ -164,7 +164,7 @@ test('guest motion generation does not create a template when no AI provider is 
     })
 
     assert.equal(result.results.motion.status, 'failed')
-    assert.match(result.results.motion.error, /No AI provider returned a usable motion graphic/)
+    assert.match(result.results.motion.error, /Motion generation is unavailable/)
     assert.equal(result.results.motion.downloadUrl, undefined)
     assert.doesNotMatch(result.reply, /Guest test completed: Motion graphic/)
   } finally {

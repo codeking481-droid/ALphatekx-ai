@@ -42,6 +42,8 @@ export default function MessageList({
   hiddenMessageId = null,
   onApprovalDecision,
   onApprovalEdit,
+  onRetry,
+  retryDisabled = false,
 }) {
   const [adsDismissed, setAdsDismissed] = useState(false);
   return (
@@ -53,6 +55,8 @@ export default function MessageList({
               message={message}
               onApprovalDecision={onApprovalDecision}
               onApprovalEdit={onApprovalEdit}
+              onRetry={onRetry}
+              retryDisabled={retryDisabled}
               animateIn={index === messages.length - 1}
             />
           )}

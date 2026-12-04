@@ -153,6 +153,8 @@ export function createProviderRegistry(env = process.env) {
           configured,
           available: provider.isAvailable,
           keysCount: isPooled ? provider.keysCount : (configured ? 1 : 0),
+          healthyKeysCount: isPooled ? provider.healthyKeysCount : (configured && provider.isAvailable !== false ? 1 : 0),
+          coolingDownKeysCount: isPooled ? provider.coolingDownKeysCount : 0,
           lastError: provider.lastError || null,
           secretSource: ['groq', 'openrouter', 'gemini'].includes(provider.id) && configured
             ? 'Set in server environment'
