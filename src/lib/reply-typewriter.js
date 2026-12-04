@@ -38,7 +38,7 @@ export async function typeReply(text, {
   delay = wait,
 } = {}) {
   const characters = Array.from(String(text || ""));
-  if (reducedMotion) {
+  if (reducedMotion || characters.length > 2000) {
     onUpdate(characters.join(""));
     return true;
   }
@@ -49,7 +49,7 @@ export async function typeReply(text, {
     if (signal?.aborted) return false;
 
     const start = index;
-    let end = Math.min(start + 9, characters.length);
+    let end = Math.min(start + 32, characters.length);
     for (let cursor = start; cursor < end; cursor += 1) {
       if (/[,.!?;:\n]/.test(characters[cursor])) {
         end = cursor + 1;
@@ -66,10 +66,10 @@ export async function typeReply(text, {
     if (sentencePause) onThinking(true);
 
     const pause = sentencePause
-      ? 300
+      ? 60
       : /[,;:\n]/.test(lastCharacter)
-        ? 80 + Math.floor(random() * 41)
-        : 27 + Math.floor(random() * 10);
+        ? 20 + Math.floor(random() * 11)
+        : 8 + Math.floor(random() * 5);
     const completed = await delay(pause, signal);
 
     if (sentencePause) onThinking(false);

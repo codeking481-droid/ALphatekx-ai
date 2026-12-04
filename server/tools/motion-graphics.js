@@ -139,7 +139,8 @@ export function registerMotionGraphicsTool({ save = saveUpload, getSavedFile = g
       const savedContent = Buffer.concat(chunks)
       const savedSha256 = createHash('sha256').update(savedContent).digest('hex')
       const expectedSha256 = createHash('sha256').update(file).digest('hex')
-      if (savedContent.length === 0 || savedFile.size_bytes !== savedContent.length ||
+      const recordedSize = Number(savedFile.size_bytes)
+      if (savedContent.length === 0 || !Number.isSafeInteger(recordedSize) || recordedSize !== savedContent.length ||
         savedContent.length !== file.length || savedSha256 !== expectedSha256) {
         throw new Error('The saved animation failed its size or content verification.')
       }

@@ -37,7 +37,7 @@ test('objective prompt supports general tasks and prefers connected tools withou
 
   assert.match(prompt, /Use only connected and available tools from the supplied list/)
   assert.match(prompt, /match tools by the user's intended outcome/)
-  assert.match(prompt, /enumerate every supplied enabled tool/)
+  assert.match(prompt, /summarize tools in short groups with counts/)
   assert.match(prompt, /approval is a step to request and complete/)
   assert.match(prompt, /writing, code examples, explanations, translations, summaries, tables, and plans/)
   assert.match(prompt, /Connected and available tools/)

@@ -1934,21 +1934,24 @@ test('composite request creates no motion template when provider HTML is rejecte
   }
 })
 
-test('capability questions list every enabled tool without planning an action', async () => {
+test('capability questions return a short grouped inventory without planning an action', async () => {
   const database = createDatabase()
   const { registry, calls } = createRegistry()
 
   const result = await request({ database, registry, message: 'What can you do?' })
 
-  assert.match(result.reply, /I can help with writing, research/i)
-  assert.match(result.reply, /Tools available:/)
-  assert.match(result.reply, /web_search/)
-  assert.match(result.reply, /linkedin_post/)
+  assert.match(result.reply, /I have \d+ tools connected\./)
+  assert.match(result.reply, /Web Search \(\d+\) - search public web sources/)
+  assert.match(result.reply, /LinkedIn \(\d+\) - draft, schedule, publish posts/)
+  assert.match(result.reply, /Tell me wetin you want do, I go use the right tool\./)
+  assert.ok(result.reply.length < 1500)
+  assert.ok(result.reply.split('\n').length < 25)
+  assert.doesNotMatch(result.reply, /\[web_search\]|Read-only public web search/)
   assert.equal(calls.length, 0)
   assert.equal(database.state.toolExecutions.length, 0)
 })
 
-test('tool inventory requests show every enabled tool in the current account registry', async () => {
+test('tool inventory requests group enabled tools and detail requests show one group', async () => {
   const unregisterMcpTool = registerTool({
     id: 'mcp:test-server:search_repos',
     name: 'github__search_repos',
@@ -1972,9 +1975,16 @@ test('tool inventory requests show every enabled tool in the current account reg
       skillResolver: async () => [],
     })
 
-    assert.match(result.reply, /Tools available:/)
-    assert.match(result.reply, /github__search_repos/)
-    assert.match(result.reply, /Search repositories on the connected GitHub server/)
+    assert.match(result.reply, /Coder\/GitHub\/Cloudflare \(\d+\) - build, inspect, deploy projects/)
+    assert.doesNotMatch(result.reply, /github__search_repos/)
+    const detail = await request({
+      database,
+      registry,
+      message: 'Show GitHub tools in detail',
+      skillResolver: async () => [],
+    })
+    assert.match(detail.reply, /GitHub tools \(1\)/)
+    assert.match(detail.reply, /github__search_repos: Search repositories on the connected GitHub server/)
     assert.equal(calls.length, 0)
     assert.equal(database.state.toolExecutions.length, 0)
   } finally {
@@ -2026,8 +2036,8 @@ test('the scoped chat request lists that account MCP tools without exposing cred
     return request({ database, registry, message: 'What can you do?' })
   })
 
-  assert.match(result.reply, /search_projects__search_projects/)
-  assert.match(result.reply, /MCP server: search-projects/)
+  assert.match(result.reply, /Other MCP \(1\) - complete connected tasks/)
+  assert.doesNotMatch(result.reply, /search_projects__search_projects/)
   assert.doesNotMatch(result.reply, /server-secret/)
   assert.equal(calls.length, 0)
 })

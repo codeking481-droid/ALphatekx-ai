@@ -199,7 +199,7 @@ export async function processChatRequest({
   const registeredTools = connectedToolContext.tools.filter(({ id }) =>
     computerMode !== 'biz' || !id.startsWith('computer_'))
   if (isToolInventoryRequest(intentMessage)) {
-    const reply = formatBizCapabilities(registeredTools)
+    const reply = formatRequestedCapabilities(intentMessage, registeredTools)
     return persistRecentHistoryReply({
       userId,
       requestId,
@@ -2067,11 +2067,73 @@ function formatAvailableTools(tools) {
 }
 
 function formatBizCapabilities(tools) {
-  const capabilities = [
-    'I can help with writing, research, explanations, planning, coding, files, and other tasks supported by the tools connected to this account.',
-    formatAvailableTools(tools),
-  ]
-  return capabilities.join('\n\n')
+  const groups = new Map()
+  for (const tool of tools) {
+    const group = getCapabilityGroup(tool)
+    if (!groups.has(group)) groups.set(group, [])
+    groups.get(group).push(tool)
+  }
+  const lines = [`I have ${tools.length} tools connected.`]
+  for (const [group, items] of groups) {
+    lines.push(`${group} (${items.length}) - ${getCapabilitySummary(group)}`)
+  }
+  lines.push('Tell me wetin you want do, I go use the right tool.')
+  return lines.join('\n')
+}
+
+function formatRequestedCapabilities(message, tools) {
+  const detailGroup = /\b(?:show|list|describe)\b.{0,30}\b(image|gmail|linkedin|computer|browser|coder|github|cloudflare|files?|skills?|motion|automation|search|time|calendar|sheets|drive|context7|wiki)\b.{0,30}\b(?:tools?|detail|full)\b/i.exec(message)
+  if (detailGroup) {
+    const requested = detailGroup[1].toLowerCase()
+    const matches = tools.filter((tool) => getCapabilityGroup(tool).toLowerCase().includes(requested))
+    if (!matches.length) return `No ${detailGroup[1]} tools are connected and enabled right now.`
+    return [`${detailGroup[1]} tools (${matches.length}):`, ...matches.map((tool) =>
+      `- ${tool.name}: ${tool.description}`)].join('\n')
+  }
+  if (/\bshow\s+all\s+tools\s+full\b/i.test(message)) {
+    const pageMatch = /\bpage\s+(\d+)\b/i.exec(message)
+    const page = Math.max(1, Number(pageMatch?.[1] || 1))
+    const pageSize = 10
+    const start = (page - 1) * pageSize
+    const items = tools.slice(start, start + pageSize)
+    const lines = [`All tools, page ${page} of ${Math.max(1, Math.ceil(tools.length / pageSize))} (${tools.length} total):`,
+      ...items.map((tool) => `- ${tool.name} [${tool.id}]: ${tool.description}`)]
+    if (start + items.length < tools.length) lines.push(`Ask “Show all tools full page ${page + 1}” for the next page.`)
+    return lines.join('\n')
+  }
+  return formatBizCapabilities(tools)
+}
+
+const CAPABILITY_GROUPS = [
+  ['Gmail', /gmail|email|inbox/i, 'read, draft, send mail'],
+  ['LinkedIn', /linkedin/i, 'draft, schedule, publish posts'],
+  ['Image MCP', /image|video|audio|3d|media generation/i, 'image, video, audio, 3D'],
+  ['Context7', /context7/i, 'search library documentation'],
+  ['Wiki', /wikipedia|wiki/i, 'search encyclopedia articles'],
+  ['Computer', /^(computer_|biz_computer)/i, 'control approved local actions'],
+  ['Browser', /browser|biz_browser/i, 'browse and inspect websites'],
+  ['Coder/GitHub/Cloudflare', /coder|github|cloudflare/i, 'build, inspect, deploy projects'],
+  ['Files', /^file_/i, 'read, list, create files'],
+  ['Skills', /^skill_/i, 'find, load, manage skills'],
+  ['Motion', /motion.graphics|animation/i, 'create animated HTML graphics'],
+  ['Automation', /automation|schedule/i, 'schedule and manage tasks'],
+  ['Web Search', /web.search|tavily|brave/i, 'search public web sources'],
+  ['Time', /time|clock/i, 'check current time'],
+  ['Calendar', /calendar|meeting|event/i, 'read and manage events'],
+  ['Sheets', /sheets|spreadsheet/i, 'read and update spreadsheets'],
+  ['Drive', /drive|document/i, 'find and read documents'],
+]
+
+function getCapabilityGroup(tool) {
+  const source = `${tool.connector || ''} ${tool.mcpServerName || ''} ${tool.name || ''} ${tool.id || ''} ${tool.description || ''}`
+  for (const [group, pattern] of CAPABILITY_GROUPS) {
+    if (pattern.test(source)) return group
+  }
+  return tool.connector === 'mcp' ? 'Other MCP' : 'Other tools'
+}
+
+function getCapabilitySummary(group) {
+  return CAPABILITY_GROUPS.find(([name]) => name === group)?.[2] || 'complete connected tasks'
 }
 
 function findExplicitToolRequest(message, tools) {
@@ -2985,6 +3047,9 @@ function renderIncompleteExecution(report, planGraph, externalActionUnverified) 
     if (task.status === 'uncertain') {
       return `- Task ${taskLabel}: the action outcome is uncertain; it was not retried. Human reconciliation is required.`
     }
+    const plannedTask = planGraph.tasks.find((item) => item.id === task.taskId)
+    const motionFailure = task.status === 'failed' && plannedTask?.requiredInputs.some((input) => input.toolId === 'motion_graphics_create')
+    if (motionFailure) return `- Task ${taskLabel}: failed — the saved animation did not match the generated file during verification.`
     return `- Task ${taskLabel}: ${task.status}${task.error || task.verificationFailure ? ` — ${task.error || task.verificationFailure}` : ''}.`
   })
   const heading = report.status === 'uncertain'
@@ -2997,8 +3062,13 @@ function renderIncompleteExecution(report, planGraph, externalActionUnverified) 
         ? 'Execution is awaiting required user input; I cannot report this work as complete.'
         : 'Execution did not complete successfully; I cannot report this work as complete.'
   const failedTask = report.tasks.find((task) => task.status === 'failed')
+  const motionFailed = failedTask && planGraph.tasks.find((task) => task.id === failedTask.taskId)
+    ?.requiredInputs.some((input) => input.toolId === 'motion_graphics_create')
+  const failureReason = motionFailed
+    ? 'the saved animation did not match the generated file during verification'
+    : failedTask?.error || failedTask?.verificationFailure || 'the task did not return a confirmed result'
   const nextStep = failedTask
-    ? `\nFailed: ${failedTask.error || failedTask.verificationFailure || 'the task did not return a confirmed result'}. Next step: check the relevant connection and inspect the tool error before retrying. I can still help prepare or revise the content here.`
+    ? `\nFailed: ${failureReason}. Next step: ${motionFailed ? 'I can regenerate the animation and verify the saved file again.' : 'check the relevant connection and inspect the tool error before retrying.'} I can still help prepare or revise the content here.`
     : ''
   const actionStatus = externalActionUnverified && report.status !== 'awaiting_approval'
     ? `\n${renderUnverifiedExternalAction(report)}`

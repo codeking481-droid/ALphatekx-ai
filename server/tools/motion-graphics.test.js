@@ -1,5 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { Readable } from 'node:stream'
 import { buildPlanMessages, createFallbackToolPlan, parsePlanGraph } from '../intelligence/plan-graph.js'
 import { getTool } from './registry.js'
 import {
@@ -43,6 +44,30 @@ test('motion graphic validation allows inert metadata and script identifiers whi
   assert.equal(isSafeMotionHtml(animatedHtml), true)
   assert.equal(isSafeMotionHtml(activeMetaHtml), false)
   assert.equal(isSafeMotionHtml(animatedHtml.replace('</body>', '<a href="javascript:alert(1)">open</a></body>')), false)
+})
+
+test('motion graphic verification accepts PostgreSQL BIGINT size strings', async () => {
+  const id = '123e4567-e89b-42d3-a456-426614174000'
+  let savedBytes
+  const unregister = registerMotionGraphicsTool({
+    save: async ({ file }) => {
+      savedBytes = Buffer.from(file.buffer)
+      return { id, name: file.originalname, url: `/api/files/${id}`, size: file.size }
+    },
+    getSavedFile: async () => ({ mime_type: 'text/html', size_bytes: String(savedBytes.length), stream: Readable.from([savedBytes]) }),
+  })
+  try {
+    const tool = getTool('motion_graphics_create')
+    const result = await tool.execute({
+      input: { filename: 'biz-intro.html', html: '<!doctype html><html><head></head><body><style>@keyframes fade{to{opacity:1}}body{animation:fade 1s}</style></body></html>' },
+      userId: 'user-1',
+      database: {},
+    })
+    assert.equal(result.size, savedBytes.length)
+    assert.equal(tool.verifyResult(result), true)
+  } finally {
+    unregister()
+  }
 })
 
 test('motion plans reject missing or unsafe generated HTML rather than silently using a template', () => {
