@@ -57,6 +57,46 @@ test('planner requests a structured graph and validates model-generated output',
   assert.match(invocation.messages[0].content, /Return the whole graph wrapped as/)
 })
 
+test('planner deterministically selects Biz Browser for a direct website and pricing request', async () => {
+  let modelCalls = 0
+  const provider = {
+    id: 'planner-provider',
+    model: 'planner-model',
+    capabilities: { structuredOutput: true },
+    async generate() { modelCalls += 1; return { text: '{}' } },
+  }
+  const browserTool = registerTool({
+    id: 'biz_browser_browse',
+    name: 'Browse with Biz Computer',
+    description: 'Open public websites in an isolated browser.',
+    inputSchema: {
+      type: 'object',
+      properties: { topic: { type: 'string' }, url: { type: 'string' }, action: { type: 'string' } },
+      required: ['topic', 'url', 'action'],
+      additionalProperties: false,
+    },
+    permissions: ['tool:approved'],
+    requiresApproval: true,
+    validate: (input) => Boolean(input?.url),
+    execute: async () => ({}),
+  })
+  try {
+    const result = await createPlanGraph({ list: () => [], get: () => null }, provider, {
+      message: 'Open muse.ai and tell me pricing.',
+      objective: { goal: 'Open muse.ai and report live pricing.' },
+      allowedToolIds: ['biz_browser_browse'],
+      requiresExternalAction: true,
+      userId: 'user-1',
+      database: { async query() { return { rowCount: 1 } } },
+    })
+    assert.equal(modelCalls, 0)
+    assert.equal(result.planGraph.tasks[0].requiredInputs[0].toolId, 'biz_browser_browse')
+    assert.equal(result.planGraph.tasks[0].toolInput.url, 'https://muse.ai')
+  } finally {
+    browserTool()
+  }
+})
+
 test('motion graphics are generated as standalone HTML, then validated as an animation tool task', async () => {
   const unregister = registerMotionGraphicsTool()
   try {

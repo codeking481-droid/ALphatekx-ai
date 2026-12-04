@@ -70,6 +70,10 @@ export function parseWebSearchRequest(message, { context = {} } = {}) {
   if (/^\s*(?:please\s+)?(?:(?:what(?:'s| is)\s+)?(?:the\s+)?(?:latest|current|fresh|recent)\s+(?:news|updates|information|developments)|what happened (?:today|this week))\b/i.test(message)) {
     return makeWebSearchIntent(message.trim())
   }
+  if (/\b(?:price|pricing|cost|rate|quote|exchange\s+rate)\b/i.test(message) &&
+    /\b(?:today|current|currently|latest|live|right\s+now|now)\b/i.test(message)) {
+    return makeWebSearchIntent(message.trim())
+  }
   return null
 }
 

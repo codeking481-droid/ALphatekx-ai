@@ -519,8 +519,10 @@ export async function processChatRequest({
     typeof scheduleIntent.scheduledAt === 'string'
   const generatedAnimationRequest = !explicitMcpRequest && isMotionGraphicsRequest(intentMessage, context.messages)
   const htmlArtifactRequest = !generatedAnimationRequest && isHtmlArtifactRequest(intentMessage)
-  const embeddedBrowserIntent = parseEmbeddedBizBrowserRequest(intentMessage)
-  const explicitBizBrowserRequest = /\b(?:your|biz(?:'s)?|own)\s+browser\b/i.test(intentMessage)
+  const embeddedBrowserIntent = parseEmbeddedBizBrowserRequest(intentMessage) ||
+    parsePublicWebsiteDomainRequest(intentMessage)
+  const explicitBizBrowserRequest = /\b(?:your|biz(?:'s)?|own)\s+browser\b/i.test(intentMessage) ||
+    isPublicWebsiteRequest(intentMessage)
   const compositeBizTaskRequested = Boolean(
     generatedAnimationRequest &&
     linkedinPostIntent?.kind === 'compose' &&
@@ -1065,7 +1067,7 @@ export async function processChatRequest({
         })
       : bizBrowserIntent?.topic
       ? {
-          planGraph: createBizBrowserPlan(bizBrowserIntent),
+          planGraph: validatePlanGraph(createBizBrowserPlan(bizBrowserIntent), { allowedToolIds }),
           provider: activeProvider,
           model: activeProvider.model,
           fallbackUsed: false,
@@ -1284,8 +1286,10 @@ export async function processChatRequest({
     : null
   const bizBrowserOutput = getBizBrowserOutput(planGraph, executionReport)
   const bizBrowserScreenshot = getBizBrowserScreenshot(bizBrowserOutput)
-  const bizBrowserReply = bizBrowserIntent?.topic && executionReport?.complete
-    ? renderBizBrowserResult(bizBrowserOutput, intentMessage)
+  const bizBrowserReply = bizBrowserIntent?.topic
+    ? executionReport?.complete
+      ? renderBizBrowserResult(bizBrowserOutput, intentMessage)
+      : renderBizBrowserFailure(executionReport, bizBrowserIntent)
     : null
   const compositeReply = compositeBizTask
     ? renderCompositeBizProgress(planGraph, executionReport, scheduleIntent, motionGenerationFailureMessage)
@@ -1758,7 +1762,9 @@ export async function resumeExecutionAfterApproval({
   }
   const denied = approvalResult?.status === 'denied' ||
     stored.approval_status === 'denied' || stored.tool_status === 'cancelled'
-  if (!denied && (stored.approval_status !== 'approved' || stored.tool_status !== 'completed' ||
+  const failedOutcome = stored.approval_status === 'approved' && stored.tool_status === 'failed' &&
+    approvalResult?.status === 'failed'
+  if (!denied && !failedOutcome && (stored.approval_status !== 'approved' || stored.tool_status !== 'completed' ||
     !['verified', 'executed'].includes(approvalResult?.status))) {
     throw Object.assign(new Error('Approved action outcome is not available for safe continuation.'), { status: 409 })
   }
@@ -1780,6 +1786,9 @@ export async function resumeExecutionAfterApproval({
         output: approvalResult.result,
         verification: approvalResult.verification,
         verificationFailure: approvalResult.verificationFailure,
+        ...(approvalResult.status === 'failed'
+          ? { error: typeof approvalResult.error === 'string' ? approvalResult.error : 'The approved tool execution failed.' }
+          : {}),
         evidence: approvalResult.evidence,
         agentRunId: stored.agent_run_id,
       }
@@ -1813,8 +1822,13 @@ export async function resumeExecutionAfterApproval({
   const bizBrowserOutput = getBizBrowserOutput(continuation.planGraph, executionReport)
   const bizBrowserScreenshot = getBizBrowserScreenshot(bizBrowserOutput)
   const compositeReply = renderCompositeBizProgress(continuation.planGraph, executionReport)
-  const bizBrowserReply = executionReport.complete
-    ? renderBizBrowserResult(bizBrowserOutput)
+  const browserTaskExists = continuation.planGraph?.tasks.some((task) =>
+    task.requiredInputs.some((input) => input.kind === 'tool_output' && input.toolId === 'biz_browser_browse'))
+  const browserIntent = browserTaskExists ? { topic: 'the requested website' } : null
+  const bizBrowserReply = browserTaskExists
+    ? executionReport.complete
+      ? renderBizBrowserResult(bizBrowserOutput)
+      : renderBizBrowserFailure(executionReport, browserIntent)
     : null
   const approvedImageTool = getTool(stored.tool_id)
   const imageMcpReply = executionReport.complete && approvedImageTool?.connector === 'mcp' &&
@@ -2251,8 +2265,11 @@ function parseBizBrowserRequest(message) {
   const openBrowser = /^(?:please\s+)?open\s+(?:the\s+)?browser\s*[.!?]*$/i.test(cleaned)
   if (openBrowser) return { action: 'open', topic: null, url: null }
   const open = /^(?:please\s+)?(?:open|go\s+to|visit|navigate\s+to|browse|search\s+and\s+open|check\s+(?:out\s+)?)\s+(.+?)\s*[.!?]*$/i.exec(cleaned)
-  if (!open) return null
-  const topic = open[1]
+  const request = open || (/^(?:please\s+)?(?:check|fetch)\s+(?:the\s+)?(?:live\s+)?(?:pricing|prices?|costs?)\s+(?:of|for|on)\s+(.+?)\s*[.!?]*$/i.exec(cleaned))
+  if (!request) return null
+  const topic = request[1]
+    .replace(/\s+(?:and\s+)?(?:tell\s+me|show\s+me|what(?:'s|\s+is))\s+(?:the\s+)?(?:pricing|price|costs?|plans?).*$/i, '')
+    .replace(/[.!?; ,]+$/g, '')
     .replace(/^\s*(?:the\s+)?(?:website|site|page)\s+/i, '')
     .replace(/[.!?;,\s]+$/g, '')
     .trim()
@@ -2262,6 +2279,36 @@ function parseBizBrowserRequest(message) {
     topic: topic.slice(0, 400),
     ...(normalizeBizBrowserUrl(topic) ? { url: normalizeBizBrowserUrl(topic) } : {}),
   }
+}
+
+function isPublicWebsiteRequest(message) {
+  if (typeof message !== 'string') return false
+  const asksForWebsite = /\b(?:open|browse|visit|go\s+to|navigate\s+to|check(?:\s+out)?|fetch|screenshot)\b/i.test(message)
+  const containsDomain = /\b(?:https?:\/\/)?(?:[a-z0-9-]+\.)+[a-z]{2,}(?:\/[^\s,;!?]*)?/i.test(message)
+  const liveInfo = /\b(?:pricing|price|cost|plans?|features?|news|today|current|latest|live\s+data)\b/i.test(message)
+  return asksForWebsite && containsDomain || liveInfo && /\b(?:today|current|latest|live|now)\b/i.test(message)
+}
+
+function parsePublicWebsiteDomainRequest(message) {
+  if (!isPublicWebsiteRequest(message)) return null
+  const match = /\b((?:https?:\/\/)?(?:[a-z0-9-]+\.)+[a-z]{2,}(?:\/[^\s,;!?]*)?)/i.exec(message)
+  if (!match) return null
+  const topic = match[1].replace(/[).]+$/g, '')
+  const url = normalizeBizBrowserUrl(topic)
+  return url ? { action: 'open', topic, url } : null
+}
+
+function renderBizBrowserFailure(executionReport, intent) {
+  if (executionReport?.status === 'awaiting_approval' || executionReport?.tasks?.some((task) => task.status === 'awaiting_approval')) {
+    return `Biz Browser is waiting for your approval to open ${intent.topic}. After approval, I will return the visited URL, extracted page text, and screenshot. I have no verified pricing yet.`
+  }
+  const failure = executionReport?.tasks?.find((task) => task.status === 'failed' || task.error)?.error
+  const reason = typeof failure === 'string' && failure.trim()
+    ? failure.trim().slice(0, 300)
+    : executionReport?.status === 'awaiting_approval'
+      ? 'navigation is waiting for your approval'
+      : 'the browser did not return a verified page result'
+  return `Browser tool fail because ${reason}. I did not receive verified page content, so I cannot confirm its pricing. Try again, or I fit use web_search now. I can also help you find the exact pricing page for ${intent.topic}.`
 }
 
 function parseEmbeddedBizBrowserRequest(message) {
@@ -2335,7 +2382,7 @@ function createBizBrowserPlan(intent) {
       }],
       dependencies: [],
       expectedOutput: 'Page text, source URL, and evidence about whether a free plan is available; Biz Computer Live Video is shown in Chat when available.',
-      acceptanceCriteria: ['The public result URL is verified and page text and evidence come from the browser tool.'],
+      acceptanceCriteria: ['The public result URL, page title, extracted page text, and screenshot are verified and come from the browser tool.'],
       riskClassification: 'medium',
       requiredCapability: 'tool_execution',
       specialistRole: 'execution',
@@ -2617,7 +2664,11 @@ function renderFileWriteResult(artifact) {
 }
 
 function renderBizBrowserResult(result, request = '') {
-  if (!result || typeof result.url !== 'string') return null
+  if (!result) return null
+  if (typeof result.url !== 'string' || typeof result.title !== 'string' ||
+    typeof result.screenshot !== 'string') {
+    return 'Browser tool fail because it did not return a verified URL, page title, and screenshot. I cannot confirm live details without that evidence. Try again, or I fit use web_search now.'
+  }
   const evidence = Array.isArray(result.free_evidence) && result.free_evidence.length
     ? result.free_evidence.map((line) => `- ${line}`).join('\n')
     : ''
@@ -2627,11 +2678,12 @@ function renderBizBrowserResult(result, request = '') {
   const heading = /\b(?:price|pricing|cost|plan|subscription)\b/i.test(request)
     ? 'Pricing evidence from the opened page:'
     : 'Page evidence:'
+  const pricingRequest = /\b(?:price|pricing|cost|plan|subscription)\b/i.test(request)
   const details = evidence
     ? `${heading}\n${evidence}`
     : excerpt
-      ? `Page text excerpt:\n${excerpt}`
-      : 'The page opened, but no readable page text was returned.'
+      ? `Page text excerpt:\n${excerpt}${pricingRequest ? '\n\nNo pricing evidence appeared in the extracted page text, so I cannot confirm a price.' : ''}`
+      : `The page opened, but no readable page text was returned.${pricingRequest ? ' No pricing can be confirmed.' : ''}`
   const screenshotProof = getBizBrowserScreenshot(result)
     ? 'A real page screenshot is attached in chat.'
     : 'The browser did not return a screenshot.'

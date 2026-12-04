@@ -71,6 +71,34 @@ test('Biz Browser reports the executable and Chromium launch diagnostics', async
   assert.match(diagnostics[0][2].chromiumOutput, /libnss3\.so/)
 })
 
+test('Biz Browser falls back to installed Chrome when bundled Chromium cannot launch', async () => {
+  let launchOptions
+  const inspectedPaths = []
+  const browser = { close: async () => {} }
+  const launched = await launchBizChromium({
+    chromium: {
+      executablePath: () => 'bundled-chromium.exe',
+      launch: async (options) => { launchOptions = options; return browser },
+    },
+    env: {},
+    inspectExecutable: async (executablePath) => {
+      inspectedPaths.push(executablePath)
+      if (executablePath === 'bundled-chromium.exe') throw new Error('bundled Chromium failed')
+      return { stdout: 'Google Chrome 143', stderr: '' }
+    },
+    findSystemExecutable: async () => 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
+    reportError: () => {},
+  })
+
+  assert.equal(launched, browser)
+  assert.deepEqual(inspectedPaths, [
+    'bundled-chromium.exe',
+    'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
+  ])
+  assert.equal(launchOptions.executablePath, 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe')
+  assert.equal(launchOptions.headless, true)
+})
+
 test('Biz Browser surfaces missing Chromium libraries before attempting browser launch', async () => {
   let launched = false
   const diagnostics = []
@@ -86,6 +114,7 @@ test('Biz Browser surfaces missing Chromium libraries before attempting browser 
       },
       env: {},
       inspectExecutable: async () => { throw missingLibrary },
+      findSystemExecutable: async () => null,
       reportError: (...entry) => diagnostics.push(entry),
     }),
     /Chromium stderr: error while loading shared libraries: libnss3\.so/,

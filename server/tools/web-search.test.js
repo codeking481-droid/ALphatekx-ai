@@ -47,6 +47,8 @@ test('web search asks for a topic instead of inventing an empty-query search', (
     clarificationQuestion: null,
   })
   assert.equal(parseWebSearchRequest('fresh news about AI')?.query, 'fresh news about AI')
+  assert.equal(parseWebSearchRequest('What is the price of gold today?')?.query, 'What is the price of gold today?')
+  assert.equal(parseWebSearchRequest('Current price of Bitcoin right now')?.query, 'Current price of Bitcoin right now')
   assert.deepEqual(parseWebSearchRequest('SkinSnap competitors', {
     context: {
       pendingQuestion: {

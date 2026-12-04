@@ -1,5 +1,6 @@
 import { execFile } from 'node:child_process'
 import { lookup } from 'node:dns/promises'
+import { access } from 'node:fs/promises'
 import { isIP } from 'node:net'
 import { chromium as playwrightChromium } from 'playwright-core'
 import Jimp from 'jimp'
@@ -923,6 +924,7 @@ export async function launchBizChromium({
   env = process.env,
   reportError = log,
   inspectExecutable = inspectChromiumExecutable,
+  findSystemExecutable = findInstalledChromiumExecutable,
 } = {}) {
   const launchOutput = []
   let executablePath = null
@@ -938,12 +940,23 @@ export async function launchBizChromium({
   try {
     const overridePath = env.PLAYWRIGHT_CHROMIUM_PATH?.trim()
     executablePath = overridePath || chromium.executablePath()
-    const executableDiagnostics = await inspectExecutable(executablePath)
+    let useExplicitExecutable = Boolean(overridePath)
+    let executableDiagnostics
+    try {
+      executableDiagnostics = await inspectExecutable(executablePath)
+    } catch (bundledError) {
+      if (overridePath) throw bundledError
+      const systemExecutable = await findSystemExecutable()
+      if (!systemExecutable) throw bundledError
+      executablePath = systemExecutable
+      useExplicitExecutable = true
+      executableDiagnostics = await inspectExecutable(executablePath)
+    }
     if (executableDiagnostics.stderr?.trim()) {
       launchOutput.push(`Chromium stderr: ${executableDiagnostics.stderr.trim()}`)
     }
     return await chromium.launch({
-      ...(overridePath ? { executablePath: overridePath } : {}),
+      ...(useExplicitExecutable ? { executablePath } : {}),
       headless: true,
       logger,
     })
@@ -965,6 +978,29 @@ export async function launchBizChromium({
       { cause: error },
     )
   }
+}
+
+async function findInstalledChromiumExecutable() {
+  const candidates = process.platform === 'win32'
+    ? [
+        `${process.env.PROGRAMFILES || 'C:\\Program Files'}\\Google\\Chrome\\Application\\chrome.exe`,
+        `${process.env['PROGRAMFILES(X86)'] || 'C:\\Program Files (x86)'}\\Google\\Chrome\\Application\\chrome.exe`,
+        `${process.env.LOCALAPPDATA || ''}\\Google\\Chrome\\Application\\chrome.exe`,
+        `${process.env.PROGRAMFILES || 'C:\\Program Files'}\\Microsoft\\Edge\\Application\\msedge.exe`,
+      ]
+    : process.platform === 'darwin'
+      ? ['/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge']
+      : ['/usr/bin/chromium', '/usr/bin/chromium-browser', '/usr/bin/google-chrome', '/usr/bin/google-chrome-stable', '/usr/bin/microsoft-edge']
+  for (const candidate of candidates) {
+    if (!candidate) continue
+    try {
+      await access(candidate)
+      return candidate
+    } catch {
+      // Keep checking the known system browser locations.
+    }
+  }
+  return null
 }
 
 async function inspectChromiumExecutable(executablePath) {

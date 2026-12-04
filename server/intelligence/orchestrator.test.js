@@ -763,6 +763,64 @@ test('Biz Computer browser requests route directly to the approval-gated browser
   }
 })
 
+test('browser failure for live pricing gives the true failure and never synthesizes a price', async () => {
+  const unregisterBrowser = registerTool({
+    id: 'biz_browser_browse',
+    name: 'Browse with Biz Computer',
+    description: 'Open public websites in an isolated browser.',
+    inputSchema: {
+      type: 'object',
+      properties: { topic: { type: 'string' }, url: { type: 'string' } },
+      required: ['topic', 'url'],
+      additionalProperties: false,
+    },
+    permissions: ['tool:approved'],
+    requiresApproval: true,
+    validate: (input) => Boolean(input?.url),
+    execute: async () => { throw new Error('Chromium launch failed: executable missing.') },
+  })
+  try {
+    const database = createDatabase()
+    const { registry, calls } = createRegistry()
+    const result = await request({
+      database,
+      registry,
+      message: 'Open muse.ai and tell me pricing.',
+    })
+    const approval = database.state.approvals[0]
+    const execution = database.state.toolExecutions[0]
+    const run = database.state.agentRuns[0]
+    database.state.pendingApprovalContext = {
+      approval_status: 'approved',
+      tool_status: 'failed',
+      tool_id: execution.toolId,
+      tool_input: execution.input,
+      agent_run_id: run.id,
+      agent_status: 'running',
+      input: run.input,
+    }
+    const completed = await resumeExecutionAfterApproval({
+      userId: USER_ID,
+      approvalId: approval.id,
+      approvalResult: {
+        status: 'failed',
+        error: 'Chromium launch failed: executable missing.',
+        evidence: [{ kind: 'tool_execution', toolId: 'biz_browser_browse', status: 'failed' }],
+        agentRunId: run.id,
+      },
+      registry,
+      database,
+    })
+    assert.match(completed.reply, /Browser tool fail because .*Chromium launch failed/i)
+    assert.match(completed.reply, /I cannot confirm its pricing/i)
+    assert.match(completed.reply, /web_search now/i)
+    assert.doesNotMatch(completed.reply, /\$\s?\d/)
+    assert.equal(calls.some((call) => call.stage === 'synthesis'), false)
+  } finally {
+    unregisterBrowser()
+  }
+})
+
 test('Biz Computer sends bare domains directly to the browser and routes follow-up clicks to the current page', async () => {
   const unregisterBrowser = registerTool({
     id: 'biz_browser_browse',
@@ -813,6 +871,28 @@ test('Biz Computer sends bare domains directly to the browser and routes follow-
     assert.equal(explicitBrowser.execution.status, 'awaiting_approval')
     assert.equal(explicitBrowserDatabase.state.toolExecutions[0].toolId, 'biz_browser_browse')
     assert.equal(explicitBrowserDatabase.state.toolExecutions[0].input.url, 'https://muse.ai/')
+
+    const implicitBrowserDatabase = createDatabase()
+    const { registry: implicitBrowserRegistry, calls: implicitBrowserCalls } = createRegistry()
+    const implicitBrowser = await request({
+      database: implicitBrowserDatabase,
+      registry: implicitBrowserRegistry,
+      message: 'Open muse.ai and tell me pricing.',
+    })
+    assert.equal(implicitBrowser.execution.status, 'awaiting_approval')
+    assert.equal(implicitBrowserDatabase.state.toolExecutions[0].toolId, 'biz_browser_browse')
+    assert.equal(implicitBrowserDatabase.state.toolExecutions[0].input.url, 'https://muse.ai/')
+    assert.equal(implicitBrowserCalls.some((call) => call.stage === 'planning'), false)
+
+    const pricingCheckDatabase = createDatabase()
+    const { registry: pricingCheckRegistry } = createRegistry()
+    await request({
+      database: pricingCheckDatabase,
+      registry: pricingCheckRegistry,
+      message: 'Check pricing on muse.ai.',
+    })
+    assert.equal(pricingCheckDatabase.state.toolExecutions[0].toolId, 'biz_browser_browse')
+    assert.equal(pricingCheckDatabase.state.toolExecutions[0].input.url, 'https://muse.ai/')
 
     const actionDatabase = createDatabase()
     const { registry: actionRegistry } = createRegistry()

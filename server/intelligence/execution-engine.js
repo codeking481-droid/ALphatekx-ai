@@ -67,7 +67,7 @@ export async function executePlanGraph({
   if (approvedTaskResult) {
     const state = states.get(approvedTaskResult.taskId)
     if (!state || state.status !== 'awaiting_approval' ||
-      !['verified', 'executed', 'cancelled'].includes(approvedTaskResult.status)) {
+      !['verified', 'executed', 'failed', 'cancelled'].includes(approvedTaskResult.status)) {
       throw new Error('Approved action does not match a task awaiting approval.')
     }
     state.agentRunId = approvedTaskResult.agentRunId || state.agentRunId
@@ -82,6 +82,9 @@ export async function executePlanGraph({
       if (approvedTaskResult.status === 'verified') {
         transition(state, 'verified')
         outputs.set(state.taskId, state.output)
+      } else if (approvedTaskResult.status === 'failed') {
+        state.error = approvedTaskResult.error || 'The approved tool execution failed.'
+        transition(state, 'failed')
       } else {
         state.verificationFailure = approvedTaskResult.verificationFailure || 'The tool result was not verified.'
       }

@@ -16,7 +16,7 @@ export function registerBizBrowserTool(options = {}) {
   return registerTool({
     id: 'biz_browser_browse',
     name: 'Browse with Biz Computer',
-    description: 'Open a supplied public HTTPS URL directly, search for a site by name, or click, type, scroll, and capture a screenshot on the last-opened public page. Exact URLs are never searched or replaced by similar-name sites. Browser actions are approval-gated and remain limited to public HTTPS.',
+    description: 'Use for requests to open, visit, browse, or inspect a public website, including current prices, pricing plans, features, news, or other live page details. Open a supplied public HTTPS URL directly, search for a site by name, or click, type, scroll, and capture a screenshot on the last-opened page. Return only the actual visited URL, page title, extracted page text, pricing evidence, and screenshot from the browser. Never answer live site facts from memory. Exact URLs are never searched or replaced by similar-name sites. Browser actions are approval-gated and limited to public HTTPS.',
     inputSchema: {
       type: 'object',
       properties: {

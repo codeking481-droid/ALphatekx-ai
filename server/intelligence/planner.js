@@ -4,6 +4,7 @@ import {
   createFallbackToolPlan,
   parsePlanGraph,
   PLAN_GRAPH_SCHEMA,
+  validatePlanGraph,
 } from './plan-graph.js'
 import { getTool } from '../tools/registry.js'
 import {
@@ -25,6 +26,20 @@ export async function createPlanGraph(registry, provider, {
   skill = null,
   toolContext = {},
 }) {
+  const browserIntent = inferBrowserIntent(message)
+  if (browserIntent && Array.isArray(allowedToolIds) && allowedToolIds.includes('biz_browser_browse')) {
+    return {
+      planGraph: validatePlanGraph(createBrowserPlan(browserIntent), {
+        allowedToolIds,
+      }),
+      provider,
+      model: provider.model,
+      usage: null,
+      fallbackUsed: false,
+      fallbackTrace: null,
+      usedLocalFallbackPlan: true,
+    }
+  }
   const request = {
     messages: buildPlanMessages({ message, objective, contextMessages, attachmentContext, allowedToolIds, toolContext }),
     ...(provider.capabilities?.structuredOutput ? { jsonSchema: PLAN_GRAPH_SCHEMA } : {}),
@@ -118,6 +133,38 @@ export async function createPlanGraph(registry, provider, {
     usage: result.usage || completion.result.usage || null,
     fallbackUsed,
     fallbackTrace,
+  }
+}
+
+function inferBrowserIntent(message) {
+  if (typeof message !== 'string') return null
+  const match = /\b(?:open|browse|visit|go\s+to|check(?:\s+out)?)\s+(?:(?:the\s+)?(?:website|site)\s+)?((?:https?:\/\/)?(?:[a-z0-9-]+\.)+[a-z]{2,}(?:\/[^\s,;!?]*)?)/i.exec(message)
+  if (!match) return null
+  const topic = match[1].replace(/[).]+$/g, '')
+  return { topic, url: /^https?:\/\//i.test(topic) ? topic : `https://${topic}`, action: 'open' }
+}
+
+function createBrowserPlan(intent) {
+  return {
+    tasks: [{
+      id: 'browse-public-site',
+      description: `Open ${intent.url} in Biz Browser and return verified page content and screenshot.`,
+      type: 'tool',
+      requiredInputs: [{
+        kind: 'tool_output',
+        description: 'Verified website URL, title, extracted page text, and screenshot.',
+        toolId: 'biz_browser_browse',
+      }],
+      dependencies: [],
+      expectedOutput: 'Verified public page content and screenshot.',
+      acceptanceCriteria: ['Page URL, title, text, and screenshot are returned by Biz Browser.'],
+      riskClassification: 'medium',
+      requiredCapability: 'tool_execution',
+      specialistRole: 'execution',
+      maxAttempts: 1,
+      completionConditions: ['Biz Browser returns a verified result.'],
+      toolInput: { topic: intent.topic, url: intent.url, action: 'open' },
+    }],
   }
 }
 
