@@ -61,6 +61,44 @@ export function matchToolsByIntent(message, tools = []) {
   }
 }
 
+export function matchMediaToolsByIntent(mediaType, tools = []) {
+  const music = mediaType === 'music'
+  const mediaPattern = music
+    ? /music|audio|song|soundtrack|track/i
+    : /video|film|movie|clip|mp4/i
+  const actionPattern = /generate|create|make|compose|produce|record|render|build/i
+  const excludedMusicPattern = /isolate|speech|transcri|separate|stem|voice/i
+  const scores = tools.filter((tool) => tool.connector === 'mcp').map((tool) => {
+    const toolName = String(tool.mcpToolName || tool.name || tool.id || '')
+    const serverName = String(tool.mcpServerName || '')
+    const description = String(tool.description || '')
+    const source = `${toolName} ${serverName} ${description}`
+    const compactName = toolName.toLowerCase().replace(/_[a-f0-9]{8}$/i, '').replace(/[^a-z0-9]/g, '')
+    if (!mediaPattern.test(source) || (music && excludedMusicPattern.test(toolName))) return null
+
+    let score = 0
+    const evidence = []
+    if (music && /music|audio/i.test(serverName)) { score += 100; evidence.push('server:music-audio') }
+    if (!music && /video|film/i.test(serverName)) { score += 100; evidence.push('server:video') }
+    if (/music|audio|song|soundtrack|track/i.test(toolName)) { score += 24; evidence.push('tool:music-audio') }
+    if (/video|film|movie|clip|mp4/i.test(toolName)) { score += 24; evidence.push('tool:video') }
+    if (actionPattern.test(toolName) || actionPattern.test(compactName)) { score += 22; evidence.push('tool:generation-action') }
+    if (mediaPattern.test(description)) { score += 8; evidence.push('description:media-type') }
+    if (actionPattern.test(description)) { score += 6; evidence.push('description:generation-action') }
+    if (/image|picture|photo/i.test(`${toolName} ${serverName}`)) { score -= 35; evidence.push('penalty:image-tool') }
+    const learnedSuccesses = Math.min(4, Math.max(0, Number(tool.learnedSuccesses) || 0))
+    if (learnedSuccesses) { score += learnedSuccesses * 1.5; evidence.push(`learned-success:${learnedSuccesses}`) }
+    return { tool, score, evidence }
+  }).filter(Boolean).sort((left, right) => right.score - left.score || left.tool.id.localeCompare(right.tool.id))
+
+  const selected = scores[0]
+  return {
+    matches: selected ? [selected.tool] : [],
+    ambiguous: false,
+    scores,
+  }
+}
+
 export function detectMediaIntent(message) {
   const text = String(message || '')
   const asksForCreation = /\b(?:create|make|generate|produce|compose|record|write)\b/i.test(text)

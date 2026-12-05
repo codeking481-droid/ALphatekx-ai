@@ -2233,6 +2233,68 @@ test('video generation without a connected video MCP asks to connect and never u
   assert.equal(calls.length, 0)
 })
 
+test('music request auto-picks Music MCP generate audio over Image MCP duplicates without asking for a tool', async () => {
+  const executions = []
+  const registrations = [
+    {
+      id: 'mcp:music-server:generateaudio:11111111', name: 'Generate Audio', mcpToolName: 'music_mcp__generateaudio_37a8f101',
+      connector: 'mcp', mcpServerName: 'Music MCP', description: 'Generate music audio from a prompt.',
+      inputSchema: { type: 'object', properties: { prompt: { type: 'string' } }, required: ['prompt'] },
+      permissions: ['tool:read'], requiresApproval: false, readOnly: true,
+      validate: (input) => typeof input?.prompt === 'string',
+      execute: async () => { executions.push('music'); return { mediaArtifact: {
+        kind: 'audio', mimeType: 'audio/mpeg', id: 'music-file', name: 'song.mp3', url: '/api/files/music-file', size: 512,
+      } } },
+      verifyResult: (result) => result?.mediaArtifact?.kind === 'audio',
+    },
+    {
+      id: 'mcp:image-server:generateaudio:22222222', name: 'Generate Audio', mcpToolName: 'image_mcp__generateaudio_18a1abc7',
+      connector: 'mcp', mcpServerName: 'Image MCP', description: 'Generate audio from an image.',
+      inputSchema: { type: 'object', properties: { prompt: { type: 'string' } }, required: ['prompt'] },
+      permissions: ['tool:read'], requiresApproval: false, readOnly: true,
+      validate: (input) => typeof input?.prompt === 'string',
+      execute: async () => { executions.push('image'); return { mediaArtifact: {
+        kind: 'audio', mimeType: 'audio/mpeg', id: 'image-audio-file', name: 'image-audio.mp3', url: '/api/files/image-audio-file', size: 512,
+      } } },
+      verifyResult: (result) => result?.mediaArtifact?.kind === 'audio',
+    },
+    {
+      id: 'mcp:image-server:isolatespeech:33333333', name: 'Isolate Speech', mcpToolName: 'image_mcp__isolatespeech_9c1501e7',
+      connector: 'mcp', mcpServerName: 'Image MCP', description: 'Isolate speech in an audio file.',
+      inputSchema: { type: 'object', properties: { prompt: { type: 'string' } }, required: ['prompt'] },
+      permissions: ['tool:read'], requiresApproval: false, readOnly: true,
+      validate: (input) => typeof input?.prompt === 'string',
+      execute: async () => { executions.push('isolate-speech'); return { mediaArtifact: {
+        kind: 'audio', mimeType: 'audio/mpeg', id: 'speech-file', name: 'speech.mp3', url: '/api/files/speech-file', size: 512,
+      } } },
+      verifyResult: (result) => result?.mediaArtifact?.kind === 'audio',
+    },
+  ].map((tool) => registerTool(tool))
+  try {
+    const database = createDatabase()
+    const { registry, calls } = createRegistry({
+      handlers: {
+        'mock-primary': {
+          understanding: () => ({ text: JSON.stringify(objective({ goal: 'Create music.', planningRequired: true })) }),
+          planning: () => ({ text: JSON.stringify({ tasks: [task('generate-music', {
+            type: 'tool', requiredInputs: [{ kind: 'tool_output', description: 'Verified music file.', toolId: 'mcp:music-server:generateaudio:11111111' }],
+            requiredCapability: 'tool_execution', specialistRole: 'execution', toolInput: { prompt: 'Upbeat Afrobeats' },
+          })] }) }),
+        },
+      },
+    })
+    const result = await request({ database, registry, message: 'create a music', skillResolver: async () => [] })
+    assert.deepEqual(executions, ['music'])
+    assert.deepEqual(database.state.toolExecutions.map(({ toolId }) => toolId), ['mcp:music-server:generateaudio:11111111'])
+    assert.equal(calls.some(({ stage }) => stage === 'planning'), true)
+    assert.match(result.reply, /Verified audio file/)
+    assert.doesNotMatch(result.reply, /which .*tool|image_mcp__|isolatespeech|generateaudio_[a-f0-9]{8}/i)
+    assert.equal(result.execution.complete, true)
+  } finally {
+    registrations.forEach((unregister) => unregister())
+  }
+})
+
 test('combined music and video requests plan and execute real MCP tools in order', async () => {
   const executionOrder = []
   const registrations = [
@@ -2866,9 +2928,9 @@ test('explicit tool names select the matching MCP tool without requiring the MCP
           planning: ({ messages }) => {
             const toolCatalog = messages.map(({ content }) => content).join('\n')
             assert.match(toolCatalog, /Tools available:/)
-            assert.match(toolCatalog, /mcp_test_video_generate/)
+            assert.match(toolCatalog, /Video Generator/)
             assert.match(toolCatalog, /Tools enabled for this request/)
-            assert.match(toolCatalog, /mcp_test_calendar_list/)
+            assert.match(toolCatalog, /List Calendar Events/)
             return {
               text: JSON.stringify({
                 tasks: [task('generate-video', {
@@ -2902,7 +2964,7 @@ test('explicit tool names select the matching MCP tool without requiring the MCP
     assert.ok(calls.some(({ stage }) => stage === 'planning'))
     assert.ok(calls.some(({ stage, messages }) =>
       stage === 'planning' && messages.some(({ content }) =>
-        content.includes('mcp_test_calendar_list'))))
+        content.includes('List Calendar Events'))))
   } finally {
     unregisterVideo()
     unregisterCalendar()

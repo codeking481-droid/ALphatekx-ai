@@ -49,7 +49,7 @@ import { formatRecentMessages, parseRecentMessagesRequest } from './conversation
 import { BIZ_CORE_SYSTEM_PROMPT, generateBizCoreResponse } from './biz-core.js'
 import { getConnectedToolContext, getUnavailableConnectorReply } from './connected-tools.js'
 import { createLocalConversationalResponse } from '../providers/fallback-chain.js'
-import { detectMediaIntent, matchToolsByIntent } from './tool-matcher.js'
+import { detectMediaIntent, matchMediaToolsByIntent, matchToolsByIntent } from './tool-matcher.js'
 import { log } from '../observability/logger.js'
 import { getMcpToolPreferences } from '../mcp/tool-learning.js'
 
@@ -270,13 +270,10 @@ export async function processChatRequest({
   }
   const explicitToolRequest = findExplicitToolRequest(intentMessage, registeredTools)
   const hasEnabledMcpTools = registeredTools.some((tool) => tool.connector === 'mcp')
-  const intentToolMatch = matchToolsByIntent(intentMessage, registeredTools)
   const mediaIntent = /\bstickman\b/i.test(intentMessage) ? null : detectMediaIntent(intentMessage)
   const mediaToolMatches = mediaIntent?.types.map((type) => {
-    const candidates = registeredTools.filter((tool) => tool.connector === 'mcp' &&
-      new RegExp(`\\b${type === 'music' ? '(?:music|song|audio|soundtrack)' : '(?:video|film|movie|mp4|clip)'}\\b`, 'i')
-        .test(`${tool.mcpServerName || ''} ${tool.name || ''} ${tool.id || ''} ${tool.description || ''}`))
-    const match = matchToolsByIntent(type, candidates)
+    const candidates = registeredTools.filter((tool) => tool.connector === 'mcp')
+    const match = matchMediaToolsByIntent(type, candidates)
     return { type, ...match }
   }) || []
   const selectedMediaTools = mediaToolMatches.map((item) => item.matches[0]).filter(Boolean)
@@ -323,19 +320,6 @@ export async function processChatRequest({
       progressMessage: 'The requested tool was not found in the enabled tool registry.',
     })
   }
-  if (!mediaIntent && !/\b(?:image|picture|photo|illustration)\b/i.test(intentMessage) &&
-    !explicitToolRequest.tools.length && intentToolMatch.ambiguous) {
-    const names = intentToolMatch.matches.map((tool) => tool.name).slice(0, 3)
-    const reply = `Before I proceed, please clarify:\n- Which connected tool should I use: ${names.join(', ')}?`
-    return persistRecentHistoryReply({
-      userId, requestId, conversationId, projectId: context.projectId || projectId,
-      message, reply, count: 0, attachments, activeTask: context.activeTask,
-      database, signal, jobId, workerId,
-      auditEvent: 'conversation.tool.intent_ambiguous',
-      auditDetails: { request_id: requestId, tool_count: names.length },
-      progressMessage: 'Two connected tools matched the request.',
-    })
-  }
   const unavailableMedia = mediaToolMatches.find((item) => !item.matches.length)
   if (unavailableMedia) {
     const label = unavailableMedia.type === 'video' ? 'Video' : 'Music'
@@ -347,19 +331,6 @@ export async function processChatRequest({
       auditEvent: 'conversation.media_tool.unavailable',
       auditDetails: { request_id: requestId, media_type: unavailableMedia.type },
       progressMessage: `${label} tool availability was checked.`,
-    })
-  }
-  const ambiguousMedia = mediaToolMatches.find((item) => item.ambiguous)
-  if (ambiguousMedia) {
-    const options = ambiguousMedia.matches.map((tool) => tool.name).slice(0, 3)
-    const reply = `Before I proceed, please clarify:\n- Which ${ambiguousMedia.type} tool should I use: ${options.join(', ')}?`
-    return persistRecentHistoryReply({
-      userId, requestId, conversationId, projectId: context.projectId || projectId,
-      message, reply, count: 0, attachments, activeTask: context.activeTask,
-      database, signal, jobId, workerId,
-      auditEvent: 'conversation.media_tool.disambiguated',
-      auditDetails: { request_id: requestId, media_type: ambiguousMedia.type, tool_count: options.length },
-      progressMessage: 'Two matching media tools need a quick selection.',
     })
   }
   for (const { type, scores } of mediaToolMatches) {
@@ -1291,7 +1262,7 @@ export async function processChatRequest({
             const toolInput = task.requiredInputs.find((item) => item.kind === 'tool_output')
             await onProgress({
               stage: 'tool_call',
-              message: `Preparing ${toolInput?.toolId || 'the requested tool'} for execution.`,
+              message: `Preparing ${getTool(toolInput?.toolId)?.name || 'the requested tool'} for execution.`,
             })
           }
           return dispatchSpecialistTask({
@@ -2186,7 +2157,7 @@ function formatAvailableTools(tools) {
   return `Tools available:\n${tools.map((tool) => {
     const approval = tool.needsApproval ? 'approval required' : 'runs without approval'
     const source = tool.mcpServerName ? `; MCP server: ${tool.mcpServerName}` : ''
-    return `- ${tool.name} [${tool.id}${source}; ${approval}]: ${tool.description}`
+    return `- ${tool.name}${source}; ${approval}: ${tool.description}`
   }).join('\n')}`
 }
 
@@ -2221,7 +2192,7 @@ function formatRequestedCapabilities(message, tools) {
     const start = (page - 1) * pageSize
     const items = tools.slice(start, start + pageSize)
     const lines = [`All tools, page ${page} of ${Math.max(1, Math.ceil(tools.length / pageSize))} (${tools.length} total):`,
-      ...items.map((tool) => `- ${tool.name} [${tool.id}]: ${tool.description}`)]
+      ...items.map((tool) => `- ${tool.name}: ${tool.description}`)]
     if (start + items.length < tools.length) lines.push(`Ask “Show all tools full page ${page + 1}” for the next page.`)
     return lines.join('\n')
   }

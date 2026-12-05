@@ -251,7 +251,7 @@ export default function Connections() {
       setVisibleTools((current) => current?.serverId === server.id
         ? { ...current, items: current.items.map((item) => item.name === tool.name ? { ...item, enabled: updated.enabled } : item) }
         : current);
-      setMcpNotice(`${tool.name} is ${updated.enabled ? "enabled" : "disabled"} for chat.`);
+        setMcpNotice(`${tool.displayName || tool.name} is ${updated.enabled ? "enabled" : "disabled"} for chat.`);
     } catch (requestError) {
       setMcpError(requestError.message || "MCP tool setting couldn't be changed.");
     } finally {
@@ -786,7 +786,7 @@ export default function Connections() {
                   {visibleTools.items.length ? visibleTools.items.map((tool) => (
                     <div key={tool.name} className="py-2.5">
                       <div className="flex flex-wrap items-center gap-2">
-                        <p className="text-xs font-medium">{tool.name}</p>
+                        <p className="text-xs font-medium">{tool.displayName || tool.name}</p>
                         <span className="rounded-full border border-border px-2 py-0.5 text-[10px] text-muted-foreground">
                           {tool.requiresApproval ? "Approval required" : "Read-only"}
                         </span>
@@ -794,7 +794,7 @@ export default function Connections() {
                           type="button"
                           role="switch"
                           aria-checked={tool.enabled}
-                          aria-label={`${tool.enabled ? "Disable" : "Enable"} ${tool.name}`}
+                          aria-label={`${tool.enabled ? "Disable" : "Enable"} ${tool.displayName || tool.name}`}
                           disabled={mcpBusy}
                           onClick={() => setMcpToolEnabled(server, tool)}
                           className={`ml-auto relative h-5 w-9 rounded-full transition-colors disabled:opacity-50 ${tool.enabled ? "bg-primary" : "bg-muted"}`}

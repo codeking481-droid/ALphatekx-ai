@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { detectMediaIntent, matchToolsByIntent } from './tool-matcher.js'
+import { detectMediaIntent, matchMediaToolsByIntent, matchToolsByIntent } from './tool-matcher.js'
 
 const tools = [
   { id: 'music-generate', name: 'Generate Track', mcpServerName: 'Music MCP', connector: 'mcp', description: 'Create original MP3 songs and soundtracks.' },
@@ -26,4 +26,25 @@ test('video intent never routes to a built-in animation and combined media asks 
   assert.deepEqual(detectMediaIntent('make music and video for me'), { types: ['music', 'video'] })
   assert.deepEqual(detectMediaIntent('make a music video'), { types: ['video'] })
   assert.equal(detectMediaIntent('create a motion graphic'), null)
+})
+
+test('music creation auto-picks Music MCP generate audio over duplicate Image MCP and excludes speech isolation', () => {
+  const candidates = [
+    {
+      id: 'image-generate-audio', name: 'Generate Audio', mcpToolName: 'image_mcp__generateaudio_18a1abc7',
+      mcpServerName: 'Image MCP', connector: 'mcp', description: 'Generate audio file.',
+    },
+    {
+      id: 'image-isolate-speech', name: 'Isolate Speech', mcpToolName: 'image_mcp__isolatespeech_9c1501e7',
+      mcpServerName: 'Image MCP', connector: 'mcp', description: 'Separate speech from audio.',
+    },
+    {
+      id: 'music-generate-audio', name: 'Generate Audio', mcpToolName: 'music_mcp__generateaudio_37a8f101',
+      mcpServerName: 'Music MCP', connector: 'mcp', description: 'Generate music audio from a prompt.',
+    },
+  ]
+  const result = matchMediaToolsByIntent('music', candidates)
+  assert.equal(result.ambiguous, false)
+  assert.deepEqual(result.matches.map(({ id }) => id), ['music-generate-audio'])
+  assert.ok(result.scores.every(({ tool }) => tool.id !== 'image-isolate-speech'))
 })

@@ -15,6 +15,7 @@ import { log } from '../observability/logger.js'
 import { syncToolDefinition } from '../tools/sync.js'
 import { persistMcpMediaArtifact } from './media-artifacts.js'
 import { rememberMcpToolOutcome } from './tool-learning.js'
+import { deduplicateMcpTools, friendlyMcpToolName } from './tool-name.js'
 
 const MAX_VERIFIED_IMAGE_BYTES = 8 * 1024 * 1024
 
@@ -53,20 +54,11 @@ export async function loadUserMcpTools({
       })
     }
   }
-  const prefixCounts = new Map()
-  for (const server of servers) {
-    const prefix = mcpToolNamePrefix(server.name)
-    prefixCounts.set(prefix, (prefixCounts.get(prefix) || 0) + 1)
-  }
   return servers.flatMap((server) => {
-    const basePrefix = mcpToolNamePrefix(server.name)
-    const prefix = prefixCounts.get(basePrefix) > 1
-      ? `${basePrefix}_${createHash('sha256').update(server.serverId).digest('hex').slice(0, 8)}`
-      : basePrefix
-    return server.tools
+    return deduplicateMcpTools(server.tools)
       .filter((tool) => tool.enabled !== false)
       .map((tool) => createMcpTool(
-        server, tool, callTool, callBudget, prefix, callStdioTool, fetchImageImpl, saveImageImpl,
+        server, tool, callTool, callBudget, callStdioTool, fetchImageImpl, saveImageImpl,
         getSavedFileImpl,
       ))
   })
@@ -109,7 +101,7 @@ export async function connectMcpServer({
           apiKey: secret,
           headers: safeHeaders,
         })
-    credentials.tools = discovery.tools || []
+    credentials.tools = deduplicateMcpTools(discovery.tools || [])
     credentials.resources = discovery.resources || []
     credentials.prompts = discovery.prompts || []
     credentials.protocolVersion = discovery.protocolVersion || null
@@ -228,7 +220,7 @@ export async function refreshMcpServer({ userId, serverId, database }) {
     return publicServer(updated, getMcpRunnerStatus(userId))
   }
   const previousTools = new Map((server.tools || []).map((tool) => [tool.name, tool.enabled !== false]))
-  const tools = discovery.tools.map((tool) => ({ ...tool, enabled: previousTools.get(tool.name) ?? true }))
+  const tools = deduplicateMcpTools(discovery.tools).map((tool) => ({ ...tool, enabled: previousTools.get(tool.name) ?? true }))
   const updated = {
     ...server,
     tools,
@@ -268,7 +260,7 @@ export async function getMcpServerTools({ userId, serverId, database }) {
     throw Object.assign(new Error(reason), { status: 502, cause: error })
   }
   const enabledByName = new Map((server.tools || []).map((tool) => [tool.name, tool.enabled !== false]))
-  const tools = discovery.tools.map((tool) => ({ ...tool, enabled: enabledByName.get(tool.name) ?? true }))
+  const tools = deduplicateMcpTools(discovery.tools).map((tool) => ({ ...tool, enabled: enabledByName.get(tool.name) ?? true }))
   await storeMcpServer({
     userId,
     serverId,
@@ -287,7 +279,9 @@ export async function getMcpServerTools({ userId, serverId, database }) {
   })
   await syncDiscoveredToolDefinitions({ ...server, tools }, database)
   return {
-    items: tools.map(({ name, description, requiresApproval, enabled }) => ({ name, description, requiresApproval, enabled })),
+    items: tools.map(({ name, description, requiresApproval, enabled }) => ({
+      name, displayName: friendlyMcpToolName(name), description, requiresApproval, enabled,
+    })),
     resources: discovery.resources,
     prompts: discovery.prompts,
   }
@@ -311,7 +305,7 @@ async function connectMcpStdioServer({ userId, name, command, args = [], env = {
   log('info', 'mcp.server.connect.started', { name: serverName, transport: 'stdio' })
   try {
     const discovery = await discoverServerTools({ userId, server: credentials })
-    credentials.tools = discovery.tools
+    credentials.tools = deduplicateMcpTools(discovery.tools)
     credentials.resources = discovery.resources
     credentials.prompts = discovery.prompts
     credentials.connectionStatus = 'connected'
@@ -404,14 +398,13 @@ export async function syncAllUsersMcpToolBooks(database) {
 }
 
 async function syncDiscoveredToolDefinitions(server, database) {
-  const prefix = mcpToolNamePrefix(server.name)
-  for (const tool of server.tools || []) {
+  for (const tool of deduplicateMcpTools(server.tools || [])) {
     const id = mcpToolId(server.serverId, tool.name)
     const requiresApproval = tool.requiresApproval !== false
     try {
       await syncToolDefinition({
         id,
-        name: mcpToolExposedName(prefix, tool.name),
+        name: friendlyMcpToolName(tool.name),
         connector: 'mcp',
         mcpServerName: server.name,
         description: `${tool.description} (MCP server: ${server.name})`.slice(0, 2000),
@@ -496,7 +489,6 @@ function createMcpTool(
   tool,
   callTool,
   callBudget,
-  namePrefix,
   callStdioTool,
   fetchImageImpl,
   saveImageImpl,
@@ -504,12 +496,11 @@ function createMcpTool(
 ) {
   const toolId = mcpToolId(server.serverId, tool.name)
   const requiredPermission = tool.requiresApproval ? 'tool:approved' : 'tool:read'
-  const exposedName = mcpToolExposedName(namePrefix, tool.name)
   const imageGeneration = isImageGenerationTool(tool)
   const generatedMediaKind = getGeneratedMediaKind(server, tool)
   return {
     id: toolId,
-    name: exposedName,
+    name: friendlyMcpToolName(tool.name),
     connector: 'mcp',
     mcpServerName: server.name,
     mcpToolName: tool.name,
@@ -892,20 +883,6 @@ function mcpToolId(serverId, toolName) {
   const slug = toolName.toLowerCase().replace(/[^a-z0-9._-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 52) || 'tool'
   const hash = createHash('sha256').update(toolName).digest('hex').slice(0, 8)
   return `mcp:${serverId}:${slug}:${hash}`
-}
-
-function mcpToolNamePrefix(name) {
-  const prefix = String(name || 'MCP server').toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 40)
-  return /^[a-z]/.test(prefix) ? prefix : `mcp_${prefix || 'server'}`
-}
-
-function mcpToolExposedName(prefix, name) {
-  const slug = name.toLowerCase().replace(/[^a-z0-9_]+/g, '_').replace(/^_+|_+$/g, '') || 'tool'
-  const hash = slug === name.toLowerCase() && name === name.toLowerCase()
-    ? ''
-    : `_${createHash('sha256').update(name).digest('hex').slice(0, 8)}`
-  const availableLength = Math.max(1, 100 - prefix.length - 2 - hash.length)
-  return `${prefix}__${slug.slice(0, availableLength)}${hash}`.slice(0, 100)
 }
 
 function safeMcpErrorMessage(error, apiKey = '', headers = {}, extraSecrets = []) {

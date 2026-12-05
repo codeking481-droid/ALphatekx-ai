@@ -195,7 +195,7 @@ test('MCP connection failure is saved with a sanitized Failed status', async () 
   assert.equal(savedCredentials.tools.length, 0)
 })
 
-test('connecting an MCP server discovers and upserts every tool into the durable Tool Book', async () => {
+test('connecting an MCP server deduplicates aliases and saves friendly names in the Tool Book', async () => {
   const inserts = []
   const database = {
     async query(sql, values) {
@@ -208,19 +208,22 @@ test('connecting an MCP server discovers and upserts every tool into the durable
     },
   }
   const server = await connectMcpServer({
-    userId: 'user-1', name: 'Video MCP', url: 'https://video.example.com/mcp', database,
+    userId: 'user-1', name: 'Music MCP', url: 'https://music.example.com/mcp', database,
     validateUrlImpl: async (value) => ({ url: new URL(value) }),
     listToolsImpl: async () => [
-      { name: 'generate_video', description: 'Generate video', inputSchema: { type: 'object', properties: {} } },
-      { name: 'list_videos', description: 'List videos', inputSchema: { type: 'object', properties: {} } },
+      { name: 'music_mcp__generateaudio_18a1abc7', description: 'Generate music audio', inputSchema: { type: 'object', properties: {} } },
+      { name: 'music__generateaudio_18a1abc7', description: 'Duplicate generate music audio', inputSchema: { type: 'object', properties: {} } },
+      { name: 'image_mcp__isolatespeech_9c1501e7', description: 'Isolate speech', inputSchema: { type: 'object', properties: {} } },
     ],
   })
   assert.equal(server.status, 'connected')
   assert.equal(server.toolsCount, 2)
   assert.equal(inserts.length, 2)
   assert.ok(inserts.every(({ sql }) => /ON CONFLICT \(id\) DO UPDATE/.test(sql)))
-  assert.ok(inserts.every(({ values }) => values[2] === 'Video MCP'))
-  assert.ok(inserts.some(({ values }) => values[1] === 'video_mcp__generate_video'))
+  assert.ok(inserts.every(({ values }) => values[2] === 'Music MCP'))
+  assert.ok(inserts.some(({ values }) => values[1] === 'Generate Audio'))
+  assert.ok(inserts.some(({ values }) => values[1] === 'Isolate Speech'))
+  assert.ok(inserts.every(({ values }) => !/music_mcp__|image_mcp__|18a1abc7|9c1501e7/.test(values[1])))
 })
 
 test('Connections Tool Book refresh visits every server when Connections loads', async () => {
@@ -554,8 +557,9 @@ test('MCP tool names remain unique across servers with colliding names', async (
     database: { async query() { return { rows: records } } },
     callTool: async () => ({ ok: true }),
   })
-  assert.equal(new Set(tools.map(({ name }) => name)).size, 2)
-  assert.ok(tools.every(({ name }) => /^github_[a-f0-9]{8}__search_repos_[a-f0-9]{8}$/.test(name)))
+  assert.equal(new Set(tools.map(({ id }) => id)).size, 2)
+  assert.deepEqual(tools.map(({ name }) => name), ['Search Repos', 'Search Repos'])
+  assert.deepEqual(tools.map(({ mcpServerName }) => mcpServerName), ['GitHub', 'github'])
 })
 
 test('Pipedream Time MCP tool is read-only and a Pipedream write tool requires approval', async () => {
@@ -584,8 +588,8 @@ test('Pipedream Time MCP tool is read-only and a Pipedream write tool requires a
   const tools = await loadUserMcpTools({ userId: 'user-1', database, callTool: async () => ({ ok: true }) })
   await withScopedTools(tools, async () => {
     const listed = listTools().filter(({ connector }) => connector === 'mcp')
-    const timeTool = listed.find(({ name }) => name.includes('get_current_time'))
-    const writeTool = listed.find(({ name }) => name.includes('send_message'))
+    const timeTool = listed.find(({ mcpToolName }) => mcpToolName === 'get_current_time')
+    const writeTool = listed.find(({ mcpToolName }) => mcpToolName === 'send_message')
     assert.equal(timeTool.requiresApproval, false)
     assert.equal(timeTool.readOnly, true)
     assert.equal(writeTool.requiresApproval, true)
