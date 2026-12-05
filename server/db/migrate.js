@@ -16,7 +16,10 @@ export async function migrate(database = pool) {
   const files = (await readdir(migrationsDir)).filter((file) => file.endsWith('.sql')).sort()
   for (const name of files) {
     const alreadyApplied = await database.query('SELECT 1 FROM schema_migrations WHERE name = $1', [name])
-    if (alreadyApplied.rowCount) continue
+    if (alreadyApplied.rowCount) {
+      log('info', 'database.migration.already_applied', { migration: name })
+      continue
+    }
 
     const sql = await readFile(path.join(migrationsDir, name), 'utf8')
     const client = await database.connect()

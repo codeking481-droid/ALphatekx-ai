@@ -2,7 +2,16 @@ import { pool } from '../db/pool.js'
 import { getAllTools } from './registry.js'
 
 export async function syncToolDefinitions(database = pool) {
-  for (const tool of getAllTools()) await syncToolDefinition(tool, database)
+  const summary = { synced: 0, failed: 0 }
+  for (const tool of getAllTools()) {
+    try {
+      await syncToolDefinition(tool, database)
+      summary.synced += 1
+    } catch {
+      summary.failed += 1
+    }
+  }
+  return summary
 }
 
 export async function syncToolDefinition(tool, database = pool) {
@@ -33,7 +42,7 @@ export async function syncToolDefinition(tool, database = pool) {
     // ensures the definition inside its transaction before inserting a run.
     try {
       const { log } = await import('../observability/logger.js')
-      log('error', 'tool.catalog.sync_failed', {
+      log('warn', 'tool.catalog.sync_failed', {
         toolId: tool?.id || null,
         message: error.message || 'Tool catalog sync failed.',
       })

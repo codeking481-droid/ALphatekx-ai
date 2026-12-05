@@ -50,7 +50,14 @@ test('web push migration stores encrypted device subscriptions per user without 
 })
 
 test('MCP tool catalog migration stores tool names and MCP server labels without destructive changes', async () => {
+  const initialSchema = await readFile(new URL('./001_initial.sql', import.meta.url), 'utf8')
   const migration = await readFile(new URL('./024_mcp_tool_catalog.sql', import.meta.url), 'utf8')
+  const toolDefinitions = initialSchema.match(/CREATE TABLE IF NOT EXISTS tool_definitions \(([\s\S]*?)\n\);/)
+  assert.ok(toolDefinitions)
+  assert.match(toolDefinitions[1], /id TEXT PRIMARY KEY/)
+  assert.match(toolDefinitions[1], /description TEXT NOT NULL/)
+  assert.match(toolDefinitions[1], /input_schema JSONB NOT NULL/)
+  assert.doesNotMatch(toolDefinitions[1], /\bname\s+TEXT\b/)
   assert.match(migration, /ADD COLUMN IF NOT EXISTS name TEXT/)
   assert.match(migration, /ADD COLUMN IF NOT EXISTS mcp_server TEXT/)
   assert.match(migration, /CREATE INDEX IF NOT EXISTS tool_definitions_mcp_server_idx/)

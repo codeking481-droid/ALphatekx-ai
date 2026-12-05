@@ -395,7 +395,7 @@ export async function syncAllUsersMcpToolBooks(database) {
       const tools = await loadUserMcpTools({ userId, database })
       for (const tool of tools) await syncToolDefinition(tool, database)
     } catch (error) {
-      log('error', 'mcp.server.startup_tool_book_sync_failed', {
+      log('warn', 'mcp.server.startup_tool_book_sync_failed', {
         userId,
         message: error.message || 'Saved MCP tool definitions could not be synchronized.',
       })

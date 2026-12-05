@@ -12,6 +12,8 @@ const [
   { providerRegistry },
   { syncAgentDefinitions, syncProviderCatalog },
   { syncToolDefinitions },
+  { migrate },
+  { runApiStartup },
   { initializeSkills },
   { log },
 ] = await Promise.all([
@@ -20,17 +22,13 @@ const [
   import('./providers/registry.js'),
   import('./providers/sync.js'),
   import('./tools/sync.js'),
+  import('./db/migrate.js'),
+  import('./api-startup.js'),
   import('./skills/service.js'),
   import('./observability/logger.js'),
 ])
 try {
-  await pool.query('SELECT 1')
-  await initializeSkills()
-  await syncProviderCatalog(providerRegistry)
-  await syncAgentDefinitions()
-  await syncToolDefinitions()
   const { syncAllUsersMcpToolBooks } = await import('./mcp/registry.js')
-  await syncAllUsersMcpToolBooks(pool)
   const server = createServer(app)
   const bizBrowserStreamServer = attachBizBrowserStreamServer(server, {
     secret: config.authSecret,
@@ -49,8 +47,19 @@ try {
   const mcpRunnerGateway = attachMcpRunnerGateway(server)
   app.set('bizBrowserStreamServer', bizBrowserStreamServer)
   app.set('mcpRunnerGateway', mcpRunnerGateway)
-  server.listen(config.port, '0.0.0.0', () => {
-    log('info', 'api.started', { port: config.port, nodeEnv: config.nodeEnv })
+  await runApiStartup({
+    database: pool,
+    migrate,
+    initializeSkills,
+    syncProviderCatalog,
+    providerRegistry,
+    syncAgentDefinitions,
+    syncToolDefinitions,
+    syncMcpToolBooks: syncAllUsersMcpToolBooks,
+    startServer: () => server.listen(config.port, '0.0.0.0', () => {
+      log('info', 'api.started', { port: config.port, nodeEnv: config.nodeEnv })
+    }),
+    log,
   })
 } catch (error) {
   log('error', 'api.startup.failed', {
