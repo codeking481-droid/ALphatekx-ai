@@ -46,6 +46,8 @@ export default function Chat() {
   const [loading, setLoading] = useState(Boolean(conversationId));
   const [sending, setSending] = useState(false);
   const [error, setError] = useState("");
+  const [limitRetryAt, setLimitRetryAt] = useState(null);
+  const [limitCountdown, setLimitCountdown] = useState(0);
   const [voiceOpen, setVoiceOpen] = useState(false);
   const [activeJobId, setActiveJobId] = useState(null);
   const [replyTyping, setReplyTyping] = useState(false);
@@ -75,6 +77,21 @@ export default function Chat() {
     window.clearTimeout(buddyDoneTimerRef.current);
     buddyDoneTimerRef.current = window.setTimeout(() => setBuddyDone(false), 1800);
   }, []);
+
+  useEffect(() => {
+    if (!limitRetryAt) return undefined;
+    const updateCountdown = () => {
+      const remaining = Math.max(0, Math.ceil((Date.parse(limitRetryAt) - Date.now()) / 1000));
+      setLimitCountdown(remaining);
+      if (remaining === 0) {
+        setLimitRetryAt(null);
+        setError((current) => /(?:chat|tool job) limit reached/i.test(current) ? "" : current);
+      }
+    };
+    updateCountdown();
+    const timer = window.setInterval(updateCountdown, 1000);
+    return () => window.clearInterval(timer);
+  }, [limitRetryAt]);
 
   const stopReplyTyping = useCallback(() => {
     const controller = replyControllerRef.current;
@@ -450,6 +467,7 @@ export default function Chat() {
       setMessages((prev) => [...prev, { id: assistantId, role: "assistant", content: "" }]);
       setSending(true);
       setError("");
+      setLimitRetryAt(null);
 
       try {
         const data = await api.chat({
@@ -515,6 +533,7 @@ export default function Chat() {
         if (!submittedJobId) {
           setMessages((prev) => prev.filter((message) => message.id !== tempId && message.id !== assistantId));
           setError(requestError.message || "The message could not be submitted. Check your connection, then send it again.");
+          setLimitRetryAt(requestError.status === 429 ? requestError.retryAt : null);
           setSending(false);
           return false;
         }
@@ -781,7 +800,7 @@ export default function Chat() {
             <div className="mx-auto w-full max-w-2xl px-4 pb-[calc(0.75rem+env(safe-area-inset-bottom))] pt-3 sm:px-8 sm:pb-5">
               {error && (
                 <div className="mb-2.5 rounded-xl border border-destructive/25 bg-destructive/[0.06] px-3 py-2 text-[12.5px] text-destructive">
-                  {error}
+                  {error}{limitRetryAt && limitCountdown > 0 ? ` Try again in ${limitCountdown}s.` : ""}
                 </div>
               )}
               {composer}
@@ -882,7 +901,7 @@ export default function Chat() {
               )}
               {error && (
                 <div className="mb-2.5 rounded-xl border border-destructive/25 bg-destructive/[0.06] px-3 py-2 text-[12.5px] text-destructive">
-                  {error}
+                  {error}{limitRetryAt && limitCountdown > 0 ? ` Try again in ${limitCountdown}s.` : ""}
                 </div>
               )}
               {composer}

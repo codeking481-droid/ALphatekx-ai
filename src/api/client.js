@@ -16,7 +16,12 @@ async function request(path, options = {}) {
   if (!response.ok) {
     const error = Object.assign(
       new Error(data.error || data.message || 'The request could not be completed.'),
-      { status: response.status, upstreamStatus: data.upstreamStatus || null },
+      {
+        status: response.status,
+        upstreamStatus: data.upstreamStatus || null,
+        retryAfterSeconds: Number.isFinite(data.retryAfterSeconds) ? data.retryAfterSeconds : null,
+        retryAt: typeof data.retryAt === 'string' ? data.retryAt : null,
+      },
     )
     throw error
   }

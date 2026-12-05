@@ -84,6 +84,7 @@ import {
 } from '../skills/service.js'
 import { listToolPermissionGrants, revokeToolPermissionGrant } from '../tools/permissions.js'
 import { createRateLimiter } from './rate-limit.js'
+import { createChatSubmissionRateLimiter, hasChatSubmissionContent } from './chat-rate-limit.js'
 import {
   beginLinkedInConnect,
   completeLinkedInConnect,
@@ -149,10 +150,20 @@ const skillUpload = multer({
   limits: { fileSize: MAX_SKILL_UPLOAD_BYTES, files: 9, fields: 3, fieldSize: 4096 },
 })
 const chatRateLimit = createRateLimiter({
+  limit: 30,
+  windowMs: 60_000,
+  errorMessage: 'Chat limit reached for this minute.',
+})
+const toolJobRateLimit = createRateLimiter({
   limit: 10,
   windowMs: 60_000,
-  errorMessage: 'Chat limit reached for this minute. Wait for it to reset; you can still review existing conversations and Approvals.',
+  errorMessage: 'Tool job limit reached for this minute.',
 })
+const chatSubmissionRateLimit = createChatSubmissionRateLimiter({ chatRateLimit, toolJobRateLimit })
+const requireChatContent = (req, res, next) => {
+  if (hasChatSubmissionContent(req.body)) return next()
+  return res.status(400).json({ error: 'Add a message or file before sending.' })
+}
 const guestChatRateLimit = createRateLimiter({
   limit: 5,
   windowMs: 10 * 60_000,
@@ -1156,7 +1167,7 @@ app.get('/api/files/:fileId/preview', requireUser, async (req, res, next) => {
   }
 })
 
-app.post('/api/chat', requireUser, chatRateLimit, requireObjectBody, async (req, res, next) => {
+app.post('/api/chat', requireUser, requireObjectBody, requireChatContent, chatSubmissionRateLimit, async (req, res, next) => {
   try {
     const message = typeof req.body.message === 'string' ? req.body.message.trim().slice(0, 8000) : ''
     const timezone = req.body.timezone ?? null

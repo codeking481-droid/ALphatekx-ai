@@ -27,10 +27,27 @@ test('rate limit is applied per user and resets after the configured window', ()
   assert.match(blocked.body.error, /request limit was reached/i)
   assert.doesNotMatch(blocked.body.error, /try again shortly/i)
   assert.equal(blocked.headers['Retry-After'], '1')
+  assert.equal(blocked.body.retryAfterSeconds, 1)
+  assert.equal(blocked.body.retryAt, new Date(2000).toISOString())
 
   time += 1000
   limiter({ user: { id: 'user-1' } }, response(), () => { nextCalls += 1 })
   assert.equal(nextCalls, 2)
+})
+
+test('a user can send a chat message again after the full 60-second limit window', () => {
+  let time = 1_000
+  const limiter = createRateLimiter({ limit: 1, windowMs: 60_000, now: () => time })
+  let accepted = 0
+  const submit = () => limiter({ user: { id: 'user-60s' } }, response(), () => { accepted += 1 })
+  submit()
+  const blocked = response()
+  limiter({ user: { id: 'user-60s' } }, blocked, () => { accepted += 1 })
+  assert.equal(blocked.statusCode, 429)
+  assert.equal(blocked.body.retryAfterSeconds, 60)
+  time += 60_000
+  submit()
+  assert.equal(accepted, 2)
 })
 
 test('rate limit does not share quotas between users', () => {

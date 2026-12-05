@@ -43,7 +43,12 @@ export function createRateLimiter({
 
     if (bucket.count >= limit) {
       res.setHeader('Retry-After', String(resetSeconds))
-      return res.status(429).json({ error: errorMessage, requestId: req.requestId })
+      return res.status(429).json({
+        error: errorMessage,
+        requestId: req.requestId,
+        retryAfterSeconds: resetSeconds,
+        retryAt: new Date(bucket.resetAt).toISOString(),
+      })
     }
 
     bucket.count += 1
