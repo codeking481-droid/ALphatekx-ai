@@ -24,7 +24,7 @@ import { initializeSkills } from './skills/service.js'
 import { recoverStaleJobs } from './jobs/service.js'
 import { createJobWorker } from './jobs/worker.js'
 import { log } from './observability/logger.js'
-import { withUserMcpTools } from './mcp/registry.js'
+import { syncAllUsersMcpToolBooks, withUserMcpTools } from './mcp/registry.js'
 import { publishDueLinkedInPosts } from './linkedin/scheduler.js'
 
 validateWorkerConfig()
@@ -47,6 +47,7 @@ await pool.query('SELECT 1')
 await syncProviderCatalog(providerRegistry)
 await syncAgentDefinitions()
 await syncToolDefinitions()
+await syncAllUsersMcpToolBooks(pool)
 log('info', 'job.recovery.completed', await recoverStaleJobs({ database: pool }))
 log('info', 'execution.recovery.completed', await recoverStaleExecutions({ database: pool }))
 if (!process.env.TAVILY_API_KEY) {

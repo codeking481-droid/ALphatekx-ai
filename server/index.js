@@ -29,6 +29,8 @@ try {
   await syncProviderCatalog(providerRegistry)
   await syncAgentDefinitions()
   await syncToolDefinitions()
+  const { syncAllUsersMcpToolBooks } = await import('./mcp/registry.js')
+  await syncAllUsersMcpToolBooks(pool)
   const server = createServer(app)
   const bizBrowserStreamServer = attachBizBrowserStreamServer(server, {
     secret: config.authSecret,

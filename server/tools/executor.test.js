@@ -438,6 +438,7 @@ test('MCP approval does not honor a saved permission grant', async () => {
   })
   let grantChecked = false
   let approvalCreated = false
+  let toolDefinitionEnsured = false
   const database = {
     async connect() {
       return {
@@ -450,6 +451,7 @@ test('MCP approval does not honor a saved permission grant', async () => {
             grantChecked = true
             return { rowCount: 1, rows: [{}] }
           }
+          if (sql.includes('INSERT INTO tool_definitions')) { toolDefinitionEnsured = true; return { rowCount: 1, rows: [] } }
           if (sql.includes('SELECT id, status FROM tool_executions')) return { rowCount: 0, rows: [] }
           if (sql.includes('INSERT INTO tool_executions')) return { rowCount: 1, rows: [{ id: 'execution-1' }] }
           if (sql.includes('INSERT INTO approval_requests')) {
@@ -475,6 +477,7 @@ test('MCP approval does not honor a saved permission grant', async () => {
     assert.equal(execution.status, 'pending_approval')
     assert.equal(approvalCreated, true)
     assert.equal(grantChecked, false)
+    assert.equal(toolDefinitionEnsured, true)
   } finally {
     unregister()
   }

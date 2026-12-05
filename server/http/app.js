@@ -99,7 +99,7 @@ import {
   connectMcpConfig,
   connectMcpServer,
   getMcpServerTools,
-  listMcpServers,
+  refreshAllMcpToolBooks,
   withUserMcpTools,
   refreshMcpServer,
   removeMcpServer,
@@ -725,7 +725,7 @@ app.delete('/api/oauth/google/:service', requireUser, async (req, res, next) => 
 
 app.get('/api/mcp/servers', requireUser, async (req, res, next) => {
   try {
-    res.json({ items: await listMcpServers({ userId: req.user.id, database: pool }) })
+    res.json({ items: await refreshAllMcpToolBooks({ userId: req.user.id, database: pool }) })
   } catch (error) {
     next(error)
   }
@@ -1126,8 +1126,20 @@ app.get('/api/files/:fileId/preview', requireUser, async (req, res, next) => {
       file.stream.on('error', next)
       return file.stream.pipe(res)
     }
+    if (['audio/mpeg', 'audio/mp3', 'audio/wav', 'audio/wave', 'audio/x-wav', 'video/mp4'].includes(file.mime_type)) {
+      res.set({
+        'Content-Type': file.mime_type,
+        'Content-Length': file.size_bytes,
+        'Content-Disposition': `inline; filename*=UTF-8''${encodeURIComponent(file.original_name)}`,
+        'Content-Security-Policy': "default-src 'none'; media-src 'self'; object-src 'none'; frame-ancestors 'self'",
+        'X-Content-Type-Options': 'nosniff',
+        'Cache-Control': 'private, no-store',
+      })
+      file.stream.on('error', next)
+      return file.stream.pipe(res)
+    }
     if (file.mime_type !== 'text/html') {
-      return res.status(415).json({ error: 'Only HTML files and PNG/JPEG images can be previewed.' })
+      return res.status(415).json({ error: 'Only HTML, supported audio/video files, and PNG/JPEG images can be previewed.' })
     }
     res.set({
       'Content-Type': 'text/html; charset=utf-8',

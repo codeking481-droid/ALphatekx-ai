@@ -49,6 +49,14 @@ test('web push migration stores encrypted device subscriptions per user without 
   assert.doesNotMatch(migration, /\bDROP\s+(?:TABLE|COLUMN)|\bDELETE\s+FROM|\bTRUNCATE\b/i)
 })
 
+test('MCP tool catalog migration stores tool names and MCP server labels without destructive changes', async () => {
+  const migration = await readFile(new URL('./024_mcp_tool_catalog.sql', import.meta.url), 'utf8')
+  assert.match(migration, /ADD COLUMN IF NOT EXISTS name TEXT/)
+  assert.match(migration, /ADD COLUMN IF NOT EXISTS mcp_server TEXT/)
+  assert.match(migration, /CREATE INDEX IF NOT EXISTS tool_definitions_mcp_server_idx/)
+  assert.doesNotMatch(migration, /\bDROP\s+(?:TABLE|COLUMN)|\bDELETE\s+FROM|\bTRUNCATE\b/i)
+})
+
 test('tool permission grants are scoped to a user, tool, and workspace without destructive changes', async () => {
   const migration = await readFile(new URL('./004_tool_permission_grants.sql', import.meta.url), 'utf8')
   assert.match(migration, /CREATE TABLE IF NOT EXISTS tool_permission_grants/)

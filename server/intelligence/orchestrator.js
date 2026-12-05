@@ -13,7 +13,7 @@ import { invokeWithProviderFallback } from './error-recovery.js'
 import { runModelReviews } from './multi-model.js'
 import { persistTaskPlan } from '../projects/service.js'
 import { executePlanGraph } from './execution-engine.js'
-import { getTool, listTools } from '../tools/registry.js'
+import { getTool, getAllTools } from '../tools/registry.js'
 import { HIGH_RISK_CONFIRMATION } from './clarification.js'
 import {
   extractRequestedSkillName,
@@ -49,6 +49,9 @@ import { formatRecentMessages, parseRecentMessagesRequest } from './conversation
 import { BIZ_CORE_SYSTEM_PROMPT, generateBizCoreResponse } from './biz-core.js'
 import { getConnectedToolContext, getUnavailableConnectorReply } from './connected-tools.js'
 import { createLocalConversationalResponse } from '../providers/fallback-chain.js'
+import { detectMediaIntent, matchToolsByIntent } from './tool-matcher.js'
+import { log } from '../observability/logger.js'
+import { getMcpToolPreferences } from '../mcp/tool-learning.js'
 
 const SYSTEM_PROMPT = BIZ_CORE_SYSTEM_PROMPT
 
@@ -213,13 +216,15 @@ export async function processChatRequest({
   const provider = selectProvider(registry)
   const motionProviderRegistry = motionRegistry || registry
   const motionProvider = motionProviderRegistry === registry ? provider : selectProvider(motionProviderRegistry)
+  const learnedToolPreferences = await getMcpToolPreferences({ userId, database })
   const connectedToolContext = await getConnectedToolContext({
     userId,
     database,
-    tools: listTools().filter(({ id }) => computerMode !== 'biz' || !id.startsWith('computer_')),
+    tools: getAllTools().filter(({ id }) => computerMode !== 'biz' || !id.startsWith('computer_')),
   })
-  const registeredTools = connectedToolContext.tools.filter(({ id }) =>
-    computerMode !== 'biz' || !id.startsWith('computer_'))
+  const registeredTools = connectedToolContext.tools
+    .filter(({ id }) => computerMode !== 'biz' || !id.startsWith('computer_'))
+    .map((tool) => ({ ...tool, learnedSuccesses: learnedToolPreferences.get(tool.id) || 0 }))
   if (isToolInventoryRequest(intentMessage)) {
     const reply = formatRequestedCapabilities(intentMessage, registeredTools)
     return persistRecentHistoryReply({
@@ -265,6 +270,16 @@ export async function processChatRequest({
   }
   const explicitToolRequest = findExplicitToolRequest(intentMessage, registeredTools)
   const hasEnabledMcpTools = registeredTools.some((tool) => tool.connector === 'mcp')
+  const intentToolMatch = matchToolsByIntent(intentMessage, registeredTools)
+  const mediaIntent = /\bstickman\b/i.test(intentMessage) ? null : detectMediaIntent(intentMessage)
+  const mediaToolMatches = mediaIntent?.types.map((type) => {
+    const candidates = registeredTools.filter((tool) => tool.connector === 'mcp' &&
+      new RegExp(`\\b${type === 'music' ? '(?:music|song|audio|soundtrack)' : '(?:video|film|movie|mp4|clip)'}\\b`, 'i')
+        .test(`${tool.mcpServerName || ''} ${tool.name || ''} ${tool.id || ''} ${tool.description || ''}`))
+    const match = matchToolsByIntent(type, candidates)
+    return { type, ...match }
+  }) || []
+  const selectedMediaTools = mediaToolMatches.map((item) => item.matches[0]).filter(Boolean)
   const explicitMcpRequest = /\bMCP\b/i.test(intentMessage) ||
     explicitToolRequest.tools.some((tool) => tool.connector === 'mcp')
   if (explicitMcpRequest && !connectedToolContext.connected.mcp && !explicitToolRequest.tools.length) {
@@ -306,6 +321,52 @@ export async function processChatRequest({
       auditEvent: 'conversation.tool.unavailable',
       auditDetails: { request_id: requestId },
       progressMessage: 'The requested tool was not found in the enabled tool registry.',
+    })
+  }
+  if (!mediaIntent && !/\b(?:image|picture|photo|illustration)\b/i.test(intentMessage) &&
+    !explicitToolRequest.tools.length && intentToolMatch.ambiguous) {
+    const names = intentToolMatch.matches.map((tool) => tool.name).slice(0, 3)
+    const reply = `Before I proceed, please clarify:\n- Which connected tool should I use: ${names.join(', ')}?`
+    return persistRecentHistoryReply({
+      userId, requestId, conversationId, projectId: context.projectId || projectId,
+      message, reply, count: 0, attachments, activeTask: context.activeTask,
+      database, signal, jobId, workerId,
+      auditEvent: 'conversation.tool.intent_ambiguous',
+      auditDetails: { request_id: requestId, tool_count: names.length },
+      progressMessage: 'Two connected tools matched the request.',
+    })
+  }
+  const unavailableMedia = mediaToolMatches.find((item) => !item.matches.length)
+  if (unavailableMedia) {
+    const label = unavailableMedia.type === 'video' ? 'Video' : 'Music'
+    const reply = `No ${label.toLowerCase()} generation tool is connected. [Connect a ${label} MCP in Connections](/connections) first; Biz won't create a pretend media file.`
+    return persistRecentHistoryReply({
+      userId, requestId, conversationId, projectId: context.projectId || projectId,
+      message, reply, count: 0, attachments, activeTask: context.activeTask,
+      database, signal, jobId, workerId,
+      auditEvent: 'conversation.media_tool.unavailable',
+      auditDetails: { request_id: requestId, media_type: unavailableMedia.type },
+      progressMessage: `${label} tool availability was checked.`,
+    })
+  }
+  const ambiguousMedia = mediaToolMatches.find((item) => item.ambiguous)
+  if (ambiguousMedia) {
+    const options = ambiguousMedia.matches.map((tool) => tool.name).slice(0, 3)
+    const reply = `Before I proceed, please clarify:\n- Which ${ambiguousMedia.type} tool should I use: ${options.join(', ')}?`
+    return persistRecentHistoryReply({
+      userId, requestId, conversationId, projectId: context.projectId || projectId,
+      message, reply, count: 0, attachments, activeTask: context.activeTask,
+      database, signal, jobId, workerId,
+      auditEvent: 'conversation.media_tool.disambiguated',
+      auditDetails: { request_id: requestId, media_type: ambiguousMedia.type, tool_count: options.length },
+      progressMessage: 'Two matching media tools need a quick selection.',
+    })
+  }
+  for (const { type, scores } of mediaToolMatches) {
+    const selected = scores.find((item) => selectedMediaTools.some((tool) => tool.id === item.tool.id))
+    if (selected) log('info', 'mcp.tool.intent_matched', {
+      userId, mediaType: type, toolId: selected.tool.id, server: selected.tool.mcpServerName,
+      score: selected.score, evidence: selected.evidence,
     })
   }
   const imageGenerationRequest = /\b(?:generate|create|make|draw|render|produce)\b[\s\S]{0,80}\b(?:image|picture|photo|illustration|artwork)\b/i
@@ -384,11 +445,23 @@ export async function processChatRequest({
       progressMessage: 'Image MCP input requirements were checked.',
     })
   }
-  const requestedMcpTools = hasEnabledMcpTools
+  const requestedMcpTools = selectedMediaTools.length
+    ? selectedMediaTools
+    : hasEnabledMcpTools
     ? explicitToolRequest.tools.some((tool) => tool.connector === 'mcp')
       ? explicitToolRequest.tools.filter((tool) => tool.connector === 'mcp')
       : matchRequestedMcpTools(intentMessage, registeredTools.filter((tool) => tool.connector === 'mcp'))
     : []
+  if (!selectedMediaTools.length && requestedMcpTools.length) {
+    const ranked = matchToolsByIntent(intentMessage, registeredTools)
+    for (const tool of requestedMcpTools) {
+      const evidence = ranked.scores.find((item) => item.tool.id === tool.id)
+      log('info', 'mcp.tool.intent_matched', {
+        userId, toolId: tool.id, server: tool.mcpServerName || null,
+        score: evidence?.score || 0, evidence: evidence?.evidence || ['explicit-tool-request'],
+      })
+    }
+  }
   timezone = resolveTimezone({ browserTimezone: timezone, message, clarificationAnswers })
   const hasMotionLanguage = /\b(?:animation|motion graphics?|video|graphic)\b/i.test(intentMessage)
   const continuingLinkedInTask = !hasMotionLanguage && isLinkedInTaskFollowUp(message, context.activeTask)
@@ -517,7 +590,8 @@ export async function processChatRequest({
     isLinkedInScheduleCorrection(message) &&
     scheduleIntent?.mode === 'recurring' &&
     typeof scheduleIntent.scheduledAt === 'string'
-  const generatedAnimationRequest = !explicitMcpRequest && isMotionGraphicsRequest(intentMessage, context.messages)
+  const generatedAnimationRequest = !explicitMcpRequest && !mediaIntent?.types.includes('video') &&
+    isMotionGraphicsRequest(intentMessage, context.messages)
   const htmlArtifactRequest = !generatedAnimationRequest && isHtmlArtifactRequest(intentMessage)
   const embeddedBrowserIntent = parseEmbeddedBizBrowserRequest(intentMessage) ||
     parsePublicWebsiteDomainRequest(intentMessage)
@@ -738,6 +812,14 @@ export async function processChatRequest({
     understanding.objective.requiresExternalAction = false
     understanding.objective.riskClassification = 'low'
   }
+  if (selectedMediaTools.length) {
+    understanding.objective.clarificationRequired = false
+    understanding.objective.clarificationQuestions = []
+    understanding.objective.executionQuestions = []
+    understanding.objective.planningRequired = true
+    understanding.objective.requiresExternalAction = selectedMediaTools.some((tool) => tool.requiresApproval)
+    understanding.objective.riskClassification = 'medium'
+  }
   if (explicitMcpRequest && !pipedreamTimeRequest && !mcpTimeUnavailable) {
     understanding.objective.clarificationRequired = false
     understanding.objective.clarificationQuestions = []
@@ -882,6 +964,8 @@ export async function processChatRequest({
     allowedToolIds = []
   } else if (coderWorkflow) {
     allowedToolIds = coderToolIds
+  } else if (selectedMediaTools.length) {
+    allowedToolIds = selectedMediaTools.map((tool) => tool.id)
   } else if (imageGenerationRequest && imageMcpTool) {
     allowedToolIds = [imageMcpTool.id]
   } else if (linkedinPostIntent?.kind === 'post' || linkedinPostIntent?.kind === 'compose') {
@@ -979,6 +1063,8 @@ export async function processChatRequest({
     allowedToolIds = []
   } else if (coderWorkflow) {
     allowedToolIds = coderToolIds
+  } else if (selectedMediaTools.length) {
+    allowedToolIds = selectedMediaTools.map((tool) => tool.id)
   } else if (imageGenerationRequest && imageMcpTool) {
     allowedToolIds = [imageMcpTool.id]
   } else if (linkedinPostIntent?.kind === 'post' || linkedinPostIntent?.kind === 'compose') {
@@ -1308,6 +1394,8 @@ export async function processChatRequest({
   const workspaceFileReply = htmlArtifactRequest
     ? renderFileWriteResult(workspaceFileOutput)
     : null
+  const mediaArtifacts = getMediaArtifactOutputs(planGraph, executionReport)
+  const mediaArtifactReply = mediaIntent ? renderMcpMediaArtifacts(mediaArtifacts) : null
   const gmailConnectionReply = gmailReadIntent && executionReport?.tasks.some((task) =>
     task.status === 'failed' && /Connect Gmail in Connections first/i.test(task.error || ''))
     ? 'Gmail never connected yet bro. Connect am for Connections, then I go do am. Meanwhile, I fit help draft the search details now. You want make I do am? No email data was returned.'
@@ -1317,7 +1405,7 @@ export async function processChatRequest({
     ? 'Pipedream Time never connected yet bro, or its Time tool is disabled. Connect Pipedream in Connections and enable the Time tool, then I go do am. Meanwhile, I fit help convert a time between timezones now. You want make I do am?'
     : motionGenerationUnavailable
       ? motionGenerationFailureMessage
-    : compositeReply || motionGraphicsReply || imageMcpReply || workspaceFileReply || gmailConnectionReply || bizBrowserReply || webSearchReply || scheduleUpdateReply || clarificationReply || (executionReport && !executionReport.complete
+    : compositeReply || mediaArtifactReply || motionGraphicsReply || imageMcpReply || workspaceFileReply || gmailConnectionReply || bizBrowserReply || webSearchReply || scheduleUpdateReply || clarificationReply || (executionReport && !executionReport.complete
     ? renderIncompleteExecution(executionReport, planGraph, objective.requiresExternalAction && !verifiedExternalAction)
     : objective.requiresExternalAction && !verifiedExternalAction
       ? renderUnverifiedExternalAction(executionReport)
@@ -2219,19 +2307,7 @@ function normalizeToolReference(value) {
 }
 
 function matchRequestedMcpTools(message, tools) {
-  const ignoredTerms = new Set([
-    'and', 'can', 'create', 'do', 'for', 'generate', 'give', 'make', 'mcp',
-    'me', 'my', 'please', 'server', 'the', 'tool', 'tools', 'use', 'with',
-  ])
-  const requestedTerms = new Set((String(message || '').toLowerCase().match(/[a-z][a-z0-9]*/g) || [])
-    .filter((term) => !ignoredTerms.has(term)))
-  if (!requestedTerms.size) return tools
-  return tools.filter((tool) => {
-    const toolTerms = new Set(`${tool.id} ${tool.name} ${tool.description}`
-      .toLowerCase()
-      .match(/[a-z][a-z0-9]*/g) || [])
-    return [...requestedTerms].some((term) => toolTerms.has(term))
-  })
+  return matchToolsByIntent(message, tools).matches
 }
 
 function parseBizBrowserRequest(message) {
@@ -2664,6 +2740,24 @@ function getFileWriteOutput(planGraph, executionReport) {
       input.kind === 'tool_output' && input.toolId === 'file_write'))
   const result = task && executionReport?.tasks.find((item) => item.taskId === task.id)
   return result?.status === 'verified' ? result.output : null
+}
+
+function getMediaArtifactOutputs(planGraph, executionReport) {
+  return (planGraph?.tasks || []).flatMap((task) => {
+    if (task.type !== 'tool' || !task.requiredInputs.some((input) =>
+      input.kind === 'tool_output' && input.toolId.startsWith('mcp:'))) return []
+    const execution = executionReport?.tasks.find((item) => item.taskId === task.id)
+    const artifact = execution?.status === 'verified' ? execution.output?.mediaArtifact : null
+    return artifact ? [artifact] : []
+  })
+}
+
+function renderMcpMediaArtifacts(artifacts) {
+  if (!artifacts.length) return null
+  return artifacts.map((file) => {
+    const label = file.kind === 'video' ? 'video' : 'audio'
+    return `Verified ${label} file: [${file.name}](${file.url}/preview) (${file.size} bytes). [Download](${file.url})`
+  }).join('\n\n')
 }
 
 function renderFileWriteResult(artifact) {

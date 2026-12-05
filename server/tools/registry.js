@@ -280,6 +280,13 @@ export function listTools() {
   return [...available.values()].map(({ execute, validate, verifyResult, prepareApproval, describeAction, auditDetails, validationMessage, normalizeInput, approvalScope, requiresApprovalForInput, ...tool }) => tool)
 }
 
+// The authoritative runtime catalog: built-ins plus the current user's enabled
+// MCP tools from AsyncLocalStorage. Keep consumers on this API so discovery,
+// capability summaries, planning, and persistence use the same list.
+export function getAllTools() {
+  return listTools()
+}
+
 export function withScopedTools(toolsForScope, operation) {
   const current = new Map(scopedTools.getStore() || [])
   for (const tool of toolsForScope) {

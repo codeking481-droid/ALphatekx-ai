@@ -1,4 +1,4 @@
-import { getTool, listTools } from '../tools/registry.js'
+import { getTool, getAllTools } from '../tools/registry.js'
 import { validateJsonSchema } from '../tools/schema-validation.js'
 import { collectTaskOutputReferences } from './task-output-references.js'
 
@@ -68,7 +68,7 @@ export const PLAN_GRAPH_SCHEMA = {
 export function buildPlanMessages({ message, objective, contextMessages = [], attachmentContext = '', allowedToolIds = null, toolContext = {} }) {
   const allowed = allowedToolIds ? new Set(allowedToolIds) : null
   const coderWorkflow = toolContext.coderWorkflow || {}
-  const tools = listTools()
+  const tools = getAllTools()
     .filter(({ id }) => !allowed || allowed.has(id))
     .map(({ id, name, connector, description, whenToUse, inputSchema, permissions, readOnly, requiresApproval, needsApproval }) => ({
     id, name, connector, description, whenToUse, inputSchema, permissions, readOnly, requiresApproval, needsApproval,
@@ -455,7 +455,7 @@ export function normalizeToolTask(task, {
   toolContext = {},
 } = {}) {
   const toolReference = task.requiredInputs.find((input) => input.kind === 'tool_output')
-  const candidateIds = new Set(allowedToolIds || listTools().map(({ id }) => id))
+  const candidateIds = new Set(allowedToolIds || getAllTools().map(({ id }) => id))
   const referencedId = toolReference?.toolId
   const inferredId = (requiresExternalAction ? inferToolIdFromRequest(message, [...candidateIds], skill) : null) ||
     (!referencedId ? inferToolId(task.toolInput, [...candidateIds]) : null)
@@ -638,7 +638,7 @@ function normalizeToolInput(value) {
 
 function inferToolId(toolInput, allowedToolIds) {
   if (!toolInput) return null
-  const toolIds = allowedToolIds || listTools().map(({ id }) => id)
+  const toolIds = allowedToolIds || getAllTools().map(({ id }) => id)
   const matches = [...new Set(toolIds)]
     .map((id) => getTool(id))
     .filter((tool) => {
@@ -655,14 +655,14 @@ function inferToolId(toolInput, allowedToolIds) {
 function inferToolIdFromRequest(message, allowedToolIds, skill) {
   if (typeof message !== 'string' || !message.trim()) return null
   if (/\b(?:calendar|meeting|meetings|event|events)\b/i.test(message)) {
-    const toolIds = allowedToolIds || listTools().map(({ id }) => id)
+    const toolIds = allowedToolIds || getAllTools().map(({ id }) => id)
     if (/\b(?:delete|remove|cancel)\b/i.test(message) && toolIds.includes('calendar_delete')) return 'calendar_delete'
     if (/\b(?:create|schedule|book|add)\b/i.test(message) && toolIds.includes('calendar_create')) return 'calendar_create'
     if (/\b(?:list|show|read|view|check|find|search|what|do i have)\b/i.test(message) &&
       toolIds.includes('calendar_list')) return 'calendar_list'
   }
   if (/\b(?:google\s*sheets?|spreadsheets?)\b/i.test(message)) {
-    const toolIds = allowedToolIds || listTools().map(({ id }) => id)
+    const toolIds = allowedToolIds || getAllTools().map(({ id }) => id)
     if (/\b(?:read|show|view|get|open|list|check|review|fetch)\b/i.test(message)) {
       if (toolIds.includes('sheets_read')) return 'sheets_read'
     }
@@ -674,7 +674,7 @@ function inferToolIdFromRequest(message, allowedToolIds, skill) {
     }
   }
   if (/\bgmail\b/i.test(message) || /\b(?:send|email|mail)\b/i.test(message)) {
-    const gmailToolId = (allowedToolIds || listTools().map(({ id }) => id))
+    const gmailToolId = (allowedToolIds || getAllTools().map(({ id }) => id))
       .find((id) => /\bgmail_(?:send|read)\b/i.test(id))
     if (gmailToolId) {
       if (/\b(?:read|search|list|check|find)\b/i.test(message) && !/\bsend\b/i.test(message)) return 'gmail_read'
@@ -682,7 +682,7 @@ function inferToolIdFromRequest(message, allowedToolIds, skill) {
     }
   }
   if (/\bpipedream\b/i.test(message) && /\b(?:time|clock|timezone)\b/i.test(message)) {
-    const pipedreamTimeId = (allowedToolIds || listTools().map(({ id }) => id))
+    const pipedreamTimeId = (allowedToolIds || getAllTools().map(({ id }) => id))
       .map((id) => getTool(id))
       .find((tool) => tool?.connector === 'mcp' &&
         /\b(?:time|clock|timezone)\b/i.test(`${tool.id} ${tool.name} ${tool.description}`))
@@ -690,9 +690,9 @@ function inferToolIdFromRequest(message, allowedToolIds, skill) {
     if (pipedreamTimeId) return pipedreamTimeId
   }
   if (/\b(?:what(?:'s| is)? the time|what time (?:is it|now)|current time|time now)\b/i.test(message)) {
-    if ((allowedToolIds || listTools().map(({ id }) => id)).includes('time_now')) return 'time_now'
+    if ((allowedToolIds || getAllTools().map(({ id }) => id)).includes('time_now')) return 'time_now'
   }
-  const toolIds = allowedToolIds || listTools().map(({ id }) => id)
+  const toolIds = allowedToolIds || getAllTools().map(({ id }) => id)
   const messageTokens = tokenize(message)
   const skillToolIds = new Set(Array.isArray(skill?.tools) ? skill.tools : [])
   const candidates = toolIds

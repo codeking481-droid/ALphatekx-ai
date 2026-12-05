@@ -1,0 +1,93 @@
+const STOP_WORDS = new Set([
+  'a', 'an', 'and', 'are', 'for', 'from', 'i', 'make', 'me', 'my', 'of', 'please',
+  'the', 'to', 'use', 'want', 'with', 'create', 'generate', 'make', 'build', 'find',
+  'check', 'send', 'write', 'get', 'do', 'can', 'could', 'would', 'it', 'this', 'that',
+])
+
+const MEDIA_INTENTS = [
+  { key: 'music', pattern: /\b(?:music|song|soundtrack|audio track)\b/i, terms: /\b(?:music|song|audio|soundtrack|track)\b/i },
+  { key: 'video', pattern: /\b(?:video|film|movie|mp4|clip)\b/i, terms: /\b(?:video|film|movie|mp4|clip)\b/i },
+]
+
+export function matchToolsByIntent(message, tools = []) {
+  const text = String(message || '').toLowerCase()
+  const terms = expandTerms(tokenize(text).filter((term) => !STOP_WORDS.has(term)))
+  if (!terms.length) return { matches: [], ambiguous: false, scores: [] }
+
+  const scores = tools.filter((tool) => tool.connector === 'mcp').map((tool) => {
+    const name = tokenize(`${tool.name || ''} ${tool.id || ''} ${tool.mcpToolName || ''}`)
+    const server = tokenize(tool.mcpServerName || '')
+    const description = tokenize(tool.description || '')
+    let score = 0
+    const evidence = []
+    for (const term of terms) {
+      if (name.includes(term)) { score += 5; evidence.push(`name:${term}`) }
+      else if (server.includes(term)) { score += 4; evidence.push(`server:${term}`) }
+      else if (description.includes(term)) { score += 2; evidence.push(`description:${term}`) }
+    }
+    for (const intent of MEDIA_INTENTS) {
+      if (!intent.pattern.test(text)) continue
+      const source = `${tool.mcpServerName || ''} ${tool.name || ''} ${tool.id || ''} ${tool.description || ''}`
+      if (intent.terms.test(source)) {
+        score += 8
+        evidence.push(`media:${intent.key}`)
+      }
+    }
+    const learnedSuccesses = Math.min(4, Math.max(0, Number(tool.learnedSuccesses) || 0))
+    if (learnedSuccesses) {
+      score += learnedSuccesses * 1.5
+      evidence.push(`learned-success:${learnedSuccesses}`)
+    }
+    return { tool, score, evidence: [...new Set(evidence)] }
+  }).filter((item) => item.score >= 4)
+    .sort((left, right) => right.score - left.score || left.tool.id.localeCompare(right.tool.id))
+
+  if (!scores.length) return { matches: [], ambiguous: false, scores }
+
+  const multipleMediaRequested = /\b(?:music|song)\b[\sS]{0,40}\b(?:and|plus|\+)\b[\s\S]{0,40}\b(?:video|film|clip)\b/i.test(text) ||
+    /\b(?:video|film|clip)\b[\s\S]{0,40}\b(?:and|plus|\+)\b[\s\S]{0,40}\b(?:music|song)\b/i.test(text)
+  if (multipleMediaRequested) {
+    const selected = MEDIA_INTENTS.map((intent) => scores.find((item) => item.evidence.includes(`media:${intent.key}`)))
+      .filter(Boolean)
+    if (selected.length > 1) return { matches: selected.map((item) => item.tool), ambiguous: false, scores }
+  }
+
+  const highest = scores[0].score
+  const matches = scores.filter((item) => item.score === highest)
+  return {
+    matches: matches.map((item) => item.tool),
+    ambiguous: matches.length > 1,
+    scores,
+  }
+}
+
+export function detectMediaIntent(message) {
+  const text = String(message || '')
+  const asksForCreation = /\b(?:create|make|generate|produce|compose|record|write)\b/i.test(text)
+  if (!asksForCreation) return null
+  const hasMusic = MEDIA_INTENTS[0].pattern.test(text)
+  const hasVideo = MEDIA_INTENTS[1].pattern.test(text)
+  const requestsBoth = /\b(?:music|song)\b[\s\S]{0,40}\b(?:and|plus|\+)\b[\s\S]{0,40}\b(?:video|film|clip)\b/i.test(text) ||
+    /\b(?:video|film|clip)\b[\s\S]{0,40}\b(?:and|plus|\+)\b[\s\S]{0,40}\b(?:music|song)\b/i.test(text)
+  if (hasMusic && hasVideo && requestsBoth) return { types: ['music', 'video'] }
+  if (hasVideo) return { types: ['video'] }
+  if (hasMusic) return { types: ['music'] }
+  return null
+}
+
+function tokenize(value) {
+  return String(value || '').toLowerCase().match(/[a-z][a-z0-9]*/g) || []
+}
+
+function expandTerms(terms) {
+  const expanded = new Set(terms)
+  for (const term of terms) {
+    if (term === 'videos') expanded.add('video')
+    if (term === 'songs') expanded.add('song')
+    if (term === 'tracks') expanded.add('track')
+    if (term === 'repositories' || term === 'repository') expanded.add('repo')
+    if (term === 'bugs') expanded.add('bug')
+    if (term === 'issues') expanded.add('issue')
+  }
+  return [...expanded]
+}

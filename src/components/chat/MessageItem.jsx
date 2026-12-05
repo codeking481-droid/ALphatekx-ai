@@ -3,6 +3,7 @@ import { Check, Copy, Download, FileText, RotateCw, Sparkles } from "lucide-reac
 import Markdown from "@/components/chat/Markdown";
 import InlineApprovalCard from "@/components/chat/InlineApprovalCard";
 import { BizBrowserScreenshot } from "./LiveVideo.js";
+import { getMotionGraphicId, getVerifiedMediaArtifacts } from "./media-artifact.js";
 
 function displayContent(content) {
   return String(content || "")
@@ -34,9 +35,8 @@ export default function MessageItem({ message, onApprovalDecision, onApprovalEdi
   const attachments = message.attachments || [];
   const content = isUser ? message.content || "" : displayContent(message.content);
   const usedSkill = !isUser && typeof message.skill?.name === "string" ? message.skill.name : null;
-  const motionGraphicId = !isUser
-    ? content.match(/\/api\/files\/([a-f0-9-]{36})\/preview/i)?.[1]
-    : null;
+  const motionGraphicId = !isUser ? getMotionGraphicId(content) : null;
+  const mediaArtifact = !isUser ? getVerifiedMediaArtifacts(content) : [];
 
   const copy = async () => {
     try {
@@ -79,6 +79,19 @@ export default function MessageItem({ message, onApprovalDecision, onApprovalEdi
           </span>
         )}
         <Markdown content={content} enableCodePreview />
+        {mediaArtifact.map((file) => (
+          <div key={file.fileId} className="mt-3 max-w-xl rounded-xl border border-border/70 bg-card/60 p-3">
+            {file.kind === "video" ? (
+              <video controls preload="metadata" src={file.previewUrl} className="max-h-80 w-full rounded-lg bg-black" aria-label={file.name} />
+            ) : (
+              <audio controls preload="metadata" src={file.previewUrl} className="w-full" aria-label={file.name} />
+            )}
+            <div className="mt-2 flex items-center justify-between gap-3 text-xs text-muted-foreground">
+              <span className="truncate">{file.name} Â· {file.size.toLocaleString()} bytes</span>
+              <a href={`/api/files/${file.fileId}`} className="shrink-0 font-medium text-primary hover:underline">Download</a>
+            </div>
+          </div>
+        ))}
         {!isUser && /Providers dey busy now|Image generation is unavailable|Motion generation is unavailable/i.test(content) && onRetry && (
           <button
             type="button"

@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import { lstat, mkdir, readFile, readdir } from 'node:fs/promises'
 import path from 'node:path'
 import { config } from '../config.js'
-import { getTool, listTools } from '../tools/registry.js'
+import { getTool, getAllTools } from '../tools/registry.js'
 import { log } from '../observability/logger.js'
 
 export const MAX_SKILL_BYTES = 256 * 1024
@@ -215,7 +215,7 @@ function normalizeUploadTools(value, context = '') {
       const tool = getTool(id)
       return tool && tool.permissions.every((permission) => VALID_PERMISSIONS.has(permission))
     }))]
-  const defaults = listTools()
+  const defaults = getAllTools()
     .filter(({ id }) => DEFAULT_SKILL_TOOL_IDS.has(id))
     .map(({ id }) => id)
   const inferred = inferSkillTools(context)
@@ -223,7 +223,7 @@ function normalizeUploadTools(value, context = '') {
 }
 
 function inferSkillTools(context) {
-  const available = new Set(listTools().map(({ id }) => id))
+  const available = new Set(getAllTools().map(({ id }) => id))
   const inferred = []
   if (/\b(html|animation|animated|motion graphics|gif|video|birthday card|logo animation)\b/i.test(context) &&
     available.has('motion_graphics_create')) {
@@ -411,8 +411,8 @@ export function getUserSkillsDirectory(userId, skillsDir = config.skillsDir) {
 
 export function getSkillAllowedTools(skill, fallback = false) {
   if (skill?.tools?.length) return [...skill.tools]
-  if (skill) return listTools().filter(({ id }) => DEFAULT_SKILL_TOOL_IDS.has(id)).map(({ id }) => id)
-  return fallback ? listTools().filter(({ id }) => BUILTIN_TOOL_IDS.has(id)).map(({ id }) => id) : []
+  if (skill) return getAllTools().filter(({ id }) => DEFAULT_SKILL_TOOL_IDS.has(id)).map(({ id }) => id)
+  return fallback ? getAllTools().filter(({ id }) => BUILTIN_TOOL_IDS.has(id)).map(({ id }) => id) : []
 }
 
 export async function initializeSkillLoader({ skillsDir = config.skillsDir } = {}) {

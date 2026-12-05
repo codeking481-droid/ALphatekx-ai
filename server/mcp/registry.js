@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto'
 import Jimp from 'jimp'
-import { saveUpload } from '../files/service.js'
+import { getOwnedFile, saveUpload } from '../files/service.js'
 import { decryptCredential, encryptCredential } from '../integrations/credential-vault.js'
 import { validateJsonSchema } from '../tools/schema-validation.js'
 import { withScopedTools } from '../tools/registry.js'
@@ -12,6 +12,9 @@ import { blockRecentGmailDuplicate, recordGmailSend } from '../tools/gmail-dupli
 import { blockRecentSheetsDuplicate, recordSheetsWrite } from '../tools/sheets-duplicate.js'
 import { extractSpreadsheetId } from '../tools/sheets.js'
 import { log } from '../observability/logger.js'
+import { syncToolDefinition } from '../tools/sync.js'
+import { persistMcpMediaArtifact } from './media-artifacts.js'
+import { rememberMcpToolOutcome } from './tool-learning.js'
 
 const MAX_VERIFIED_IMAGE_BYTES = 8 * 1024 * 1024
 
@@ -27,6 +30,7 @@ export async function loadUserMcpTools({
   callStdioTool = callMcpRunner,
   fetchImageImpl = fetchPollinationsImage,
   saveImageImpl = saveUpload,
+  getSavedFileImpl = getOwnedFile,
 }) {
   const callBudget = { calls: 0, maximum: 10 }
   const { rows } = await database.query(
@@ -63,6 +67,7 @@ export async function loadUserMcpTools({
       .filter((tool) => tool.enabled !== false)
       .map((tool) => createMcpTool(
         server, tool, callTool, callBudget, prefix, callStdioTool, fetchImageImpl, saveImageImpl,
+        getSavedFileImpl,
       ))
   })
 }
@@ -112,6 +117,7 @@ export async function connectMcpServer({
     credentials.connectionStatus = 'connected'
     credentials.lastTestedAt = new Date().toISOString()
     await storeNewMcpServer({ userId, credentials, database })
+    await syncDiscoveredToolDefinitions(credentials, database)
     log('info', 'mcp.server.connected', {
       name: serverName,
       toolsCount: credentials.tools.length,
@@ -235,6 +241,7 @@ export async function refreshMcpServer({ userId, serverId, database }) {
     lastTestedAt: new Date().toISOString(),
   }
   await storeMcpServer({ userId, serverId, credentials: updated, database })
+  await syncDiscoveredToolDefinitions(updated, database)
   log('info', 'mcp.server.test.succeeded', {
     name: server.name,
     toolsCount: tools.length,
@@ -278,6 +285,7 @@ export async function getMcpServerTools({ userId, serverId, database }) {
     },
     database,
   })
+  await syncDiscoveredToolDefinitions({ ...server, tools }, database)
   return {
     items: tools.map(({ name, description, requiresApproval, enabled }) => ({ name, description, requiresApproval, enabled })),
     resources: discovery.resources,
@@ -318,6 +326,7 @@ async function connectMcpStdioServer({ userId, name, command, args = [], env = {
   }
   credentials.lastTestedAt = new Date().toISOString()
   await storeNewMcpServer({ userId, credentials, database })
+  await syncDiscoveredToolDefinitions(credentials, database)
   return publicServer(credentials, getMcpRunnerStatus(userId))
 }
 
@@ -357,7 +366,63 @@ export async function setMcpToolEnabled({ userId, serverId, toolName, enabled, d
   if (!tool) throw Object.assign(new Error('MCP tool was not found. Refresh the server tools and try again.'), { status: 404 })
   tool.enabled = enabled
   await storeMcpServer({ userId, serverId, credentials: server, database })
+  if (enabled) await syncDiscoveredToolDefinitions({ ...server, tools: [tool] }, database)
   return { name: tool.name, enabled: tool.enabled }
+}
+
+export async function refreshAllMcpToolBooks({ userId, database, refreshImpl = refreshMcpServer }) {
+  const servers = await readMcpServers({ userId, database })
+  const refreshed = await Promise.all(servers.map(async (server) => {
+    try {
+      return await refreshImpl({ userId, serverId: server.serverId, database })
+    } catch (error) {
+      log('error', 'mcp.server.tool_book_refresh_failed', {
+        name: server.name,
+        message: error.message || 'Connected MCP tools could not be refreshed.',
+      })
+      return publicServer({ ...server, connectionStatus: 'failed', lastError: error.message || 'MCP refresh failed.' }, getMcpRunnerStatus(userId))
+    }
+  }))
+  return refreshed
+}
+
+export async function syncAllUsersMcpToolBooks(database) {
+  const { rows } = await database.query(
+    `SELECT user_id FROM integration_accounts WHERE provider_id LIKE 'mcp:%' GROUP BY user_id`,
+  )
+  for (const { user_id: userId } of rows) {
+    try {
+      const tools = await loadUserMcpTools({ userId, database })
+      for (const tool of tools) await syncToolDefinition(tool, database)
+    } catch (error) {
+      log('error', 'mcp.server.startup_tool_book_sync_failed', {
+        userId,
+        message: error.message || 'Saved MCP tool definitions could not be synchronized.',
+      })
+    }
+  }
+}
+
+async function syncDiscoveredToolDefinitions(server, database) {
+  const prefix = mcpToolNamePrefix(server.name)
+  for (const tool of server.tools || []) {
+    const id = mcpToolId(server.serverId, tool.name)
+    const requiresApproval = tool.requiresApproval !== false
+    try {
+      await syncToolDefinition({
+        id,
+        name: mcpToolExposedName(prefix, tool.name),
+        connector: 'mcp',
+        mcpServerName: server.name,
+        description: `${tool.description} (MCP server: ${server.name})`.slice(0, 2000),
+        inputSchema: tool.inputSchema,
+        permissions: [requiresApproval ? 'tool:approved' : 'tool:read'],
+        requiresApproval,
+      }, database)
+    } catch {
+      // Execution performs a mandatory, in-transaction upsert before its FK insert.
+    }
+  }
 }
 
 export async function removeMcpServer({ userId, serverId, database }) {
@@ -435,11 +500,13 @@ function createMcpTool(
   callStdioTool,
   fetchImageImpl,
   saveImageImpl,
+  getSavedFileImpl,
 ) {
   const toolId = mcpToolId(server.serverId, tool.name)
   const requiredPermission = tool.requiresApproval ? 'tool:approved' : 'tool:read'
   const exposedName = mcpToolExposedName(namePrefix, tool.name)
   const imageGeneration = isImageGenerationTool(tool)
+  const generatedMediaKind = getGeneratedMediaKind(server, tool)
   return {
     id: toolId,
     name: exposedName,
@@ -588,6 +655,24 @@ function createMcpTool(
             },
           }
         }
+        const mediaKind = getGeneratedMediaKind(server, tool)
+        if (mediaKind) {
+          const artifact = await persistMcpMediaArtifact(response, {
+            mediaKind,
+            userId,
+            database,
+            saveUpload: saveImageImpl,
+            getSavedFile: getSavedFileImpl,
+            signal,
+          })
+          if (!artifact) {
+            throw new Error(`MCP ${mediaKind} generation tool returned no verifiable ${mediaKind === 'video' ? 'MP4 video' : 'MP3/WAV audio'} file.`)
+          }
+          verifiedResponse = {
+            content: [{ type: 'text', text: `${mediaKind === 'video' ? 'Video' : 'Audio'} file generated and verified.` }],
+            mediaArtifact: artifact,
+          }
+        }
         if (isGmailSend && duplicate) {
           await recordGmailSend({ userId, fingerprint: duplicate.fingerprint, database })
         }
@@ -619,6 +704,7 @@ function createMcpTool(
           tool: tool.name,
           resultBytes: Buffer.byteLength(JSON.stringify(response), 'utf8'),
         })
+        await rememberMcpToolOutcome({ userId, tool: { ...tool, mcpServerName: server.name }, success: true, database })
         return verifiedResponse
       } catch (cause) {
         const detail = safeMcpErrorMessage(cause, server.apiKey, server.headers, Object.values(server.env || {}))
@@ -658,6 +744,7 @@ function createMcpTool(
           code: cause.code || null,
           message: detail,
         })
+        await rememberMcpToolOutcome({ userId, tool: { ...tool, mcpServerName: server.name }, success: false, database })
         throw Object.assign(new Error(message, { cause }), {
           ...(Number.isInteger(cause.status) ? { status: cause.status } : {}),
           ...(typeof cause.code === 'string' ? { code: cause.code } : {}),
@@ -665,8 +752,17 @@ function createMcpTool(
       }
     },
     verifyResult: (result) => Boolean(result && result.isError !== true &&
-      (!imageGeneration || isSavedImageArtifact(result))),
+      (!imageGeneration || isSavedImageArtifact(result)) &&
+      (!generatedMediaKind || isSavedMediaArtifact(result, generatedMediaKind))),
   }
+}
+
+function getGeneratedMediaKind(server, tool) {
+  const source = `${server.name} ${tool.name} ${tool.description || ''}`
+  if (!/\b(?:generate|create|produce|compose|make)\b/i.test(source)) return null
+  if (/\b(?:video|mp4|film|movie)\b/i.test(source)) return 'video'
+  if (/\b(?:music|song|audio|soundtrack)\b/i.test(source)) return 'audio'
+  return null
 }
 
 function isSavedImageArtifact(result) {
@@ -678,6 +774,17 @@ function isSavedImageArtifact(result) {
     typeof file.name === 'string' && file.name.length > 0 &&
     result.content?.length === 1 && result.content[0]?.type === 'text' &&
     result.content[0].text === 'Image created.'
+}
+
+function isSavedMediaArtifact(result, kind) {
+  const file = result?.mediaArtifact
+  return file?.kind === kind && typeof file.id === 'string' &&
+    /^[a-f0-9-]{36}$/i.test(file.id) && file.url === `/api/files/${file.id}` &&
+    typeof file.name === 'string' && file.name.length > 0 &&
+    Number.isSafeInteger(file.size) && file.size > 0 &&
+    (kind === 'video'
+      ? file.mimeType === 'video/mp4'
+      : ['audio/mpeg', 'audio/mp3', 'audio/wav', 'audio/wave', 'audio/x-wav'].includes(file.mimeType))
 }
 
 function isImageGenerationTool(tool) {

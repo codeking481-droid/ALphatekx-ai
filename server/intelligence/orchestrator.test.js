@@ -252,6 +252,7 @@ function createDatabase({
     return {
       async query(sql, values = []) {
         if (sql === 'BEGIN') return { rowCount: 0, rows: [] }
+        if (sql.includes('INSERT INTO tool_definitions')) return { rowCount: 1, rows: [] }
         if (sql === 'ROLLBACK') {
           pending.messages.length = 0
           pending.memories.length = 0
@@ -1446,7 +1447,7 @@ test('HTML game requests create and verify a downloadable workspace file', async
   }
 })
 
-test('real Biz reports provider failure instead of creating a motion template', async () => {
+test('video requests without a video MCP ask to connect instead of creating an HTML animation', async () => {
   const database = createDatabase()
   const ids = ['groq', 'workers_ai', 'openrouter', 'gemini', 'worker1']
   const failProvider = (id) => () => {
@@ -1477,10 +1478,8 @@ test('real Biz reports provider failure instead of creating a motion template', 
     directMode: true,
   })
 
-  assert.equal(calls.filter(({ stage }) => stage === 'motion_graphics').length, ids.length)
-  assert.match(result.reply, /Motion generation is unavailable/)
-  assert.match(result.reply, /Try again in 1 min/)
-  assert.match(result.reply, /No animation file was created/)
+  assert.match(result.reply, /Connect a Video MCP in Connections/)
+  assert.equal(calls.length, 0)
   assert.doesNotMatch(result.reply, /Download the HTML file/)
   assert.equal(database.state.toolExecutions.length, 0)
   assert.equal(database.state.approvals.length, 0)
@@ -2221,6 +2220,76 @@ test('a natural language request selects a matching MCP tool without naming the 
     assert.equal(genericMcpResult.execution.complete, true)
   } finally {
     unregister()
+  }
+})
+
+test('video generation without a connected video MCP asks to connect and never uses the animation tool', async () => {
+  const database = createDatabase()
+  const { registry, calls } = createRegistry()
+  const result = await request({ database, registry, message: 'Create a video for me.' })
+  assert.match(result.reply, /Connect a Video MCP in Connections/)
+  assert.doesNotMatch(result.reply, /motion.graphics|animation\.html|created/i)
+  assert.equal(database.state.toolExecutions.length, 0)
+  assert.equal(calls.length, 0)
+})
+
+test('combined music and video requests plan and execute real MCP tools in order', async () => {
+  const executionOrder = []
+  const registrations = [
+    {
+      id: 'mcp:music-server:generate-music', name: 'Generate Music', connector: 'mcp',
+      mcpServerName: 'Music MCP', description: 'Generate a real MP3 music track from a prompt.',
+      inputSchema: { type: 'object', properties: { prompt: { type: 'string' } }, required: ['prompt'] },
+      permissions: ['tool:read'], requiresApproval: false, readOnly: true,
+      validate: (input) => typeof input?.prompt === 'string',
+      execute: async ({ input }) => { executionOrder.push(`music:${input.prompt}`); return {
+        mediaArtifact: { kind: 'audio', mimeType: 'audio/mpeg', id: 'audio-id', name: 'track.mp3', url: '/api/files/audio-id', size: 256 },
+      } },
+      verifyResult: (result) => result?.mediaArtifact?.kind === 'audio',
+    },
+    {
+      id: 'mcp:video-server:generate-video', name: 'Generate Video', connector: 'mcp',
+      mcpServerName: 'Video MCP', description: 'Generate a real MP4 video clip from a prompt.',
+      inputSchema: { type: 'object', properties: { prompt: { type: 'string' } }, required: ['prompt'] },
+      permissions: ['tool:read'], requiresApproval: false, readOnly: true,
+      validate: (input) => typeof input?.prompt === 'string',
+      execute: async ({ input }) => { executionOrder.push(`video:${input.prompt}`); return {
+        mediaArtifact: { kind: 'video', mimeType: 'video/mp4', id: 'video-id', name: 'clip.mp4', url: '/api/files/video-id', size: 1024 },
+      } },
+      verifyResult: (result) => result?.mediaArtifact?.kind === 'video',
+    },
+  ].map((tool) => registerTool(tool))
+  try {
+    const database = createDatabase()
+    const { registry } = createRegistry({
+      handlers: {
+        'mock-primary': {
+          understanding: () => ({ text: JSON.stringify(objective({ goal: 'Create music and video.', planningRequired: true })) }),
+          planning: () => ({ text: JSON.stringify({ tasks: [
+            task('make-music', {
+              type: 'tool', requiredInputs: [{ kind: 'tool_output', description: 'Verified MP3.', toolId: 'mcp:music-server:generate-music' }],
+              requiredCapability: 'tool_execution', specialistRole: 'execution', toolInput: { prompt: 'A warm piano theme' },
+            }),
+            task('make-video', {
+              type: 'tool', requiredInputs: [{ kind: 'tool_output', description: 'Verified MP4.', toolId: 'mcp:video-server:generate-video' }],
+              dependencies: ['make-music'], requiredCapability: 'tool_execution', specialistRole: 'execution',
+              toolInput: { prompt: 'A sunrise over the ocean' },
+            }),
+          ] }) }),
+        },
+      },
+    })
+    const result = await request({ database, registry, message: 'Make music and video for me.', skillResolver: async () => [] })
+    assert.deepEqual(executionOrder, ['music:A warm piano theme', 'video:A sunrise over the ocean'])
+    assert.deepEqual(database.state.toolExecutions.map((item) => item.toolId), [
+      'mcp:music-server:generate-music', 'mcp:video-server:generate-video',
+    ])
+    assert.match(result.reply, /Verified audio file/)
+    assert.match(result.reply, /Verified video file/)
+    assert.doesNotMatch(result.reply, /motion.graphics|animation\.html/i)
+    assert.equal(result.execution.complete, true)
+  } finally {
+    registrations.forEach((unregister) => unregister())
   }
 })
 

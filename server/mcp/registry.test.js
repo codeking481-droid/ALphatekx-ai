@@ -1,10 +1,11 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import Jimp from 'jimp'
+import { Readable } from 'node:stream'
 import { completeAgentTask } from '../agents/manager.js'
 import { decryptCredential, encryptCredential } from '../integrations/credential-vault.js'
 import { getTool, listTools, withScopedTools } from '../tools/registry.js'
-import { connectMcpConfig, connectMcpServer, listMcpServers, loadUserMcpTools, setMcpToolEnabled, withUserMcpTools } from './registry.js'
+import { connectMcpConfig, connectMcpServer, listMcpServers, loadUserMcpTools, refreshAllMcpToolBooks, setMcpToolEnabled, withUserMcpTools } from './registry.js'
 
 const serverId = 'c65d4ec2-bde4-4d4c-88b6-0d2f55b6022e'
 
@@ -192,6 +193,56 @@ test('MCP connection failure is saved with a sanitized Failed status', async () 
   assert.match(result.lastError, /ECONNREFUSED/)
   assert.equal(savedCredentials.connectionStatus, 'failed')
   assert.equal(savedCredentials.tools.length, 0)
+})
+
+test('connecting an MCP server discovers and upserts every tool into the durable Tool Book', async () => {
+  const inserts = []
+  const database = {
+    async query(sql, values) {
+      if (sql.includes('INSERT INTO integration_accounts')) return { rowCount: 1, rows: [] }
+      if (sql.includes('INSERT INTO tool_definitions')) {
+        inserts.push({ sql, values })
+        return { rowCount: 1, rows: [] }
+      }
+      throw new Error(`Unexpected Tool Book query: ${sql}`)
+    },
+  }
+  const server = await connectMcpServer({
+    userId: 'user-1', name: 'Video MCP', url: 'https://video.example.com/mcp', database,
+    validateUrlImpl: async (value) => ({ url: new URL(value) }),
+    listToolsImpl: async () => [
+      { name: 'generate_video', description: 'Generate video', inputSchema: { type: 'object', properties: {} } },
+      { name: 'list_videos', description: 'List videos', inputSchema: { type: 'object', properties: {} } },
+    ],
+  })
+  assert.equal(server.status, 'connected')
+  assert.equal(server.toolsCount, 2)
+  assert.equal(inserts.length, 2)
+  assert.ok(inserts.every(({ sql }) => /ON CONFLICT \(id\) DO UPDATE/.test(sql)))
+  assert.ok(inserts.every(({ values }) => values[2] === 'Video MCP'))
+  assert.ok(inserts.some(({ values }) => values[1] === 'video_mcp__generate_video'))
+})
+
+test('Connections Tool Book refresh visits every server when Connections loads', async () => {
+  const servers = ['Tool One', 'Tool Two'].map((name, index) => {
+    const credentials = encryptCredential(JSON.stringify({
+      serverId: `00000000-0000-4000-8000-00000000000${index + 1}`,
+      name, url: `https://${name.toLowerCase().replace(' ', '')}.example.com/mcp`, tools: [],
+    }))
+    return {
+      provider_id: `mcp:${index}`,
+      encrypted_credentials: credentials.value,
+      credential_key_version: credentials.version,
+    }
+  })
+  const refreshed = []
+  const result = await refreshAllMcpToolBooks({
+    userId: 'user-1',
+    database: { query: async () => ({ rows: servers }) },
+    refreshImpl: async ({ serverId }) => { refreshed.push(serverId); return { id: serverId, status: 'connected' } },
+  })
+  assert.equal(refreshed.length, 2)
+  assert.equal(result.length, 2)
 })
 
 test('MCP config import accepts remote HTTP and stdio entries without sending stdio to cloud tools', async () => {
@@ -570,4 +621,45 @@ test('Connections metadata lists enabled Pipedream tool names without exposing c
   assert.deepEqual(server.toolNames, ['google_calendar_list_events'])
   assert.equal(JSON.stringify(server).includes('secret-key'), false)
   assert.equal(JSON.stringify(server).includes('encrypted_credentials'), false)
+})
+
+test('a connected Music MCP returns a saved, verified MP3 artifact', async () => {
+  const mp3 = Buffer.alloc(256)
+  mp3.write('ID3', 0, 'ascii')
+  const sealed = encryptCredential(JSON.stringify({
+    serverId,
+    name: 'Music MCP',
+    url: 'https://music.example.com/mcp',
+    apiKey: '',
+    tools: [{
+      name: 'generate_music',
+      description: 'Generate a real downloadable music MP3 from a prompt.',
+      inputSchema: { type: 'object', properties: { prompt: { type: 'string' } }, required: ['prompt'] },
+      requiresApproval: false,
+    }],
+  }))
+  const database = {
+    async query(sql) {
+      if (sql.includes('FROM integration_accounts')) return { rows: [{
+        provider_id: `mcp:${serverId}`,
+        encrypted_credentials: sealed.value,
+        credential_key_version: sealed.version,
+      }] }
+      if (sql.includes('UPDATE integration_accounts')) return { rowCount: 1, rows: [] }
+      throw new Error(`Unexpected media tool query: ${sql}`)
+    },
+  }
+  const tools = await loadUserMcpTools({
+    userId: 'user-1',
+    database,
+    callTool: async () => ({ content: [{ type: 'audio', mimeType: 'audio/mpeg', data: mp3.toString('base64') }] }),
+    saveImageImpl: async ({ file }) => ({ id: 'f0731c87-aef6-4a8b-b37a-d69c32b08131', name: file.originalname, url: '/api/files/f0731c87-aef6-4a8b-b37a-d69c32b08131' }),
+    getSavedFileImpl: async () => ({ mime_type: 'audio/mpeg', size_bytes: mp3.length, stream: Readable.from([mp3]) }),
+  })
+  const music = tools[0]
+  const result = await music.execute({ input: { prompt: 'Warm piano' }, userId: 'user-1', database })
+  assert.equal(result.mediaArtifact.kind, 'audio')
+  assert.equal(result.mediaArtifact.mimeType, 'audio/mpeg')
+  assert.equal(result.mediaArtifact.size, mp3.length)
+  assert.equal(music.verifyResult(result), true)
 })

@@ -6,6 +6,7 @@ import { log } from '../observability/logger.js'
 import { audit } from '../observability/audit.js'
 import { pool } from '../db/pool.js'
 import { hasToolPermissionGrant, insertToolPermissionGrant } from './permissions.js'
+import { syncToolDefinition } from './sync.js'
 
 export async function executeTool({
   toolId,
@@ -72,6 +73,7 @@ export async function executeTool({
     if (!tool.permissions.every((permission) => grantedPermissions.includes(permission))) {
       throw Object.assign(new Error('Agent is not authorized to execute this tool.'), { status: 403 })
     }
+    if (tool.connector === 'mcp') await syncToolDefinition(tool, client)
     if (!forceApproval && approvalRequired && tool.connector !== 'mcp' && tool.id !== 'linkedin_post' &&
       !tool.id.startsWith('computer_') && !tool.id.startsWith('biz_browser_') &&
       await hasToolPermissionGrant({ userId, tool, database: client })) {

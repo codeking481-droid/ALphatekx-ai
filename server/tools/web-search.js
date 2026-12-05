@@ -1,4 +1,4 @@
-import { getTool, listTools, registerTool } from './registry.js'
+import { getTool, getAllTools, registerTool } from './registry.js'
 import { runIsolatedWebSearch } from './isolated-web-search.js'
 import { getIntegrationCredentials } from '../integrations/service.js'
 import { searchDuckDuckGo } from '../computer/biz-browser.js'
@@ -216,7 +216,7 @@ function cacheSearchResult(cacheKey, query, maxResults, provider, results, now) 
 }
 
 function findPipedreamSearchTool() {
-  return listTools()
+  return getAllTools()
     .filter((tool) => tool.connector === 'mcp' && tool.readOnly === true &&
       tool.requiresApproval === false &&
       (/^Pipedream:/i.test(tool.name) || /\(MCP server:\s*Pipedream\)/i.test(tool.description)) &&
