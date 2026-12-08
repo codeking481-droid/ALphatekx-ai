@@ -225,3 +225,12 @@ test('LinkedIn series migration adds completed automations and approval-linked r
   assert.match(migration, /CREATE INDEX IF NOT EXISTS automation_runs_approval_idx/)
   assert.doesNotMatch(migration, /\bDROP\s+(?:TABLE|COLUMN)|\bDELETE\s+FROM|\bTRUNCATE\b/i)
 })
+
+test('plugins migration stores per-user plugins additively without deleting data', async () => {
+  const migration = await readFile(new URL('./025_plugins.sql', import.meta.url), 'utf8')
+  assert.match(migration, /CREATE TABLE IF NOT EXISTS user_plugins/)
+  assert.match(migration, /PRIMARY KEY \(user_id, plugin_id\)/)
+  assert.match(migration, /REFERENCES "user"\(id\) ON DELETE CASCADE/)
+  assert.match(migration, /CREATE INDEX IF NOT EXISTS user_plugins_user_enabled_idx/)
+  assert.doesNotMatch(migration, /\bDROP\s+(?:TABLE|COLUMN)|\bDELETE\s+FROM|\bTRUNCATE\b/i)
+})

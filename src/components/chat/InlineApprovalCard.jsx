@@ -100,10 +100,15 @@ export default function InlineApprovalCard({ approval, onDecide, onEdit }) {
   };
 
   return (
-    <section aria-label="Approval request" className="mt-4 overflow-hidden rounded-xl border border-primary/25 bg-card/80">
-      <div className="border-b border-border/70 bg-primary/[0.05] px-3.5 py-2.5">
-        <p className="text-xs font-semibold text-foreground">{approval.tool_name || "Biz action"} · Approval required</p>
-        <p className="mt-1 whitespace-pre-wrap text-xs leading-relaxed text-muted-foreground">{approval.description}</p>
+    <section aria-label="Approval request" className="mt-4 overflow-hidden rounded-2xl border border-primary/25 bg-card/85 shadow-sm">
+      <div className="border-b border-border/70 bg-primary/[0.06] px-4 py-3">
+        <div className="flex items-center justify-between gap-2">
+          <p className="text-xs font-semibold text-foreground">{approval.tool_name || "Biz action"}</p>
+          <span className="rounded-full border border-primary/25 bg-primary/10 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-primary">
+            {decided ? approval.status : "Approval required"}
+          </span>
+        </div>
+        <p className="mt-1.5 whitespace-pre-wrap text-xs leading-relaxed text-muted-foreground">{approval.description}</p>
       </div>
       {isComputerAction && (
         <div className="border-b border-border/70 px-3.5 py-3">
@@ -175,15 +180,15 @@ export default function InlineApprovalCard({ approval, onDecide, onEdit }) {
                 type="button"
                 disabled={busy || (isComputerAction && (!beforeScreenshot?.data || computerAgent.status !== "connected"))}
                 onClick={() => decide("approved")}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-primary px-3 py-2 text-xs font-semibold text-primary-foreground disabled:opacity-50"
+                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-primary px-4 py-2 text-xs font-semibold text-primary-foreground transition-opacity disabled:opacity-50"
               >
                 {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Check className="h-3.5 w-3.5" />}Approve
               </button>
-              <button type="button" disabled={busy} onClick={() => decide("denied")} className="inline-flex items-center gap-1.5 rounded-lg border border-border px-3 py-2 text-xs font-medium text-muted-foreground disabled:opacity-50">
+              <button type="button" disabled={busy} onClick={() => decide("denied")} className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-border px-3.5 py-2 text-xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-50">
                 <X className="h-3.5 w-3.5" />Reject
               </button>
               {canEdit && (
-                <button type="button" disabled={busy} onClick={() => setEditing(true)} className="inline-flex items-center gap-1.5 rounded-lg border border-border px-3 py-2 text-xs font-medium text-muted-foreground disabled:opacity-50">
+                <button type="button" disabled={busy} onClick={() => setEditing(true)} className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-border px-3.5 py-2 text-xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-50">
                   <Pencil className="h-3.5 w-3.5" />Edit
                 </button>
               )}

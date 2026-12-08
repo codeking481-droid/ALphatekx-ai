@@ -136,6 +136,78 @@ export async function createPlanGraph(registry, provider, {
   }
 }
 
+export async function recoverPlanGraph(registry, provider, {
+  message,
+  objective,
+  contextMessages = [],
+  attachmentContext = '',
+  previousPlanGraph,
+  executionReport,
+  userId,
+  requestId = null,
+  database,
+  signal = null,
+  allowedToolIds = null,
+  requiresExternalAction = false,
+  skill = null,
+  toolContext = {},
+}) {
+  const failures = (executionReport?.tasks || [])
+    .filter((task) => task.status === 'failed' || task.status === 'blocked')
+    .map((task) => ({
+      taskId: task.taskId,
+      status: task.status,
+      error: task.error || task.verificationFailure || 'Execution failed.',
+    }))
+  const baseMessages = buildPlanMessages({
+    message,
+    objective,
+    contextMessages,
+    attachmentContext,
+    allowedToolIds,
+    toolContext,
+  })
+  const recoveryMessages = [
+    baseMessages[0],
+    ...baseMessages.slice(1, -1),
+    {
+      role: 'system',
+      content: [
+        'A previous PlanGraph failed during read-only or reasoning execution. Generate a fresh, repaired PlanGraph that resolves the failure.',
+        'Fix invalid toolInput fields, add missing read-only discovery steps (such as file_list before file_read or skill_list before skill_use), or choose an alternative connected read-only tool.',
+        'Never invent tools, weaken approval rules, or add state-changing actions that were not requested.',
+        `Previous failures: ${JSON.stringify(failures)}`,
+        `Previous PlanGraph: ${JSON.stringify(previousPlanGraph)}`,
+      ].join('\n'),
+    },
+    baseMessages.at(-1),
+  ]
+  const completion = await invokeWithProviderFallback(
+    registry,
+    provider,
+    {
+      messages: recoveryMessages,
+      ...(provider.capabilities?.structuredOutput ? { jsonSchema: PLAN_GRAPH_SCHEMA } : {}),
+    },
+    { userId, requestId, database, signal },
+  )
+  const planGraph = parsePlanGraph(completion.result.text, {
+    allowedToolIds,
+    requiresExternalAction,
+    message,
+    skill,
+    toolContext,
+  })
+  return {
+    planGraph,
+    provider: completion.provider,
+    model: completion.result.model || completion.provider.model,
+    usage: completion.result.usage || null,
+    fallbackUsed: completion.fallbackUsed === true,
+    fallbackTrace: completion.fallbackTrace || null,
+  }
+}
+
 function inferBrowserIntent(message) {
   if (typeof message !== 'string') return null
   const match = /\b(?:open|browse|visit|go\s+to|check(?:\s+out)?)\s+(?:(?:the\s+)?(?:website|site)\s+)?((?:https?:\/\/)?(?:[a-z0-9-]+\.)+[a-z]{2,}(?:\/[^\s,;!?]*)?)/i.exec(message)

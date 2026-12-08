@@ -6,7 +6,7 @@ import { getSpecialistAttemptLimit, runSpecialistTask } from '../agents/speciali
 import { getAttachmentText } from '../files/service.js'
 import { retrieveContext } from './context.js'
 import { createLinkedInPostObjective, parseObjectiveSpec, understandObjective } from './objective.js'
-import { createMotionGraphicsPlan, createPlanGraph } from './planner.js'
+import { createMotionGraphicsPlan, createPlanGraph, recoverPlanGraph } from './planner.js'
 import { selectProvider } from './provider-selector.js'
 import { evaluateProviderResult } from './result-evaluator.js'
 import { invokeWithProviderFallback } from './error-recovery.js'
@@ -52,6 +52,7 @@ import { createLocalConversationalResponse } from '../providers/fallback-chain.j
 import { detectMediaIntent, matchMediaToolsByIntent, matchToolsByIntent } from './tool-matcher.js'
 import { log } from '../observability/logger.js'
 import { getMcpToolPreferences } from '../mcp/tool-learning.js'
+import { getActivePluginContext } from '../plugins/service.js'
 
 const SYSTEM_PROMPT = BIZ_CORE_SYSTEM_PROMPT
 
@@ -585,6 +586,10 @@ export async function processChatRequest({
     })
   }
   const availableSkills = await skillResolver({ userId, database, message: intentMessage })
+  const activePluginContext = await getActivePluginContext({ userId, database })
+  const enabledSkillSummaries = availableSkills
+    .filter((skill) => skill.enabled)
+    .map((skill) => ({ name: skill.name, description: skill.description, tools: skill.tools }))
   const requestedSkillName = extractRequestedSkillName(intentMessage)
   const requestedSkill = requestedSkillName
     ? findSkillByName(requestedSkillName, availableSkills)
@@ -626,6 +631,12 @@ export async function processChatRequest({
   let allowedToolIds = registeredTools
     .filter(({ id }) => id !== 'linkedin_post' || linkedinPostIntent)
     .map(({ id }) => id)
+  if (activePluginContext.context) {
+    contextMessages.push({
+      role: 'system',
+      content: activePluginContext.context,
+    })
+  }
   if (selectedSkill) {
     contextMessages.push({
       role: 'system',
@@ -1193,6 +1204,8 @@ export async function processChatRequest({
         ...(coderWorkflow ? { coderWorkflow } : {}),
         timezone,
         scheduleIntent,
+        ...(enabledSkillSummaries.length ? { availableSkills: enabledSkillSummaries } : {}),
+        ...(activePluginContext.context ? { pluginSummary: activePluginContext.context } : {}),
         ...(webSearchIntent?.query ? { webSearchIntent } : {}),
         ...(calendarIntent ? { calendarIntent } : {}),
         ...(sheetsIntent?.spreadsheetId ? { spreadsheetId: sheetsIntent.spreadsheetId } : {}),
@@ -1283,6 +1296,71 @@ export async function processChatRequest({
           })
         },
       })
+      if (executionReport?.status === 'failed' && canSafelyRecoverPlan(planGraph, executionReport) && !signal?.aborted) {
+        await onProgress({ stage: 'recovering', message: 'Adapting the plan after a step failed.' })
+        try {
+          const recovered = await recoverPlanGraph(registry, activeProvider, {
+            message: intentMessage,
+            objective,
+            contextMessages,
+            attachmentContext,
+            previousPlanGraph: planGraph,
+            executionReport,
+            userId,
+            requestId,
+            database,
+            signal,
+            allowedToolIds,
+            requiresExternalAction: objective.requiresExternalAction,
+            skill: selectedSkill,
+            toolContext: {
+              ...(coderWorkflow ? { coderWorkflow } : {}),
+              timezone,
+              scheduleIntent,
+              ...(enabledSkillSummaries.length ? { availableSkills: enabledSkillSummaries } : {}),
+              ...(activePluginContext.context ? { pluginSummary: activePluginContext.context } : {}),
+            },
+          })
+          planGraph = recovered.planGraph
+          activeProvider = recovered.provider
+          responseModel = recovered.model
+          executionReport = await executePlanGraph({
+            planGraph,
+            signal,
+            attemptLimit: getSpecialistAttemptLimit,
+            dispatch: async (task, taskContext) => {
+              if (task.type === 'tool') {
+                const toolInput = task.requiredInputs.find((item) => item.kind === 'tool_output')
+                await onProgress({
+                  stage: 'tool_call',
+                  message: `Preparing ${getTool(toolInput?.toolId)?.name || 'the requested tool'} for execution.`,
+                })
+              }
+              return dispatchSpecialistTask({
+                task,
+                taskContext,
+                objective,
+                request: message,
+                contextMessages,
+                attachmentContext,
+                workflowContext: { ...workflowContext, planGraph, planId: contentId('plan', planGraph) },
+                provider: activeProvider,
+                registry,
+                userId,
+                requestId,
+                database,
+                signal,
+                onProgress,
+              })
+            },
+          })
+        } catch (recoveryError) {
+          log('warn', 'orchestrator.plan_recovery_failed', {
+            requestId,
+            message: recoveryError?.message || 'Plan recovery failed.',
+          })
+        }
+      }
       if (scheduleCorrection && executionReport?.status === 'awaiting_approval') {
         await supersedePendingApproval({
           userId,
@@ -3393,5 +3471,28 @@ function persistedExecutionTaskStatus(status) {
   if (['failed', 'uncertain', 'incomplete'].includes(status)) return 'failed'
   if (['awaiting_approval', 'authorized', 'executed'].includes(status)) return 'running'
   return 'pending'
+}
+
+function canSafelyRecoverPlan(planGraph, executionReport) {
+  if (!planGraph?.tasks?.length || !executionReport?.tasks?.length) return false
+  if (executionReport.tasks.some((task) => ['uncertain', 'awaiting_approval', 'awaiting_input'].includes(task.status))) {
+    return false
+  }
+  const taskById = new Map(planGraph.tasks.map((task) => [task.id, task]))
+  let hasFailedToolTask = false
+  for (const state of executionReport.tasks) {
+    if (typeof state.error === 'string' && /Connect .+ in Connections|never connected yet/i.test(state.error)) {
+      return false
+    }
+    const task = taskById.get(state.taskId)
+    if (!task || task.type !== 'tool') continue
+    if (state.status === 'failed') hasFailedToolTask = true
+    const toolId = task.requiredInputs?.find((item) => item.kind === 'tool_output')?.toolId
+    const tool = toolId ? getTool(toolId) : null
+    if (tool && !tool.readOnly && ['verified', 'executed', 'failed'].includes(state.status)) {
+      return false
+    }
+  }
+  return hasFailedToolTask
 }
 

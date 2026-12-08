@@ -82,6 +82,12 @@ import {
   removeSkill,
   setSkillEnabled,
 } from '../skills/service.js'
+import {
+  installCustomPlugin,
+  listUserPlugins,
+  removeCustomPlugin,
+  setPluginEnabled,
+} from '../plugins/service.js'
 import { listToolPermissionGrants, revokeToolPermissionGrant } from '../tools/permissions.js'
 import { createRateLimiter } from './rate-limit.js'
 import { createChatSubmissionRateLimiter, hasChatSubmissionContent } from './chat-rate-limit.js'
@@ -2019,6 +2025,75 @@ app.delete('/api/skills/:name', requireUser, async (req, res, next) => {
 app.get('/api/skills/approvals', requireUser, async (req, res, next) => {
   try {
     res.json({ items: await listSkillApprovals({ userId: req.user.id, database: pool }) })
+  } catch (error) {
+    next(error)
+  }
+})
+
+app.get('/api/plugins', requireUser, async (req, res, next) => {
+  try {
+    res.json({ items: await listUserPlugins({ userId: req.user.id, database: pool }) })
+  } catch (error) {
+    next(error)
+  }
+})
+
+app.post('/api/plugins', requireUser, requireObjectBody, async (req, res, next) => {
+  try {
+    const plugin = await installCustomPlugin({
+      userId: req.user.id,
+      definition: req.body,
+      database: pool,
+    })
+    await audit({
+      userId: req.user.id,
+      event: 'plugin.installed',
+      resourceType: 'plugin',
+      resourceId: plugin.pluginId,
+      details: { name: plugin.name, version: plugin.version, request_id: req.requestId },
+    }, pool)
+    res.status(201).json({ plugin })
+  } catch (error) {
+    next(error)
+  }
+})
+
+app.patch('/api/plugins/:id', requireUser, requireObjectBody, async (req, res, next) => {
+  try {
+    const plugin = await setPluginEnabled({
+      userId: req.user.id,
+      pluginId: req.params.id,
+      enabled: req.body.enabled,
+      database: pool,
+    })
+    await audit({
+      userId: req.user.id,
+      event: plugin.enabled ? 'plugin.enabled' : 'plugin.disabled',
+      resourceType: 'plugin',
+      resourceId: plugin.pluginId,
+      details: { enabled: plugin.enabled, request_id: req.requestId },
+    }, pool)
+    res.json({ plugin })
+  } catch (error) {
+    next(error)
+  }
+})
+
+app.delete('/api/plugins/:id', requireUser, async (req, res, next) => {
+  try {
+    await removeCustomPlugin({
+      userId: req.user.id,
+      pluginId: req.params.id,
+      database: pool,
+    })
+    await audit({
+      userId: req.user.id,
+      event: 'plugin.removed',
+      resourceType: 'plugin',
+      resourceId: req.params.id,
+      details: { request_id: req.requestId },
+    }, pool)
+    res.status(204).end()
   } catch (error) {
     next(error)
   }

@@ -286,6 +286,15 @@ export const api = {
       body: { decision },
     }),
   },
+  plugins: {
+    list: () => request('/api/plugins'),
+    install: (definition) => request('/api/plugins', { method: 'POST', body: definition }),
+    setEnabled: (id, enabled) => request(`/api/plugins/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: { enabled },
+    }),
+    remove: (id) => request(`/api/plugins/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  },
   memories: {
     list: () => request('/api/memories'),
     create: (memory) => request('/api/memories', { method: 'POST', body: memory }),

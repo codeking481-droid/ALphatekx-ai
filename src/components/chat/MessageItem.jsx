@@ -80,15 +80,26 @@ export default function MessageItem({ message, onApprovalDecision, onApprovalEdi
         )}
         <Markdown content={content} enableCodePreview />
         {mediaArtifact.map((file) => (
-          <div key={file.fileId} className="mt-3 max-w-xl rounded-xl border border-border/70 bg-card/60 p-3">
-            {file.kind === "video" ? (
-              <video controls preload="metadata" src={file.previewUrl} className="max-h-80 w-full rounded-lg bg-black" aria-label={file.name} />
-            ) : (
-              <audio controls preload="metadata" src={file.previewUrl} className="w-full" aria-label={file.name} />
-            )}
-            <div className="mt-2 flex items-center justify-between gap-3 text-xs text-muted-foreground">
-              <span className="truncate">{file.name} Â· {file.size.toLocaleString()} bytes</span>
-              <a href={`/api/files/${file.fileId}`} className="shrink-0 font-medium text-primary hover:underline">Download</a>
+          <div key={file.fileId} className="mt-3 max-w-xl overflow-hidden rounded-2xl border border-border/70 bg-card/80 shadow-sm">
+            <div className="flex items-center justify-between gap-2 border-b border-border/60 bg-muted/30 px-3.5 py-2 text-xs">
+              <span className="truncate font-medium text-foreground">{file.name}</span>
+              <span className="shrink-0 text-[11px] text-muted-foreground">{file.size.toLocaleString()} bytes</span>
+            </div>
+            <div className="p-3">
+              {file.kind === "video" ? (
+                <video controls preload="metadata" src={file.previewUrl} className="max-h-80 w-full rounded-xl bg-black" aria-label={file.name} />
+              ) : (
+                <audio controls preload="metadata" src={file.previewUrl} className="w-full" aria-label={file.name} />
+              )}
+              <div className="mt-2.5 flex items-center justify-end">
+                <a
+                  href={`/api/files/${file.fileId}`}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-primary/25 bg-primary/10 px-3 py-1.5 text-xs font-medium text-primary transition-colors hover:bg-primary/15"
+                >
+                  <Download className="h-3.5 w-3.5" strokeWidth={1.8} />
+                  Download
+                </a>
+              </div>
             </div>
           </div>
         ))}
@@ -113,7 +124,17 @@ export default function MessageItem({ message, onApprovalDecision, onApprovalEdi
           />
         )}
         {motionGraphicId && (
-          <div className="mt-4 overflow-hidden rounded-xl border border-border/70 bg-card/60">
+          <div className="mt-4 overflow-hidden rounded-2xl border border-border/70 bg-card/80 shadow-sm">
+            <div className="flex items-center justify-between border-b border-border/60 bg-muted/30 px-3.5 py-2">
+              <span className="text-xs font-medium text-foreground">Interactive Motion Graphic</span>
+              <a
+                href={`/api/files/${motionGraphicId}`}
+                className="inline-flex items-center gap-1.5 text-xs font-medium text-primary hover:underline"
+              >
+                <Download className="h-3.5 w-3.5" strokeWidth={1.8} />
+                Download
+              </a>
+            </div>
             <iframe
               title="Motion graphic preview"
               src={`/api/files/${motionGraphicId}/preview`}
@@ -121,9 +142,6 @@ export default function MessageItem({ message, onApprovalDecision, onApprovalEdi
               loading="lazy"
               className="h-64 w-full bg-white"
             />
-            <a href={`/api/files/${motionGraphicId}`} className="block border-t border-border/70 px-3 py-2 text-xs font-medium text-primary hover:underline">
-              Download motion graphic
-            </a>
           </div>
         )}
       </div>

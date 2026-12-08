@@ -533,7 +533,10 @@ export default function Chat() {
         if (!submittedJobId) {
           setMessages((prev) => prev.filter((message) => message.id !== tempId && message.id !== assistantId));
           setError(requestError.message || "The message could not be submitted. Check your connection, then send it again.");
-          setLimitRetryAt(requestError.status === 429 ? requestError.retryAt : null);
+          const fallbackRetryAt = requestError.status === 429
+            ? (requestError.retryAt || new Date(Date.now() + ((requestError.retryAfterSeconds || 30) * 1000)).toISOString())
+            : null;
+          setLimitRetryAt(fallbackRetryAt);
           setSending(false);
           return false;
         }

@@ -1,24 +1,30 @@
 import React from "react";
-import { Clapperboard, Linkedin, Search } from "lucide-react";
+import { CalendarDays, Clapperboard, Music, Search } from "lucide-react";
 
 const SUGGESTIONS = [
   {
-    label: "Research a topic",
-    description: "Find useful information and summarize it",
-    prompt: "Research current AI automation trends and give me a concise, sourced summary.",
+    label: "Research an app",
+    description: "Deep research with verified sources",
+    prompt: "Research Notion vs Linear and give me a concise, sourced comparison.",
     icon: Search,
+  },
+  {
+    label: "Plan my week",
+    description: "Prioritize tasks, blocks, and milestones",
+    prompt: "Plan my work week end-to-end with deep work blocks, priorities, and review checkpoints.",
+    icon: CalendarDays,
+  },
+  {
+    label: "Create music",
+    description: "Generate a real track via Music MCP",
+    prompt: "Create a calm, inspiring lo-fi focus track for me.",
+    icon: Music,
   },
   {
     label: "Create an animation",
     description: "Make a downloadable motion graphic",
     prompt: "Make a motion graphics intro for Biz.",
     icon: Clapperboard,
-  },
-  {
-    label: "Use LinkedIn",
-    description: "Create a post draft for approval",
-    prompt: "Make a post on LinkedIn about Biz and show me the draft for approval.",
-    icon: Linkedin,
   },
 ];
 
@@ -42,7 +48,7 @@ export default function ChatWelcome({ onPick }) {
         Chat. Connect. Automate.
       </p>
 
-      <div className="-mx-5 mt-7 flex w-[calc(100%+2.5rem)] snap-x snap-mandatory gap-2.5 overflow-x-auto px-5 pb-2 text-left [scrollbar-width:none] [&::-webkit-scrollbar]:hidden sm:mx-0 sm:mt-8 sm:grid sm:w-full sm:grid-cols-3 sm:snap-none sm:justify-center sm:gap-2 sm:overflow-visible sm:px-0 sm:pb-0">
+      <div className="-mx-5 mt-7 flex w-[calc(100%+2.5rem)] snap-x snap-mandatory gap-2.5 overflow-x-auto px-5 pb-2 text-left [scrollbar-width:none] [&::-webkit-scrollbar]:hidden sm:mx-0 sm:mt-8 sm:grid sm:w-full sm:grid-cols-2 sm:snap-none sm:justify-center sm:gap-2.5 sm:overflow-visible sm:px-0 sm:pb-0 lg:grid-cols-4">
         {SUGGESTIONS.map(({ label, description, prompt, icon: Icon }) => (
           <button
             key={label}

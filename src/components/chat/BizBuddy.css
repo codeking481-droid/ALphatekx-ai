@@ -23,9 +23,20 @@
   overflow: hidden;
   flex: 0 0 auto;
   border: 1px solid hsl(var(--biz-accent-border));
-  border-radius: 0.8rem;
+  border-radius: 0.85rem;
   background: hsl(var(--card));
-  box-shadow: 0 0.25rem 1rem hsl(var(--primary) / 0.13);
+  box-shadow: 0 0.25rem 1rem hsl(var(--primary) / 0.14);
+  transition: box-shadow 0.35s ease, border-color 0.35s ease;
+}
+
+.biz-buddy-avatar-frame.is-thinking {
+  border-color: hsl(var(--primary) / 0.55);
+  animation: biz-buddy-glow 2s ease-in-out infinite;
+}
+
+.biz-buddy-avatar-frame.is-typing {
+  border-color: hsl(var(--primary) / 0.7);
+  box-shadow: 0 0 0 2px hsl(var(--primary) / 0.16), 0 0.35rem 1.25rem hsl(var(--primary) / 0.25);
 }
 
 .biz-buddy-avatar-frame--hero {
@@ -43,8 +54,8 @@
   position: absolute;
   inset: 0;
   display: block;
-  transform-origin: center 55%;
-  animation: biz-buddy-float 4s ease-in-out infinite;
+  transform-origin: center center;
+  animation: biz-buddy-breathe 5.5s ease-in-out infinite;
 }
 
 .biz-buddy-avatar {
@@ -57,7 +68,7 @@
 }
 
 .biz-buddy-avatar-frame.is-typing .biz-buddy-character {
-  animation: biz-buddy-type 0.26s steps(2, end) infinite;
+  animation: biz-buddy-breathe 3.2s ease-in-out infinite;
 }
 
 .biz-buddy-eyelids {
@@ -88,35 +99,47 @@
   animation-delay: 0.1s;
 }
 
-.biz-buddy-key-lights {
+.biz-buddy-wave {
   position: absolute;
-  right: 23%;
-  bottom: 18%;
-  left: 27%;
+  right: 16%;
+  bottom: 10%;
+  left: 16%;
   display: flex;
-  justify-content: space-between;
+  height: 0.55rem;
+  align-items: center;
+  justify-content: center;
+  gap: 0.14rem;
+  border-radius: 999px;
+  background: hsl(var(--background) / 0.72);
+  backdrop-filter: blur(4px);
+  padding: 0 0.25rem;
   pointer-events: none;
 }
 
-.biz-buddy-key-lights i {
-  width: clamp(0.18rem, 2.4vw, 0.3rem);
-  height: 0.12rem;
-  border-radius: 0.08rem;
+.biz-buddy-wave i {
+  display: block;
+  width: 0.14rem;
+  height: 0.36rem;
+  border-radius: 999px;
   background: hsl(var(--primary));
-  box-shadow: 0 0 0.4rem hsl(var(--primary) / 0.9);
-  animation: biz-buddy-key 0.36s steps(2, end) infinite;
+  transform-origin: center;
+  animation: biz-buddy-wave-bar 0.85s ease-in-out infinite;
 }
 
-.biz-buddy-key-lights i:nth-child(2) {
-  animation-delay: 0.09s;
+.biz-buddy-wave i:nth-child(2) {
+  animation-delay: 0.12s;
 }
 
-.biz-buddy-key-lights i:nth-child(3) {
-  animation-delay: 0.18s;
+.biz-buddy-wave i:nth-child(3) {
+  animation-delay: 0.24s;
 }
 
-.biz-buddy-key-lights i:nth-child(4) {
-  animation-delay: 0.27s;
+.biz-buddy-wave i:nth-child(4) {
+  animation-delay: 0.36s;
+}
+
+.biz-buddy-wave i:nth-child(5) {
+  animation-delay: 0.48s;
 }
 
 .biz-buddy-dots {
@@ -165,16 +188,14 @@
   white-space: nowrap;
 }
 
-@keyframes biz-buddy-float {
-  0%, 100% { transform: translateY(0); }
-  50% { transform: translateY(-2px); }
+@keyframes biz-buddy-breathe {
+  0%, 100% { transform: scale(1); }
+  50% { transform: scale(1.018); }
 }
 
-@keyframes biz-buddy-type {
-  0%, 100% { transform: translateY(0) rotate(0); }
-  25% { transform: translateY(-2px) rotate(-0.5deg); }
-  50% { transform: translateY(0) rotate(0.25deg); }
-  75% { transform: translateY(-1px) rotate(0.5deg); }
+@keyframes biz-buddy-glow {
+  0%, 100% { box-shadow: 0 0 0 1px hsl(var(--primary) / 0.18), 0 0.25rem 1rem hsl(var(--primary) / 0.16); }
+  50% { box-shadow: 0 0 0 3px hsl(var(--primary) / 0.28), 0 0.35rem 1.35rem hsl(var(--primary) / 0.32); }
 }
 
 @keyframes biz-buddy-blink {
@@ -182,21 +203,22 @@
   96.5%, 98% { transform: translateX(-50%) scaleY(1); }
 }
 
-@keyframes biz-buddy-key {
-  0%, 100% { opacity: 0.3; transform: translateY(1px) scale(0.8); }
-  50% { opacity: 1; transform: translateY(-1px) scale(1.25); }
+@keyframes biz-buddy-wave-bar {
+  0%, 100% { transform: scaleY(0.35); opacity: 0.6; }
+  50% { transform: scaleY(1); opacity: 1; }
 }
 
 @keyframes biz-buddy-dot {
-  0%, 60%, 100% { opacity: 0.35; transform: translateY(0); }
-  30% { opacity: 1; transform: translateY(-2px); }
+  0%, 60%, 100% { opacity: 0.35; transform: scale(0.85); }
+  30% { opacity: 1; transform: scale(1.1); }
 }
 
 @media (prefers-reduced-motion: reduce) {
   .biz-buddy-avatar,
+  .biz-buddy-avatar-frame,
   .biz-buddy-character,
   .biz-buddy-eyelids i,
-  .biz-buddy-key-lights i,
+  .biz-buddy-wave i,
   .biz-buddy-dots i {
     animation: none !important;
   }

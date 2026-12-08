@@ -95,6 +95,13 @@ export default function Settings() {
   const [coderBusy, setCoderBusy] = useState("");
   const [coderError, setCoderError] = useState("");
   const [coderNotice, setCoderNotice] = useState("");
+  const [plugins, setPlugins] = useState([]);
+  const [pluginsLoading, setPluginsLoading] = useState(true);
+  const [pluginBusy, setPluginBusy] = useState("");
+  const [pluginError, setPluginError] = useState("");
+  const [pluginNotice, setPluginNotice] = useState("");
+  const [pluginComposerOpen, setPluginComposerOpen] = useState(false);
+  const [pluginJsonInput, setPluginJsonInput] = useState("");
   const computerAgent = useComputerAgent();
 
   useEffect(() => {
@@ -194,6 +201,75 @@ export default function Settings() {
       .then(setCoderStatus)
       .catch((requestError) => setCoderError(requestError.message || "Coder connection status couldn't be loaded."));
   }, []);
+
+  useEffect(() => {
+    let active = true;
+    api.plugins.list()
+      .then(({ items = [] }) => {
+        if (active) setPlugins(items);
+      })
+      .catch((requestError) => {
+        if (active) setPluginError(requestError.message || "Agent plugins couldn't be loaded.");
+      })
+      .finally(() => {
+        if (active) setPluginsLoading(false);
+      });
+    return () => { active = false; };
+  }, []);
+
+  const togglePlugin = async (plugin) => {
+    setPluginBusy(plugin.pluginId);
+    setPluginError("");
+    setPluginNotice("");
+    try {
+      const { plugin: updated } = await api.plugins.setEnabled(plugin.pluginId, !plugin.enabled);
+      setPlugins((current) => current.map((item) => (item.pluginId === updated.pluginId ? updated : item)));
+      setPluginNotice(`${updated.name} ${updated.enabled ? "enabled" : "disabled"} for Biz.`);
+    } catch (requestError) {
+      setPluginError(requestError.message || "Plugin status couldn't be updated.");
+    } finally {
+      setPluginBusy("");
+    }
+  };
+
+  const installCustomPlugin = async (event) => {
+    event.preventDefault();
+    setPluginBusy("install");
+    setPluginError("");
+    setPluginNotice("");
+    try {
+      const parsed = JSON.parse(pluginJsonInput);
+      const { plugin } = await api.plugins.install(parsed);
+      setPlugins((current) => {
+        const filtered = current.filter((item) => item.pluginId !== plugin.pluginId);
+        return [...filtered, plugin];
+      });
+      setPluginJsonInput("");
+      setPluginComposerOpen(false);
+      setPluginNotice(`Plugin "${plugin.name}" installed and ready for Biz.`);
+    } catch (requestError) {
+      setPluginError(requestError instanceof SyntaxError
+        ? "Enter valid JSON for the plugin manifest."
+        : (requestError.message || "Plugin couldn't be installed."));
+    } finally {
+      setPluginBusy("");
+    }
+  };
+
+  const deleteCustomPlugin = async (plugin) => {
+    setPluginBusy(plugin.pluginId);
+    setPluginError("");
+    setPluginNotice("");
+    try {
+      await api.plugins.remove(plugin.pluginId);
+      setPlugins((current) => current.filter((item) => item.pluginId !== plugin.pluginId));
+      setPluginNotice(`Removed custom plugin "${plugin.name}".`);
+    } catch (requestError) {
+      setPluginError(requestError.message || "Plugin couldn't be removed.");
+    } finally {
+      setPluginBusy("");
+    }
+  };
 
   const testProvider = async (provider) => {
     setProviderTestBusy(provider.id);
@@ -1224,6 +1300,129 @@ export default function Settings() {
           })}
           {keyError && <p role="alert" className="text-xs text-destructive">{keyError}</p>}
           {keyNotice && <p role="status" className="text-xs text-primary">{keyNotice}</p>}
+        </div>
+      </Section>
+
+      <Section
+        title="Agent plugins"
+        description="Enable capability bundles that give Biz specialized workflows, skill guidance, and MCP tool mastery."
+      >
+        <div className="max-w-2xl space-y-3">
+          {pluginsLoading ? (
+            <div className="flex items-center gap-2 rounded-xl border border-border/70 px-4 py-3 text-xs text-muted-foreground">
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              Loading plugins...
+            </div>
+          ) : (
+            <div className="space-y-2.5">
+              {plugins.map((plugin) => (
+                <div
+                  key={plugin.pluginId}
+                  className="rounded-xl border border-border/70 bg-card/50 p-3.5"
+                >
+                  <div className="flex flex-wrap items-start justify-between gap-3">
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <p className="text-[13.5px] font-medium text-foreground">{plugin.name}</p>
+                        <span className="rounded-md bg-muted px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wide text-muted-foreground">
+                          {plugin.source === "builtin" ? "Built-in" : "Custom"} · v{plugin.version}
+                        </span>
+                      </div>
+                      {plugin.description && (
+                        <p className="mt-1 text-xs leading-relaxed text-muted-foreground">{plugin.description}</p>
+                      )}
+                      <div className="mt-2 flex flex-wrap gap-1.5">
+                        {(plugin.manifest?.capabilities || []).map((cap) => (
+                          <span key={cap} className="rounded-md border border-border/70 bg-background/70 px-2 py-0.5 text-[11px] text-foreground/80">
+                            {cap}
+                          </span>
+                        ))}
+                        {(plugin.manifest?.skills || []).map((skillName) => (
+                          <span key={`skill-${skillName}`} className="rounded-md border border-primary/30 bg-primary/10 px-2 py-0.5 text-[11px] text-primary">
+                            Skill: {skillName}
+                          </span>
+                        ))}
+                        {(plugin.manifest?.mcpToolHints || []).slice(0, 4).map((hint) => (
+                          <span key={`mcp-${hint}`} className="rounded-md border border-border/70 bg-muted/60 px-2 py-0.5 text-[11px] text-muted-foreground">
+                            MCP: {hint}
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={pluginBusy === plugin.pluginId}
+                        onClick={() => togglePlugin(plugin)}
+                        className={cn(
+                          "inline-flex h-8 items-center gap-1.5 rounded-lg px-3 text-xs font-medium transition-colors disabled:opacity-50",
+                          plugin.enabled
+                            ? "bg-primary text-primary-foreground"
+                            : "border border-border bg-background text-muted-foreground hover:bg-accent"
+                        )}
+                      >
+                        {pluginBusy === plugin.pluginId ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : null}
+                        {plugin.enabled ? "Enabled" : "Disabled"}
+                      </button>
+                      {plugin.source === "custom" && (
+                        <button
+                          type="button"
+                          disabled={pluginBusy === plugin.pluginId}
+                          onClick={() => deleteCustomPlugin(plugin)}
+                          aria-label={`Remove ${plugin.name}`}
+                          className="inline-flex h-8 items-center rounded-lg border border-border px-2 text-xs text-muted-foreground hover:bg-accent disabled:opacity-50"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+
+          <div className="flex flex-wrap items-center gap-4 pt-1">
+            <button
+              type="button"
+              onClick={() => setPluginComposerOpen((open) => !open)}
+              className="rounded-lg border border-border/80 px-3 py-1.5 text-xs font-medium text-foreground hover:bg-accent"
+            >
+              {pluginComposerOpen ? "Close custom plugin form" : "Install custom plugin (JSON)"}
+            </button>
+            <Link to="/skills" className="text-xs font-medium text-primary hover:underline">
+              Manage Skills
+            </Link>
+            <Link to="/connections" className="text-xs font-medium text-primary hover:underline">
+              Manage MCP servers
+            </Link>
+          </div>
+
+          {pluginComposerOpen && (
+            <form onSubmit={installCustomPlugin} className="space-y-2.5 rounded-xl border border-border/70 bg-card/60 p-3.5">
+              <p className="text-xs text-muted-foreground">
+                Paste a plugin JSON manifest with <code className="text-foreground">name</code>, <code className="text-foreground">description</code>, <code className="text-foreground">rules</code>, <code className="text-foreground">skills</code>, and <code className="text-foreground">mcpToolHints</code>.
+              </p>
+              <textarea
+                rows={6}
+                value={pluginJsonInput}
+                onChange={(event) => setPluginJsonInput(event.target.value)}
+                placeholder={'{\n  "name": "Product Launch Ops",\n  "description": "Coordinates research, docs, and launch updates.",\n  "rules": ["Verify every link before drafting updates."],\n  "skills": ["manage-linkedin"],\n  "mcpToolHints": ["notion", "slack"]\n}'}
+                className="w-full rounded-xl border border-border/80 bg-background p-3 font-mono text-xs text-foreground placeholder:text-muted-foreground/60 focus:outline-none focus:ring-2 focus:ring-ring/20"
+              />
+              <button
+                type="submit"
+                disabled={!pluginJsonInput.trim() || pluginBusy === "install"}
+                className="inline-flex h-9 items-center gap-2 rounded-xl bg-primary px-4 text-xs font-medium text-primary-foreground disabled:opacity-50"
+              >
+                {pluginBusy === "install" ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : null}
+                Install plugin
+              </button>
+            </form>
+          )}
+
+          {pluginError && <p role="alert" className="text-xs text-destructive">{pluginError}</p>}
+          {pluginNotice && <p role="status" className="text-xs text-primary">{pluginNotice}</p>}
         </div>
       </Section>
 
