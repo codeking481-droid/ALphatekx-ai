@@ -672,3 +672,74 @@ test('Biz Browser follow-up actions reuse the same user page and stream identity
   assert.equal(progress[0].stream_open, true)
   await closeBizBrowserSession(userId)
 })
+
+test('Biz Browser moves mouse smoothly to controls and types sequentially when typing into fields', async () => {
+  const userId = 'user-live-mouse-type'
+  const mouseMoves = []
+  const typed = []
+  const page = {
+    setViewportSize: async () => {},
+    setDefaultNavigationTimeout: () => {},
+    route: async () => {},
+    goto: async () => {},
+    waitForLoadState: async () => {},
+    waitForTimeout: async () => {},
+    url: () => 'https://example.com/',
+    title: async () => 'Example Domain',
+    screenshot: async () => screenshot,
+    locator: () => ({ innerText: async () => 'Example Domain' }),
+    mouse: {
+      move: async (x, y, options) => { mouseMoves.push({ x, y, options }) },
+      wheel: async () => {},
+    },
+    getByRole: (role) => role === 'button'
+      ? {
+          count: async () => 1,
+          nth: () => ({
+            isVisible: async () => true,
+            boundingBox: async () => ({ x: 100, y: 200, width: 80, height: 40 }),
+            click: async () => {},
+          }),
+        }
+      : { count: async () => 0 },
+    getByLabel: () => ({
+      count: async () => 1,
+      isVisible: async () => true,
+      boundingBox: async () => ({ x: 50, y: 80, width: 200, height: 32 }),
+      click: async () => {},
+      fill: async () => {},
+      pressSequentially: async (value, opts) => { typed.push({ value, opts }) },
+    }),
+  }
+  const browser = {
+    newContext: async () => ({ newPage: async () => page, close: async () => {} }),
+    close: async () => {},
+  }
+
+  await browsePublicPage({
+    topic: 'https://example.com',
+    userId,
+    resolveHost: publicDns,
+    launchBrowser: async () => browser,
+    onProgress: async () => {},
+  })
+  await performBizBrowserAction({
+    userId,
+    action: 'click',
+    target: 'Pricing',
+    onProgress: async () => {},
+  })
+  await performBizBrowserAction({
+    userId,
+    action: 'type',
+    target: 'Email',
+    text: 'daniel@example.com',
+    onProgress: async () => {},
+  })
+
+  assert.deepEqual(mouseMoves[0], { x: 140, y: 220, options: { steps: 12 } })
+  assert.deepEqual(mouseMoves[1], { x: 150, y: 96, options: { steps: 12 } })
+  assert.equal(typed[0].value, 'daniel@example.com')
+  assert.equal(typed[0].opts.delay, 25)
+  await closeBizBrowserSession(userId)
+})

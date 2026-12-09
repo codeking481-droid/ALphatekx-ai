@@ -558,6 +558,31 @@ export async function closeBizBrowserSession(userId) {
   await session.close()
 }
 
+async function moveMouseToLocator(page, locator) {
+  if (typeof locator?.scrollIntoViewIfNeeded === 'function') {
+    await locator.scrollIntoViewIfNeeded({ timeout: 3_000 }).catch(() => {})
+  }
+  if (typeof page?.mouse?.move !== 'function' || typeof locator?.boundingBox !== 'function') return
+  const box = await locator.boundingBox().catch(() => null)
+  if (!box) return
+  const targetX = Math.round(box.x + box.width / 2)
+  const targetY = Math.round(box.y + box.height / 2)
+  await page.mouse.move(targetX, targetY, { steps: 12 }).catch(() => {})
+  if (typeof page.evaluate === 'function') {
+    await page.evaluate(({ x, y }) => {
+      let cursor = document.getElementById('__biz_live_cursor')
+      if (!cursor) {
+        cursor = document.createElement('div')
+        cursor.id = '__biz_live_cursor'
+        cursor.style.cssText = 'position:fixed;z-index:2147483647;width:14px;height:14px;border-radius:9999px;background:#10b981;border:2px solid #fff;box-shadow:0 0 12px rgba(16,185,129,0.85);pointer-events:none;transform:translate(-50%,-50%);transition:left 120ms ease,top 120ms ease;'
+        document.body?.appendChild(cursor)
+      }
+      cursor.style.left = `${x}px`
+      cursor.style.top = `${y}px`
+    }, { x: targetX, y: targetY }).catch(() => {})
+  }
+}
+
 async function clickVisibleControl(page, target) {
   const matches = []
   for (const role of ['button', 'link', 'menuitem', 'tab']) {
@@ -574,10 +599,19 @@ async function clickVisibleControl(page, target) {
   if (matches.length > 1) {
     throw new Error(`Biz Browser found multiple visible controls named "${target}". Use a more specific label.`)
   }
-  if (typeof matches[0].item.scrollIntoViewIfNeeded === 'function') {
-    await matches[0].item.scrollIntoViewIfNeeded({ timeout: 3_000 }).catch(() => {})
-  }
+  await moveMouseToLocator(page, matches[0].item)
   await matches[0].item.click({ timeout: 5_000 })
+}
+
+async function typeIntoLocator(page, locator, text) {
+  await moveMouseToLocator(page, locator)
+  if (typeof locator.pressSequentially === 'function') {
+    await locator.click({ timeout: 5_000 }).catch(() => {})
+    await locator.fill('', { timeout: 5_000 }).catch(() => {})
+    await locator.pressSequentially(text, { delay: 25, timeout: 10_000 })
+    return
+  }
+  await locator.fill(text, { timeout: 5_000 })
 }
 
 async function fillVisibleField(page, target, text) {
@@ -585,14 +619,14 @@ async function fillVisibleField(page, target, text) {
   const labelCount = await byLabel.count()
   if (labelCount > 1) throw new Error(`Biz Browser found multiple fields labeled "${target}". Use a more specific label.`)
   if (labelCount === 1 && await byLabel.isVisible()) {
-    await byLabel.fill(text, { timeout: 5_000 })
+    await typeIntoLocator(page, byLabel, text)
     return
   }
   const byPlaceholder = page.getByPlaceholder(target)
   const placeholderCount = await byPlaceholder.count()
   if (placeholderCount > 1) throw new Error(`Biz Browser found multiple fields with placeholder "${target}". Use a more specific label.`)
   if (placeholderCount === 1 && await byPlaceholder.isVisible()) {
-    await byPlaceholder.fill(text, { timeout: 5_000 })
+    await typeIntoLocator(page, byPlaceholder, text)
     return
   }
   throw new Error(`Biz Browser could not find a visible field labeled or placeholdered "${target}".`)
