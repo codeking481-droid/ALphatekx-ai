@@ -703,3 +703,82 @@ test('real-user flow: failed read-only tool triggers autonomous recovery and suc
     unregisterWebSearch = registerWebSearchTool()
   }
 })
+
+test('real-user flow: "/browser open muse.ai and tell me pricing" falls back to web search automatically if browser fetch fails', async () => {
+  unregisterWebSearch()
+  const unregisterSearch = registerTool({
+    id: 'web_search',
+    name: 'Web Search',
+    connector: 'builtin',
+    description: 'Search the web.',
+    inputSchema: { type: 'object', properties: { query: { type: 'string' } }, required: ['query'] },
+    permissions: ['tool:read'],
+    readOnly: true,
+    requiresApproval: false,
+    retrySafe: true,
+    timeoutMs: 10_000,
+    validate: () => true,
+    verifyResult: (output) => Boolean(Array.isArray(output?.results) && output.results.length > 0),
+    execute: async ({ input }) => ({
+      query: input.query,
+      results: [{ title: 'Muse.ai Pricing', url: 'https://muse.ai/pricing', snippet: 'Plans start at $0/mo for basic.' }],
+    }),
+  })
+  const unregisterBrowser = registerTool({
+    id: 'biz_browser_browse',
+    name: 'Browse with Biz Computer',
+    connector: 'builtin',
+    description: 'Browse public websites.',
+    inputSchema: { type: 'object', properties: { topic: { type: 'string' }, url: { type: 'string' }, action: { type: 'string' }, search_text: { type: 'string' } } },
+    permissions: ['tool:approved'],
+    requiresApproval: false,
+    retrySafe: false,
+    timeoutMs: 60_000,
+    validate: () => true,
+    execute: async () => {
+      throw new Error('fetch failed')
+    },
+  })
+  try {
+    const progressEvents = []
+    const database = createFlowDatabase()
+    const registry = createMockRegistry(() => ({
+      text: JSON.stringify({
+        goal: 'Find muse.ai pricing.',
+        deliverables: ['Pricing info'],
+        resources: ['biz_browser_browse'],
+        scopeConstraints: [],
+        timeConstraints: [],
+        instructions: [],
+        successCriteria: ['Return verified pricing info.'],
+        missingInformation: [],
+        ambiguities: [],
+        assumptions: [],
+        riskClassification: 'low',
+        planningRequired: true,
+        requiresExternalAction: true,
+      }),
+      model: 'mock-model',
+    }))
+
+    const result = await processChatRequest({
+      userId: 'user-1',
+      conversationId: 'conv-1',
+      message: '/browser open muse.ai and tell me pricing',
+      database,
+      registry,
+      skillResolver: async () => [],
+      onProgress: async (event) => {
+        progressEvents.push(event)
+      },
+    })
+
+    assert.ok(progressEvents.some((e) => e.stage === 'recovering'))
+    assert.match(result.reply, /https:\/\/muse\.ai\/pricing/)
+    assert.doesNotMatch(result.reply, /Browser tool fail/i)
+  } finally {
+    unregisterBrowser()
+    unregisterSearch()
+    unregisterWebSearch = registerWebSearchTool()
+  }
+})

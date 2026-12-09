@@ -1476,7 +1476,15 @@ export async function processChatRequest({
   const bizBrowserReply = bizBrowserIntent?.topic
     ? executionReport?.complete
       ? renderBizBrowserResult(bizBrowserOutput, intentMessage)
-      : renderBizBrowserFailure(executionReport, bizBrowserIntent)
+      : (await tryBizBrowserWebSearchFallback({
+          intent: bizBrowserIntent,
+          request: intentMessage,
+          executionReport,
+          userId,
+          database,
+          signal,
+          onProgress,
+        })) || renderBizBrowserFailure(executionReport, bizBrowserIntent)
     : null
   const compositeReply = compositeBizTask
     ? renderCompositeBizProgress(planGraph, executionReport, scheduleIntent, motionGenerationFailureMessage)
@@ -2017,7 +2025,15 @@ export async function resumeExecutionAfterApproval({
   const bizBrowserReply = browserTaskExists
     ? executionReport.complete
       ? renderBizBrowserResult(bizBrowserOutput)
-      : renderBizBrowserFailure(executionReport, browserIntent)
+      : (await tryBizBrowserWebSearchFallback({
+          intent: browserIntent,
+          request: continuation.request || '',
+          executionReport,
+          userId,
+          database,
+          signal,
+          onProgress,
+        })) || renderBizBrowserFailure(executionReport, browserIntent)
     : null
   const approvedImageTool = getTool(stored.tool_id)
   const imageMcpReply = executionReport.complete && approvedImageTool?.connector === 'mcp' &&
@@ -2497,6 +2513,48 @@ function renderBizBrowserFailure(executionReport, intent) {
       ? 'navigation is waiting for your approval'
       : 'the browser did not return a verified page result'
   return `Browser tool fail because ${reason}. I did not receive verified page content, so I cannot confirm its pricing. Try again, or I fit use web_search now. I can also help you find the exact pricing page for ${intent.topic}.`
+}
+
+async function tryBizBrowserWebSearchFallback({
+  intent,
+  request = '',
+  executionReport,
+  userId,
+  database,
+  signal = null,
+  onProgress = async () => {},
+}) {
+  if (executionReport?.status === 'awaiting_approval' ||
+    executionReport?.tasks?.some((task) => task.status === 'awaiting_approval')) {
+    return null
+  }
+  const webSearchTool = getTool('web_search')
+  if (!webSearchTool || typeof webSearchTool.execute !== 'function') return null
+  const topic = String(intent?.topic || '').trim()
+  const baseQuery = topic && topic !== 'the requested website' ? topic : String(request || '').trim()
+  if (!baseQuery) return null
+  const needsPricing = /\b(?:price|pricing|cost|plan|subscription)\b/i.test(request)
+  const query = needsPricing && !/\bpricing\b/i.test(baseQuery) ? `${baseQuery} pricing` : baseQuery
+  try {
+    await onProgress({
+      stage: 'recovering',
+      message: 'Browser fetch failed — automatically searching the web for verified details...',
+    })
+    const result = await webSearchTool.execute({
+      input: { query },
+      userId,
+      database,
+      signal,
+    })
+    if (typeof webSearchTool.verifyResult === 'function' && !webSearchTool.verifyResult(result)) {
+      return null
+    }
+    const rendered = renderWebSearchResults(result)
+    if (!rendered) return null
+    return `Direct browser access to ${topic || 'the site'} failed, so I automatically searched the web for verified results:\n\n${rendered}`
+  } catch {
+    return null
+  }
 }
 
 function parseEmbeddedBizBrowserRequest(message) {
