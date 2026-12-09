@@ -47,13 +47,20 @@ export function registerBizBrowserTool(options = {}) {
       if (action === 'scroll') return `Biz Computer will scroll ${input.direction || 'down'} on the last-opened page.`
       return 'Biz Computer will capture a screenshot of the last-opened page.'
     },
-    prepareApproval: async ({ input, userId }) => ({
-      screenshot: desktopToolMode(options)
-        ? await bizComputer.approvalScreenshot(userId)
-        : (input?.action && input.action !== 'open')
+    prepareApproval: async ({ input, userId }) => {
+      if (desktopToolMode(options)) {
+        try {
+          return { screenshot: await bizComputer.approvalScreenshot(userId) }
+        } catch (error) {
+          if (!isDaemonOfflineError(error)) throw error
+        }
+      }
+      return {
+        screenshot: (input?.action && input.action !== 'open')
           ? await getBizBrowserSessionPreview(userId)
           : await captureBizBrowserPreview(options.launchBrowser),
-    }),
+      }
+    },
     auditDetails: ({ action = 'open', topic, url, target }) => ({ action, topic, url, target }),
     validate: (input) => {
       const action = input?.action || 'open'
@@ -75,29 +82,39 @@ export function registerBizBrowserTool(options = {}) {
         if (signal?.aborted) throw signal.reason || new Error('Biz Computer request was cancelled.')
         const sendProgress = typeof onProgress === 'function' ? onProgress : async () => {}
         await sendProgress({ stage: 'biz_browser', message: action === 'open' ? 'Opening the Oracle Biz Computer desktop.' : 'Using the Oracle Biz Computer desktop.', steps: [...(input.topic ? [`Opening ${input.topic}`] : [])] })
-        const result = action === 'open'
-          ? await bizComputer.browse(await resolveTargetUrl(input, userId, database, signal), input.search_text, userId)
-          : await bizComputer.performAction({
-              action,
-              target: input.target,
-              text: input.text,
-              direction: input.direction,
-              userId,
-            })
-        const evidence = getFreeEvidence(result.text || '')
-        result.free = evidence.status
-        result.free_evidence = evidence.evidence
-        if (!result.title || !result.url || typeof result.text !== 'string') {
-          throw new Error('Biz Computer did not return the page title, URL, and readable page text.')
+        let daemonOffline = false
+        let result = null
+        try {
+          result = action === 'open'
+            ? await bizComputer.browse(await resolveTargetUrl(input, userId, database, signal), input.search_text, userId)
+            : await bizComputer.performAction({
+                action,
+                target: input.target,
+                text: input.text,
+                direction: input.direction,
+                userId,
+              })
+        } catch (error) {
+          if (!isDaemonOfflineError(error)) throw error
+          daemonOffline = true
+          log('warn', 'computer.biz_computer.daemon_offline_fallback', { userId, action, error: error.message })
         }
-        await sendProgress({
-          stage: 'biz_browser',
-          message: `Desktop updated at ${result.url || 'the current page'}.`,
-          screenshot: result.screenshot,
-          live_stream_unavailable: true,
-          steps: result.steps,
-        })
-        return result
+        if (!daemonOffline && result) {
+          const evidence = getFreeEvidence(result.text || '')
+          result.free = evidence.status
+          result.free_evidence = evidence.evidence
+          if (!result.title || !result.url || typeof result.text !== 'string') {
+            throw new Error('Biz Computer did not return the page title, URL, and readable page text.')
+          }
+          await sendProgress({
+            stage: 'biz_browser',
+            message: `Desktop updated at ${result.url || 'the current page'}.`,
+            screenshot: result.screenshot,
+            live_stream_unavailable: true,
+            steps: result.steps,
+          })
+          return result
+        }
       }
       if (action !== 'open') {
         const result = await performBizBrowserAction({
@@ -235,4 +252,11 @@ async function resolveTargetUrl(input, userId, database, signal) {
 
 function isScreenshot(value) {
   return typeof value === 'string' && /^data:image\/(?:jpeg|png);base64,[A-Za-z0-9+/]+=*$/.test(value)
+}
+
+function isDaemonOfflineError(error) {
+  if (!error) return false
+  if (error.status === 503) return true
+  const msg = typeof error.message === 'string' ? error.message : ''
+  return /\b(?:offline|unreachable|fetch failed|ECONNREFUSED|ECONNRESET)\b/i.test(msg)
 }
