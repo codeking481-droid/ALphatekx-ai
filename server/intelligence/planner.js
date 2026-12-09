@@ -210,10 +210,18 @@ export async function recoverPlanGraph(registry, provider, {
 
 function inferBrowserIntent(message) {
   if (typeof message !== 'string') return null
-  const match = /\b(?:open|browse|visit|go\s+to|check(?:\s+out)?)\s+(?:(?:the\s+)?(?:website|site)\s+)?((?:https?:\/\/)?(?:[a-z0-9-]+\.)+[a-z]{2,}(?:\/[^\s,;!?]*)?)/i.exec(message)
+  const trimmed = message.trim()
+  const isSlashBrowser = /^\/browser\b/i.test(trimmed)
+  const match = /(?:^\/browser\s+(?:(?:open|browse|visit|go\s+to|check(?:\s+out)?)\s+)?|\b(?:open|browse|visit|go\s+to|check(?:\s+out)?)\s+)(?:(?:the\s+)?(?:website|site)\s+)?((?:https?:\/\/)?(?:[a-z0-9-]+\.)+[a-z]{2,}(?:\/[^\s,;!?]*)?)/i.exec(trimmed)
   if (!match) return null
   const topic = match[1].replace(/[).]+$/g, '')
-  return { topic, url: /^https?:\/\//i.test(topic) ? topic : `https://${topic}`, action: 'open' }
+  const searchMatch = isSlashBrowser ? /\b(pricing|plans|features|about|contact|docs|documentation)\b/i.exec(trimmed) : null
+  return {
+    topic,
+    url: /^https?:\/\//i.test(topic) ? topic : `https://${topic}`,
+    action: 'open',
+    ...(searchMatch ? { search_text: searchMatch[1].toLowerCase() } : {}),
+  }
 }
 
 function createBrowserPlan(intent) {
@@ -235,7 +243,12 @@ function createBrowserPlan(intent) {
       specialistRole: 'execution',
       maxAttempts: 1,
       completionConditions: ['Biz Browser returns a verified result.'],
-      toolInput: { topic: intent.topic, url: intent.url, action: 'open' },
+      toolInput: {
+        topic: intent.topic,
+        url: intent.url,
+        action: 'open',
+        ...(intent.search_text ? { search_text: intent.search_text } : {}),
+      },
     }],
   }
 }

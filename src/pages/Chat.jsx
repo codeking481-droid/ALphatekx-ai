@@ -53,6 +53,7 @@ export default function Chat() {
   const [replyTyping, setReplyTyping] = useState(false);
   const [replyThinking, setReplyThinking] = useState(false);
   const [jobProgress, setJobProgress] = useState("");
+  const [jobSteps, setJobSteps] = useState([]);
   const [bizBrowserProgress, setBizBrowserProgress] = useState(null);
   const [coderBuildProgress, setCoderBuildProgress] = useState(null);
   const [computerMode, setComputerMode] = useState(/** @type {"laptop" | "biz"} */ ("laptop"));
@@ -495,6 +496,7 @@ export default function Chat() {
           setActiveJobId(null);
           setBuddyJobStage("");
           setJobProgress("");
+          setJobSteps([]);
           setSending(false);
           return true;
         }
@@ -506,6 +508,9 @@ export default function Chat() {
           const progress = update.progress?.message || "Working on your task…";
           setBuddyJobStage(update.progress?.stage || "");
           setJobProgress(progress);
+          if (Array.isArray(update.progress?.planSteps)) {
+            setJobSteps(update.progress.planSteps);
+          }
           if (update.progress?.stage === "biz_browser") {
             setBizBrowserProgress((current) => mergeBizBrowserProgress(current, {
               ...update.progress,
@@ -526,6 +531,7 @@ export default function Chat() {
         setActiveJobId(null);
         setBuddyJobStage("");
         setJobProgress("");
+        setJobSteps([]);
         activePollRef.current = null;
         setSending(false);
         return true;
@@ -551,6 +557,7 @@ export default function Chat() {
         setActiveJobId(null);
         setBuddyJobStage("");
         setJobProgress("");
+        setJobSteps([]);
         setSending(false);
         return true;
       }
@@ -596,6 +603,7 @@ export default function Chat() {
         setActiveJobId(null);
         setBuddyJobStage("");
         setJobProgress("");
+        setJobSteps([]);
         activePollRef.current = null;
         setSending(false);
       }
@@ -669,6 +677,7 @@ export default function Chat() {
         setActiveJobId(null);
         setBuddyJobStage("");
         setJobProgress("");
+        setJobSteps([]);
         activePollRef.current = null;
         return;
       }
@@ -879,19 +888,39 @@ export default function Chat() {
           <div className="shrink-0 bg-gradient-to-t from-background via-background to-background/0">
             <div className="mx-auto w-full max-w-2xl px-4 pb-[calc(0.75rem+env(safe-area-inset-bottom))] sm:px-8 sm:pb-5">
               {(activeJobId || replyTyping || sending) && (
-                <div className="mb-2 flex items-center justify-between gap-3 rounded-xl border border-border/70 bg-card/70 px-3 py-2 text-xs text-muted-foreground">
-                  <span className="flex min-w-0 items-center gap-2">
-                    <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
-                    <span className="truncate">
-                      {replyTyping
-                        ? replyThinking ? "Biz is thinking..." : "Biz is typing..."
-                        : jobProgress || "Biz is thinking..."}
+                <div className="mb-2 rounded-xl border border-border/70 bg-card/70 px-3 py-2 text-xs text-muted-foreground">
+                  <div className="flex items-center justify-between gap-3">
+                    <span className="flex min-w-0 items-center gap-2">
+                      <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-primary" />
+                      <span className="truncate font-medium text-foreground/90">
+                        {replyTyping
+                          ? replyThinking ? "Biz is thinking..." : "Biz is typing..."
+                          : jobProgress || "Biz is thinking..."}
+                      </span>
                     </span>
-                  </span>
-                  {activeJobId && (
-                    <button type="button" onClick={cancelActiveJob} className="inline-flex shrink-0 items-center gap-1 rounded-md px-2 py-1 hover:bg-accent hover:text-foreground">
-                      <X className="h-3 w-3" /> Stop
-                    </button>
+                    {activeJobId && (
+                      <button type="button" onClick={cancelActiveJob} className="inline-flex shrink-0 items-center gap-1 rounded-md px-2 py-1 hover:bg-accent hover:text-foreground">
+                        <X className="h-3 w-3" /> Stop
+                      </button>
+                    )}
+                  </div>
+                  {jobSteps.length > 0 && !replyTyping && (
+                    <ul className="mt-2 space-y-1 border-t border-border/50 pt-2">
+                      {jobSteps.map((step) => (
+                        <li key={step.id} className="flex items-center gap-2 text-[11px]">
+                          {step.status === "completed" ? (
+                            <span className="inline-flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded-full bg-primary/15 text-primary">✓</span>
+                          ) : step.status === "running" ? (
+                            <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-primary" />
+                          ) : (
+                            <span className="h-2 w-2 shrink-0 rounded-full bg-muted-foreground/40" />
+                          )}
+                          <span className={`truncate ${step.status === "completed" ? "text-muted-foreground line-through" : "text-foreground/85"}`}>
+                            {step.label}
+                          </span>
+                        </li>
+                      ))}
+                    </ul>
                   )}
                 </div>
               )}

@@ -1266,19 +1266,37 @@ export async function processChatRequest({
       allowedToolIds,
     }
     if (!motionGenerationUnavailable) {
+      const planSteps = (planGraph?.tasks || []).map((task) => ({
+        id: task.id,
+        label: task.description,
+        status: 'pending',
+      }))
+      if (planSteps.length > 0) {
+        await onProgress({ stage: 'planning', message: 'Plan ready.', planSteps })
+      }
+      const updatePlanStep = async (taskId, status, messageText) => {
+        const step = planSteps.find((item) => item.id === taskId)
+        if (step) step.status = status
+        await onProgress({
+          stage: status === 'awaiting_approval' ? 'awaiting_approval' : 'tool_call',
+          message: messageText,
+          planSteps: planSteps.map((item) => ({ ...item })),
+        })
+      }
       executionReport = await executePlanGraph({
         planGraph,
         signal,
         attemptLimit: getSpecialistAttemptLimit,
         dispatch: async (task, taskContext) => {
-          if (task.type === 'tool') {
-            const toolInput = task.requiredInputs.find((item) => item.kind === 'tool_output')
-            await onProgress({
-              stage: 'tool_call',
-              message: formatToolProgressLabel(toolInput?.toolId),
-            })
-          }
-          return dispatchSpecialistTask({
+          const toolInput = task.type === 'tool'
+            ? task.requiredInputs.find((item) => item.kind === 'tool_output')
+            : null
+          await updatePlanStep(
+            task.id,
+            'running',
+            toolInput ? formatToolProgressLabel(toolInput.toolId) : `Working on: ${task.description}`,
+          )
+          const outcome = await dispatchSpecialistTask({
             task,
             taskContext,
             objective,
@@ -1294,10 +1312,22 @@ export async function processChatRequest({
             signal,
             onProgress,
           })
+          await updatePlanStep(
+            task.id,
+            outcome?.status === 'verified' ? 'completed' : outcome?.status === 'awaiting_approval' ? 'awaiting_approval' : 'failed',
+            outcome?.status === 'awaiting_approval' ? 'Waiting for your approval.' : (toolInput ? formatToolProgressLabel(toolInput.toolId) : 'Step updated.'),
+          )
+          return outcome
         },
       })
-      if (executionReport?.status === 'failed' && canSafelyRecoverPlan(planGraph, executionReport) && !signal?.aborted) {
-        await onProgress({ stage: 'recovering', message: 'Adapting the plan after a step failed.' })
+      for (let recoveryAttempt = 1; recoveryAttempt <= 2; recoveryAttempt += 1) {
+        if (executionReport?.status !== 'failed' || !canSafelyRecoverPlan(planGraph, executionReport) || signal?.aborted) {
+          break
+        }
+        await onProgress({
+          stage: 'recovering',
+          message: `Adapting plan after failure (attempt ${recoveryAttempt}/2)...`,
+        })
         try {
           const recovered = await recoverPlanGraph(registry, activeProvider, {
             message: intentMessage,
@@ -1324,19 +1354,30 @@ export async function processChatRequest({
           planGraph = recovered.planGraph
           activeProvider = recovered.provider
           responseModel = recovered.model
+          const recoveredSteps = (planGraph?.tasks || []).map((task) => ({
+            id: task.id,
+            label: task.description,
+            status: 'pending',
+          }))
+          if (recoveredSteps.length > 0) {
+            await onProgress({ stage: 'recovering', message: 'Retrying with adapted plan...', planSteps: recoveredSteps })
+          }
           executionReport = await executePlanGraph({
             planGraph,
             signal,
             attemptLimit: getSpecialistAttemptLimit,
             dispatch: async (task, taskContext) => {
-              if (task.type === 'tool') {
-                const toolInput = task.requiredInputs.find((item) => item.kind === 'tool_output')
-                await onProgress({
-                  stage: 'tool_call',
-                  message: formatToolProgressLabel(toolInput?.toolId),
-                })
-              }
-              return dispatchSpecialistTask({
+              const toolInput = task.type === 'tool'
+                ? task.requiredInputs.find((item) => item.kind === 'tool_output')
+                : null
+              const step = recoveredSteps.find((item) => item.id === task.id)
+              if (step) step.status = 'running'
+              await onProgress({
+                stage: 'tool_call',
+                message: toolInput ? formatToolProgressLabel(toolInput.toolId) : `Working on: ${task.description}`,
+                planSteps: recoveredSteps.map((item) => ({ ...item })),
+              })
+              const outcome = await dispatchSpecialistTask({
                 task,
                 taskContext,
                 objective,
@@ -1352,13 +1393,24 @@ export async function processChatRequest({
                 signal,
                 onProgress,
               })
+              if (step) {
+                step.status = outcome?.status === 'verified' ? 'completed' : outcome?.status === 'awaiting_approval' ? 'awaiting_approval' : 'failed'
+              }
+              await onProgress({
+                stage: outcome?.status === 'awaiting_approval' ? 'awaiting_approval' : 'tool_call',
+                message: outcome?.status === 'awaiting_approval' ? 'Waiting for your approval.' : 'Step updated.',
+                planSteps: recoveredSteps.map((item) => ({ ...item })),
+              })
+              return outcome
             },
           })
         } catch (recoveryError) {
           log('warn', 'orchestrator.plan_recovery_failed', {
             requestId,
+            recoveryAttempt,
             message: recoveryError?.message || 'Plan recovery failed.',
           })
+          break
         }
       }
       if (scheduleCorrection && executionReport?.status === 'awaiting_approval') {

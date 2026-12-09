@@ -8,10 +8,12 @@ const EMAIL_SEND = /^(?:(?:please|can you|could you|i want you to|i need you to|
 const AUTOMATION_REQUEST = /\b(?:automate|create|build|set up|schedule|run)\b[\s\S]{0,80}\b(?:automation|workflow)\b/i
 const CALENDAR_WRITE = /^(?:(?:please|can you|could you|i want you to|i need you to|i want to|i need to)\s+)*(?:create|schedule|reschedule|cancel|delete)\b[\s\S]{0,80}\b(?:calendar|meeting|event|appointment)\b/i
 const DESKTOP_ACTION = /\b(?:click|type into|open|close|move|resize|take a screenshot|control)\b[\s\S]{0,70}\b(?:my\s+)?(?:laptop|computer|desktop|screen|window|app|browser)\b|\b(?:on|using)\s+my\s+(?:laptop|computer|desktop)\b/i
+const BROWSER_SLASH_COMMAND = /^\/browser\s+/i
 
 export function requiresDurableChatJob({ message, computerMode = 'laptop' } = {}) {
   if (typeof message !== 'string' || !message.trim()) return false
   const text = message.trim()
+  if (BROWSER_SLASH_COMMAND.test(text)) return true
   if (INFORMATIONAL_QUESTION.test(text)) return false
   const linkedInIntent = resolveLinkedInPostIntent(text)
   if (linkedInIntent?.kind === 'post') return true

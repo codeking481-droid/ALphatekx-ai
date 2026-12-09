@@ -4,6 +4,8 @@ import { registerTool } from '../tools/registry.js'
 import { registerWebSearchTool } from '../tools/web-search.js'
 import { registerSkillTools } from '../skills/tools.js'
 import { processChatRequest } from './orchestrator.js'
+import { requiresDurableChatJob } from './chat-routing.js'
+import { createPlanGraph } from './planner.js'
 
 let unregisterWebSearch = registerWebSearchTool()
 registerSkillTools()
@@ -431,11 +433,273 @@ test('real-user flow: "create a video for me" auto-picks Video MCP, emits live p
       },
     })
 
-    assert.ok(progressEvents.some((e) => e.stage === 'tool_call' && /Biz is using Video MCP/i.test(e.message)))
-    assert.match(result.reply, /product-launch\.mp4/i)
-    assert.match(result.reply, /\/api\/files\/file-video-789/)
-    assert.doesNotMatch(result.reply, /mcp:video:generate_video|which tool/i)
+  assert.ok(progressEvents.some((e) => e.stage === 'tool_call' && /Biz is using Video MCP/i.test(e.message)))
+  assert.match(result.reply, /product-launch\.mp4/i)
+  assert.match(result.reply, /\/api\/files\/file-video-789/)
+  assert.doesNotMatch(result.reply, /mcp:video:generate_video|which tool/i)
   } finally {
     unregisterVideo()
+  }
+})
+
+test('real-user flow: "/browser open muse.ai and tell me pricing" routes to durable job and plans Biz Browser with pricing search', async () => {
+  assert.equal(requiresDurableChatJob({ message: '/browser open muse.ai and tell me pricing' }), true)
+  const unregisterBrowser = registerTool({
+    id: 'biz_browser_browse',
+    name: 'Browse with Biz Computer',
+    connector: 'builtin',
+    description: 'Browse public websites.',
+    inputSchema: { type: 'object', properties: { topic: { type: 'string' }, url: { type: 'string' }, action: { type: 'string' }, search_text: { type: 'string' } } },
+    permissions: ['tool:approved'],
+    requiresApproval: true,
+    retrySafe: false,
+    timeoutMs: 60_000,
+    validate: () => true,
+    execute: async () => ({}),
+  })
+  try {
+    const registry = createMockRegistry(() => ({ text: '{}', model: 'mock-model' }))
+    const planned = await createPlanGraph(registry, registry.get(), {
+      message: '/browser open muse.ai and tell me pricing',
+      objective: { goal: 'Check muse.ai pricing', planningRequired: true, requiresExternalAction: true },
+      userId: 'user-1',
+      database: createFlowDatabase(),
+      allowedToolIds: ['biz_browser_browse'],
+      requiresExternalAction: true,
+    })
+    assert.equal(planned.planGraph.tasks[0].requiredInputs[0].toolId, 'biz_browser_browse')
+    assert.equal(planned.planGraph.tasks[0].toolInput.url, 'https://muse.ai')
+    assert.equal(planned.planGraph.tasks[0].toolInput.search_text, 'pricing')
+  } finally {
+    unregisterBrowser()
+  }
+})
+
+test('real-user flow: "create an image for me" auto-picks Image MCP and emits live progress', async () => {
+  const unregisterImage = registerTool({
+    id: 'mcp:image:generate_image',
+    name: 'Generate Image',
+    connector: 'mcp',
+    mcpServerName: 'Image MCP',
+    description: 'Generate a real PNG image from a prompt.',
+    inputSchema: {
+      type: 'object',
+      properties: { prompt: { type: 'string' } },
+      required: ['prompt'],
+    },
+    permissions: ['tool:read'],
+    readOnly: true,
+    requiresApproval: false,
+    retrySafe: true,
+    timeoutMs: 120_000,
+    validate: (input) => Boolean(input && typeof input.prompt === 'string' && input.prompt.trim()),
+    verifyResult: (output) => Boolean(output?.imageArtifact?.fileId),
+    execute: async () => ({
+      content: [{ type: 'text', text: 'Image generated.' }],
+      imageArtifact: {
+        fileId: '123e4567-e89b-42d3-a456-426614174000',
+        name: 'sunset-city.png',
+        mimeType: 'image/png',
+        size: 12_345,
+        previewUrl: '/api/files/123e4567-e89b-42d3-a456-426614174000/preview',
+        downloadUrl: '/api/files/123e4567-e89b-42d3-a456-426614174000',
+      },
+    }),
+  })
+  try {
+    const progressEvents = []
+    const database = createFlowDatabase({ connectedMcpServerIds: ['image'] })
+    const registry = createMockRegistry((payload) => {
+      const system = payload.messages[0]?.content || ''
+      if (system.includes('ObjectiveSpec')) {
+        return {
+          text: JSON.stringify({
+            goal: 'Generate an image for the user.',
+            deliverables: ['Image'],
+            resources: [],
+            scopeConstraints: [],
+            timeConstraints: [],
+            instructions: [],
+            successCriteria: ['Generate image via Image MCP.'],
+            missingInformation: [],
+            ambiguities: [],
+            assumptions: [],
+            riskClassification: 'low',
+            planningRequired: true,
+            requiresExternalAction: false,
+          }),
+          model: 'mock-model',
+        }
+      }
+      if (system.includes('Create a PlanGraph')) {
+        return {
+          text: JSON.stringify({
+            tasks: [{
+              id: 'create-image',
+              description: 'Generate image using Image MCP.',
+              type: 'tool',
+              requiredInputs: [{ kind: 'tool_output', description: 'Generated image', toolId: 'mcp:image:generate_image' }],
+              dependencies: [],
+              expectedOutput: 'Verified image artifact.',
+              acceptanceCriteria: ['Image generated'],
+              riskClassification: 'low',
+              requiredCapability: 'tool_execution',
+              specialistRole: 'execution',
+              maxAttempts: 1,
+              completionConditions: ['Image MCP returns an image'],
+              toolInput: { prompt: 'Futuristic sunset city' },
+            }],
+          }),
+          model: 'mock-model',
+        }
+      }
+      return {
+        text: 'Your image [sunset-city.png](/api/files/file-img-456) is ready.',
+        model: 'mock-model',
+      }
+    })
+
+    const result = await processChatRequest({
+      userId: 'user-1',
+      conversationId: 'conv-1',
+      message: 'create an image of a futuristic sunset city',
+      database,
+      registry,
+      skillResolver: async () => [],
+      onProgress: async (event) => {
+        progressEvents.push(event)
+      },
+    })
+
+    assert.ok(progressEvents.some((e) => e.stage === 'tool_call' && /Biz is using Image MCP/i.test(e.message)))
+    assert.ok(progressEvents.some((e) => Array.isArray(e.planSteps) && e.planSteps.some((s) => s.status === 'completed')))
+    assert.match(result.reply, /sunset-city\.png/i)
+    assert.doesNotMatch(result.reply, /mcp:image:generate_image|which tool/i)
+  } finally {
+    unregisterImage()
+  }
+})
+
+test('real-user flow: failed read-only tool triggers autonomous recovery and succeeds', async () => {
+  unregisterWebSearch()
+  let attempt = 0
+  const unregisterSearch = registerTool({
+    id: 'web_search',
+    name: 'Web Search',
+    connector: 'builtin',
+    description: 'Search the web.',
+    inputSchema: {
+      type: 'object',
+      properties: { query: { type: 'string' } },
+      required: ['query'],
+    },
+    permissions: ['tool:read'],
+    readOnly: true,
+    requiresApproval: false,
+    retrySafe: false,
+    timeoutMs: 10_000,
+    validate: (input) => Boolean(input && typeof input.query === 'string' && input.query.trim()),
+    verifyResult: (output) => Boolean(Array.isArray(output?.results) && output.results.length > 0),
+    execute: async ({ input }) => {
+      attempt += 1
+      if (attempt === 1 && input.query === 'bad-query') {
+        throw new Error('Empty query returned no results.')
+      }
+      return {
+        query: input.query,
+        results: [{ title: 'Muse.ai Docs', url: 'https://muse.ai/docs', snippet: 'Video AI platform.' }],
+      }
+    },
+  })
+  try {
+    const progressEvents = []
+    const database = createFlowDatabase()
+    const registry = createMockRegistry((payload) => {
+      const system = payload.messages[0]?.content || ''
+      const allContent = payload.messages.map((m) => m.content).join('\n')
+      if (system.includes('ObjectiveSpec')) {
+        return {
+          text: JSON.stringify({
+            goal: 'Search Muse.ai docs.',
+            deliverables: ['Summary'],
+            resources: ['web_search'],
+            scopeConstraints: [],
+            timeConstraints: [],
+            instructions: [],
+            successCriteria: ['Return verified search results.'],
+            missingInformation: [],
+            ambiguities: [],
+            assumptions: [],
+            riskClassification: 'low',
+            planningRequired: true,
+            requiresExternalAction: false,
+          }),
+          model: 'mock-model',
+        }
+      }
+      if (allContent.includes('previous PlanGraph failed')) {
+        return {
+          text: JSON.stringify({
+            tasks: [{
+              id: 'search-fixed',
+              description: 'Search with corrected query.',
+              type: 'tool',
+              requiredInputs: [{ kind: 'tool_output', description: 'Search results', toolId: 'web_search' }],
+              dependencies: [],
+              expectedOutput: 'Verified search results.',
+              acceptanceCriteria: ['Results returned'],
+              riskClassification: 'low',
+              requiredCapability: 'tool_execution',
+              specialistRole: 'execution',
+              maxAttempts: 1,
+              completionConditions: ['Search succeeds'],
+              toolInput: { query: 'muse.ai video platform' },
+            }],
+          }),
+          model: 'mock-model',
+        }
+      }
+      if (system.includes('Create a PlanGraph')) {
+        return {
+          text: JSON.stringify({
+            tasks: [{
+              id: 'search-initial',
+              description: 'Initial search.',
+              type: 'tool',
+              requiredInputs: [{ kind: 'tool_output', description: 'Search results', toolId: 'web_search' }],
+              dependencies: [],
+              expectedOutput: 'Verified search results.',
+              acceptanceCriteria: ['Results returned'],
+              riskClassification: 'low',
+              requiredCapability: 'tool_execution',
+              specialistRole: 'execution',
+              maxAttempts: 1,
+              completionConditions: ['Search succeeds'],
+              toolInput: { query: 'bad-query' },
+            }],
+          }),
+          model: 'mock-model',
+        }
+      }
+      return { text: 'Recovered and found https://muse.ai/docs', model: 'mock-model' }
+    })
+
+    const result = await processChatRequest({
+      userId: 'user-1',
+      conversationId: 'conv-1',
+      message: 'find muse.ai documentation',
+      database,
+      registry,
+      skillResolver: async () => [],
+      onProgress: async (event) => {
+        progressEvents.push(event)
+      },
+    })
+
+    assert.ok(progressEvents.some((e) => e.stage === 'recovering'))
+    assert.match(result.reply, /https:\/\/muse\.ai\/docs/)
+  } finally {
+    unregisterSearch()
+    unregisterWebSearch = registerWebSearchTool()
   }
 })
