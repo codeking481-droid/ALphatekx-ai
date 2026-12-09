@@ -878,19 +878,21 @@ export default function Chat() {
 
           <div className="shrink-0 bg-gradient-to-t from-background via-background to-background/0">
             <div className="mx-auto w-full max-w-2xl px-4 pb-[calc(0.75rem+env(safe-area-inset-bottom))] sm:px-8 sm:pb-5">
-              {(activeJobId || replyTyping) && (
+              {(activeJobId || replyTyping || sending) && (
                 <div className="mb-2 flex items-center justify-between gap-3 rounded-xl border border-border/70 bg-card/70 px-3 py-2 text-xs text-muted-foreground">
                   <span className="flex min-w-0 items-center gap-2">
                     <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
                     <span className="truncate">
                       {replyTyping
                         ? replyThinking ? "Biz is thinking..." : "Biz is typing..."
-                        : jobProgress || "Working on your task…"}
+                        : jobProgress || "Biz is thinking..."}
                     </span>
                   </span>
-                  <button type="button" onClick={cancelActiveJob} className="inline-flex shrink-0 items-center gap-1 rounded-md px-2 py-1 hover:bg-accent hover:text-foreground">
-                    <X className="h-3 w-3" /> Stop
-                  </button>
+                  {activeJobId && (
+                    <button type="button" onClick={cancelActiveJob} className="inline-flex shrink-0 items-center gap-1 rounded-md px-2 py-1 hover:bg-accent hover:text-foreground">
+                      <X className="h-3 w-3" /> Stop
+                    </button>
+                  )}
                 </div>
               )}
               {clarificationQuestions.length > 0 && !sending && (

@@ -1275,7 +1275,7 @@ export async function processChatRequest({
             const toolInput = task.requiredInputs.find((item) => item.kind === 'tool_output')
             await onProgress({
               stage: 'tool_call',
-              message: `Preparing ${getTool(toolInput?.toolId)?.name || 'the requested tool'} for execution.`,
+              message: formatToolProgressLabel(toolInput?.toolId),
             })
           }
           return dispatchSpecialistTask({
@@ -1333,7 +1333,7 @@ export async function processChatRequest({
                 const toolInput = task.requiredInputs.find((item) => item.kind === 'tool_output')
                 await onProgress({
                   stage: 'tool_call',
-                  message: `Preparing ${getTool(toolInput?.toolId)?.name || 'the requested tool'} for execution.`,
+                  message: formatToolProgressLabel(toolInput?.toolId),
                 })
               }
               return dispatchSpecialistTask({
@@ -3471,6 +3471,15 @@ function persistedExecutionTaskStatus(status) {
   if (['failed', 'uncertain', 'incomplete'].includes(status)) return 'failed'
   if (['awaiting_approval', 'authorized', 'executed'].includes(status)) return 'running'
   return 'pending'
+}
+
+function formatToolProgressLabel(toolId) {
+  const tool = toolId ? getTool(toolId) : null
+  if (!tool) return 'Biz is running a tool...'
+  if (tool.connector === 'mcp' && tool.serverName) {
+    return `Biz is using ${tool.serverName}...`
+  }
+  return `Biz is using ${tool.name || 'a tool'}...`
 }
 
 function canSafelyRecoverPlan(planGraph, executionReport) {

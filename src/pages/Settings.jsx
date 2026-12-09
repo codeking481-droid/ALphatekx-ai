@@ -1305,7 +1305,7 @@ export default function Settings() {
 
       <Section
         title="Agent plugins"
-        description="Enable capability bundles that give Biz specialized workflows, skill guidance, and MCP tool mastery."
+        description="Turn capabilities on or off for Biz. Plugins bundle workflow rules, Skills, and MCP tool focus—click Enable on any plugin below, or add your own custom JSON plugin."
       >
         <div className="max-w-2xl space-y-3">
           {pluginsLoading ? (

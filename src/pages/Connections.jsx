@@ -584,7 +584,7 @@ export default function Connections() {
           </span>
           <div>
             <h2 className="text-sm font-semibold">MCP Servers</h2>
-            <p className="mt-1 text-xs text-muted-foreground">Connect a server and choose which tools Biz can use.</p>
+            <p className="mt-1 text-xs text-muted-foreground">Plug in external tools (like Music, Notion, GitHub, or Pipedream) so Biz can use them automatically. Paste a server URL below, click Connect, then toggle the tools you want Biz to use.</p>
           </div>
         </div>
         <details className="mt-4 rounded-xl border border-border/70 p-3">
