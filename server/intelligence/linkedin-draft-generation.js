@@ -1,5 +1,6 @@
 import { invokeWithProviderFallback } from './error-recovery.js'
 import { createLinkedInDraft, hasInternalLinkedInDraftLeak, isCompleteLinkedInDraft } from './linkedin-draft.js'
+import { parseModelJson } from './json-extract.js'
 
 const LINKEDIN_DRAFTS_SCHEMA = {
   type: 'OBJECT',
@@ -82,9 +83,8 @@ export async function generateLinkedInDrafts({
 
 function parseDrafts(value) {
   if (typeof value !== 'string') return null
-  const normalized = value.replace(/^```(?:json)?\s*|\s*```$/gi, '').trim()
   try {
-    const parsed = JSON.parse(normalized)
+    const parsed = parseModelJson(value)
     if (!parsed || !Array.isArray(parsed.drafts)) return null
     return parsed.drafts.map((draft) => draft?.text)
   } catch {
