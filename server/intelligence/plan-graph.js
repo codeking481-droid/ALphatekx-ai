@@ -1,6 +1,7 @@
 import { getTool, getAllTools } from '../tools/registry.js'
 import { validateJsonSchema } from '../tools/schema-validation.js'
 import { collectTaskOutputReferences } from './task-output-references.js'
+import { parseModelJson } from './json-extract.js'
 
 const TASK_TYPES = ['research', 'analysis', 'drafting', 'calculation', 'review', 'tool', 'decision']
 const CAPABILITIES = ['reasoning', 'research', 'writing', 'calculation', 'review', 'tool_execution']
@@ -134,7 +135,7 @@ export function buildPlanMessages({ message, objective, contextMessages = [], at
 export function parsePlanGraph(text, options = {}) {
   let value
   try {
-    value = JSON.parse(text)
+    value = parseModelJson(text)
   } catch (cause) {
     throw new Error('The model returned invalid PlanGraph JSON.', { cause })
   }

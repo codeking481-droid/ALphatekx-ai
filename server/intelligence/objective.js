@@ -1,5 +1,6 @@
 import { evaluateClarification } from './clarification.js'
 import { invokeWithProviderFallback } from './error-recovery.js'
+import { parseModelJson } from './json-extract.js'
 
 const RISK_LEVELS = ['low', 'medium', 'high', 'critical']
 const OBJECTIVE_KEYS = [
@@ -292,7 +293,7 @@ function createScheduleClarificationObjective(question) {
 export function parseObjectiveSpec(text) {
   let value
   try {
-    value = JSON.parse(text)
+    value = parseModelJson(text)
   } catch (cause) {
     throw new Error('The model returned invalid ObjectiveSpec JSON.', { cause })
   }

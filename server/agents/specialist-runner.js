@@ -6,6 +6,7 @@ import { invokeWithProviderFallback } from '../intelligence/error-recovery.js'
 import { invokeModel } from '../intelligence/model-invocation.js'
 import { evaluateProviderResult, evaluateSpecialistResult, evaluateToolResult } from '../intelligence/result-evaluator.js'
 import { resolveTaskOutputReferences } from '../intelligence/task-output-references.js'
+import { parseModelJson } from '../intelligence/json-extract.js'
 import { log } from '../observability/logger.js'
 
 export const SPECIALIST_OUTPUT_SCHEMA = {
@@ -321,7 +322,7 @@ export async function runSpecialistTask({
     }
     let parsed
     try {
-      parsed = JSON.parse(response?.text)
+      parsed = parseModelJson(response?.text)
     } catch {
       return {
         provider: reviewer.id,
@@ -529,7 +530,7 @@ function compactWorkflowContext(context) {
 function parseSpecialistOutput(text) {
   let value
   try {
-    value = JSON.parse(text)
+    value = parseModelJson(text)
   } catch (cause) {
     const error = new Error('Specialist returned invalid JSON output.', { cause })
     error.retryable = true
