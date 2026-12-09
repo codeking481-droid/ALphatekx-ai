@@ -342,3 +342,100 @@ test('real-user flow: "plan my week" produces a real structured weekly plan with
   assert.match(result.reply, /Friday/i)
   assert.doesNotMatch(result.reply, /added to your Google Calendar|calendar event created/i)
 })
+
+test('real-user flow: "create a video for me" auto-picks Video MCP, emits live progress, and returns a real MP4 artifact', async () => {
+  const unregisterVideo = registerTool({
+    id: 'mcp:video:generate_video',
+    name: 'Generate Video',
+    connector: 'mcp',
+    mcpServerName: 'Video MCP',
+    description: 'Generate a real MP4 video from a prompt.',
+    inputSchema: {
+      type: 'object',
+      properties: { prompt: { type: 'string' } },
+      required: ['prompt'],
+    },
+    permissions: ['tool:read'],
+    readOnly: true,
+    requiresApproval: false,
+    retrySafe: true,
+    timeoutMs: 120_000,
+    validate: (input) => Boolean(input && typeof input.prompt === 'string' && input.prompt.trim()),
+    verifyResult: (output) => Boolean(output?.mediaArtifact?.url),
+    execute: async () => ({
+      content: [{ type: 'text', text: 'Video ready.' }],
+      mediaArtifact: {
+        kind: 'video',
+        name: 'product-launch.mp4',
+        url: '/api/files/file-video-789',
+        size: 1_248_000,
+      },
+    }),
+  })
+  try {
+    const progressEvents = []
+    const database = createFlowDatabase({ connectedMcpServerIds: ['video'] })
+    const registry = createMockRegistry((payload) => {
+      const system = payload.messages[0]?.content || ''
+      if (system.includes('ObjectiveSpec')) {
+        return {
+          text: JSON.stringify({
+            goal: 'Generate a video for the user.',
+            deliverables: ['MP4 video'],
+            resources: [],
+            scopeConstraints: [],
+            timeConstraints: [],
+            instructions: [],
+            successCriteria: ['Return a verified video file.'],
+            missingInformation: [],
+            ambiguities: [],
+            assumptions: [],
+            riskClassification: 'low',
+            planningRequired: true,
+            requiresExternalAction: false,
+          }),
+          model: 'mock-model',
+        }
+      }
+      return {
+        text: JSON.stringify({
+          tasks: [{
+            id: 'create-video',
+            description: 'Generate a video using Video MCP.',
+            type: 'tool',
+            requiredInputs: [{ kind: 'tool_output', description: 'Generated video file', toolId: 'mcp:video:generate_video' }],
+            dependencies: [],
+            expectedOutput: 'Verified MP4 file artifact.',
+            acceptanceCriteria: ['Video file generated'],
+            riskClassification: 'low',
+            requiredCapability: 'tool_execution',
+            specialistRole: 'execution',
+            maxAttempts: 1,
+            completionConditions: ['Video MCP returns a video artifact'],
+            toolInput: { prompt: 'Product launch teaser video' },
+          }],
+        }),
+        model: 'mock-model',
+      }
+    })
+
+    const result = await processChatRequest({
+      userId: 'user-1',
+      conversationId: 'conv-1',
+      message: 'create a video for me',
+      database,
+      registry,
+      skillResolver: async () => [],
+      onProgress: async (event) => {
+        progressEvents.push(event)
+      },
+    })
+
+    assert.ok(progressEvents.some((e) => e.stage === 'tool_call' && /Biz is using Video MCP/i.test(e.message)))
+    assert.match(result.reply, /product-launch\.mp4/i)
+    assert.match(result.reply, /\/api\/files\/file-video-789/)
+    assert.doesNotMatch(result.reply, /mcp:video:generate_video|which tool/i)
+  } finally {
+    unregisterVideo()
+  }
+})

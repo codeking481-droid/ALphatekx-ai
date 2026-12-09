@@ -272,7 +272,9 @@ async function sendNotification(session, method, signal) {
     body: JSON.stringify({ jsonrpc: '2.0', method }),
     signal,
   })
-  if (response.status < 200 || response.status >= 300) throw new Error('MCP server rejected session initialization.')
+  if ((response.status < 200 || response.status >= 300) && response.status !== 405) {
+    throw new Error('MCP server rejected session initialization.')
+  }
 }
 
 async function closeSession(session, requestImpl, lookup, signal) {

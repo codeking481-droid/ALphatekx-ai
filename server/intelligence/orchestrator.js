@@ -3476,8 +3476,8 @@ function persistedExecutionTaskStatus(status) {
 function formatToolProgressLabel(toolId) {
   const tool = toolId ? getTool(toolId) : null
   if (!tool) return 'Biz is running a tool...'
-  if (tool.connector === 'mcp' && tool.serverName) {
-    return `Biz is using ${tool.serverName}...`
+  if (tool.connector === 'mcp' && (tool.mcpServerName || tool.serverName)) {
+    return `Biz is using ${tool.mcpServerName || tool.serverName}...`
   }
   return `Biz is using ${tool.name || 'a tool'}...`
 }

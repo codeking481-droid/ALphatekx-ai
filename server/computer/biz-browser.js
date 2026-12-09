@@ -560,7 +560,7 @@ export async function closeBizBrowserSession(userId) {
 
 async function clickVisibleControl(page, target) {
   const matches = []
-  for (const role of ['button', 'link', 'menuitem']) {
+  for (const role of ['button', 'link', 'menuitem', 'tab']) {
     const locator = page.getByRole(role, { name: target })
     const count = await locator.count()
     for (let index = 0; index < count; index += 1) {
@@ -573,6 +573,9 @@ async function clickVisibleControl(page, target) {
   }
   if (matches.length > 1) {
     throw new Error(`Biz Browser found multiple visible controls named "${target}". Use a more specific label.`)
+  }
+  if (typeof matches[0].item.scrollIntoViewIfNeeded === 'function') {
+    await matches[0].item.scrollIntoViewIfNeeded({ timeout: 3_000 }).catch(() => {})
   }
   await matches[0].item.click({ timeout: 5_000 })
 }

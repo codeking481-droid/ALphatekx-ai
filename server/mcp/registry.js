@@ -498,6 +498,7 @@ function createMcpTool(
   const requiredPermission = tool.requiresApproval ? 'tool:approved' : 'tool:read'
   const imageGeneration = isImageGenerationTool(tool)
   const generatedMediaKind = getGeneratedMediaKind(server, tool)
+  const toolTimeoutMs = generatedMediaKind || imageGeneration ? 120_000 : 45_000
   return {
     id: toolId,
     name: friendlyMcpToolName(tool.name),
@@ -510,7 +511,7 @@ function createMcpTool(
     readOnly: !tool.requiresApproval,
     requiresApproval: tool.requiresApproval,
     retrySafe: !tool.requiresApproval,
-    timeoutMs: 30_000,
+    timeoutMs: toolTimeoutMs,
     validate: (input) => {
       try {
         return validateJsonSchema(tool.inputSchema, input).length === 0 &&
@@ -581,7 +582,7 @@ function createMcpTool(
               toolName: tool.name,
               input,
               signal,
-              timeoutMs: 30_000,
+              timeoutMs: toolTimeoutMs,
               retries: tool.retrySafe ? 1 : 0,
             })
         if (response?.isError === true) {
