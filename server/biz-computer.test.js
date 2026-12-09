@@ -4,7 +4,7 @@ import { existsSync } from 'node:fs'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
-import { BizComputerController } from './biz-computer.js'
+import { BizComputerController, getBizComputerHealth } from './biz-computer.js'
 const ORACLE_DESKTOP_AVAILABLE = process.platform === 'linux' &&
   ['/usr/bin/chromium-browser', '/usr/bin/scrot', '/usr/bin/Xvfb'].every(existsSync)
 
@@ -140,4 +140,22 @@ test('Biz Computer screenshot files are removed after a capture', async () => {
   } finally {
     await rm(directory, { recursive: true, force: true })
   }
+})
+
+test('getBizComputerHealth returns running when desktop services are up and not_running with lastError when offline', async () => {
+  const healthy = await getBizComputerHealth({
+    status: async () => ({ xvfb: true, xfce: true, vnc: true, novnc: true, viewerCount: 1 }),
+  })
+  assert.equal(healthy.running, true)
+  assert.equal(healthy.status, 'running')
+  assert.equal(healthy.lastError, null)
+
+  const offline = await getBizComputerHealth({
+    status: async () => {
+      throw new Error('Biz Computer daemon is offline or unreachable.')
+    },
+  })
+  assert.equal(offline.running, false)
+  assert.equal(offline.status, 'not_running')
+  assert.match(offline.lastError, /offline or unreachable/i)
 })

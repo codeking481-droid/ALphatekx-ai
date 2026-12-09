@@ -195,7 +195,9 @@ export const api = {
       return frame.size ? frame : null
     },
     bizComputer: {
+      health: () => request('/api/computer/health'),
       status: () => request('/api/biz-computer/status'),
+      restart: () => request('/api/biz-computer/restart', { method: 'POST', body: {} }),
       screenshot: async (signal) => {
         const response = await fetch(`${API_BASE_URL}/api/biz-computer/screenshot`, {
           credentials: 'include',

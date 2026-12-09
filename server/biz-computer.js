@@ -429,6 +429,17 @@ export class BizComputerController {
     this.chromiumVersionCache.expiresAt = Date.now() + 60_000
     return this.chromiumVersionCache.value
   }
+
+  async restart(userId = null) {
+    this.desktopStarted = false
+    this.page = null
+    if (this.browser) {
+      await this.browser.close().catch(() => {})
+      this.browser = null
+    }
+    await this.ensureDesktop()
+    return this.status(userId)
+  }
 }
 
 export class BizComputerClient {
@@ -448,26 +459,44 @@ export class BizComputerClient {
   getText(userId) { return this.json('GET', `/text${userId ? `?userId=${encodeURIComponent(userId)}` : ''}`) }
   scrollUntilText(searchText, options = {}) { return this.json('POST', '/find-text', { searchText, ...options }) }
   close(userId) { return this.json('POST', '/close', { userId }) }
+  restart(userId) { return this.json('POST', '/restart', { userId }) }
   async screenshot(userId) {
-    const response = await fetch(`${this.baseUrl}/screenshot${userId ? `?userId=${encodeURIComponent(userId)}` : ''}`, { headers: this.headers() })
-    if (!response.ok) throw new Error(await response.text())
+    let response
+    try {
+      response = await fetch(`${this.baseUrl}/screenshot${userId ? `?userId=${encodeURIComponent(userId)}` : ''}`, { headers: this.headers() })
+    } catch (cause) {
+      throw Object.assign(new Error('Biz Computer daemon is offline or unreachable.'), { status: 503, cause })
+    }
+    if (!response.ok) throw Object.assign(new Error(await response.text()), { status: response.status })
     return Buffer.from(await response.arrayBuffer())
   }
 
   async approvalScreenshot(userId) {
-    const response = await fetch(`${this.baseUrl}/screenshot?userId=${encodeURIComponent(userId)}&preview=1`, { headers: this.headers() })
-    if (!response.ok) throw new Error(await response.text())
+    let response
+    try {
+      response = await fetch(`${this.baseUrl}/screenshot?userId=${encodeURIComponent(userId)}&preview=1`, { headers: this.headers() })
+    } catch (cause) {
+      throw Object.assign(new Error('Biz Computer daemon is offline or unreachable.'), { status: 503, cause })
+    }
+    if (!response.ok) throw Object.assign(new Error(await response.text()), { status: response.status })
     return (await response.json()).screenshot
   }
 
   async json(method, endpoint, body) {
-    const response = await fetch(`${this.baseUrl}${endpoint}`, {
-      method,
-      headers: { ...this.headers(), ...(body ? { 'content-type': 'application/json' } : {}) },
-      ...(body ? { body: JSON.stringify(body) } : {}),
-    })
+    let response
+    try {
+      response = await fetch(`${this.baseUrl}${endpoint}`, {
+        method,
+        headers: { ...this.headers(), ...(body ? { 'content-type': 'application/json' } : {}) },
+        ...(body ? { body: JSON.stringify(body) } : {}),
+      })
+    } catch (cause) {
+      throw Object.assign(new Error('Biz Computer daemon is offline or unreachable.'), { status: 503, cause })
+    }
     const result = await response.json().catch(() => ({}))
-    if (!response.ok) throw new Error(result.error || `Biz Computer service returned HTTP ${response.status}.`)
+    if (!response.ok) {
+      throw Object.assign(new Error(result.error || `Biz Computer service returned HTTP ${response.status}.`), { status: response.status })
+    }
     return result
   }
 
@@ -477,6 +506,28 @@ export class BizComputerClient {
 export const bizComputer = process.env.BIZ_COMPUTER_DIRECT === '1'
   ? new BizComputerController()
   : new BizComputerClient()
+
+export async function getBizComputerHealth(client = bizComputer, viewerId = null) {
+  try {
+    const desktop = await client.status(viewerId)
+    const ready = Boolean(desktop?.xvfb && desktop?.xfce && desktop?.vnc && desktop?.novnc)
+    return {
+      running: ready,
+      status: ready ? 'running' : 'starting',
+      lastError: ready ? null : 'Desktop services (Xvfb/XFCE/VNC/noVNC) are not all ready yet.',
+      desktop,
+    }
+  } catch (error) {
+    return {
+      running: false,
+      status: 'not_running',
+      lastError: typeof error?.message === 'string' && error.message.trim()
+        ? error.message.trim()
+        : 'Biz Computer daemon is not running.',
+      desktop: null,
+    }
+  }
+}
 
 export function createBizComputerDaemon({
   controller = new BizComputerController(),
@@ -527,6 +578,7 @@ export function createBizComputerDaemon({
         if (route.pathname === '/type') return sendJson(response, 200, await controller.type(body.text, body.target, body.userId))
         if (route.pathname === '/find-text') return sendJson(response, 200, await controller.scrollUntilText(body.searchText, body))
         if (route.pathname === '/close') return sendJson(response, 200, await controller.close(body.userId))
+        if (route.pathname === '/restart') return sendJson(response, 200, await controller.restart(body.userId))
       }
       sendJson(response, 404, { error: 'Unknown Biz Computer service route.' })
     } catch (error) {

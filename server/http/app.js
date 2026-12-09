@@ -54,7 +54,7 @@ import { registerSkillTools } from '../skills/tools.js'
 import { registerComputerTools } from '../computer/tools.js'
 import { registerBizBrowserTool } from '../tools/biz-browser.js'
 import { getBizBrowserHealth } from '../computer/biz-browser.js'
-import { bizComputer } from '../biz-computer.js'
+import { bizComputer, getBizComputerHealth } from '../biz-computer.js'
 import { registerCoderTools } from '../tools/coder.js'
 import {
   claimNextComputerCommand,
@@ -419,10 +419,15 @@ app.get(['/api/computer/biz-browser/health', '/api/biz-browser/health'], async (
   })
 })
 
+app.get('/api/computer/health', requireUser, async (req, res) => {
+  res.json(await getBizComputerHealth(bizComputer, req.user.id))
+})
+
 app.get('/api/biz-computer/status', requireUser, async (req, res, next) => {
   try {
     res.json(await bizComputer.status(req.user.id))
   } catch (error) {
+    if (error.status === 503) return res.status(503).json({ error: error.message, offline: true })
     next(error)
   }
 })
@@ -432,6 +437,16 @@ app.get('/api/biz-computer/screenshot', requireUser, async (_req, res, next) => 
     const screenshot = await bizComputer.screenshot(_req.user.id)
     res.status(200).type('png').set('Cache-Control', 'no-store').send(screenshot)
   } catch (error) {
+    if (error.status === 503) return res.status(503).json({ error: error.message, offline: true })
+    next(error)
+  }
+})
+
+app.post('/api/biz-computer/restart', requireUser, bizComputerRateLimit, async (req, res, next) => {
+  try {
+    res.json(await bizComputer.restart(req.user.id))
+  } catch (error) {
+    if (error.status === 503) return res.status(503).json({ error: error.message, offline: true })
     next(error)
   }
 })
