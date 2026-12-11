@@ -46,7 +46,7 @@ export async function retrieveContext({ userId, conversationId, projectId = null
     projectTasks = tasks.rows || []
     projectFiles = files.rows || []
   }
-  const [history, pendingApprovalResult, memoryResult, profileResult] = await Promise.all([
+  const [history, pendingApprovalResult, memoryResult, profileResult, settingsResult] = await Promise.all([
     conversationId
       ? database.query(
           `SELECT m.id, m.role, m.content, m.metadata
@@ -88,6 +88,10 @@ export async function retrieveContext({ userId, conversationId, projectId = null
       'SELECT name FROM "user" WHERE id = $1',
       [userId],
     ),
+    database.query(
+      'SELECT preferences FROM user_settings WHERE user_id = $1',
+      [userId],
+    ),
   ])
   const messages = history.rows.reverse().map(({ id, role, content, metadata }) => ({
     id,
@@ -107,6 +111,8 @@ export async function retrieveContext({ userId, conversationId, projectId = null
     limit,
   )
   const profileName = normalizeProfileName(profileResult.rows?.[0]?.name)
+  const preferences = settingsResult.rows?.[0]?.preferences || {}
+  const languageStyle = preferences.language_style === 'pidgin' ? 'pidgin' : 'professional'
   return {
     messages,
     pendingQuestion: findPendingQuestion(messages),
@@ -121,6 +127,7 @@ export async function retrieveContext({ userId, conversationId, projectId = null
     memories,
     profileName,
     preferredName: profileName?.split(' ')[0] || null,
+    languageStyle,
     globalMemories: memories.filter((item) => item.project_id === null),
     projectMemories: contextProjectId
       ? memories.filter((item) => item.project_id === contextProjectId)

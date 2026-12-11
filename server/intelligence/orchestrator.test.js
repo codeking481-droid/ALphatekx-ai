@@ -116,6 +116,7 @@ function createDatabase({
   memories = [],
   attachments = [],
   profileName = null,
+  languageStyle = 'professional',
   pendingApprovalContext = null,
   connectedConnectors = ['gmail', 'calendar', 'sheets', 'linkedin', 'mcp'],
 } = {}) {
@@ -159,6 +160,9 @@ function createDatabase({
     if (sql.includes('FROM memory_records')) return { rows: memories }
     if (sql.includes('FROM "user"')) {
       return { rows: profileName ? [{ name: profileName }] : [] }
+    }
+    if (sql.includes('FROM user_settings')) {
+      return { rows: [{ preferences: { language_style: languageStyle } }] }
     }
     if (sql.includes('FROM oauth_tokens')) {
       return {
@@ -812,9 +816,9 @@ test('browser failure for live pricing gives the true failure and never synthesi
       registry,
       database,
     })
-    assert.match(completed.reply, /Browser tool fail because .*Chromium launch failed/i)
+    assert.match(completed.reply, /The browser tool failed because .*Chromium launch failed/i)
     assert.match(completed.reply, /I cannot confirm its pricing/i)
-    assert.match(completed.reply, /web_search now/i)
+    assert.match(completed.reply, /web search now/i)
     assert.doesNotMatch(completed.reply, /\$\s?\d/)
     assert.equal(calls.some((call) => call.stage === 'synthesis'), false)
   } finally {
@@ -1181,8 +1185,8 @@ test('image requests clearly require a real Image MCP when none is connected', a
     registry,
     message: 'Generate an image of a cat',
   })
-  assert.match(result.reply, /Image MCP never connected yet bro\. Connect am for Connections/)
-  assert.match(result.reply, /write a detailed image prompt now/)
+  assert.match(result.reply, /Image generation is not connected yet\. Connect an Image MCP in Connections/)
+  assert.match(result.reply, /write a detailed image prompt in the meantime/)
   assert.equal(calls.length, 0)
 })
 
@@ -2024,7 +2028,7 @@ test('capability questions return a short grouped inventory without planning an 
   assert.match(result.reply, /I have \d+ tools connected\./)
   assert.match(result.reply, /Web Search \(\d+\) - search public web sources/)
   assert.match(result.reply, /LinkedIn \(\d+\) - draft, schedule, publish posts/)
-  assert.match(result.reply, /Tell me wetin you want do, I go use the right tool\./)
+  assert.match(result.reply, /Tell me what you would like to do, and I will use the right tool\./)
   assert.ok(result.reply.length < 1500)
   assert.ok(result.reply.split('\n').length < 25)
   assert.doesNotMatch(result.reply, /\[web_search\]|Read-only public web search/)
@@ -2036,13 +2040,21 @@ test('simple mood questions bypass providers and answer locally ten times', asyn
   const { registry, calls } = createRegistry()
   for (let attempt = 0; attempt < 10; attempt += 1) {
     const result = await request({ database: createDatabase(), registry, message: 'are you mad?' })
-    assert.match(result.reply, /No bro, I no mad/)
+    assert.match(result.reply, /No, I am not angry/)
   }
   const smart = await request({ database: createDatabase(), registry, message: 'are you smart?' })
   const okay = await request({ database: createDatabase(), registry, message: 'are you okay?' })
-  assert.match(smart.reply, /Yes bro, I try my best/)
-  assert.match(okay.reply, /I dey okay bro/)
+  assert.match(smart.reply, /I will do my best/)
+  assert.match(okay.reply, /I am doing well/)
   assert.equal(calls.length, 0)
+})
+
+test('default greeting uses the signed-in name and professional English', async () => {
+  const result = await request({
+    database: createDatabase({ profileName: 'Daniel Smith' }),
+    message: 'hello',
+  })
+  assert.equal(result.reply, 'Hello Daniel, how can I help you today?')
 })
 
 test('tool inventory requests group enabled tools and detail requests show one group', async () => {
@@ -2855,9 +2867,9 @@ test('explicitly named unavailable tools prompt for Connections without claiming
     skillResolver: async () => [],
   })
 
-  assert.match(result.reply, /video-generator never connected yet bro/i)
-  assert.match(result.reply, /Connect am for Connections/)
-  assert.match(result.reply, /Meanwhile, I fit help draft or plan the request now/)
+  assert.match(result.reply, /video-generator is not connected yet/i)
+  assert.match(result.reply, /Connect it in Connections/)
+  assert.match(result.reply, /I can help draft or plan the request in the meantime/)
   assert.doesNotMatch(result.reply, /created|generated|done/i)
   assert.equal(database.state.toolExecutions.length, 0)
 })
@@ -2874,10 +2886,10 @@ test('unconnected messaging services get direct connect guidance and never claim
       message: `Send message to ${service}`,
     })
 
-    assert.match(result.reply, new RegExp(`${service} never connected yet bro`, 'i'))
+    assert.match(result.reply, new RegExp(`${service} is not connected yet`, 'i'))
     assert.match(result.reply, /Connections/i)
     assert.match(result.reply, /Nothing has been sent/i)
-    assert.match(result.reply, /draft your message now/i)
+    assert.match(result.reply, /draft your message in the meantime/i)
     assert.doesNotMatch(result.reply, /can't answer|can't help|try again shortly|sent successfully/i)
     assert.equal(calls.length, 0)
     assert.equal(database.state.toolExecutions.length, 0)
@@ -3426,7 +3438,7 @@ test('Gmail requests with no connection tell the user to connect Gmail without d
       skillResolver: async () => [],
     })
 
-    assert.match(result.reply, /Gmail never connected yet bro\. Connect am for Connections/i)
+    assert.match(result.reply, /Gmail is not connected yet\. Connect it in Connections/i)
     assert.equal(database.state.toolExecutions.length, 0)
     assert.equal(database.state.approvals.length, 0)
   } finally {
@@ -3445,7 +3457,7 @@ test('send-email intent with no Gmail connection returns connector guidance with
     skillResolver: async () => [],
   })
 
-  assert.match(result.reply, /Gmail never connected yet bro\. Connect am for Connections/i)
+  assert.match(result.reply, /Gmail is not connected yet\. Connect it in Connections/i)
   assert.equal(database.state.toolExecutions.length, 0)
   assert.equal(database.state.approvals.length, 0)
 })
@@ -3461,7 +3473,7 @@ test('Google Drive requests are not fabricated when no Drive connector is availa
     skillResolver: async () => [],
   })
 
-  assert.match(result.reply, /Drive never connected yet bro\. Connect am for Connections/i)
+  assert.match(result.reply, /Drive is not connected yet\. Connect it in Connections/i)
   assert.equal(database.state.toolExecutions.length, 0)
   assert.equal(database.state.approvals.length, 0)
 })
@@ -3954,6 +3966,58 @@ test('LinkedIn topic requests create a complete generated draft for approval bef
   assert.match(result.reply, /\(approval ID: approval-1\)/)
   assert.match(result.reply, /\[Go to Approvals\]\(\/approvals\)/)
   assert.ok(result.reply.includes(generatedDraft))
+
+  const approval = database.state.approvals[0]
+  const execution = database.state.toolExecutions[0]
+  const run = database.state.agentRuns[0]
+  const postUrl = 'https://www.linkedin.com/feed/update/urn:li:share:post-1/'
+  database.state.pendingApprovalContext = {
+    approval_status: 'approved',
+    tool_status: 'completed',
+    tool_id: 'linkedin_post',
+    tool_input: execution.input,
+    agent_run_id: run.id,
+    agent_status: 'running',
+    input: run.input,
+  }
+  const published = await resumeExecutionAfterApproval({
+    userId: USER_ID,
+    approvalId: approval.id,
+    approvalResult: {
+      status: 'verified',
+      result: { posted: true, postId: 'urn:li:share:post-1', postUrl },
+      verification: { method: 'LinkedIn returned the published post ID.' },
+      evidence: [{ kind: 'tool_execution', toolId: 'linkedin_post', status: 'verified' }],
+      agentRunId: run.id,
+    },
+    registry,
+    database,
+  })
+  assert.match(published.reply, /Your LinkedIn post was published successfully/)
+  assert.ok(published.reply.includes(`[View the post](${postUrl})`))
+})
+
+test('LinkedIn provider failure creates no draft approval and says the post was not posted', async () => {
+  const database = createDatabase()
+  const { registry } = createRegistry({
+    ids: ['mock-primary'],
+    handlers: {
+      'mock-primary': {
+        linkedin_draft: () => { throw new ProviderError('Draft provider unavailable', { provider: 'mock-primary', retryable: false, status: 503 }) },
+      },
+    },
+  })
+  const result = await request({
+    database,
+    registry,
+    message: 'Make me a LinkedIn post about launching Biz.',
+    skillResolver: async () => [],
+  })
+  assert.match(result.reply, /Provider failed while preparing your LinkedIn post/)
+  assert.match(result.reply, /LinkedIn post was NOT posted/)
+  assert.match(result.reply, /no approval was created/i)
+  assert.equal(database.state.approvals.length, 0)
+  assert.equal(database.state.toolExecutions.length, 0)
 })
 
 test('inline LinkedIn post text goes directly to Approvals without a confirmation question', async () => {

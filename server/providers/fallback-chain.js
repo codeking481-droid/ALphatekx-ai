@@ -19,23 +19,37 @@ export const localFallbackProvider = {
   capabilities: { textGeneration: true, structuredOutput: false, toolCalling: false },
 }
 
-export function createLocalConversationalResponse(message) {
+export function createLocalConversationalResponse(message, { languageStyle = 'professional', preferredName = null } = {}) {
   const normalized = String(message || '').trim().replace(/\s+/g, ' ').replace(/[.!?]+$/, '').toLowerCase()
   if (!normalized) return null
+  if (languageStyle === 'pidgin') {
+    if (/^(?:hi|hello|hey|good morning|good afternoon|good evening)(?: there)?$/i.test(normalized)) {
+      return 'Hi, I dey here, ready to help. Wetin you want make I do?'
+    }
+    if (/^(?:are you mad|are you angry|you mad)$/i.test(normalized)) return 'No, I no mad. I dey here, ready to help. Wetin we go work on?'
+    if (/^(?:are you smart|you smart)$/i.test(normalized)) return 'Yes, I try my best. I fit use all your connected tools. Wetin you want make I do?'
+    if (/^(?:are you okay|are you ok|are you fine|are you well|how are you|how are you doing|how do you do|how(?:\'s| is) it going)$/i.test(normalized)) {
+      return 'I dey okay, ready to help. Wetin you want make I do?'
+    }
+    if (/^(?:help|help me|can you help me)$/i.test(normalized)) {
+      return 'I dey here to help with writing, research, files, coding, and your connected tools. Wetin you need?'
+    }
+  }
   if (/^(?:hi|hello|hey|good morning|good afternoon|good evening)(?: there)?$/i.test(normalized)) {
-    return 'Hi bro! I dey here, ready to help. Wetin you want make I do?'
+    const name = typeof preferredName === 'string' ? preferredName.trim().split(/\s+/)[0] : ''
+    return `Hello${name ? ` ${name}` : ''}, how can I help you today?`
   }
   if (/^(?:are you mad|are you angry|you mad)$/i.test(normalized)) {
-    return 'No bro, I no mad. I dey here, ready to help. Wetin we go work on?'
+    return 'No, I am not angry. I am here and ready to help. What should we work on?'
   }
   if (/^(?:are you smart|you smart)$/i.test(normalized)) {
-    return 'Yes bro, I try my best. I fit use all your connected tools. Wetin you want make I do?'
+    return 'I will do my best and use the tools connected to your account. What would you like me to do?'
   }
   if (/^(?:are you okay|are you ok|are you fine|are you well|how are you|how are you doing|how do you do|how(?:'s| is) it going)$/i.test(normalized)) {
-    return 'I dey okay bro, ready to help. Wetin you want make I do?'
+    return 'I am doing well and ready to help. What would you like me to do?'
   }
   if (/^(?:help|help me|can you help me)$/i.test(normalized)) {
-    return 'I dey here to help with writing, research, files, coding, and your connected tools. Wetin you need?'
+    return 'I can help with writing, research, files, coding, and your connected tools. What do you need?'
   }
   return null
 }
@@ -83,8 +97,12 @@ export async function invokeFallbackChain(registry, preferredProvider, messages,
   }
 
   const userMessage = [...(messages || [])].reverse().find((item) => item.role === 'user')?.content
+  const allSystemContent = (messages || []).filter((item) => item.role === 'system').map((item) => item.content || '').join('\n')
   const localConversation = !expectsJson(messages || [])
-    ? createLocalConversationalResponse(userMessage)
+    ? createLocalConversationalResponse(userMessage, {
+        languageStyle: /Language style: Pidgin/i.test(allSystemContent) ? 'pidgin' : 'professional',
+        preferredName: /Signed-in profile name:\s*"([^"]+)"/i.exec(allSystemContent)?.[1],
+      })
     : null
   if (localConversation) {
     return {
@@ -240,7 +258,7 @@ function localFailureResponse(messages, trace) {
   if (/\b(?:motion graphics?|animation)\b/i.test(userMessage)) {
     return `Motion generation is unavailable because ${cause}. Try again in 1 min, or I can help refine the animation brief.`
   }
-  return `Providers dey busy now (${cause}), so I used local mode. I can still help with a draft or short outline. Try again in 1 min for full power.`
+  return `AI service unavailable: ${cause}. No action was completed. Please retry in 1 minute.`
 }
 
 function shorterRequestSignal(signal, timeoutMs) {
@@ -389,7 +407,10 @@ function createLocalFallback(messages, trace = []) {
     return createLinkedInDraft(userMessage)
   }
   const quotedRequest = String(userMessage).trim().replace(/\s+/g, ' ').slice(0, 1200)
-  const localConversation = createLocalConversationalResponse(quotedRequest)
+  const localConversation = createLocalConversationalResponse(quotedRequest, {
+    languageStyle: /Language style: Pidgin/i.test(prompt) ? 'pidgin' : 'professional',
+    preferredName: /Signed-in profile name:\s*"([^"]+)"/i.exec(prompt)?.[1],
+  })
   if (localConversation) return localConversation
   const conversationalResponse = createBasicConversationalResponse(quotedRequest)
   if (conversationalResponse) return conversationalResponse

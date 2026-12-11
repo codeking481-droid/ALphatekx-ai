@@ -1614,7 +1614,7 @@ app.get('/api/settings', requireUser, async (req, res, next) => {
 
 app.patch('/api/settings', requireUser, requireObjectBody, async (req, res, next) => {
   try {
-    const { theme, accent, design } = req.body
+    const { theme, accent, design, language_style } = req.body
     if (theme !== undefined && !['dark', 'light', 'system'].includes(theme)) {
       return res.status(400).json({ error: 'Theme must be dark, light, or system.' })
     }
@@ -1626,10 +1626,14 @@ app.patch('/api/settings', requireUser, requireObjectBody, async (req, res, next
     if (design !== undefined && !['classic', 'soft', 'aurora', 'sharp'].includes(design)) {
       return res.status(400).json({ error: 'Choose a supported interface style.' })
     }
+    if (language_style !== undefined && !['professional', 'pidgin'].includes(language_style)) {
+      return res.status(400).json({ error: 'Language style must be Professional or Pidgin.' })
+    }
     const preferences = {
       ...(theme ? { theme } : {}),
       ...(accent ? { accent } : {}),
       ...(design ? { design } : {}),
+      ...(language_style ? { language_style } : {}),
     }
     const { rows } = await pool.query(
       `INSERT INTO user_settings (user_id, preferences)

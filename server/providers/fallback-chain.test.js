@@ -378,9 +378,10 @@ test('no provider keys configured still returns a local response instead of cras
   ], { database: { query: async () => ({ rowCount: 1 }) } })
 
   assert.equal(result.provider.id, 'local-fallback')
-  assert.match(result.result.text, /Providers dey busy now/i)
-  assert.match(result.result.text, /Try again in 1 min/i)
-  assert.match(result.result.text, /short outline/i)
+  assert.match(result.result.text, /AI service unavailable/i)
+  assert.match(result.result.text, /No action was completed/i)
+  assert.match(result.result.text, /retry in 1 minute/i)
+  assert.doesNotMatch(result.result.text, /Providers dey busy now|local mode|short outline/i)
   assert.doesNotMatch(result.result.text, /can't answer|can't help|try again shortly/i)
   assert.doesNotMatch(result.result.text, /Help me draft a reply/)
 })
@@ -470,7 +471,7 @@ test('local fallback responds naturally to a greeting', async () => {
     { role: 'user', content: 'hi' },
   ], { database: { query: async () => ({ rowCount: 1 }) } })
 
-  assert.equal(result.result.text, 'Hi bro! I dey here, ready to help. Wetin you want make I do?')
+  assert.equal(result.result.text, 'Hello, how can I help you today?')
 })
 
 test('simple conversation always uses local replies before unavailable providers', async () => {
@@ -480,11 +481,11 @@ test('simple conversation always uses local replies before unavailable providers
     throw new ProviderError('Unavailable', { provider: 'groq', retryable: true, status: 503, upstreamStatus: 503 })
   })
   const cases = [
-    ['are you mad?', /No bro, I no mad/],
-    ['are you smart?', /Yes bro, I try my best/],
-    ['are you okay?', /I dey okay bro/],
-    ['hello', /Hi bro/],
-    ['help', /I dey here to help/],
+    ['are you mad?', /No, I am not angry/],
+    ['are you smart?', /I will do my best/],
+    ['are you okay?', /I am doing well/],
+    ['hello', /Hello, how can I help you today/],
+    ['help', /I can help with writing/],
   ]
   for (const [message, expected] of cases) {
     for (let attempt = 0; attempt < 10; attempt += 1) {
@@ -496,10 +497,18 @@ test('simple conversation always uses local replies before unavailable providers
   assert.equal(providerCalls, 0)
 })
 
+test('Pidgin small-talk replies are used only when the Pidgin style is selected', async () => {
+  const result = await invokeFallbackChain(mockRegistry([]), null, [
+    { role: 'system', content: 'Language style: Pidgin.' },
+    { role: 'user', content: 'hello' },
+  ])
+  assert.match(result.result.text, /I dey here.*Wetin/)
+})
+
 test('local fallback answers common small-talk and grammar questions instead of echoing them', async () => {
   const ask = async (content) => (await invokeFallbackChain(mockRegistry([]), null, [{ role: 'user', content }])).result.text
-  assert.match(await ask('How do you do?'), /I dey okay bro/)
-  assert.match(await ask('Are you fine?'), /I dey okay bro/)
+  assert.match(await ask('How do you do?'), /I am doing well/)
+  assert.match(await ask('Are you fine?'), /I am doing well/)
   assert.match(await ask('What is a noun?'), /names a person, place, thing, or idea/)
 })
 
@@ -508,9 +517,10 @@ test('unsupported local fallback requests explain the limitation without repeati
     { role: 'user', content: 'Explain the latest changes in quantum networking.' },
   ], { database: { query: async () => ({ rowCount: 1 }) } })
 
-  assert.match(result.result.text, /Providers dey busy now/i)
-  assert.match(result.result.text, /Try again in 1 min/i)
-  assert.match(result.result.text, /short outline/i)
+  assert.match(result.result.text, /AI service unavailable/i)
+  assert.match(result.result.text, /No action was completed/i)
+  assert.match(result.result.text, /retry in 1 minute/i)
+  assert.doesNotMatch(result.result.text, /Providers dey busy now|local mode|short outline/i)
   assert.doesNotMatch(result.result.text, /quantum networking/)
   assert.doesNotMatch(result.result.text, /can't answer|can't help|try again shortly/i)
 })

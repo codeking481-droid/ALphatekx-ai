@@ -103,7 +103,7 @@ export default function MessageItem({ message, onApprovalDecision, onApprovalEdi
             </div>
           </div>
         ))}
-        {!isUser && /Providers dey busy now|Image generation is unavailable|Motion generation is unavailable/i.test(content) && onRetry && (
+        {!isUser && /AI service unavailable|Image generation is unavailable|Motion generation is unavailable/i.test(content) && onRetry && (
           <button
             type="button"
             onClick={() => onRetry(message.id)}

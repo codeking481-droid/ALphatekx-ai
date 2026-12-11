@@ -95,7 +95,8 @@ test('non-transient provider failures move on and use a local response if all pr
     messages: [{ role: 'user', content: 'Explain a useful topic.' }],
   }, { database })
   assert.equal(result.provider.id, 'local-fallback')
-  assert.match(result.result.text, /Providers dey busy now/)
+  assert.match(result.result.text, /AI service unavailable/i)
+  assert.match(result.result.text, /No action was completed/i)
   assert.equal(database.calls.length, 2)
 })
 

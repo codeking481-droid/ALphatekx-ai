@@ -55,6 +55,7 @@ export default function Settings() {
   const [theme, setThemeChoice] = useState(getTheme());
   const [accent, setAccentChoice] = useState(getAccent());
   const [design, setDesignChoice] = useState(getDesign());
+  const [languageStyle, setLanguageStyle] = useState("professional");
   const [accentSavePending, setAccentSavePending] = useState(false);
   const [bizBuddyEnabled, setBizBuddyEnabledState] = useState(getBizBuddyEnabled);
   const [bizBuddyPreferenceError, setBizBuddyPreferenceError] = useState("");
@@ -147,9 +148,13 @@ export default function Settings() {
           ? preferences.accent
           : getAccent();
         const nextDesign = DESIGN_OPTIONS.some((item) => item.value === preferences.design) ? preferences.design : getDesign();
+        const nextLanguageStyle = ["professional", "pidgin"].includes(preferences.language_style)
+          ? preferences.language_style
+          : "professional";
         setThemeChoice(nextTheme);
         setAccentChoice(nextAccent);
         setDesignChoice(nextDesign);
+        setLanguageStyle(nextLanguageStyle);
         setTheme(nextTheme);
         setAccent(nextAccent);
         setDesign(nextDesign);
@@ -428,6 +433,16 @@ export default function Settings() {
     }
   };
 
+  const chooseLanguageStyle = async (next) => {
+    setLanguageStyle(next);
+    setSettingsError("");
+    try {
+      await api.settings.update({ language_style: next });
+    } catch (requestError) {
+      setSettingsError(requestError.message || "Your language style couldn't be saved.");
+    }
+  };
+
   const changeBizBuddyEnabled = (enabled) => {
     setBizBuddyEnabledState(enabled);
     setBizBuddyPreferenceError(
@@ -659,6 +674,28 @@ export default function Settings() {
 
           {error && <p className="text-[12.5px] text-destructive">{error}</p>}
         </div>
+      </Section>
+
+      <Section title="Language Style" description="Choose how Biz speaks in chat. Professional English is the default.">
+        <div className="flex max-w-md gap-2">
+          {[{ value: "professional", label: "Professional" }, { value: "pidgin", label: "Pidgin" }].map(({ value, label }) => (
+            <button
+              key={value}
+              type="button"
+              aria-pressed={languageStyle === value}
+              onClick={() => chooseLanguageStyle(value)}
+              className={cn(
+                "rounded-xl border px-4 py-2.5 text-[13px] font-medium transition-colors",
+                languageStyle === value
+                  ? "border-primary/40 bg-primary/[0.07] text-foreground"
+                  : "border-border/80 text-muted-foreground hover:bg-accent hover:text-foreground",
+              )}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+        {settingsError && <p className="mt-3 text-[12.5px] text-destructive">{settingsError}</p>}
       </Section>
 
       <Section title="Appearance" description="Choose a theme, accent color, and interface style. Your choices are saved to your account.">

@@ -108,5 +108,5 @@ export async function getConnectedToolContext({ userId, database, tools = [] }) 
 export function getUnavailableConnectorReply(connector) {
   const label = CONNECTOR_LABELS[connector]
   if (!label) return null
-  return `${label} never connected yet bro. Connect am for Connections, then I go do am. Meanwhile, I fit help draft or prepare the details now. You want make I do am? No ${label} data has been accessed or changed.`
+  return `${label} is not connected yet. Connect it in Connections, then I can use it. I can help draft or prepare the details in the meantime. No ${label} data has been accessed or changed.`
 }

@@ -70,9 +70,9 @@ test('connected MCP tools are retained and unavailable connectors have direct gu
   assert.equal(result.connected.calendar, true)
   assert.equal(result.connected.drive, false)
   assert.deepEqual(result.tools, [tool])
-  assert.match(getUnavailableConnectorReply('gmail'), /Gmail never connected yet bro\. Connect am for Connections/)
-  assert.match(getUnavailableConnectorReply('drive'), /Drive never connected yet bro\. Connect am for Connections/)
-  assert.match(getUnavailableConnectorReply('mcp'), /MCP never connected yet bro\. Connect am for Connections/)
+  assert.match(getUnavailableConnectorReply('gmail'), /Gmail is not connected yet\. Connect it in Connections/)
+  assert.match(getUnavailableConnectorReply('drive'), /Drive is not connected yet\. Connect it in Connections/)
+  assert.match(getUnavailableConnectorReply('mcp'), /MCP is not connected yet\. Connect it in Connections/)
 })
 
 test('a Drive MCP tool marks Drive connected without conflating it with local Files', async () => {

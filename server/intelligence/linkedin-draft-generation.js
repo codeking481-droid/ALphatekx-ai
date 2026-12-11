@@ -71,7 +71,7 @@ export async function generateLinkedInDrafts({
       jsonSchema: LINKEDIN_DRAFTS_SCHEMA,
     }, { userId, requestId, database, signal })
     if (completion.provider.id === 'local-fallback') {
-      return createFallbackDrafts(cleanTopic, count)
+      throw new Error('Provider failed while preparing the LinkedIn post.')
     }
 
     const drafts = parseDrafts(completion.result?.text)

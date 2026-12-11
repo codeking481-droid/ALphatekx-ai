@@ -97,6 +97,7 @@ test('LinkedIn publishing requires one-use approval bound to the exact previewed
   })
   assert.equal(published.posted, true)
   assert.equal(published.postId, 'urn:li:share:post-1')
+  assert.equal(published.postUrl, 'https://www.linkedin.com/feed/update/urn:li:share:post-1/')
   assert.equal(upstreamCalls, 1)
 
   await assert.rejects(

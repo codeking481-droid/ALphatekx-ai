@@ -35,6 +35,21 @@ test('selected project context excludes another project memory', async () => {
   assert.doesNotMatch(context.projectMemories.map(({ content }) => content).join(' '), /Biz launch plan/)
 })
 
+test('language style loads as professional by default and supports Pidgin preference', async () => {
+  const makeDatabase = (language_style) => ({
+    async query(sql) {
+      if (sql.includes('FROM user_settings')) {
+        return { rows: language_style ? [{ preferences: { language_style } }] : [] }
+      }
+      return { rows: [] }
+    },
+  })
+  const professional = await retrieveContext({ userId: 'user-1', database: makeDatabase(null) })
+  const pidgin = await retrieveContext({ userId: 'user-1', database: makeDatabase('pidgin') })
+  assert.equal(professional.languageStyle, 'professional')
+  assert.equal(pidgin.languageStyle, 'pidgin')
+})
+
 test('context retrieval includes global and only the selected owned project memory', async () => {
   const calls = []
   const database = {

@@ -200,7 +200,15 @@ export async function publishLinkedInPost({ userId, text, schedule = null, execu
     },
     fetchImpl,
   })
-  return { preview: false, posted: true, postId: response.headers.get('x-restli-id') }
+  const postId = response.headers.get('x-restli-id')
+  return {
+    preview: false,
+    posted: true,
+    postId,
+    postUrl: typeof postId === 'string' && postId.startsWith('urn:li:')
+      ? `https://www.linkedin.com/feed/update/${encodeURI(postId)}/`
+      : null,
+  }
 }
 
 export async function scheduleLinkedInPosts({ userId, text, schedule, executionId = null, database = pool, env = process.env }) {
