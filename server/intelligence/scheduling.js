@@ -10,8 +10,8 @@ export function parseScheduleIntent(message, {
   if (/\b(only now|right now|immediately)\b/i.test(latestMessage || '')) {
     return { mode: 'now', timezone: zone }
   }
-  const recurringSchedule = /\b(?:every day|daily|weekly|every week|recurring|for (?:one|a|1) week|for \d+ (?:days?|weeks?)|posts?\s+total)\b/i
-  const scheduleNeedsTimezone = /\b(?:schedule|scheduled|tomorrow|today|in \d+ hours?|in \d+ minutes?|next week|every day|daily|weekly|every week|recurring|for (?:one|a|1) week|for \d+ (?:days?|weeks?)|posts?\s+total)\b/i
+  const recurringSchedule = /\b(?:every day|daily|\d+\s+per\s+day|weekly|every week|recurring|for (?:one|a|1) (?:week|month)|for \d+ (?:days?|weeks?|months?)|posts?\s+total)\b/i
+  const scheduleNeedsTimezone = /\b(?:schedule|scheduled|tomorrow|today|in \d+ hours?|in \d+ minutes?|next week|every day|daily|\d+\s+per\s+day|weekly|every week|recurring|for (?:one|a|1) (?:week|month)|for \d+ (?:days?|weeks?|months?)|posts?\s+total)\b/i
   if (!zone && scheduleNeedsTimezone.test(text)) {
     return {
       mode: recurringSchedule.test(text) ? 'recurring' : 'scheduled',
@@ -21,12 +21,12 @@ export function parseScheduleIntent(message, {
   }
   const durationDays = parseDurationDays(text)
   const requestedCount = Number(/\b(\d+) posts?\s*(?:total|this week|per week)\b/.exec(text)?.[1]) || null
-  const dailyCadence = /\b(every day|daily)\b/.test(text)
+  const dailyCadence = /\b(?:every day|daily|\d+\s+per\s+day)\b/.test(text)
   const explicitDateRange = parseExplicitDateRange(message, now, zone)
   const recurring = dailyCadence ||
-    /\b(every week|weekly|recurring|next week|for (?:one|a|1) week|for \d+ days?)\b/i.test(text) ||
+    /\b(every week|weekly|recurring|next week|for (?:one|a|1) (?:week|month)|for \d+ (?:days?|weeks?|months?))\b/i.test(text) ||
     Boolean(requestedCount || explicitDateRange?.count)
-  const defaultDailySeries = dailyCadence || /\bfor (?:one|a|1) week\b|\bfor 7 days?\b/i.test(text)
+  const defaultDailySeries = dailyCadence || /\bfor (?:one|a|1) (?:week|month)\b|\bfor (?:7|30) days?\b/i.test(text)
 
   if (recurring) {
     const count = requestedCount || (dailyCadence ? durationDays || explicitDateRange?.count || 0 :
@@ -139,10 +139,13 @@ export function createScheduleOccurrences({ startAt, scheduledAt, count, interva
 
 function parseDurationDays(text) {
   if (/\b(this week|next week)\b/.test(text)) return 7
+  if (/\bfor (?:one|a|1) month\b/.test(text)) return 30
+  const numericMonths = /\bfor (\d+) months?\b/.exec(text)
+  if (numericMonths) return Math.min(30, Math.max(1, Number(numericMonths[1]) * 30))
   const numeric = /\bfor (\d+) days?\b/.exec(text)
   if (numeric) return Math.min(30, Math.max(1, Number(numeric[1])))
-  const numericWeeks = /\bfor ([1-4]) weeks?\b/.exec(text)
-  if (numericWeeks) return Number(numericWeeks[1]) * 7
+  const numericWeeks = /\bfor (\d+) weeks?\b/.exec(text)
+  if (numericWeeks) return Math.min(30, Math.max(1, Number(numericWeeks[1]) * 7))
   if (/\bfor (one|a|1) week\b/.test(text)) return 7
   if (/\bfor two weeks\b/.test(text)) return 14
   return null

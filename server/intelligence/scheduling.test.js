@@ -33,6 +33,28 @@ test('daily series without a content choice defaults to distinct posts', () => {
   assert.equal(intent.clarificationQuestion, undefined)
 })
 
+test('one post per day for one month creates a 30-day distinct schedule without clarification', () => {
+  const intent = parseScheduleIntent('Create LinkedIn posts for 1 month, 1 per day at 9am', {
+    timezone: 'America/Guatemala',
+    now: new Date('2026-12-11T12:00:00.000Z'),
+  })
+
+  assert.equal(intent.mode, 'recurring')
+  assert.equal(intent.count, 30)
+  assert.equal(intent.intervalMinutes, 1440)
+  assert.equal(intent.time, '09:00')
+  assert.equal(intent.sameText, false)
+  assert.equal(intent.clarificationQuestion, undefined)
+})
+
+test('one post per day for two weeks creates 14 posts', () => {
+  const intent = parseScheduleIntent('Create LinkedIn posts for 2 weeks, 1 per day at 9am', {
+    timezone: 'America/Guatemala',
+  })
+  assert.equal(intent.count, 14)
+  assert.equal(intent.sameText, false)
+})
+
 test('one-week LinkedIn request defaults to seven distinct daily posts at 9am local time', () => {
   const intent = parseScheduleIntent('Post about Biz for one week', {
     timezone: 'America/Chicago',

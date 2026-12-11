@@ -107,11 +107,16 @@ export async function failJob({ jobId, workerId, error, database = pool }) {
   const { rowCount } = await database.query(
     `UPDATE jobs
      SET status = 'failed', error = $3::jsonb,
-         progress = '{"stage":"failed","message":"The task could not be completed."}'::jsonb,
+         progress = $4::jsonb,
          lease_owner = NULL, lease_expires_at = NULL, heartbeat_at = NULL,
          completed_at = now(), updated_at = now()
      WHERE id = $1 AND lease_owner = $2 AND status = 'running'`,
-    [jobId, workerId, JSON.stringify({ message: safeErrorMessage(error) })],
+    [
+      jobId,
+      workerId,
+      JSON.stringify({ message: safeErrorMessage(error) }),
+      JSON.stringify({ stage: 'failed', message: safeErrorMessage(error) }),
+    ],
   )
   if (rowCount) {
     await database.query(

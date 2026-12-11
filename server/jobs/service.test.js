@@ -85,9 +85,11 @@ test('recent notifications expose owned completed and approval-waiting jobs', as
 
 test('a failed scheduled chat job marks its automation run failed', async () => {
   const statements = []
+  const parameters = []
   const database = {
-    async query(sql) {
+    async query(sql, params) {
       statements.push(sql)
+      parameters.push(params)
       return { rowCount: 1, rows: [] }
     },
   }
@@ -99,6 +101,8 @@ test('a failed scheduled chat job marks its automation run failed', async () => 
   })
 
   assert.equal(failed, true)
+  assert.match(statements[0], /progress = \$4::jsonb/)
+  assert.deepEqual(JSON.parse(parameters[0][3]), { stage: 'failed', message: 'Provider unavailable' })
   assert.match(statements[1], /UPDATE automation_runs/)
   assert.match(statements[1], /automation_run_id/)
 })

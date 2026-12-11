@@ -1246,7 +1246,10 @@ export async function processChatRequest({
       try {
         await ensureCompleteLinkedInDrafts(
           planGraph,
-          linkedinPostIntent.topic || extractLinkedInTopic(intentMessage) || intentMessage,
+          linkedinPostIntent.topic || extractLinkedInTopic(intentMessage) ||
+            (scheduleIntent?.mode === 'recurring' && scheduleIntent.count > 1
+              ? 'professional LinkedIn insights across business, technology, leadership, creativity, and career growth'
+              : intentMessage),
           {
             registry,
             provider: activeProvider,

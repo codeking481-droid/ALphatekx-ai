@@ -46,7 +46,7 @@ export async function generateLinkedInDrafts({
         'When the topic is coding, explicitly explain writing code, building an app or feature, debugging bugs, learning, problem-solving, and shipping; mention coding at least three times in the body.',
         'When the topic is Jesus, write respectfully, mention Jesus at least three times in the body, and discuss faith, the Bible, compassion, or forgiveness.',
         'When the topic is anime, mention anime at least three times in the body and discuss storytelling, characters, or lessons.',
-        'When multiple drafts are requested, make them distinct in angle and wording while staying on the same topic.',
+        'When multiple drafts are requested as a series, make every draft a different specific subtopic with a distinct central insight and hook. Keep the overall supplied scope, but do not reuse topics, examples, or angles across posts.',
       ].join(' '),
     },
     {
