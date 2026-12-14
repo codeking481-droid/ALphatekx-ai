@@ -2993,7 +2993,7 @@ test('multiple deliverables create independent tasks and explicit dependent task
           text: JSON.stringify(objective({
             goal: 'Prepare a phased launch plan.',
             deliverables: ['Audience analysis', 'Budget analysis', 'Launch plan'],
-            planningRequired: false,
+            planningRequired: true,
           })),
         }),
       },
@@ -3079,7 +3079,7 @@ test('independent planned tasks are both dispatched and remain independently tra
         understanding: () => ({
           text: JSON.stringify(objective({
             goal: 'Compare two independent items.',
-            deliverables: ['First analysis', 'Second analysis'],
+            deliverables: ['First analysis', 'Second analysis'], planningRequired: true,
           })),
         }),
         planning: () => ({ text: JSON.stringify(plan) }),
@@ -4854,7 +4854,7 @@ test('interrupted orchestrator execution reports completed evidence without clai
         understanding: () => ({
           text: JSON.stringify(objective({
             goal: 'Complete independent analyses.',
-            deliverables: ['First analysis', 'Second analysis'],
+            deliverables: ['First analysis', 'Second analysis'], planningRequired: true,
           })),
         }),
         planning: () => ({ text: JSON.stringify({ tasks: [task('first'), task('second')] }) }),

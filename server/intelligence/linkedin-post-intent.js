@@ -112,10 +112,14 @@ export function extractLinkedInTopic(value) {
     .replace(/^(?:about|on)\s+/i, '')
     .replace(/\b(?:for\s+)?(?:one|a|the|next|\d+)\s+(?:week|weeks|day|days|month|months)\s*$/i, '')
     .trim()
+  if (/^(?:it|that|this|them)$/i.test(withoutBeneficiary)) {
+    const antecedent = /\b(?:intro|video|animation|post|drafts?)\s+for\s+([A-Za-z][\w ]*?)(?:,| then\b| and\b|$)/i.exec(text)?.[1]?.trim()
+    return antecedent || null
+  }
   if (!withoutBeneficiary || /^(?:me|us|one|a|the|week|weeks|day|days|daily|weekly)$/i.test(withoutBeneficiary)) {
     return null
   }
-  return withoutBeneficiary
+  return withoutBeneficiary.replace(/\s+(?:tomorrow|today|tonight)$/i, '').trim() || null
 }
 
 function isBareLinkedInAction(value) {

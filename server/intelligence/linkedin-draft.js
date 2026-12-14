@@ -80,7 +80,19 @@ export function hasInternalLinkedInDraftLeak(text) {
     .test(text)
 }
 
+const UNUSABLE_TOPIC = /^(?:me|us|one|two|three|seven|thirty|day|days|week|weeks|month|months|post|posts|linkedin|idea|thing|stuff|something|anything)(?:\s+(?:me|us|one|two|three|seven|thirty|day|days|week|weeks|month|months|post|posts|linkedin))*$/i
+
+export function isUsableDraftTopic(topic) {
+  const subject = String(topic || '').trim().replace(/\s+/g, ' ')
+  return subject.length >= 3 && !UNUSABLE_TOPIC.test(subject)
+}
+
 export function createLinkedInDraft(topic, variation = 0) {
+  if (!isUsableDraftTopic(topic)) {
+    // Foundation rule: never template-fill a nonsense topic. Callers must
+    // clarify the topic or report generation unavailable instead.
+    throw new Error('A real LinkedIn topic is required; refusing to template-fill an unusable topic.')
+  }
   const subject = String(topic || 'the idea you shared')
     .replace(/\s+/g, ' ')
     .replace(/[.!?]+$/, '')

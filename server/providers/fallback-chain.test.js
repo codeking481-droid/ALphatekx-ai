@@ -450,19 +450,19 @@ test('local fallback builds a LinkedIn draft plan for a writing request', async 
       message,
     })
 
-    assert.match(graph.tasks[0].toolInput.text, /renewable energy adoption/)
+    assert.match(graph.tasks[0].toolInput.text, /will not fake a LinkedIn draft about renewable energy adoption/)
     assert.equal(getTool('linkedin_post').requiresApproval, true)
   } finally {
     unregister.forEach((remove) => remove())
   }
 })
 
-test('local fallback returns a LinkedIn draft instead of an unhelpful echo', async () => {
+test('local fallback refuses to fake a LinkedIn draft when providers are down', async () => {
   const result = await invokeFallbackChain(mockRegistry([]), null, [
     { role: 'user', content: 'Draft a LinkedIn post about renewable energy adoption' },
   ], { database: { query: async () => ({ rowCount: 1 }) } })
 
-  assert.match(result.result.text, /LinkedIn draft based on your request \(not posted\)/)
+  assert.match(result.result.text, /will not fake a LinkedIn draft/)
   assert.match(result.result.text, /renewable energy adoption/)
 })
 

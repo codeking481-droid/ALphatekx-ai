@@ -136,7 +136,7 @@ import {
   saveTavilyKey,
   testTavilyConnection,
 } from '../settings/tavily.js'
-import { freeQuotaFailureMessage } from '../providers/fallback-chain.js'
+import { freeQuotaFailureMessage, healthForRegistry } from '../providers/fallback-chain.js'
 import { listCoderCredentialStatus, removeCoderCredential, saveCoderCredential } from '../coder/credentials.js'
 import { processChatRequest } from '../intelligence/orchestrator.js'
 import { requiresDurableChatJob } from '../intelligence/chat-routing.js'
@@ -601,7 +601,18 @@ app.get('/api/computer/live/:streamId/frame', requireUser, async (req, res, next
 app.get('/api/health', async (_req, res, next) => {
   try {
     await pool.query('SELECT 1')
-    res.json({ status: 'ok', database: 'ok' })
+    const providers = providerRegistry.list()
+    const circuits = healthForRegistry(providerRegistry).snapshot()
+    res.json({
+      status: 'ok',
+      database: 'ok',
+      uptimeSeconds: Math.round(process.uptime()),
+      providers: {
+        configured: providers.filter((provider) => provider.configured).length,
+        available: providers.filter((provider) => provider.available).length,
+        circuitOpen: circuits.filter((item) => item.circuitOpen).map((item) => item.provider),
+      },
+    })
   } catch (error) {
     next(error)
   }

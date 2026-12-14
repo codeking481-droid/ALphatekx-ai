@@ -282,7 +282,7 @@ test('professional English register: fixture is clean, prompt enforces it, Pidgi
   assert.match(prompts[0], /Do not use Pidgin/)
 })
 
-test('fallback generation still yields 30 distinct professional drafts when the model fails', async () => {
+test('model failure fails honestly instead of substituting template drafts', async () => {
   const provider = {
     id: 'acceptance-failing-provider', model: 'acceptance-model',
     capabilities: { textGeneration: true, structuredOutput: true },
@@ -294,13 +294,10 @@ test('fallback generation still yields 30 distinct professional drafts when the 
     list: () => [{ ...provider, available: true }],
     get: (id) => (id === provider.id ? provider : null),
   }
-  const drafts = await generateLinkedInDrafts({
+  await assert.rejects(generateLinkedInDrafts({
     registry, provider, topic: 'business growth', count: 30,
     database: { query: async () => ({ rows: [] }) },
-  })
-  assert.equal(drafts.length, 30)
-  assert.equal(new Set(drafts.map((d) => d.trim().toLowerCase())).size, 30)
-  assert.ok(drafts.every((d) => !hasPidginMarkers(d)))
+  }), /no approval was created/)
 })
 
 test('publish failure is reported honestly as not posted, never fake success, and never double-posts', async () => {

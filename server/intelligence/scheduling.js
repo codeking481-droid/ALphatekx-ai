@@ -11,7 +11,7 @@ export function parseScheduleIntent(message, {
     return { mode: 'now', timezone: zone }
   }
   const recurringSchedule = /\b(?:every day|daily|\d+\s+per\s+day|weekly|every week|recurring|for (?:one|a|1) (?:week|month)|for \d+ (?:days?|weeks?|months?)|posts?\s+total)\b/i
-  const scheduleNeedsTimezone = /\b(?:schedule|scheduled|tomorrow|today|in \d+ hours?|in \d+ minutes?|next week|every day|daily|\d+\s+per\s+day|weekly|every week|recurring|for (?:one|a|1) (?:week|month)|for \d+ (?:days?|weeks?|months?)|posts?\s+total)\b/i
+  const scheduleNeedsTimezone = /\b(?:schedule|scheduled|tomorrow|today|next week|every day|daily|\d+\s+per\s+day|weekly|every week|recurring|for (?:one|a|1) (?:week|month)|for \d+ (?:days?|weeks?|months?)|posts?\s+total)\b/i
   if (!zone && scheduleNeedsTimezone.test(text)) {
     return {
       mode: recurringSchedule.test(text) ? 'recurring' : 'scheduled',
@@ -29,7 +29,7 @@ export function parseScheduleIntent(message, {
   const defaultDailySeries = dailyCadence || /\bfor (?:one|a|1) (?:week|month)\b|\bfor (?:7|30) days?\b/i.test(text)
 
   if (recurring) {
-    const count = requestedCount || (dailyCadence ? durationDays || explicitDateRange?.count || 0 :
+    const count = requestedCount || (dailyCadence ? durationDays || explicitDateRange?.count || 7 :
       explicitDateRange?.count || (defaultDailySeries ? durationDays || 7 : null))
     if (!count) {
       return {
@@ -204,7 +204,10 @@ function dateAtLocalTime(date, hour, minute, timezone, now) {
 
 function parseClockTime(text) {
   const match = /\b(?:at )?(\d{1,2})(?::(\d{2}))?\s*(am|pm)\b/i.exec(text)
-  if (!match) return null
+  if (!match) {
+    const military = /\bat\s+([01]?\d|2[0-3]):([0-5]\d)\b/i.exec(text)
+    return military ? `${String(Number(military[1])).padStart(2, '0')}:${military[2]}` : null
+  }
   let hour = Number(match[1]) % 12
   if (match[3].toLowerCase() === 'pm') hour += 12
   const minute = Number(match[2] || 0)

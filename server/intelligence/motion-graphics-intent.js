@@ -1,4 +1,4 @@
-const MOTION_GRAPHICS_TERMS = /\b(?:motion graphics?|animation|animated (?:intro|text|logo|video|graphic|graphics)|logo animation|gif|video|html animation)\b/i
+const MOTION_GRAPHICS_TERMS = /\b(?:motion graphics?|animation|animated (?:intro|text|logo|video|graphic|graphics)|logo animation|animate (?:a |the |my )?(?:logo|text|intro)|gif|video|html animation)\b/i
 const CREATION_ACTIONS = /\b(?:make|create|generate|design|build|animate|produce)\b/i
 const VIDEO_SCRIPT_TERMS = /\b(?:video|film)\s+(?:script|storyboard|outline|plan|narration|voice[\s-]?over)\b|\b(?:script|storyboard|outline|narration|voice[\s-]?over)\s+for\s+(?:a\s+)?(?:video|film)\b/i
 const REGENERATION_TERMS = /\b(?:different|another|new|regenerate|variation|variant)\b/i

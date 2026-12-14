@@ -1,7 +1,9 @@
 import { resolveLinkedInPostIntent } from './linkedin-post-intent.js'
+import { routingDecision } from './intent-router.js'
+import { log } from '../observability/logger.js'
 
 const INFORMATIONAL_QUESTION = /^(?:what is|what are|what does|why|how do i|how can i|how does|how to|when should|where can i|who is|can i|should i|tell me how|explain how|teach me how|show me how|i want to learn how)\b/i
-const DURABLE_SIDE_EFFECT = /^(?:(?:please|can you|could you|i want you to|i need you to|i want to|i need to|go ahead and)\s+)*(?:deploy|push|send|delete|remove|destroy|pay|purchase|buy|transfer|book)\b/i
+const DURABLE_SIDE_EFFECT = /^(?:(?:please|can you|could you|i want you to|i need you to|go ahead and)\s+)*(?:deploy|push|send|delete|remove|destroy|pay|purchase|transfer|book)\b/i
 const EXTERNAL_POST = /\b(?:post|publish|share)\b[\s\S]{0,100}\b(?:facebook|instagram|linkedin|twitter|x|tiktok)\b|\b(?:facebook|instagram|linkedin|twitter|x|tiktok)\b[\s\S]{0,100}\b(?:post|publish|share)\b/i
 const SCHEDULED_POST = /\b(?:post|publish|share)\b[\s\S]{0,100}\b(?:daily|weekly|every\s+day|every\s+week|for\s+(?:one|a|\d+)\s+(?:days?|weeks?))\b|\b(?:automate|schedule)\b[\s\S]{0,80}\b(?:post(?:ing)?|publish(?:ing)?|share(?:ing)?)\b/i
 const EMAIL_SEND = /^(?:(?:please|can you|could you|i want you to|i need you to|i want to|i need to)\s+)*send\b[\s\S]{0,80}\b(?:email|e-mail)\b/i
@@ -13,6 +15,18 @@ const BROWSER_SLASH_COMMAND = /^\/browser\s+/i
 export function requiresDurableChatJob({ message, computerMode = 'laptop' } = {}) {
   if (typeof message !== 'string' || !message.trim()) return false
   const text = message.trim()
+  if (/\b(?:do not|don't|never|just draft|draft only|only draft)\b/i.test(text) && !/\bpost it\b/i.test(text)) return false
+  const decision = routingDecision(text, { computerMode })
+  log('info', 'chat.routing.decision', {
+    kind: decision.kind,
+    route: decision.route,
+    reason: decision.reason,
+    confidence: decision.confidence,
+    requiresApproval: decision.requiresApproval,
+  })
+  if (decision.durable) return true
+  if (['chat', 'planning', 'writing', 'clarify'].includes(decision.kind) &&
+    !EXTERNAL_POST.test(text) && !DURABLE_SIDE_EFFECT.test(text)) return false
   if (BROWSER_SLASH_COMMAND.test(text)) return true
   if (INFORMATIONAL_QUESTION.test(text)) return false
   const linkedInIntent = resolveLinkedInPostIntent(text)

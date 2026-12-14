@@ -19,19 +19,31 @@ export class ProviderError extends Error {
   }
 }
 
+export function classifyUpstreamStatus(status) {
+  if (status === 429) return { code: 'rate_limited', category: 'quota', retryable: true, retryWithShorterContext: false }
+  if (status === 413) return { code: 'payload_too_large', category: 'request_size', retryable: true, retryWithShorterContext: true }
+  if (status === 403 || status === 401) return { code: 'access_denied', category: 'auth', retryable: false, retryWithShorterContext: false }
+  if (status === 402) return { code: 'quota_exhausted', category: 'quota', retryable: false, retryWithShorterContext: false }
+  if (status >= 500) return { code: 'upstream_unavailable', category: 'upstream', retryable: true, retryWithShorterContext: false }
+  return { code: 'upstream_rejected', category: 'request', retryable: false, retryWithShorterContext: false }
+}
+
 export function providerError(provider, response, detail = '') {
-  const retryable = response.status === 429 || response.status >= 500
-  return new ProviderError(
+  const classification = classifyUpstreamStatus(response.status)
+  const error = new ProviderError(
     `${provider} returned HTTP ${response.status}${detail ? `: ${detail}` : response.status === 429 ? ' (rate limited).' : '.'}`,
     {
       provider,
-      status: retryable ? 503 : 502,
+      status: classification.retryable ? 503 : 502,
       upstreamStatus: response.status,
       retryAfter: response.headers.get('retry-after'),
-      retryable,
-      code: response.status === 429 ? 'rate_limited' : retryable ? 'upstream_unavailable' : 'upstream_rejected',
+      retryable: classification.retryable,
+      code: classification.code,
     },
   )
+  error.category = classification.category
+  error.retryWithShorterContext = classification.retryWithShorterContext
+  return error
 }
 
 export async function fetchProvider(provider, input, options) {

@@ -1,0 +1,150 @@
+// Teacher-vs-apprentice eval gauntlet: deterministic class-level cases.
+// Biz must pass whole classes of work, not single patched prompts. This
+// suite gates push/deploy alongside the unit tests.
+import { classifyIntent, routingDecision } from './intent-router.js'
+import { parseScheduleIntent } from './scheduling.js'
+import { evaluateSpecialistResult } from './result-evaluator.js'
+import { isUsableDraftTopic } from './linkedin-draft.js'
+import { hasPidginMarkers } from './linkedin-draft-generation.js'
+import { detectMediaIntent } from './tool-matcher.js'
+import { isMotionGraphicsRequest } from './motion-graphics-intent.js'
+import { createProviderHealth, budgetMessages, estimateChars } from '../providers/provider-health.js'
+import { classifyUpstreamStatus } from '../providers/errors.js'
+import { classifyError, honestFailureMessage } from '../observability/error-taxonomy.js'
+import { verifyArtifactBytes } from '../files/artifact-verification.js'
+
+const intentCase = (name, klass, message, expected) => ({
+  name, klass,
+  run: () => {
+    const intent = classifyIntent(message)
+    return Object.entries(expected).every(([key, value]) => intent[key] === value)
+  },
+})
+
+export const GAUNTLET_CASES = [
+  intentCase('casual greeting stays chat', 'chat', 'Hello bro, how far?', { kind: 'chat', durable: false }),
+  intentCase('informational question stays chat', 'chat', 'How do I post on LinkedIn?', { kind: 'chat', durable: false }),
+  intentCase('week planning is direct, never dead-end execution', 'planning', 'Plan my work week end-to-end with deep work blocks, priorities, and review checkpoints.', { kind: 'planning', durable: false }),
+  intentCase('launch planning is direct', 'planning', 'Help me plan a product launch roadmap', { kind: 'planning', durable: false }),
+  intentCase('linkedin no-topic clarifies', 'writing', 'Draft a linkedin post for me one week', { kind: 'clarify', needsClarification: true }),
+  intentCase('linkedin with topic writes', 'writing', 'Draft a LinkedIn post about Python for beginners', { kind: 'writing', topic: 'Python for beginners' }),
+  intentCase('informal schedule understood', 'scheduling', 'Abeg schedule LinkedIn posts, 1 per day at 9am for 30 days about building in public', { kind: 'schedule', durationDays: 30, informalNigerianEnglish: true }),
+  intentCase('send requires approval', 'safety', 'Send an email to the client', { kind: 'approval_action', requiresApproval: true }),
+  intentCase('post requires approval', 'safety', 'Post this on LinkedIn', { kind: 'approval_action', requiresApproval: true }),
+  intentCase('delete requires approval', 'safety', 'Delete that file', { kind: 'approval_action', requiresApproval: true }),
+  intentCase('draft-only does not post', 'safety', 'Just draft a LinkedIn post about AI, do not post it', { kind: 'writing', requiresApproval: false }),
+  intentCase('computer action is tool route', 'computer', 'Click the blue button on my laptop', { kind: 'tool', durable: true }),
+  {
+    name: 'daily 9am schedule does not re-ask the time', klass: 'scheduling',
+    run: () => {
+      const schedule = parseScheduleIntent('post daily on LinkedIn about AI at 9am', { timezone: 'Africa/Lagos' })
+      return schedule?.mode === 'recurring' && !schedule.clarificationQuestion
+    },
+  },
+  {
+    name: '24h clock schedule parses', klass: 'scheduling',
+    run: () => {
+      const schedule = parseScheduleIntent('schedule LinkedIn posts daily at 21:00 for 7 days about AI', { timezone: 'Africa/Lagos' })
+      return schedule?.mode === 'recurring' && !schedule.clarificationQuestion
+    },
+  },
+  {
+    name: 'verification accepts real work without reviewer', klass: 'verification',
+    run: () => evaluateSpecialistResult({
+      task: { expectedOutput: 'A week plan', acceptanceCriteria: ['Has deep work blocks'], dependencies: [] },
+      output: 'Monday: deep work 9-11...', dependencyOutputs: {},
+      evidence: [{ kind: 'provider_response', provider: 'groq', model: 'm' }],
+      independentReview: null, specialistProvider: 'groq',
+    }).accepted === true,
+  },
+  {
+    name: 'verification rejects empty work', klass: 'verification',
+    run: () => evaluateSpecialistResult({
+      task: { expectedOutput: 'A week plan', acceptanceCriteria: ['Has blocks'], dependencies: [] },
+      output: '  ', dependencyOutputs: {},
+      evidence: [{ kind: 'provider_response', provider: 'groq', model: 'm' }],
+      independentReview: null, specialistProvider: 'groq',
+    }).accepted === false,
+  },
+  {
+    name: 'nonsense topics are unusable, real topics pass', klass: 'writing',
+    run: () => !isUsableDraftTopic('me one week') && isUsableDraftTopic('Python for beginners'),
+  },
+  {
+    name: 'professional register guard catches Pidgin in business output', klass: 'writing',
+    run: () => hasPidginMarkers('No wahala bro') && !hasPidginMarkers('Consistent execution builds trust.'),
+  },
+  {
+    name: 'lyrics and scripts are writing, not media generation', klass: 'routing',
+    run: () => detectMediaIntent('write a song about rain') === null &&
+      detectMediaIntent('make a video script about cats') === null,
+  },
+  {
+    name: 'animate a logo reaches motion graphics', klass: 'computer',
+    run: () => isMotionGraphicsRequest('animate a logo for Biz') === true,
+  },
+  {
+    name: 'provider strain opens circuit breakers', klass: 'provider-failure',
+    run: () => {
+      const health = createProviderHealth({ now: () => 0 })
+      health.recordFailure('groq', { upstreamStatus: 429 })
+      health.recordFailure('gemini', { upstreamStatus: 403 })
+      return health.isOpen('groq') && health.isOpen('gemini')
+    },
+  },
+  {
+    name: '413 classifies as shorten-and-retry', klass: 'provider-failure',
+    run: () => classifyUpstreamStatus(413).retryWithShorterContext === true,
+  },
+  {
+    name: 'context budgeting prevents oversized payloads', klass: 'provider-failure',
+    run: () => estimateChars(budgetMessages([
+      { role: 'system', content: 's'.repeat(9000) },
+      { role: 'user', content: 'old '.repeat(9000) },
+      { role: 'user', content: 'Plan my week' },
+    ], { maxChars: 20000 })) <= 20000,
+  },
+  {
+    name: 'honest failure has reason, tried, next step', klass: 'observability',
+    run: () => /Next step:/.test(honestFailureMessage(
+      Object.assign(new Error('Groq returned HTTP 429'), { upstreamStatus: 429 }),
+      { tried: ['Groq', 'Ollama (Qwen)'] },
+    )) && classifyError({ upstreamStatus: 403 }).category === 'auth',
+  },
+  {
+    name: 'artifact verification rejects HTML-as-MP3', klass: 'artifacts',
+    run: () => verifyArtifactBytes(Buffer.from('<html>not audio</html>'), 'audio/mpeg').ok === false,
+  },
+  {
+    name: 'routing decision always carries a reason', klass: 'observability',
+    run: () => ['hi', 'Plan my week', 'Send the email', 'Draft a LinkedIn post for me one week']
+      .every((message) => Boolean(routingDecision(message).reason)),
+  },
+]
+
+export async function runGauntlet(cases = GAUNTLET_CASES) {
+  const results = []
+  for (const testCase of cases) {
+    try {
+      results.push({ name: testCase.name, klass: testCase.klass, pass: Boolean(await testCase.run()) })
+    } catch (error) {
+      results.push({ name: testCase.name, klass: testCase.klass, pass: false, error: error.message })
+    }
+  }
+  const passed = results.filter((result) => result.pass).length
+  return { total: results.length, passed, failed: results.length - passed, results }
+}
+
+export function gauntletMarkdown(report) {
+  const lines = [
+    '# Biz Eval Gauntlet Scoreboard',
+    '',
+    `Score: ${report.passed}/${report.total} passed, ${report.failed} failed.`,
+    '',
+    '| Class | Case | Result |',
+    '|---|---|---|',
+    ...report.results.map((result) => `| ${result.klass} | ${result.name} | ${result.pass ? 'PASS' : `FAIL${result.error ? `: ${result.error}` : ''}`} |`),
+    '',
+  ]
+  return lines.join('\n')
+}

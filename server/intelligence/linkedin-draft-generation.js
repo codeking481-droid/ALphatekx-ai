@@ -1,5 +1,5 @@
 import { invokeWithProviderFallback } from './error-recovery.js'
-import { createLinkedInDraft, hasInternalLinkedInDraftLeak, isCompleteLinkedInDraft } from './linkedin-draft.js'
+import { hasInternalLinkedInDraftLeak, isCompleteLinkedInDraft } from './linkedin-draft.js'
 import { parseModelJson } from './json-extract.js'
 
 const LINKEDIN_DRAFTS_SCHEMA = {
@@ -79,7 +79,9 @@ export async function generateLinkedInDrafts({
     if (drafts && isValidDraftSet(drafts, cleanTopic, count)) return drafts
   }
 
-  return createFallbackDrafts(cleanTopic, count)
+  // Foundation rule: never silently substitute template copy for model
+  // output. Fail honestly so no approval is created from gibberish.
+  throw new Error('A clean, complete LinkedIn draft could not be generated; no approval was created. Please retry.')
 }
 
 function parseDrafts(value) {
@@ -87,7 +89,7 @@ function parseDrafts(value) {
   try {
     const parsed = parseModelJson(value)
     if (!parsed || !Array.isArray(parsed.drafts)) return null
-    return parsed.drafts.map((draft) => draft?.text)
+    return parsed.drafts.map((draft) => typeof draft === 'string' ? draft : draft?.text)
   } catch {
     return null
   }
@@ -108,14 +110,6 @@ function isValidDraftSet(drafts, topic, count) {
       isCompleteLinkedInDraft(draft, topic) &&
       hasRelevantHashtags(draft, topic)) &&
     new Set(drafts.map((draft) => draft.trim().toLowerCase())).size === count
-}
-
-function createFallbackDrafts(topic, count) {
-  const drafts = Array.from({ length: count }, (_value, index) => createLinkedInDraft(topic, index))
-  if (!isValidDraftSet(drafts, topic, count)) {
-    throw new Error('A clean, complete LinkedIn draft could not be generated; no approval was created.')
-  }
-  return drafts
 }
 
 function hasRelevantHashtags(draft, topic) {

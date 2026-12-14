@@ -4,11 +4,14 @@ import { invokeModel } from '../intelligence/model-invocation.js'
 import { isMotionGraphicsRequest } from '../intelligence/motion-graphics-intent.js'
 import { BIZ_IDENTITY_REPLY, isBizIdentityQuestion } from '../intelligence/identity.js'
 import { extractLinkedInTopic } from '../intelligence/linkedin-post-intent.js'
-import { createLinkedInDraft as createLinkedInDraftFromTopic } from '../intelligence/linkedin-draft.js'
+import { budgetMessages, createProviderHealth, providerHealth } from './provider-health.js'
 
 const MAX_RATE_LIMIT_RETRY_WAIT_MS = 15_000
 
-export const FALLBACK_PROVIDER_IDS = ['groq', 'gemini', 'openrouter', 'worker1', 'worker2', 'workers_ai']
+// Lane order: fast free lanes, worker lanes, then the self-hosted Qwen
+// (Ollama) unlimited lane before local fallback. A configured preferred
+// provider (e.g. Anthropic premium) is tried first when supplied.
+export const FALLBACK_PROVIDER_IDS = ['groq', 'gemini', 'openrouter', 'worker1', 'worker2', 'workers_ai', 'ollama']
 export const PRIMARY_PROVIDER_IDS = FALLBACK_PROVIDER_IDS.filter((id) => !['worker1', 'worker2'].includes(id))
 
 export const localFallbackProvider = {
@@ -91,6 +94,13 @@ export function freeQuotaFailureMessage(provider, upstreamStatus) {
     : null
 }
 
+const healthByRegistry = new WeakMap()
+export function healthForRegistry(registry) {
+  if (!registry || (typeof registry !== 'object' && typeof registry !== 'function')) return providerHealth
+  if (!healthByRegistry.has(registry)) healthByRegistry.set(registry, createProviderHealth())
+  return healthByRegistry.get(registry)
+}
+
 export async function invokeFallbackChain(registry, preferredProvider, messages, options = {}) {
   if (options.signal?.aborted) {
     throw options.signal.reason || new Error('Model request was cancelled.')
@@ -115,9 +125,11 @@ export async function invokeFallbackChain(registry, preferredProvider, messages,
 
   const trace = []
   const ordered = []
+  const health = options.providerHealth || healthForRegistry(registry)
+  const budgetedMessages = budgetMessages(messages || [], { maxChars: options.maxContextChars || 48_000 })
   const hasPrimaryChain = PRIMARY_PROVIDER_IDS.some((id) => registry.get(id))
   const candidateIds = hasPrimaryChain
-    ? FALLBACK_PROVIDER_IDS
+    ? [preferredProvider?.id, ...FALLBACK_PROVIDER_IDS].filter(Boolean)
     : [preferredProvider?.id, ...registry.list().filter((item) => item.available !== false).map((item) => item.id)].filter(Boolean)
   for (const id of candidateIds) {
     const provider = registry.get(id) || (preferredProvider?.id === id ? preferredProvider : null)
@@ -127,7 +139,13 @@ export async function invokeFallbackChain(registry, preferredProvider, messages,
     }
   }
 
+  const anyClosedCircuit = ordered.some((provider) => !health.isOpen(provider.id))
   for (const provider of ordered) {
+    if (anyClosedCircuit && health.isOpen(provider.id)) {
+      trace.push({ name: provider.name, provider: provider.id, status: 'skipped', reason: 'circuit_open' })
+      log('warn', 'ai.provider.circuit_open', { provider: provider.id, providerName: provider.name })
+      continue
+    }
     if (provider.isAvailable === false && provider.isConfigured !== true) {
       trace.push({
         name: provider.name,
@@ -142,7 +160,7 @@ export async function invokeFallbackChain(registry, preferredProvider, messages,
       try {
         const signal = shorterRequestSignal(options.signal, 30_000)
         const requiresJson = options.jsonSchema || (hasPrimaryChain && expectsJson(messages))
-        const result = await invokeModel(provider, attempt === 1 ? messages : shortenMessages(messages, requiresJson), {
+        const result = await invokeModel(provider, attempt === 1 ? budgetedMessages : shortenMessages(budgetedMessages, requiresJson), {
           ...options,
           signal,
           capability: options.capability || 'textGeneration',
@@ -170,6 +188,7 @@ export async function invokeFallbackChain(registry, preferredProvider, messages,
             })
           }
         }
+        health.recordSuccess(provider.id)
         trace.push({ name: provider.name, provider: provider.id, status: 'used', latencyMs: Date.now() - startedAt })
         return {
           provider,
@@ -213,14 +232,25 @@ export async function invokeFallbackChain(registry, preferredProvider, messages,
             : redactSecrets(error.message || 'Provider request failed.'),
         })
         if (!freeQuotaFailure && error.retryable !== false && attempt === 1) {
-          if (/^worker[12]$/.test(provider.id) && upstreamStatus >= 500) break
+          if (/^worker[12]$/.test(provider.id) && upstreamStatus >= 500) {
+            health.recordFailure(provider.id, { code: error.code, upstreamStatus })
+            break
+          }
           if (upstreamStatus === 429) {
             const retryDelayMs = parseRetryAfter(error.retryAfter)
-            if (retryDelayMs === null) break
+            if (retryDelayMs === null) {
+              health.recordFailure(provider.id, { code: error.code, upstreamStatus })
+              break
+            }
             await waitForRetry(retryDelayMs, options.signal)
           }
           continue
         }
+        health.recordFailure(provider.id, {
+          code: error.code,
+          upstreamStatus,
+          retryAfterMs: parseRetryAfter(error.retryAfter),
+        })
         break
       }
     }
@@ -453,5 +483,5 @@ function buildLinkedInDraftText(message) {
   if (!topic) {
     return 'I can draft that LinkedIn post for you. What topic should it be about? Tell me the topic, and whether you want one post or a 7-day series. Nothing has been posted.'
   }
-  return createLinkedInDraftFromTopic(topic.slice(0, 120))
+  return `AI generation is unavailable right now, so I will not fake a LinkedIn draft about ${topic.slice(0, 120)}. Please retry in 1 minute — nothing has been posted.`
 }

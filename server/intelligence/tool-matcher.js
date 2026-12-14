@@ -44,7 +44,7 @@ export function matchToolsByIntent(message, tools = []) {
 
   if (!scores.length) return { matches: [], ambiguous: false, scores }
 
-  const multipleMediaRequested = /\b(?:music|song)\b[\sS]{0,40}\b(?:and|plus|\+)\b[\s\S]{0,40}\b(?:video|film|clip)\b/i.test(text) ||
+  const multipleMediaRequested = /\b(?:music|song)\b[\s\S]{0,40}\b(?:and|plus|\+)\b[\s\S]{0,40}\b(?:video|film|clip)\b/i.test(text) ||
     /\b(?:video|film|clip)\b[\s\S]{0,40}\b(?:and|plus|\+)\b[\s\S]{0,40}\b(?:music|song)\b/i.test(text)
   if (multipleMediaRequested) {
     const selected = MEDIA_INTENTS.map((intent) => scores.find((item) => item.evidence.includes(`media:${intent.key}`)))
@@ -91,7 +91,7 @@ export function matchMediaToolsByIntent(mediaType, tools = []) {
     return { tool, score, evidence }
   }).filter(Boolean).sort((left, right) => right.score - left.score || left.tool.id.localeCompare(right.tool.id))
 
-  const selected = scores[0]
+  const selected = scores[0]?.score > 0 ? scores[0] : null
   return {
     matches: selected ? [selected.tool] : [],
     ambiguous: false,
@@ -101,7 +101,8 @@ export function matchMediaToolsByIntent(mediaType, tools = []) {
 
 export function detectMediaIntent(message) {
   const text = String(message || '')
-  const asksForCreation = /\b(?:create|make|generate|produce|compose|record|write)\b/i.test(text)
+  if (/\b(?:script|storyboard|outline|lyrics|poem|narration|voice[\s-]?over)\b/i.test(text)) return null
+  const asksForCreation = /\b(?:create|make|generate|produce|compose|record)\b/i.test(text) || /\bwrite\b[\s\S]{0,40}\b(?:song|music)\b/i.test(text) && /\b(?:generate|produce|record)\b/i.test(text)
   if (!asksForCreation) return null
   const hasMusic = MEDIA_INTENTS[0].pattern.test(text)
   const hasVideo = MEDIA_INTENTS[1].pattern.test(text)

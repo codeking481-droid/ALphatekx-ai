@@ -16,6 +16,7 @@ import { providerRegistry } from '../providers/registry.js'
 import { BIZ_IDENTITY_REPLY, isBizIdentityQuestion } from '../intelligence/identity.js'
 import { BIZ_CORE_SYSTEM_PROMPT, generateBizCoreResponse } from '../intelligence/biz-core.js'
 import { generateLinkedInDrafts } from '../intelligence/linkedin-draft-generation.js'
+import { extractLinkedInTopic } from '../intelligence/linkedin-post-intent.js'
 
 export const GUEST_ARTIFACT_TTL_MS = 15 * 60 * 1000
 export const MAX_GUEST_ARTIFACTS = 100
@@ -276,7 +277,7 @@ async function createGuestDrafts({ registry, message, timezone, requestId, datab
   const drafts = await generateLinkedInDrafts({
     registry,
     provider,
-    topic: topic || 'the user’s requested LinkedIn topic',
+    topic: topic || extractLinkedInTopic(message) || (() => { throw new Error('What topic should the LinkedIn post be about? Tell me the topic and I will draft it — nothing will be posted.') })(),
     count,
     userId: null,
     requestId,

@@ -237,7 +237,7 @@ export async function understandObjective(registry, provider, {
 }
 
 function createSafeConversationalObjective(message) {
-  const actionRequested = /\b(post|publish|send|reply|comment|create|delete|update|schedule|invite|transfer|submit)\b/i.test(message)
+  const actionRequested = /\b(post|publish|send|delete|schedule|transfer|submit|deploy|pay)\b/i.test(message)
   const missingInformation = actionRequested
     ? [{
         item: 'Action intent',
@@ -347,7 +347,7 @@ export function parseObjectiveSpec(text) {
   const decision = evaluateClarification(value)
   return {
     ...value,
-    planningRequired: value.planningRequired || value.deliverables.length > 1 || value.requiresExternalAction,
+    planningRequired: value.planningRequired || value.requiresExternalAction,
     clarificationRequired: decision.clarificationRequired,
     clarificationQuestions: decision.clarificationQuestions,
     executionQuestions: decision.executionQuestions,
