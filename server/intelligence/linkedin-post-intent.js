@@ -102,7 +102,20 @@ export function extractLinkedInTopic(value) {
     .replace(/\s+(?:for\s+(?:one|a|the|next|\d+)\s+(?:week|days?|weeks?)|daily|weekly|every\s+day|every\s+week|at\s+\d{1,2}(?::\d{2})?\s*(?:am|pm)|and\s+(?:browse|search|open|visit)\b|then\b)[\s\S]*$/i, '')
     .replace(/[.!?,"'“”]+$/, '')
     .trim()
-  return cleanedTopic || null
+  // Beneficiary/duration wording is not a topic: "post for me one week"
+  // captures "me one week" above. Strip leading beneficiary pronouns and
+  // duration phrases; if nothing meaningful remains there is no topic.
+  const withoutBeneficiary = cleanedTopic
+    .replace(/^(?:me|us|myself|ourselves)\b[\s,]*/i, '')
+    .replace(/^(?:for\s+)?(?:one|a|the|next|\d+)\s+(?:week|weeks|day|days|month|months)\b[\s,]*/i, '')
+    .replace(/^(?:me|us|myself|ourselves)\b[\s,]*/i, '')
+    .replace(/^(?:about|on)\s+/i, '')
+    .replace(/\b(?:for\s+)?(?:one|a|the|next|\d+)\s+(?:week|weeks|day|days|month|months)\s*$/i, '')
+    .trim()
+  if (!withoutBeneficiary || /^(?:me|us|one|a|the|week|weeks|day|days|daily|weekly)$/i.test(withoutBeneficiary)) {
+    return null
+  }
+  return withoutBeneficiary
 }
 
 function isBareLinkedInAction(value) {

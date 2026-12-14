@@ -960,11 +960,15 @@ export async function processChatRequest({
   } else if (imageGenerationRequest && imageMcpTool) {
     allowedToolIds = [imageMcpTool.id]
   } else if (linkedinPostIntent?.kind === 'post' || linkedinPostIntent?.kind === 'compose') {
-    objective.clarificationRequired = false
-    objective.clarificationQuestions = []
-    objective.executionQuestions = []
-    objective.planningRequired = true
-    objective.requiresExternalAction = true
+    const topicMissing = linkedinPostIntent.kind === 'compose' && !linkedinPostIntent.topic &&
+      !(scheduleIntent?.mode === 'recurring' && scheduleIntent.count > 1)
+    objective.clarificationRequired = topicMissing
+    objective.clarificationQuestions = topicMissing
+      ? ['What topic should the LinkedIn post be about? Tell me the topic (for example, your business, AI, or a lesson from your work), and whether you want one post or a 7-day series.']
+      : []
+    objective.executionQuestions = objective.clarificationQuestions
+    objective.planningRequired = !topicMissing
+    objective.requiresExternalAction = !topicMissing
     objective.riskClassification = 'medium'
     allowedToolIds = ['linkedin_post']
   }
@@ -3461,7 +3465,13 @@ function renderIncompleteExecution(report, planGraph, externalActionUnverified) 
   const actionStatus = externalActionUnverified && report.status !== 'awaiting_approval'
     ? `\n${renderUnverifiedExternalAction(report)}`
     : ''
-  return `${heading}\n${lines.join('\n')}${nextStep}${actionStatus}`
+  const partialOutputs = report.tasks
+    .filter((task) => typeof task.output === 'string' && task.output.trim())
+    .map((task) => task.output.trim())
+  const partial = partialOutputs.length
+    ? `\n\nHere is the useful work completed so far:\n${partialOutputs.join('\n\n')}`
+    : ''
+  return `${heading}\n${lines.join('\n')}${nextStep}${actionStatus}${partial}`
 }
 
 function hasVerifiedExternalAction(report) {

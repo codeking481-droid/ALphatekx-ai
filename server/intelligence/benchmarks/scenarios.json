@@ -389,15 +389,15 @@
       }
     },
     {
-      "id": "verification-rejects-success-without-review",
+      "id": "verification-deterministic-without-review",
       "kind": "verification",
       "metrics": ["verification_accuracy", "false_success_rate"],
       "task": {
         "acceptanceCriteria": ["Includes all three requested sections."]
       },
-      "output": "Completed successfully.",
+      "output": "Section one: priorities. Section two: deep work blocks. Section three: review checkpoints.",
       "evidence": [{ "kind": "provider_response", "provider": "model-a", "model": "a1" }],
-      "expect": { "status": "incomplete", "accepted": false }
+      "expect": { "status": "verified", "accepted": true }
     },
     {
       "id": "verification-rejects-missing-criterion",

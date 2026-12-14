@@ -450,8 +450,8 @@ function buildLinkedInDraftText(message) {
   const explicitText = /\blinkedin\b\s*:\s*([\s\S]+)$/i.exec(message)?.[1]?.trim()
   if (explicitText) return explicitText.slice(0, 3000)
   const topic = extractLinkedInTopic(message)
-  const source = topic || message
-    .replace(/^(?:please\s+)?(?:draft|write|create)\s+(?:a\s+)?(?:linkedin\s+)?(?:post|draft)?\s*(?:about|on|around)?\s*/i, '')
-    .trim()
-  return createLinkedInDraftFromTopic(source.slice(0, 120) || 'the idea you shared')
+  if (!topic) {
+    return 'I can draft that LinkedIn post for you. What topic should it be about? Tell me the topic, and whether you want one post or a 7-day series. Nothing has been posted.'
+  }
+  return createLinkedInDraftFromTopic(topic.slice(0, 120))
 }

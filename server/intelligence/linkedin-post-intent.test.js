@@ -61,3 +61,19 @@ test('a short answer to a LinkedIn text question retains the original topic', ()
     { kind: 'compose', topic: 'anime' },
   )
 })
+
+test('beneficiary and duration wording is never parsed as the topic (live error 2026-12-14)', () => {
+  // Owner playtest: Biz drafted a post about "me one week".
+  assert.deepEqual(
+    resolveLinkedInPostIntent('Draft a linkedin post for me one week'),
+    { kind: 'compose' },
+  )
+  assert.deepEqual(
+    resolveLinkedInPostIntent('Draft a LinkedIn post for one week about Python'),
+    { kind: 'compose', topic: 'Python' },
+  )
+  assert.deepEqual(
+    resolveLinkedInPostIntent('Draft a linkedin post for me about building Biz'),
+    { kind: 'compose', topic: 'building Biz' },
+  )
+})
