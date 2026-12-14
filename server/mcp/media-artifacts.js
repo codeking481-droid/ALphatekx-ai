@@ -2,6 +2,7 @@ import dns from 'node:dns/promises'
 import https from 'node:https'
 import path from 'node:path'
 import { createPinnedLookup, validateMcpUrl } from './client.js'
+import { verifyArtifactBytes, verifyStoredArtifact } from '../files/artifact-verification.js'
 
 const MAX_MEDIA_BYTES = 20 * 1024 * 1024
 const MAX_REDIRECTS = 3
@@ -34,8 +35,9 @@ export async function persistMcpMediaArtifact(response, {
     throw new Error(`MCP ${mediaKind} result was empty or exceeded the 20 MB file limit.`)
   }
   const details = MEDIA_TYPES.get(file.mimeType)
-  if (!details || details.kind !== mediaKind || !hasValidSignature(file.bytes, file.mimeType)) {
-    throw new Error(`MCP ${mediaKind} output did not contain a valid ${mediaKind === 'video' ? 'MP4' : 'MP3 or WAV'} file.`)
+  const check = verifyArtifactBytes(file.bytes, file.mimeType)
+  if (!details || details.kind !== mediaKind || !check.ok) {
+    throw new Error(`MCP ${mediaKind} output did not contain a valid ${mediaKind === 'video' ? 'MP4' : 'MP3 or WAV'} file: ${check.reason || 'unexpected media type.'} Nothing was generated.`)
   }
   if (typeof saveUpload !== 'function' || !userId || !database) {
     throw new Error(`The verified ${mediaKind} file cannot be saved without an authenticated file store.`)
@@ -56,16 +58,12 @@ export async function persistMcpMediaArtifact(response, {
   if (!artifact?.id || artifact.url !== `/api/files/${artifact.id}`) {
     throw new Error('File storage did not return a verifiable media file ID and URL.')
   }
-  const reopened = await getSavedFile({ userId, fileId: artifact.id, database })
-  if (!reopened?.stream || reopened.mime_type !== file.mimeType || Number(reopened.size_bytes) !== file.bytes.length) {
-    throw new Error('The generated media file could not be reopened with its original type and size.')
-  }
-  const chunks = []
-  for await (const chunk of reopened.stream) chunks.push(Buffer.from(chunk))
-  const verifiedBytes = Buffer.concat(chunks)
-  if (!hasValidSignature(verifiedBytes, file.mimeType) || !verifiedBytes.equals(file.bytes)) {
-    throw new Error('The stored media file failed byte-for-byte verification.')
-  }
+  const verified = await verifyStoredArtifact({
+    userId, fileId: artifact.id, database, getSavedFile,
+    expectedMimeType: file.mimeType, expectedBytes: file.bytes,
+    label: `${mediaKind} file`,
+  })
+  const verifiedBytes = verified.bytes
   return {
     kind: mediaKind,
     mimeType: file.mimeType,
@@ -126,19 +124,6 @@ function decodeBase64(value) {
 
 function normalizeMime(value) {
   return String(value || '').split(';', 1)[0].trim().toLowerCase()
-}
-
-function hasValidSignature(bytes, mimeType) {
-  if (!Buffer.isBuffer(bytes)) return false
-  if (mimeType === 'video/mp4') return bytes.length > 12 && bytes.toString('ascii', 4, 8) === 'ftyp'
-  if (['audio/wav', 'audio/wave', 'audio/x-wav'].includes(mimeType)) {
-    return bytes.length > 44 && bytes.toString('ascii', 0, 4) === 'RIFF' && bytes.toString('ascii', 8, 12) === 'WAVE'
-  }
-  if (['audio/mpeg', 'audio/mp3'].includes(mimeType)) {
-    return bytes.length > 128 && (bytes.toString('ascii', 0, 3) === 'ID3' ||
-      (bytes[0] === 0xff && (bytes[1] & 0xe0) === 0xe0))
-  }
-  return false
 }
 
 async function downloadMedia(value, { signal, lookup }) {

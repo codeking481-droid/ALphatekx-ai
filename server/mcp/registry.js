@@ -4,7 +4,7 @@ import { getOwnedFile, saveUpload } from '../files/service.js'
 import { decryptCredential, encryptCredential } from '../integrations/credential-vault.js'
 import { validateJsonSchema } from '../tools/schema-validation.js'
 import { withScopedTools } from '../tools/registry.js'
-import { callMcpTool, discoverMcpServer, normalizeMcpTool, validateMcpHeaders, validateMcpUrl } from './client.js'
+import { callMcpTool, discoverMcpServer, mcpToolRequiresApproval, normalizeMcpTool, validateMcpHeaders, validateMcpUrl } from './client.js'
 import { fetchPollinationsImage } from './pollinations-image.js'
 import { callMcpRunner, getMcpRunnerStatus } from './runner-gateway.js'
 import { validateStdioServerConfig } from './stdio-config.js'
@@ -14,6 +14,7 @@ import { extractSpreadsheetId } from '../tools/sheets.js'
 import { log } from '../observability/logger.js'
 import { syncToolDefinition } from '../tools/sync.js'
 import { persistMcpMediaArtifact } from './media-artifacts.js'
+import { verifyStoredArtifact } from '../files/artifact-verification.js'
 import { rememberMcpToolOutcome } from './tool-learning.js'
 import { deduplicateMcpTools, friendlyMcpToolName } from './tool-name.js'
 
@@ -400,7 +401,7 @@ export async function syncAllUsersMcpToolBooks(database) {
 async function syncDiscoveredToolDefinitions(server, database) {
   for (const tool of deduplicateMcpTools(server.tools || [])) {
     const id = mcpToolId(server.serverId, tool.name)
-    const requiresApproval = tool.requiresApproval !== false
+    const requiresApproval = effectiveMcpRequiresApproval(tool)
     try {
       await syncToolDefinition({
         id,
@@ -484,6 +485,14 @@ async function storeNewMcpServer({ userId, credentials, database }) {
   )
 }
 
+// Stored discovery results may predate the current classification rules, so
+// re-classify on every load: a stale requiresApproval:false can never make a
+// consequential MCP tool approval-free.
+function effectiveMcpRequiresApproval(tool) {
+  return tool.requiresApproval !== false ||
+    mcpToolRequiresApproval(tool.name, tool.description, tool.annotations)
+}
+
 function createMcpTool(
   server,
   tool,
@@ -495,7 +504,8 @@ function createMcpTool(
   getSavedFileImpl,
 ) {
   const toolId = mcpToolId(server.serverId, tool.name)
-  const requiredPermission = tool.requiresApproval ? 'tool:approved' : 'tool:read'
+  const requiresApproval = effectiveMcpRequiresApproval(tool)
+  const requiredPermission = requiresApproval ? 'tool:approved' : 'tool:read'
   const imageGeneration = isImageGenerationTool(tool)
   const generatedMediaKind = getGeneratedMediaKind(server, tool)
   const toolTimeoutMs = generatedMediaKind || imageGeneration ? 120_000 : 45_000
@@ -508,9 +518,9 @@ function createMcpTool(
     description: `${tool.description} (MCP server: ${server.name})`.slice(0, 2000),
     inputSchema: tool.inputSchema,
     permissions: [requiredPermission],
-    readOnly: !tool.requiresApproval,
-    requiresApproval: tool.requiresApproval,
-    retrySafe: !tool.requiresApproval,
+    readOnly: !requiresApproval,
+    requiresApproval,
+    retrySafe: !requiresApproval,
     timeoutMs: toolTimeoutMs,
     validate: (input) => {
       try {
@@ -636,6 +646,17 @@ function createMcpTool(
               size: buffer.length,
             },
           })
+          if (!file || typeof file.id !== 'string' || !/^[a-f0-9-]{36}$/i.test(file.id) ||
+            typeof file.name !== 'string' || !file.name ||
+            file.url !== `/api/files/${file.id}` || file.size !== buffer.length) {
+            throw new Error('File storage did not return a verifiable image file ID, URL and size. No image was generated.')
+          }
+          // Never fake: reopen the saved image and prove the bytes on
+          // disk are the real image before reporting success.
+          const verifiedImage = await verifyStoredArtifact({
+            userId, fileId: file.id, database, getSavedFile: getSavedFileImpl,
+            expectedMimeType: image.mimeType, expectedBytes: buffer, label: 'image file',
+          })
           const filePath = `/api/files/${file.id}`
           verifiedResponse = {
             content: [{ type: 'text', text: 'Image created.' }],
@@ -644,6 +665,7 @@ function createMcpTool(
               name: file.name,
               previewUrl: `${filePath}/preview`,
               downloadUrl: filePath,
+              size: verifiedImage.size,
             },
           }
         }
@@ -764,6 +786,7 @@ function isSavedImageArtifact(result) {
   const path = `/api/files/${file.fileId}`
   return file.downloadUrl === path && file.previewUrl === `${path}/preview` &&
     typeof file.name === 'string' && file.name.length > 0 &&
+    Number.isSafeInteger(file.size) && file.size > 0 &&
     result.content?.length === 1 && result.content[0]?.type === 'text' &&
     result.content[0].text === 'Image created.'
 }

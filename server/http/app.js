@@ -49,6 +49,9 @@ import { getIntegrationCredentials, storeIntegrationCredentials, revokeIntegrati
 import { registerFileTools } from '../tools/file-tools.js'
 import { resolveWorkspaceTarget } from '../tools/workspace.js'
 import { registerMotionGraphicsTool } from '../tools/motion-graphics.js'
+import { composeMorningBrief, registerMorningBriefTool, scheduleMorningBrief } from '../briefing/service.js'
+import { registerMusicTool } from '../music/service.js'
+import { formatSseEvent, streamJobEvents } from '../jobs/stream.js'
 import { registerSkillCreateTool } from '../skills/skill-create.js'
 import { registerSkillTools } from '../skills/tools.js'
 import { registerComputerTools } from '../computer/tools.js'
@@ -202,6 +205,8 @@ registerCalendarTools()
 registerLinkedInTools()
 registerFileTools()
 registerMotionGraphicsTool()
+registerMorningBriefTool()
+registerMusicTool()
 registerSkillCreateTool()
 registerSkillTools()
 registerComputerTools()
@@ -1444,7 +1449,82 @@ app.post('/api/jobs/:jobId/cancel', requireUser, async (req, res, next) => {
     const cancelled = await cancelOwnedJob({ userId: req.user.id, jobId: req.params.jobId })
     if (!cancelled) return res.status(404).json({ error: 'Job not found.' })
     const job = await getOwnedJob({ userId: req.user.id, jobId: req.params.jobId })
-    res.status(job.status === 'running' ? 202 : 200).json(job)
+    res.status(job.status === 'running' ? 202 : 200).json({
+      ...job,
+      already_finished: cancelled.already_finished === true,
+      cancel_outcome: cancelled.cancel_outcome,
+      message: cancelled.message,
+    })
+  } catch (error) {
+    next(error)
+  }
+})
+
+app.get('/api/jobs/:jobId/stream', requireUser, async (req, res, next) => {
+  try {
+    if (!isUuid(req.params.jobId)) return res.status(400).json({ error: 'The job ID is invalid.' })
+    const owned = await getOwnedJob({ userId: req.user.id, jobId: req.params.jobId })
+    if (!owned) return res.status(404).json({ error: 'Job not found.' })
+    res.writeHead(200, {
+      'Content-Type': 'text/event-stream',
+      'Cache-Control': 'no-cache, no-transform',
+      Connection: 'keep-alive',
+      'X-Accel-Buffering': 'no',
+    })
+    const controller = new AbortController()
+    const heartbeat = setInterval(() => res.write(': ping\n\n'), 15_000)
+    heartbeat.unref?.()
+    req.on('close', () => controller.abort())
+    try {
+      for await (const event of streamJobEvents({
+        userId: req.user.id,
+        jobId: req.params.jobId,
+        database: pool,
+        signal: controller.signal,
+      })) {
+        res.write(formatSseEvent(event))
+      }
+    } finally {
+      clearInterval(heartbeat)
+      res.end()
+    }
+  } catch (error) {
+    if (res.headersSent) return res.end()
+    next(error)
+  }
+})
+
+app.get('/api/briefing/morning', requireUser, async (req, res, next) => {
+  try {
+    res.json(await composeMorningBrief({ userId: req.user.id, database: pool }))
+  } catch (error) {
+    next(error)
+  }
+})
+
+app.post('/api/briefing/morning/schedule', requireUser, requireObjectBody, async (req, res, next) => {
+  try {
+    const timezone = typeof req.body.timezone === 'string' && req.body.timezone.trim()
+      ? req.body.timezone.trim()
+      : 'UTC'
+    try {
+      new Intl.DateTimeFormat('en', { timeZone: timezone })
+    } catch {
+      return res.status(400).json({ error: 'The timezone is invalid.' })
+    }
+    const result = await scheduleMorningBrief({
+      userId: req.user.id,
+      timezone,
+      hour: req.body.hour === undefined ? 7 : Number(req.body.hour),
+      minute: req.body.minute === undefined ? 0 : Number(req.body.minute),
+      database: pool,
+    })
+    res.status(result.created ? 201 : 200).json({
+      created: result.created,
+      automation_id: result.automation.id,
+      name: result.automation.name,
+      next_run_at: result.automation.next_run_at,
+    })
   } catch (error) {
     next(error)
   }

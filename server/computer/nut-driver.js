@@ -3,7 +3,15 @@ import { lstat, realpath, unlink } from 'node:fs/promises'
 import path from 'node:path'
 import { randomUUID } from 'node:crypto'
 import Jimp from 'jimp'
-import { Button, FileType, Key, getActiveWindow, getWindows, keyboard, mouse, screen } from '@nut-tree-fork/nut-js'
+// @nut-tree-fork/nut-js is a native module (needs libXtst etc. on Linux).
+// It is loaded lazily, only when a desktop action actually runs without
+// injected APIs, so importing this module never crashes a headless server
+// or test run where desktop control is unused.
+let nutModulePromise = null
+function loadNut() {
+  nutModulePromise ??= import('@nut-tree-fork/nut-js')
+  return nutModulePromise
+}
 import { isSensitiveWorkspacePath, normalizeWorkspacePath } from '../tools/workspace.js'
 import { isDangerousComputerLabel, validateComputerInput } from './safety.js'
 
@@ -40,32 +48,45 @@ const APP_WINDOW_LABELS = Object.freeze({
   'File Explorer': /file explorer|explorer|finder/i,
   'VS Code': /visual studio code|vs code/i,
 })
-const KEY_MAP = Object.freeze({
-  esc: [Key.Escape],
-  tab: [Key.Tab],
-  enter: [Key.Return],
-  space: [Key.Space],
-  up: [Key.Up],
-  down: [Key.Down],
-  left: [Key.Left],
-  right: [Key.Right],
-  'ctrl+c': [Key.LeftControl, Key.C],
-  'ctrl+x': [Key.LeftControl, Key.X],
-  'ctrl+z': [Key.LeftControl, Key.Z],
-  'ctrl+y': [Key.LeftControl, Key.Y],
-  'ctrl+a': [Key.LeftControl, Key.A],
-  'ctrl+s': [Key.LeftControl, Key.S],
-  'alt+tab': [Key.LeftAlt, Key.Tab],
-  'shift+tab': [Key.LeftShift, Key.Tab],
+const KEY_NAMES = Object.freeze({
+  esc: ['Escape'],
+  tab: ['Tab'],
+  enter: ['Return'],
+  space: ['Space'],
+  up: ['Up'],
+  down: ['Down'],
+  left: ['Left'],
+  right: ['Right'],
+  'ctrl+c': ['LeftControl', 'C'],
+  'ctrl+x': ['LeftControl', 'X'],
+  'ctrl+z': ['LeftControl', 'Z'],
+  'ctrl+y': ['LeftControl', 'Y'],
+  'ctrl+a': ['LeftControl', 'A'],
+  'ctrl+s': ['LeftControl', 'S'],
+  'alt+tab': ['LeftAlt', 'Tab'],
+  'shift+tab': ['LeftShift', 'Tab'],
 })
+
+const REQUIRED_APIS = {
+  computer_screenshot: ['screen'],
+  computer_list_windows: ['windows', 'screen'],
+  computer_open_app: ['windows', 'screen'],
+  computer_open_file: ['screen'],
+  computer_open_url: ['screen'],
+  computer_click: ['screen', 'mouse', 'activeWindow'],
+  computer_scroll: ['mouse', 'activeWindow', 'screen'],
+  computer_type: ['keyboard', 'activeWindow', 'screen'],
+  computer_key: ['keyboard', 'activeWindow', 'screen'],
+}
 
 export function createNutDriver({
   platform = process.platform,
-  screenApi = screen,
-  mouseApi = mouse,
-  keyboardApi = keyboard,
-  activeWindow = getActiveWindow,
-  windowsApi = getWindows,
+  screenApi: injectedScreenApi,
+  mouseApi: injectedMouseApi,
+  keyboardApi: injectedKeyboardApi,
+  activeWindow: injectedActiveWindow,
+  windowsApi: injectedWindowsApi,
+  nutApi,
   spawnProcess = spawn,
   imageProcessor = Jimp,
   wait = delay,
@@ -78,10 +99,29 @@ export function createNutDriver({
       }
       const validationError = validateComputerInput(action, input)
       if (validationError) throw new Error(validationError)
-      if (action === 'computer_screenshot') return { success: true, ...(await captureScreenshot({ screenApi, imageProcessor })) }
+      const injected = {
+        screen: injectedScreenApi,
+        mouse: injectedMouseApi,
+        keyboard: injectedKeyboardApi,
+        activeWindow: injectedActiveWindow,
+        windows: injectedWindowsApi,
+      }
+      const needsNut = (REQUIRED_APIS[action] || []).some((name) => !injected[name])
+      const nut = nutApi || (needsNut ? await loadNut() : null)
+      const screenApi = injectedScreenApi || nut?.screen
+      const mouseApi = injectedMouseApi || nut?.mouse
+      const keyboardApi = injectedKeyboardApi || nut?.keyboard
+      const activeWindow = injectedActiveWindow || nut?.getActiveWindow
+      const windowsApi = injectedWindowsApi || nut?.getWindows
+      // Enum fallbacks match nut-js values; only used when every API for the
+      // action was injected (tests), so the native module stays unloaded.
+      const Button = nut?.Button || { LEFT: 0, RIGHT: 1 }
+      const fileTypePng = nut?.FileType?.PNG ?? 0
+      const capture = () => captureScreenshot({ screenApi, imageProcessor, fileTypePng })
+      if (action === 'computer_screenshot') return { success: true, ...(await capture()) }
       if (action === 'computer_list_windows') {
         const windows = await listVisibleWindows(windowsApi)
-        return { success: true, windows, ...(await captureScreenshot({ screenApi, imageProcessor })) }
+        return { success: true, windows, ...(await capture()) }
       }
       if (action === 'computer_open_app') {
         const executable = platform === 'darwin' ? MAC_APP_NAMES[input.app_name] : APP_EXECUTABLES[input.app_name]
@@ -97,19 +137,19 @@ export function createNutDriver({
           const detail = verification.error ? ` Last error: ${verification.error}` : ''
           throw new Error(`Failed to open ${input.app_name}; tried launching it twice, but no matching window appeared.${detail}`)
         }
-        return { success: true, app_name: input.app_name, ...(await captureScreenshot({ screenApi, imageProcessor })) }
+        return { success: true, app_name: input.app_name, ...(await capture()) }
       }
       if (action === 'computer_open_file') {
         const filePath = await resolveWorkspaceFile(workspaceRoot, input.path)
         const editor = platform === 'darwin' ? MAC_APP_NAMES.Notepad : APP_EXECUTABLES.Notepad
         await launchApp(spawnProcess, editor, [filePath], platform)
-        return { success: true, path: input.path, ...(await captureScreenshot({ screenApi, imageProcessor })) }
+        return { success: true, path: input.path, ...(await capture()) }
       }
       if (action === 'computer_open_url') {
         const url = new URL(input.url).toString()
         const browser = platform === 'darwin' ? MAC_APP_NAMES.Chrome : APP_EXECUTABLES.Chrome
         await launchApp(spawnProcess, browser, [url], platform)
-        return { success: true, url, ...(await captureScreenshot({ screenApi, imageProcessor })) }
+        return { success: true, url, ...(await capture()) }
       }
       if (action === 'computer_click') {
         const size = await getScreenSize(screenApi)
@@ -121,7 +161,7 @@ export function createNutDriver({
         await assertSafeClick({ input, point, window, tree })
         await mouseApi.setPosition(point)
         await mouseApi.click(input.button === 'right' ? Button.RIGHT : Button.LEFT)
-        return { success: true, ...(await captureScreenshot({ screenApi, imageProcessor })) }
+        return { success: true, ...(await capture()) }
       }
       if (action === 'computer_scroll') {
         await assertAllowedWindow(activeWindow)
@@ -129,34 +169,35 @@ export function createNutDriver({
         await mouseApi.setPosition(toScreenPoint(input, size))
         if (input.direction === 'up') await mouseApi.scrollUp(input.amount)
         else await mouseApi.scrollDown(input.amount)
-        return { success: true, ...(await captureScreenshot({ screenApi, imageProcessor })) }
+        return { success: true, ...(await capture()) }
       }
       if (action === 'computer_type') {
         await assertSafeTextTarget({ activeWindow })
         await keyboardApi.type(input.text)
-        return { success: true, ...(await captureScreenshot({ screenApi, imageProcessor })) }
+        return { success: true, ...(await capture()) }
       }
       if (action === 'computer_key') {
         const keyCombo = input.keys.trim().toLowerCase().replace(/\s+/g, '').replace(/control/g, 'ctrl').replace(/escape/g, 'esc')
-        const keys = KEY_MAP[keyCombo]
-        if (!keys) throw new Error('This key combination is not allowed.')
+        const keyNames = KEY_NAMES[keyCombo]
+        if (!keyNames) throw new Error('This key combination is not allowed.')
+        const keys = keyNames.map((name) => nut?.Key?.[name] ?? name)
         if (keyCombo === 'enter') await assertSafeTextTarget({ activeWindow, allowBrowser: false })
         else await assertAllowedWindow(activeWindow)
         await keyboardApi.pressKey(...keys)
         await keyboardApi.releaseKey(...keys)
-        return { success: true, ...(await captureScreenshot({ screenApi, imageProcessor })) }
+        return { success: true, ...(await capture()) }
       }
       throw new Error('Unknown computer action.')
     },
   }
 }
 
-async function captureScreenshot({ screenApi, imageProcessor }) {
+async function captureScreenshot({ screenApi, imageProcessor, fileTypePng = 0 }) {
   const fileName = `.biz-computer-${randomUUID()}.png`
   const directory = process.cwd()
   const filePath = path.join(directory, fileName)
   try {
-    await screenApi.capture(fileName, FileType.PNG, directory)
+    await screenApi.capture(fileName, fileTypePng, directory)
     const image = await imageProcessor.read(filePath)
     image.scaleToFit(800, 800)
     image.quality(60)

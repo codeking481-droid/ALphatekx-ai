@@ -377,6 +377,11 @@ test('image-generation MCP saves large image bytes and returns an agent-safe art
         size: request.file.size,
       }
     },
+    getSavedFileImpl: async () => ({
+      mime_type: 'image/png',
+      size_bytes: savedImage.file.buffer.length,
+      stream: Readable.from([savedImage.file.buffer]),
+    }),
   })
   await withScopedTools(tools, async () => {
     const tool = listTools().find(({ connector }) => connector === 'mcp')
@@ -396,6 +401,7 @@ test('image-generation MCP saves large image bytes and returns an agent-safe art
       name: 'generated-a-cat.png',
       previewUrl: '/api/files/18a6ef67-1f12-46ce-86a3-987d41a3b95d/preview',
       downloadUrl: '/api/files/18a6ef67-1f12-46ce-86a3-987d41a3b95d',
+      size: Buffer.from(imageData, 'base64').length,
     })
     assert.deepEqual(savedImage.file.buffer, Buffer.from(imageData, 'base64'))
     assert.ok(Buffer.byteLength(JSON.stringify(execution)) < 64 * 1024)
@@ -460,6 +466,11 @@ test('image-generation MCP accepts a verified Pollinations media link', async ()
       type: file.mimetype,
       size: file.size,
     }),
+    getSavedFileImpl: async () => ({
+      mime_type: 'image/png',
+      size_bytes: Buffer.from(imageData, 'base64').length,
+      stream: Readable.from([Buffer.from(imageData, 'base64')]),
+    }),
   })
 
   await withScopedTools(tools, async () => {
@@ -477,6 +488,7 @@ test('image-generation MCP accepts a verified Pollinations media link', async ()
         name: 'generated-a-red-car.png',
         previewUrl: '/api/files/18a6ef67-1f12-46ce-86a3-987d41a3b95d/preview',
         downloadUrl: '/api/files/18a6ef67-1f12-46ce-86a3-987d41a3b95d',
+        size: Buffer.from(imageData, 'base64').length,
       },
     })
     assert.equal(getTool(tool.id).verifyResult(result), true)

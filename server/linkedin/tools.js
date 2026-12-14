@@ -1,6 +1,39 @@
 import { getLinkedInComments, publishLinkedInPost, publishLinkedInReply, searchLinkedInPeople, validatePostSchedule } from './service.js'
 import { registerTool } from '../tools/registry.js'
 import { hasInternalLinkedInDraftLeak } from '../intelligence/linkedin-draft.js'
+import { createScheduleOccurrences } from '../intelligence/scheduling.js'
+
+function describeLinkedInPlan(input) {
+  const schedule = input.schedule
+  if (!schedule) return `Publish this LinkedIn post:\n\n${input.text.trim()}`
+  let occurrences
+  try {
+    occurrences = schedule.mode === 'recurring'
+      ? createScheduleOccurrences(schedule)
+      : [new Date(schedule.scheduledAt).toISOString()]
+  } catch {
+    return `Schedule this LinkedIn post:\n\n${input.text.trim()}\n\nSchedule:\n${JSON.stringify(schedule, null, 2)}`
+  }
+  const texts = schedule.mode === 'recurring' && schedule.sameText === false && Array.isArray(schedule.texts)
+    ? schedule.texts
+    : occurrences.map(() => input.text)
+  const localFormat = new Intl.DateTimeFormat('en-CA', {
+    timeZone: schedule.timezone,
+    year: 'numeric', month: '2-digit', day: '2-digit',
+    hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+  })
+  const days = occurrences.map((instant, index) => {
+    const local = localFormat.format(new Date(instant)).replace(',', '')
+    return `Day ${index + 1} — ${local} ${schedule.timezone} (${instant}):\n${String(texts[index] || '').trim()}`
+  })
+  return [
+    `Schedule ${occurrences.length} LinkedIn post${occurrences.length === 1 ? '' : 's'}` +
+      `${schedule.mode === 'recurring' ? `, 1 per day, ${schedule.sameText ? 'same text each day' : 'a different post each day'}` : ''}.`,
+    'Review the full plan below. Nothing is scheduled until you approve it.',
+    '',
+    ...days,
+  ].join('\n\n')
+}
 
 const postInputSchema = {
   type: 'object',
@@ -84,7 +117,7 @@ export function registerLinkedInTools() {
           return false
         }
       },
-      describeAction: (input) => `${input.schedule ? 'Schedule' : 'Publish'} this LinkedIn post:\n\n${input.text.trim()}${input.schedule ? `\n\nSchedule:\n${JSON.stringify(input.schedule, null, 2)}` : ''}`,
+      describeAction: describeLinkedInPlan,
       auditDetails: (input) => ({ characters: input.text.trim().length, schedule: input.schedule ? { mode: input.schedule.mode, count: input.schedule.count || 1, timezone: input.schedule.timezone } : null }),
       execute: ({ input, userId, database }) => publishLinkedInPost({
         userId,

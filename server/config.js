@@ -13,6 +13,9 @@ export const config = {
   nodeEnv: process.env.NODE_ENV || 'development',
   isProduction,
   port: Number(process.env.PORT || 3001),
+  // Safe default: bind localhost only; the reverse proxy (nginx) is
+  // the public door. Set HOST=0.0.0.0 only deliberately.
+  host: (process.env.HOST || '127.0.0.1').trim() || '127.0.0.1',
   webOrigin: new URL(webOrigin).origin,
   trustedOrigins: [...new Set([new URL(webOrigin).origin, new URL(authUrl).origin])],
   databaseUrl: process.env.DATABASE_URL,
@@ -42,6 +45,7 @@ export function validateConfig() {
   if (!Number.isInteger(config.aiRequestTimeoutMs) || config.aiRequestTimeoutMs < 1_000 || config.aiRequestTimeoutMs > 300_000) {
     missing.push('AI_REQUEST_TIMEOUT_MS (1000-300000)')
   }
+  if (!/^[A-Za-z0-9._:-]+$/.test(config.host)) missing.push('HOST (a bind hostname or IP, default 127.0.0.1)')
   if (config.isProduction && !path.isAbsolute(config.uploadDir)) {
     missing.push('UPLOAD_DIR (an absolute persistent-volume path in production)')
   }

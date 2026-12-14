@@ -15,7 +15,13 @@ import { log } from '../observability/logger.js'
 import { bizComputer } from '../biz-computer.js'
 import { getFreeEvidence } from '../computer/biz-browser.js'
 
-const desktopToolMode = (options) => !options.launchBrowser && !options.createFramePublisher && !options.fallbackSearch
+const desktopToolMode = (options) => options.useDesktopDaemon ??
+  (!options.launchBrowser && !options.createFramePublisher && !options.fallbackSearch)
+
+export const DAEMON_OFFLINE_NOTICE =
+  'Biz Computer daemon is offline, so I used the Playwright browser instead of the desktop. The page below was opened in Playwright, not on the Oracle desktop.'
+export const SEARCH_FALLBACK_NOTICE =
+  'The Playwright browser could not open the page, so I used web search instead. These are search results, not an opened page, and no screenshot was captured.'
 
 export function registerBizBrowserTool(options = {}) {
   return registerTool({
@@ -50,7 +56,7 @@ export function registerBizBrowserTool(options = {}) {
     prepareApproval: async ({ input, userId }) => {
       if (desktopToolMode(options)) {
         try {
-          return { screenshot: await bizComputer.approvalScreenshot(userId) }
+          return { screenshot: await (options.bizComputer || bizComputer).approvalScreenshot(userId) }
         } catch (error) {
           if (!isDaemonOfflineError(error)) throw error
         }
@@ -78,16 +84,16 @@ export function registerBizBrowserTool(options = {}) {
     },
     execute: async ({ input, userId, database, signal, onProgress, jobId }) => {
       const action = input.action || 'open'
+      let daemonOffline = false
       if (desktopToolMode(options)) {
         if (signal?.aborted) throw signal.reason || new Error('Biz Computer request was cancelled.')
         const sendProgress = typeof onProgress === 'function' ? onProgress : async () => {}
         await sendProgress({ stage: 'biz_browser', message: action === 'open' ? 'Opening the Oracle Biz Computer desktop.' : 'Using the Oracle Biz Computer desktop.', steps: [...(input.topic ? [`Opening ${input.topic}`] : [])] })
-        let daemonOffline = false
         let result = null
         try {
           result = action === 'open'
-            ? await bizComputer.browse(await resolveTargetUrl(input, userId, database, signal), input.search_text, userId)
-            : await bizComputer.performAction({
+            ? await (options.bizComputer || bizComputer).browse(await resolveTargetUrl(input, userId, database, signal), input.search_text, userId)
+            : await (options.bizComputer || bizComputer).performAction({
                 action,
                 target: input.target,
                 text: input.text,
@@ -99,7 +105,11 @@ export function registerBizBrowserTool(options = {}) {
           daemonOffline = true
           log('warn', 'computer.biz_computer.daemon_offline_fallback', { userId, action, error: error.message })
         }
+        if (daemonOffline) {
+          await sendProgress({ stage: 'biz_browser', message: DAEMON_OFFLINE_NOTICE, steps: [DAEMON_OFFLINE_NOTICE] })
+        }
         if (!daemonOffline && result) {
+          result.lane = 'daemon'
           const evidence = getFreeEvidence(result.text || '')
           result.free = evidence.status
           result.free_evidence = evidence.evidence
@@ -117,7 +127,9 @@ export function registerBizBrowserTool(options = {}) {
         }
       }
       if (action !== 'open') {
-        const result = await performBizBrowserAction({
+        let result
+        try {
+          result = await performBizBrowserAction({
           userId,
           action,
           target: input.target,
@@ -125,11 +137,18 @@ export function registerBizBrowserTool(options = {}) {
           direction: input.direction,
           signal,
           onProgress,
-        })
+          })
+        } catch (error) {
+          if (daemonOffline) throw new Error(`${DAEMON_OFFLINE_NOTICE} The follow-up action also failed: ${error.message}`)
+          throw error
+        }
         if (!isScreenshot(result.screenshot) || result.screenshot_bytes > 2 * 1024 * 1024) {
           throw new Error('Biz Browser returned an invalid screenshot.')
         }
-        return result
+        const { screenshot_bytes: _bytes, ...actionResult } = result
+        return daemonOffline
+          ? { ...actionResult, lane: 'playwright', fallback_notice: DAEMON_OFFLINE_NOTICE, steps: [DAEMON_OFFLINE_NOTICE, ...(actionResult.steps || [])] }
+          : { ...actionResult, lane: 'playwright' }
       }
       const searchTool = getTool('web_search')
       const streamId = randomUUID()
@@ -213,20 +232,61 @@ export function registerBizBrowserTool(options = {}) {
         if (!isScreenshot(result.screenshot) || screenshot_bytes > 2 * 1024 * 1024) {
           throw new Error('Biz Browser returned an invalid screenshot.')
         }
-        return result
+        return daemonOffline
+          ? { ...result, lane: 'playwright', fallback_notice: DAEMON_OFFLINE_NOTICE, steps: [DAEMON_OFFLINE_NOTICE, ...(result.steps || [])] }
+          : { ...result, lane: 'playwright' }
+      } catch (error) {
+        // Playwright lane failed: degrade to web search, said out loud.
+        // Policy/verification failures (private URL, wrong site) are NOT
+        // degraded — search must not launder a blocked or unverified target.
+        if (signal?.aborted || !isSearchFallbackEligible(error)) throw error
+        log('warn', 'computer.biz_browser.playwright_failed_search_fallback', { userId, error: error.message })
+        await onProgress({ stage: 'biz_browser', message: SEARCH_FALLBACK_NOTICE, steps: [SEARCH_FALLBACK_NOTICE] })
+        const query = input.topic || input.url
+        let searchResult = null
+        if (searchTool) {
+          searchResult = await searchTool.execute({
+            input: { query, max_results: 5 }, userId, database, signal,
+          }).catch(() => null)
+        }
+        if (!searchResult?.results?.length) {
+          searchResult = await (options.fallbackSearch || searchDuckDuckGo)(query).catch(() => null)
+        }
+        const results = (searchResult?.results || []).slice(0, 5)
+        if (!results.length) throw error
+        const notice = daemonOffline
+          ? `${DAEMON_OFFLINE_NOTICE} ${SEARCH_FALLBACK_NOTICE}`
+          : SEARCH_FALLBACK_NOTICE
+        return {
+          lane: 'web_search',
+          fallback_notice: notice,
+          title: `Web search results for ${query}`,
+          url: '',
+          screenshot: '',
+          text: results.map((item, index) =>
+            `${index + 1}. ${item.title || item.url} (${item.url})${item.snippet ? ` — ${item.snippet}` : ''}`).join('\n'),
+          free: 'unclear',
+          free_evidence: [],
+          results,
+          steps: [notice, `Searched the web for ${query}`],
+        }
       } finally {
         if (!liveSessionRetained) framePublisher?.close()
       }
     },
-    verifyResult: (result) => Boolean(result &&
-      typeof result.url === 'string' &&
+    verifyResult: (result) => Boolean(result && (
+      (result.lane === 'web_search' &&
+        typeof result.fallback_notice === 'string' && result.fallback_notice.length > 0 &&
+        Array.isArray(result.results) && result.results.length > 0 &&
+        typeof result.text === 'string' && result.text.length > 0) ||
+      (typeof result.url === 'string' &&
       typeof result.title === 'string' &&
       typeof result.text === 'string' &&
       typeof result.screenshot === 'string' &&
       isScreenshot(result.screenshot) &&
       Buffer.from(result.screenshot.split(',')[1] || '', 'base64').length <= 2 * 1024 * 1024 &&
           ['yes', 'no', 'unclear'].includes(result.free) &&
-      Array.isArray(result.free_evidence)),
+      Array.isArray(result.free_evidence)))),
   })
 }
 
@@ -252,6 +312,11 @@ async function resolveTargetUrl(input, userId, database, signal) {
 
 function isScreenshot(value) {
   return typeof value === 'string' && /^data:image\/(?:jpeg|png);base64,[A-Za-z0-9+/]+=*$/.test(value)
+}
+
+function isSearchFallbackEligible(error) {
+  const msg = typeof error?.message === 'string' ? error.message : ''
+  return !/only opens public|private|blocked|invalid URL|could not verify|refused to open|could not identify|provide a (?:topic|public)/i.test(msg)
 }
 
 function isDaemonOfflineError(error) {

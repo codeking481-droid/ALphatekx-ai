@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { WebSocket, WebSocketServer } from 'ws'
 import { authorizeMcpRunner } from './runner-pairings.js'
+import { validateStdioServerConfig } from './stdio-config.js'
 import { log } from '../observability/logger.js'
 
 const RUNNER_PATH = /^\/api\/mcp\/runner\/([a-f0-9-]{36})$/i
@@ -132,6 +133,9 @@ export function attachMcpRunnerGateway(server, {
 
   const gateway = {
     async runRequest({ userId, serverName, command, args, env, method, toolName, toolArguments, signal }) {
+      // Re-validate stored configs at relay time so servers saved before the
+      // command allowlist existed cannot reach the paired laptop either.
+      validateStdioServerConfig({ serverName, command, args, env })
       const active = [...connections.values()].find((item) => item.userId === userId &&
         item.connection.readyState === WebSocketClass.OPEN)
       if (!active) {

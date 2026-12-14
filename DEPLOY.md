@@ -135,3 +135,90 @@ Use a test account and test data. Confirm write approvals in **Approvals** befor
 11. **OAuth lifecycle:** verify Gmail, Sheets, and Calendar status and disconnect controls; test reconnect status using an invalidated/revoked test grant. Confirm no token is present in frontend responses or browser storage.
 
 Record failures and request IDs for follow-up. Do not claim completion for any external action unless the provider confirms it.
+
+## 7. Phase 4 reliability runbook — NOT YET APPLIED
+
+**Status: repo artifacts only. Nothing in this section has been applied
+to the Oracle host. Each step needs explicit owner approval before it is
+run live.** Code-side fixes (artifact verification, worker crash
+hardening, localhost bind defaults) ship with the Phase 4 commit; the
+host-side steps below are how they are switched on and proven live.
+
+### 7.1 Localhost binds (API, Biz Computer, websockify/VNC)
+
+The API now binds `HOST` (default `127.0.0.1`) instead of `0.0.0.0`;
+the Biz Computer daemon binds `BIZ_COMPUTER_HOST` (default `127.0.0.1`);
+websockify binds `WEBSOCKIFY_HOST` (default `127.0.0.1`) and x11vnc
+already runs with `-localhost`. Nginx remains the only public door.
+
+Owner-approved apply steps:
+
+1. Confirm nginx proxies to `127.0.0.1:3001` (API) and that no external
+   client connects to the API port directly.
+2. Set `HOST=127.0.0.1` in the API environment (or leave unset — the
+   default is already localhost). Only set `HOST=0.0.0.0` deliberately
+   if a non-proxied deployment truly needs it.
+3. Restart the API and Biz Computer processes (PM2/systemd as already
+   managed on the host; do not start duplicates).
+4. Verify: `ss -ltnp | grep -E ':(3001|3020|5900|6080)\b'` shows
+   `127.0.0.1` for every one of those ports, and
+   `curl -fsS http://127.0.0.1:3001/api/health` still reports
+   `"status":"ok"` and `"database":"ok"`.
+5. Set PM2 `kill_timeout` above the worker shutdown grace
+   (`WORKER_SHUTDOWN_GRACE_MS`, default 25000) so SIGTERM drains the
+   in-flight job instead of SIGKILLing it; a job that cannot finish in
+   the grace window keeps its lease and is requeued by stale-job
+   recovery on the next worker.
+
+### 7.2 Backups (scripts/backup.sh)
+
+1. Preview: `scripts/backup.sh --dry-run` (prints every planned
+   command, executes nothing, never prints `DATABASE_URL`).
+2. First real run (owner-approved): with `DATABASE_URL`, `BACKUP_DIR`,
+   `UPLOAD_DIR`, `WORKSPACE_DIR` set in the host environment, run
+   `scripts/backup.sh`. It writes a timestamped directory containing
+   `database.dump` (pg_dump custom format, verified with
+   `pg_restore --list`), `uploads.tar.gz`, `workspace.tar.gz`, and
+   prunes backups older than `RETENTION_DAYS` (default 14).
+3. Prove the backup: restore `database.dump` into a scratch database
+   and confirm row counts before trusting the schedule.
+4. Schedule (owner-approved), e.g. daily 03:15 UTC:
+   `15 3 * * * cd /path/to/alphatekx-ai && ./scripts/backup.sh >> /var/log/alphatekx-backup.log 2>&1`
+   with the environment supplied by the host's secret manager/env file,
+   not inline in the crontab.
+
+### 7.3 Rollback (scripts/rollback.sh)
+
+1. Preview: `scripts/rollback.sh --dry-run --backup <backup-dir> --previous-release`.
+2. Real rollback (owner-approved, destructive): stop writers, restore
+   the database (`pg_restore --clean --if-exists`), extract uploads,
+   optionally switch the `current` symlink to the previous release
+   under `RELEASES_DIR`, restart API + worker, and check
+   `http://127.0.0.1:3001/api/health`.
+3. `--previous-release` alone rolls back code without touching data;
+   use it first when the failure is code-only.
+
+### 7.4 Certbot renewal (scripts/certbot-renewal-check.sh)
+
+1. Check: `scripts/certbot-renewal-check.sh` lists certificates,
+   confirms the `certbot.timer` renewal timer, and runs
+   `certbot renew --dry-run` (staging simulation, no real issuance).
+   `--dry-run` on the script itself only prints the planned commands.
+2. If the check fails (expired timer, failing simulation), fix the
+   reported cause first (timer disabled, nginx config, DNS), re-run
+   the check until the simulation passes.
+3. Apply (owner-approved): `scripts/certbot-renewal-check.sh --apply`
+   renews for real, validates nginx (`nginx -t`), and reloads it.
+
+### 7.5 Restart-cause follow-up (still open)
+
+The audit saw PM2 API 198 / worker 285 restarts with the live cause
+unknown (no Oracle log access in Phase 4). Code-level causes fixed in
+the Phase 4 commit: unhandled-rejection crashes, worker poll loop dying
+on database claim failures, poison jobs, fail/progress record errors
+killing the loop, boot crash-looping on a briefly-down database, and
+missing graceful SIGTERM handling. After the owner-approved deploy,
+watch `pm2 list` restart counts and the `*.unhandled_rejection`,
+`job.worker.poll_failed`, and `job-worker.boot.retrying` log events to
+confirm the counts stop climbing; if they do not, the remaining cause
+is host-side (OOM, PM2 config, deploys) and needs the live logs.

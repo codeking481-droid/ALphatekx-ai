@@ -87,7 +87,13 @@ export function createLinkedInDraft(topic, variation = 0) {
     .trim()
     .slice(0, 120) || 'the idea you shared'
   const animeTopic = /\banime\b/i.test(subject)
-  const angle = DRAFT_ANGLES[Math.abs(variation) % DRAFT_ANGLES.length]
+  const variationIndex = Math.abs(Math.trunc(variation) || 0)
+  const angle = DRAFT_ANGLES[variationIndex % DRAFT_ANGLES.length]
+  // Rotate the insight/question independently of the opening so a series of
+  // up to 49 fallback drafts (e.g. a 30-day plan) stays distinct instead of
+  // repeating every 7 drafts.
+  const rotation = Math.floor(variationIndex / DRAFT_ANGLES.length) % DRAFT_ANGLES.length
+  const insightAngle = DRAFT_ANGLES[(variationIndex + rotation) % DRAFT_ANGLES.length]
   const opening = angle.opening(subject)
   const jesusTopic = /\bjesus\b/i.test(subject)
   const codingTopic = /\bcoding\b/i.test(subject)
@@ -112,8 +118,8 @@ export function createLinkedInDraft(topic, variation = 0) {
   return [
     opening,
     ...body,
-    angle.insight,
-    angle.question,
+    insightAngle.insight,
+    insightAngle.question,
     hashtags,
   ].join('\n\n')
 }

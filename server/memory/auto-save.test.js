@@ -38,6 +38,10 @@ test('automatic memory saves are idempotent and keep preferences global', async 
   const auditEvents = []
   const database = {
     async query(sql, values = []) {
+      if (sql.includes('SELECT 1 FROM projects')) {
+        const owned = values[0] === 'project-1' && values[1] === 'user-1'
+        return { rowCount: owned ? 1 : 0, rows: owned ? [{}] : [] }
+      }
       if (sql.includes('SELECT id FROM memory_records')) {
         const found = records.some((item) =>
           item.userId === values[0] && item.projectId === values[1] &&

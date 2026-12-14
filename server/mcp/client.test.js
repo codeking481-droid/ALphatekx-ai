@@ -5,7 +5,9 @@ import {
   createPinnedLookup,
   discoverMcpServer,
   listMcpTools,
+  mcpToolRequiresApproval,
   MCP_OPERATION_TIMEOUT_MS,
+  normalizeMcpTool,
   validateMcpHeaders,
   validateMcpUrl,
 } from './client.js'
@@ -505,4 +507,32 @@ test('MCP calls abort at their operation deadline and retain server execution er
       }
     },
   }), /MCP tool query-docs reported an execution error: Library ID does not exist\./)
+})
+
+test('MCP approval classification fails closed for consequential verbs and destructive annotations', () => {
+  const consequential = [
+    ['charge_customer', 'Get a payment from a customer'],
+    ['refund_payment', 'Find and refund a payment'],
+    ['deploy_site', 'Read the config and deploy the site'],
+    ['upload_file', 'Get a file and upload it'],
+    ['cancel_subscription', 'Check then cancel a subscription'],
+    ['book_meeting', 'Find a slot and book it'],
+    ['share_document', 'View and share a document'],
+    ['get_status', 'Get status, then restart the service'],
+  ]
+  for (const [name, description] of consequential) {
+    assert.equal(mcpToolRequiresApproval(name, description), true, name)
+    assert.equal(normalizeMcpTool({
+      name,
+      description,
+      inputSchema: { type: 'object', properties: {} },
+    }).requiresApproval, true, name)
+  }
+  // Server annotations can raise, never lower, the approval requirement.
+  assert.equal(mcpToolRequiresApproval('get_report', 'Get a report', { destructiveHint: true }), true)
+  assert.equal(mcpToolRequiresApproval('get_report', 'Get a report', { readOnlyHint: false }), true)
+  assert.equal(mcpToolRequiresApproval('delete_report', 'Delete a report', { readOnlyHint: true }), true)
+  assert.equal(mcpToolRequiresApproval('search_pages', 'Search pages'), false)
+  assert.equal(mcpToolRequiresApproval('get_current_time', 'Get current time'), false)
+  assert.equal(mcpToolRequiresApproval('mystery_tool', 'Does a thing'), true)
 })

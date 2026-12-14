@@ -743,3 +743,128 @@ test('Biz Browser moves mouse smoothly to controls and types sequentially when t
   assert.equal(typed[0].opts.delay, 25)
   await closeBizBrowserSession(userId)
 })
+
+function fakeBrowsePage(overrides = {}) {
+  const page = {
+    setViewportSize: async () => {},
+    setDefaultNavigationTimeout: () => {},
+    route: async () => {},
+    screenshot: async () => screenshot,
+    goto: async (url) => { page.currentUrl = url },
+    waitForTimeout: async () => {},
+    url: () => page.currentUrl,
+    locator: () => ({ innerText: async () => 'Example page text.' }),
+    ...overrides,
+  }
+  return page
+}
+
+test('signed-in users get a persistent per-user profile; guests stay ephemeral', async () => {
+  const profileDirs = []
+  const launchPersistentContext = async (profileDir) => {
+    profileDirs.push(profileDir)
+    const page = fakeBrowsePage()
+    return {
+      newPage: async () => page,
+      pages: () => [page],
+      on: () => {},
+      browser: () => ({ close: async () => {} }),
+      close: async () => {},
+    }
+  }
+  const browse = (userId) => browsePublicPage({
+    topic: 'https://example.test/pricing',
+    userId,
+    resolveHost: publicDns,
+    launchPersistentContext,
+    profileRoot: '/tmp/biz-profiles-test',
+    liveSessionDurationMs: 0,
+  })
+  await browse('user-a')
+  await browse('user-a')
+  await browse('user-b')
+  assert.equal(profileDirs.length, 3)
+  assert.equal(profileDirs[0], profileDirs[1], 'same user reuses the same profile across restarts')
+  assert.notEqual(profileDirs[0], profileDirs[2], 'different users get different profiles')
+
+  let ephemeralLaunches = 0
+  await browsePublicPage({
+    topic: 'https://example.test/pricing',
+    userId: null,
+    resolveHost: publicDns,
+    launchBrowser: async () => {
+      ephemeralLaunches += 1
+      const page = fakeBrowsePage()
+      return {
+        newContext: async () => ({ newPage: async () => page, pages: () => [page], on: () => {}, close: async () => {} }),
+        close: async () => {},
+      }
+    },
+    launchPersistentContext,
+    profileRoot: '/tmp/biz-profiles-test',
+    liveSessionDurationMs: 0,
+  })
+  assert.equal(ephemeralLaunches, 1, 'guest uses an ephemeral browser, never a profile')
+  assert.equal(profileDirs.length, 3)
+})
+
+test('concurrent browse requests serialize: one Chromium task at a time', async () => {
+  let active = 0
+  let maxActive = 0
+  const launchBrowser = async () => {
+    active += 1
+    maxActive = Math.max(maxActive, active)
+    const page = fakeBrowsePage({
+      goto: async (url) => {
+        page.currentUrl = url
+        await new Promise((resolve) => setTimeout(resolve, 40))
+      },
+    })
+    return {
+      newContext: async () => ({ newPage: async () => page, pages: () => [page], on: () => {}, close: async () => {} }),
+      close: async () => { active -= 1 },
+    }
+  }
+  const browse = () => browsePublicPage({
+    topic: 'https://example.test/pricing',
+    resolveHost: publicDns,
+    launchBrowser,
+    liveSessionDurationMs: 0,
+  })
+  await Promise.all([browse(), browse(), browse()])
+  assert.equal(maxActive, 1)
+})
+
+test('idle reaper closes a retained session after the idle timeout', async () => {
+  let browserClosed = false
+  const page = fakeBrowsePage()
+  await browsePublicPage({
+    topic: 'https://example.test/pricing',
+    userId: 'idle-reaper-user',
+    resolveHost: publicDns,
+    launchBrowser: async () => ({
+      newContext: async () => ({ newPage: async () => page, pages: () => [page], on: () => {}, close: async () => {} }),
+      close: async () => { browserClosed = true },
+    }),
+    liveSessionDurationMs: 30,
+  })
+  assert.equal(browserClosed, false, 'session retained for follow-up actions')
+  await new Promise((resolve) => setTimeout(resolve, 90))
+  assert.equal(browserClosed, true, 'idle session reaped')
+})
+
+test('Chromium launch args include memory-limiting flags', async () => {
+  let launchOptions
+  await launchBizChromium({
+    chromium: {
+      executablePath: () => '/custom/chromium',
+      launch: async (options) => { launchOptions = options; return { close: async () => {} } },
+    },
+    env: { PLAYWRIGHT_CHROMIUM_PATH: '/custom/chromium', BIZ_BROWSER_MAX_MEMORY_MB: '256' },
+    inspectExecutable: async () => ({ stdout: 'Chromium', stderr: '' }),
+    reportError: () => {},
+  })
+  assert.ok(launchOptions.args.includes('--disable-dev-shm-usage'))
+  assert.ok(launchOptions.args.includes('--renderer-process-limit=1'))
+  assert.ok(launchOptions.args.includes('--js-flags=--max-old-space-size=128'))
+})

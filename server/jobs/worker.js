@@ -73,7 +73,15 @@ export function createJobWorker({
           })
         }
       }
-      return updateProgress({ jobId: job.id, workerId, progress, database })
+      // Progress reporting is non-critical: a DB hiccup here must not
+      // kill the job (or the worker) — log it and keep executing.
+      return Promise.resolve(updateProgress({ jobId: job.id, workerId, progress, database }))
+        .catch((error) => {
+          log('warn', 'job.progress_update.failed', {
+            jobId: job.id, workerId,
+            error: { name: error.name || 'Error', message: error.message || 'Progress update failed.' },
+          })
+        })
     }
     const heartbeatTimer = setInterval(async () => {
       if (heartbeatBusy) return
@@ -95,12 +103,14 @@ export function createJobWorker({
         heartbeatBusy = false
       }
     }, heartbeatMs)
+    heartbeatTimer.unref?.()
     const timeout = setTimeout(() => {
       controller.abort(Object.assign(new Error('The task exceeded the 15 minute worker limit.'), {
         name: 'AbortError',
         code: 'JOB_TIMEOUT',
       }))
     }, maxJobDurationMs)
+    timeout.unref?.()
 
     try {
       const currentLease = await heartbeat({ jobId: job.id, workerId, leaseMs, database })
@@ -175,10 +185,23 @@ export function createJobWorker({
         }
       }
       if (cancelRequested) {
-        await cancel({ jobId: job.id, workerId, database })
+        // Terminal-state writes are guarded: if the DB is down, the
+        // lease expires and stale-job recovery settles the job; the
+        // worker itself must survive and take the next job.
+        await cancel({ jobId: job.id, workerId, database }).catch((cancelError) => {
+          log('error', 'job.cancel_record.failed', {
+            jobId: job.id, workerId,
+            error: { name: cancelError.name || 'Error', message: cancelError.message || 'Cancel record failed.' },
+          })
+        })
         await notifyTerminalState()
       } else if (!leaseLost) {
-        await fail({ jobId: job.id, workerId, error, database })
+        await fail({ jobId: job.id, workerId, error, database }).catch((failError) => {
+          log('error', 'job.fail_record.failed', {
+            jobId: job.id, workerId,
+            error: { name: failError.name || 'Error', message: failError.message || 'Fail record failed.' },
+          })
+        })
         await notifyTerminalState()
         log('error', 'job.execution.failed', {
           jobId: job.id,
@@ -200,8 +223,27 @@ export function createJobWorker({
   }
 
   async function start() {
+    // A claim failure (e.g. database briefly unreachable) must never
+    // kill the worker into a PM2 restart loop: log the real reason,
+    // back off exponentially, and keep polling. One poison job fails
+    // inside runNext and the loop moves on to the next job.
+    let consecutiveFailures = 0
     while (!stopped) {
-      if (!await runNext()) await delay(pollIntervalMs)
+      try {
+        const ran = await runNext()
+        consecutiveFailures = 0
+        if (!ran && !stopped) await delay(pollIntervalMs)
+      } catch (error) {
+        consecutiveFailures += 1
+        const backoffMs = Math.min(pollIntervalMs * 2 ** consecutiveFailures, 30_000)
+        log('error', 'job.worker.poll_failed', {
+          workerId,
+          consecutiveFailures,
+          nextDelayMs: backoffMs,
+          error: { name: error.name || 'Error', code: error.code || null, message: error.message || 'Job poll failed.' },
+        })
+        if (!stopped) await delay(backoffMs)
+      }
     }
   }
 

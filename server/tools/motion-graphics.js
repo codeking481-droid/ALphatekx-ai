@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
 import { getOwnedFile, saveUpload } from '../files/service.js'
+import { verifyStoredArtifact } from '../files/artifact-verification.js'
 import { registerTool } from './registry.js'
 
 export const MAX_MOTION_HTML_BYTES = 256 * 1024
@@ -130,20 +131,12 @@ export function registerMotionGraphicsTool({ save = saveUpload, getSavedFile = g
         throw new Error('File storage returned inconsistent animation file details.')
       }
 
-      const savedFile = await getSavedFile({ userId, fileId: artifact.id, database })
-      if (!savedFile || savedFile.mime_type !== 'text/html' || !savedFile.stream) {
-        throw new Error('The saved animation could not be reopened for verification.')
-      }
-      const chunks = []
-      for await (const chunk of savedFile.stream) chunks.push(Buffer.from(chunk))
-      const savedContent = Buffer.concat(chunks)
-      const savedSha256 = createHash('sha256').update(savedContent).digest('hex')
-      const expectedSha256 = createHash('sha256').update(file).digest('hex')
-      const recordedSize = Number(savedFile.size_bytes)
-      if (savedContent.length === 0 || !Number.isSafeInteger(recordedSize) || recordedSize !== savedContent.length ||
-        savedContent.length !== file.length || savedSha256 !== expectedSha256) {
-        throw new Error('The saved animation failed its size or content verification.')
-      }
+      const verified = await verifyStoredArtifact({
+        userId, fileId: artifact.id, database, getSavedFile,
+        expectedMimeType: 'text/html', expectedBytes: file, label: 'animation file',
+      })
+      const savedContent = verified.bytes
+      const savedSha256 = verified.sha256
 
       return {
         id: artifact.id,

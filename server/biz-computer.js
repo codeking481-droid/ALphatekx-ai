@@ -532,6 +532,7 @@ export async function getBizComputerHealth(client = bizComputer, viewerId = null
 export function createBizComputerDaemon({
   controller = new BizComputerController(),
   port = Number(process.env.BIZ_COMPUTER_PORT || DEFAULT_SERVICE_PORT),
+  host = (process.env.BIZ_COMPUTER_HOST || '127.0.0.1').trim() || '127.0.0.1',
   token = process.env.BIZ_COMPUTER_SERVICE_TOKEN || config.authSecret || '',
 } = {}) {
   const server = createServer(async (request, response) => {
@@ -585,7 +586,7 @@ export function createBizComputerDaemon({
       sendJson(response, Number.isInteger(error.status) ? error.status : 500, { error: error.message || 'Biz Computer operation failed.' })
     }
   })
-  return { server, listen: () => new Promise((resolve) => server.listen(port, '127.0.0.1', resolve)) }
+  return { server, host, port, listen: () => new Promise((resolve) => server.listen(port, host, resolve)) }
 }
 
 export async function startBizComputerDaemon(options) {
@@ -683,7 +684,7 @@ function sendPng(response, image) {
 
 if (path.resolve(process.argv[1] || '') === MODULE_PATH) {
   startBizComputerDaemon().then(({ server }) => {
-    console.info(`Biz Computer daemon listening on 127.0.0.1:${process.env.BIZ_COMPUTER_PORT || DEFAULT_SERVICE_PORT}`)
+    console.info(`Biz Computer daemon listening on ${process.env.BIZ_COMPUTER_HOST || '127.0.0.1'}:${process.env.BIZ_COMPUTER_PORT || DEFAULT_SERVICE_PORT}`)
     const shutdown = () => server.close(() => process.exit(0))
     process.on('SIGINT', shutdown)
     process.on('SIGTERM', shutdown)

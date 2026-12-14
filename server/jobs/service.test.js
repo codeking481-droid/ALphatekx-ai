@@ -47,6 +47,8 @@ test('job claims use row locks and recover only expired leases', async () => {
     async query(sql, params) {
       assert.match(sql, /FOR UPDATE SKIP LOCKED/)
       assert.match(sql, /lease_expires_at <= now\(\)/)
+      // Exhausted jobs are failed by stale recovery, never reclaimed forever.
+      assert.match(sql, /attempts < 3/)
       assert.doesNotMatch(sql, /cancel_requested_at IS NULL\s+AND\s+\(lease_expires_at[^)]*\)\s+OR/)
       assert.equal(params[0], 'worker-1')
       return { rows: [{ id: 'job-1', status: 'running', lease_owner: 'worker-1', attempts: 1 }] }

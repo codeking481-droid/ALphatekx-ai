@@ -56,7 +56,14 @@ export function extractDurableMemories(message) {
 }
 
 export async function saveAutomaticMemories({ userId, message, projectId = null, database }) {
+  if (typeof userId !== 'string' || !userId.trim()) {
+    throw Object.assign(new Error('A signed-in user is required to access memory.'), { status: 401 })
+  }
   if (!database || typeof database.query !== 'function') throw new TypeError('Automatic memories require a database client.')
+  if (projectId) {
+    const project = await database.query('SELECT 1 FROM projects WHERE id = $1 AND user_id = $2', [projectId, userId])
+    if (!project.rowCount) projectId = null
+  }
   const candidates = extractDurableMemories(message)
   const saved = []
   for (const memory of candidates) {

@@ -7,6 +7,14 @@ import Jimp from 'jimp'
 import { promisify } from 'node:util'
 import { MAX_BIZ_BROWSER_FRAME_BYTES as MAX_FRAME_BYTES } from './biz-browser-stream.js'
 import { log } from '../observability/logger.js'
+import {
+  bizBrowserLaunchArgs,
+  createBrowserTaskQueue,
+  getBizBrowserLimits,
+  resolveBizBrowserProfileDir,
+} from './browser-runtime.js'
+
+export { bizBrowserLaunchArgs, getBizBrowserLimits, resolveBizBrowserProfileDir }
 
 export const MAX_BIZ_BROWSER_SCREENSHOT_BYTES = 32 * 1024
 export { MAX_BIZ_BROWSER_FRAME_BYTES } from './biz-browser-stream.js'
@@ -16,8 +24,20 @@ const MAX_REDIRECTS = 8
 const PAGE_TIMEOUT_MS = 15_000
 const execFileAsync = promisify(execFile)
 const sessionsByUser = new Map()
+// One browser task at a time by default: the co-tenant VM cannot afford two
+// Chromiums at once. Limit is re-read from env on every task.
+const browserTaskQueue = createBrowserTaskQueue()
 
-export async function browsePublicPage({
+async function runQueuedBrowserTask(task, signal) {
+  browserTaskQueue.setMaxConcurrent(getBizBrowserLimits().maxConcurrent)
+  return browserTaskQueue.run(task, signal)
+}
+
+export async function browsePublicPage(options = {}) {
+  return runQueuedBrowserTask(() => browsePublicPageInternal(options), options.signal)
+}
+
+async function browsePublicPageInternal({
   topic,
   url,
   action = 'open',
@@ -34,14 +54,16 @@ export async function browsePublicPage({
   liveFrameUrl = null,
   streamUnavailable = false,
   streamUnavailableReason = null,
-  launchBrowser = launchBizChromium,
+  launchBrowser,
+  launchPersistentContext,
+  profileRoot,
   resolveHost = lookup,
   fallbackSearch = searchDuckDuckGo,
-  liveSessionDurationMs = 60_000,
+  liveSessionDurationMs,
   onLiveSessionRetained = () => {},
 } = {}) {
   if (action !== 'open') {
-    return performBizBrowserAction({
+    return performBizBrowserActionInternal({
       userId,
       action,
       target,
@@ -51,7 +73,16 @@ export async function browsePublicPage({
       onProgress,
     })
   }
+  const limits = getBizBrowserLimits()
+  const idleTimeoutMs = liveSessionDurationMs === undefined ? limits.idleTimeoutMs : liveSessionDurationMs
   if (userId) await closeBizBrowserSession(userId)
+  // Cap retained Chromium sessions (default 1): evict other users' idle
+  // sessions before launching a new browser so memory stays bounded.
+  while (sessionsByUser.size >= limits.maxSessions) {
+    const [oldestUserId, oldest] = sessionsByUser.entries().next().value
+    if (oldest.busy) break
+    await closeBizBrowserSession(oldestUserId)
+  }
   const normalizedTopic = typeof topic === 'string' && topic.trim()
     ? topic.trim()
     : typeof url === 'string' ? url.trim() : ''
@@ -158,7 +189,7 @@ export async function browsePublicPage({
         await context?.close()
       } finally {
         try {
-          await browser?.close()
+          await browser?.close().catch(() => {})
         } finally {
           framePublisher?.close()
         }
@@ -167,12 +198,29 @@ export async function browsePublicPage({
   }
   try {
     if (signal?.aborted) throw signal.reason || new Error('Biz Browser was cancelled.')
-    browser = await launchBrowser()
-    context = await browser.newContext({
+    // Signed-in users get a persistent per-user profile (logins survive
+    // restarts, isolated per user); guests get an ephemeral context. An
+    // injected launchBrowser (tests) stays ephemeral unless a persistent
+    // launcher is injected too.
+    const profileDir = resolveBizBrowserProfileDir(userId, { profileRoot })
+    const contextOptions = {
       viewport: { width: 800, height: 600 },
       javaScriptEnabled: false,
       acceptDownloads: false,
       serviceWorkers: 'block',
+    }
+    if (profileDir && (launchPersistentContext || !launchBrowser)) {
+      context = await (launchPersistentContext || launchBizPersistentContext)(profileDir, contextOptions)
+      browser = context.browser?.() || { close: async () => {} }
+    } else {
+      browser = await (launchBrowser || launchBizChromium)()
+      context = await browser.newContext(contextOptions)
+    }
+    // Cap pages per context so popups/extra tabs cannot grow memory.
+    context.on?.('page', (extraPage) => {
+      if ((context.pages?.().length || 0) > limits.maxPages) {
+        void extraPage.close().catch(() => {})
+      }
     })
     try {
       const page = await context.newPage()
@@ -375,7 +423,7 @@ export async function browsePublicPage({
           current_url: finalUrl,
           steps,
         })
-        if (liveSessionDurationMs > 0 && (userId || framePublisher)) {
+        if (idleTimeoutMs > 0 && (userId || framePublisher)) {
           signal?.removeEventListener('abort', abortPage)
           liveSessionRetained = true
           retainedSessionRecord = {
@@ -407,7 +455,7 @@ export async function browsePublicPage({
             }
             retainedSessionRecord.refreshExpiry = () => {
               clearTimeout(liveSessionCleanupTimer)
-              liveSessionCleanupTimer = setTimeout(expire, liveSessionDurationMs)
+              liveSessionCleanupTimer = setTimeout(expire, idleTimeoutMs)
               liveSessionCleanupTimer.unref?.()
             }
             retainedSessionRecord.refreshExpiry()
@@ -416,7 +464,7 @@ export async function browsePublicPage({
               void closeRetainedSession().catch((error) => log('error', 'computer.biz_browser_session.cleanup_failed', {
                 error: { name: error.name || 'Error', message: error.message || 'Biz Browser session cleanup failed.' },
               }))
-            }, liveSessionDurationMs)
+            }, idleTimeoutMs)
             liveSessionCleanupTimer.unref?.()
           }
           onLiveSessionRetained()
@@ -436,12 +484,16 @@ export async function browsePublicPage({
   } finally {
     if (!liveSessionRetained) {
       clearTimeout(liveSessionCleanupTimer)
-      await browser?.close()
+      await browser?.close().catch(() => {})
     }
   }
 }
 
-export async function performBizBrowserAction({
+export async function performBizBrowserAction(options = {}) {
+  return runQueuedBrowserTask(() => performBizBrowserActionInternal(options), options.signal)
+}
+
+async function performBizBrowserActionInternal({
   userId,
   action,
   target,
@@ -859,14 +911,16 @@ export async function assertPublicHttpsUrl(value, resolveHost = lookup) {
 }
 
 export async function captureBizBrowserPreview(launchBrowser = launchBizChromium) {
+  return runQueuedBrowserTask(async () => {
   const browser = await launchBrowser()
   try {
     const page = await browser.newPage({ viewport: { width: 800, height: 600 } })
     const screenshot = await captureSmallScreenshot(page)
     return `data:image/jpeg;base64,${screenshot.toString('base64')}`
   } finally {
-    await browser.close()
+    await browser.close().catch(() => {})
   }
+  })
 }
 
 function isPublicAddress(address) {
@@ -999,6 +1053,7 @@ export async function launchBizChromium({
     return await chromium.launch({
       ...(useExplicitExecutable ? { executablePath } : {}),
       headless: true,
+      args: bizBrowserLaunchArgs(env),
       logger,
     })
   } catch (error) {
@@ -1019,6 +1074,19 @@ export async function launchBizChromium({
       { cause: error },
     )
   }
+}
+
+export async function launchBizPersistentContext(profileDir, contextOptions = {}, {
+  chromium = playwrightChromium,
+  env = process.env,
+} = {}) {
+  const overridePath = env.PLAYWRIGHT_CHROMIUM_PATH?.trim()
+  return chromium.launchPersistentContext(profileDir, {
+    ...(overridePath ? { executablePath: overridePath } : {}),
+    headless: true,
+    args: bizBrowserLaunchArgs(env),
+    ...contextOptions,
+  })
 }
 
 async function findInstalledChromiumExecutable() {
@@ -1083,7 +1151,7 @@ export async function getBizBrowserHealth({
       error: error instanceof Error ? error.message : String(error),
     }
   } finally {
-    await browser?.close()
+    await browser?.close().catch(() => {})
   }
 }
 

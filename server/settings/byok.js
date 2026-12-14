@@ -1,6 +1,6 @@
 import { decryptCredential, encryptCredential } from '../integrations/credential-vault.js'
 import { config } from '../config.js'
-import { createAnthropicProvider } from '../providers/anthropic.js'
+import { createAnthropicProvider, DEFAULT_ANTHROPIC_MODEL } from '../providers/anthropic.js'
 import { createGeminiProvider } from '../providers/gemini.js'
 import { createOpenAICompatibleProvider } from '../providers/openai-compatible.js'
 
@@ -21,10 +21,10 @@ const PROVIDERS = {
   },
   anthropic: {
     name: 'Claude',
-    defaultModel: 'claude-3-7-sonnet-latest',
+    defaultModel: DEFAULT_ANTHROPIC_MODEL,
     create: (key, env) => createAnthropicProvider({
       apiKey: key,
-      model: env.AI_MODEL_ANTHROPIC || 'claude-3-7-sonnet-latest',
+      model: env.AI_MODEL_ANTHROPIC || DEFAULT_ANTHROPIC_MODEL,
       timeoutMs: config.aiRequestTimeoutMs,
     }),
   },

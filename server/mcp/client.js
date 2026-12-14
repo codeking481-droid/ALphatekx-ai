@@ -422,18 +422,30 @@ export function normalizeMcpTool(tool) {
     Buffer.byteLength(JSON.stringify(tool.inputSchema), 'utf8') > 32_000) {
     throw new Error('MCP server returned an invalid tool definition.')
   }
-  const destructive = /\b(create|write|update|edit|delete|remove|send|post|publish|invite|pay|transfer|execute)\b/i
-  const readOnly = /\b(read|list|search|find|get|fetch|query|view|resolve|ask)\b/i
-  const name = tool.name.toLowerCase().replace(/[_.:-]+/g, ' ')
-  const description = (tool.description || '').toLowerCase().replace(/[_.:-]+/g, ' ')
-  const pipedreamTime = !destructive.test(`${name} ${description}`) &&
-    /\b(?:time|clock|timezone)\b/i.test(`${name} ${description}`)
   return {
     name: tool.name,
     description: tool.description || `MCP tool ${tool.name}`,
     inputSchema: tool.inputSchema,
-    requiresApproval: pipedreamTime ? false : (destructive.test(`${name} ${description}`) || !readOnly.test(`${name} ${description}`)),
+    requiresApproval: mcpToolRequiresApproval(tool.name, tool.description, tool.annotations),
   }
+}
+
+// Fail-closed approval classification for dynamic MCP tools. A tool is only
+// approval-free when it clearly reads AND carries no consequential verb.
+// Server annotations can raise the requirement (destructiveHint, or
+// readOnlyHint explicitly false) but never lower it below this heuristic.
+const CONSEQUENTIAL_MCP_VERBS = /\b(create|write|update|edit|delete|remove|send|post|publish|invite|pay|transfer|execute|charge|refund|cancel|deploy|upload|share|message|email|sms|call|book|order|purchase|buy|checkout|approve|grant|revoke|move|rename|archive|trash|drop|truncate|insert|append|set|add|modify|change|schedule|trigger|run|start|stop|restart|kill|install|reply|comment|like|follow|subscribe|unsubscribe|block|ban|kick|mint|withdraw|deposit|merge|close|open|toggle|enable|disable|connect|disconnect|sync|import|export|generate|convert|sign|submit|confirm|accept|reject|assign|pin|star|fork|clone|push|commit|release|launch|terminate|suspend|activate|deactivate|reset|restore|backup|migrate|seed|provision|scale|rotate|lock|unlock)\b/i
+const READ_ONLY_MCP_VERBS = /\b(read|list|search|find|get|fetch|query|view|resolve|ask|check|show|describe|inspect|count|lookup|retrieve|load|preview|status|health|ping|echo|calculate|translate|summarize|analyse|analyze)\b/i
+
+export function mcpToolRequiresApproval(name, description = '', annotations = null) {
+  if (annotations && typeof annotations === 'object' && !Array.isArray(annotations) &&
+    (annotations.destructiveHint === true || annotations.readOnlyHint === false)) {
+    return true
+  }
+  const text = `${String(name || '').toLowerCase().replace(/[_.:-]+/g, ' ')} ${String(description || '').toLowerCase().replace(/[_.:-]+/g, ' ')}`
+  if (CONSEQUENTIAL_MCP_VERBS.test(text)) return true
+  if (/\b(?:time|clock|timezone)\b/i.test(text)) return false
+  return !READ_ONLY_MCP_VERBS.test(text)
 }
 
 async function requestPinned({ url, addresses, method, headers, body, signal }) {

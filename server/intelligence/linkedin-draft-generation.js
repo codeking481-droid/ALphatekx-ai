@@ -38,6 +38,7 @@ export async function generateLinkedInDrafts({
       role: 'system',
       content: [
         'Write original LinkedIn post drafts on the supplied topic only.',
+        'Use clear, professional English only. Do not use Pidgin, slang, or terms such as bro, omo, oya, abi, or wahala, even if the topic or request is phrased that way.',
         'Return only valid JSON with exactly the requested number of drafts, each containing one text field.',
         'Each post must be 150–250 words, with a specific hook, substantive explanation of the topic, a useful lesson, a clear question or call to action, and relevant hashtags.',
         'In the body after the hook and before hashtags, mention the topic itself at least three times. Never use the phrase "this subject" or "this broad subject". Explain concrete details, examples, and practical value instead of using vague filler.',
@@ -92,10 +93,17 @@ function parseDrafts(value) {
   }
 }
 
+const PIDGIN_MARKERS = /\b(?:bro|omo|oya|abi|wahala|wetin|abeg|sabi|pikin|dey|no be|make we|na so)\b/i
+
+export function hasPidginMarkers(text) {
+  return typeof text === 'string' && PIDGIN_MARKERS.test(text)
+}
+
 function isValidDraftSet(drafts, topic, count) {
   return drafts.length === count &&
     drafts.every((draft) =>
       typeof draft === 'string' &&
+      !hasPidginMarkers(draft) &&
       !hasInternalLinkedInDraftLeak(draft) &&
       isCompleteLinkedInDraft(draft, topic) &&
       hasRelevantHashtags(draft, topic)) &&

@@ -291,7 +291,23 @@ export function withScopedTools(toolsForScope, operation) {
   const current = new Map(scopedTools.getStore() || [])
   for (const tool of toolsForScope) {
     if (current.has(tool.id) || tools.has(tool.id)) throw new Error(`Tool "${tool.id}" is already registered in this scope.`)
-    current.set(tool.id, tool)
+    // Scoped (dynamic MCP) tools bypass registerTool, so apply the same
+    // fail-closed defaults here: approval is required unless explicitly
+    // disabled, and read-only/retry-safe are never assumed.
+    const requiresApproval = tool.requiresApproval !== false
+    current.set(tool.id, Object.freeze({
+      ...tool,
+      requiresApproval,
+      needsApproval: requiresApproval,
+      readOnly: tool.readOnly === true && !requiresApproval,
+      retrySafe: tool.retrySafe === true && !requiresApproval,
+      permissions: Array.isArray(tool.permissions) && tool.permissions.length
+        ? Object.freeze([...tool.permissions])
+        : Object.freeze([requiresApproval ? 'tool:approved' : 'tool:read']),
+      timeoutMs: Number.isInteger(tool.timeoutMs) && tool.timeoutMs >= 1 && tool.timeoutMs <= 300000
+        ? tool.timeoutMs
+        : 30000,
+    }))
   }
   return scopedTools.run(current, operation)
 }

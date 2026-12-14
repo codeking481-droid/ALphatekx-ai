@@ -52,7 +52,7 @@ export async function claimNextJob({ workerId, leaseMs = 30_000, database = pool
     `WITH candidate AS (
        SELECT id FROM jobs
        WHERE status = 'queued'
-          OR (status = 'running' AND cancel_requested_at IS NULL
+          OR (status = 'running' AND cancel_requested_at IS NULL AND attempts < 3
               AND (lease_expires_at IS NULL OR lease_expires_at <= now()))
        ORDER BY CASE WHEN status = 'queued' THEN 0 ELSE 1 END, created_at
        LIMIT 1
@@ -136,7 +136,7 @@ export async function recoverStaleJobs({ database = pool } = {}) {
   const cancelled = await database.query(
     `UPDATE jobs
      SET status = 'cancelled',
-         progress = '{"stage":"cancelled","message":"Task cancelled."}'::jsonb,
+         progress = jsonb_build_object('stage', 'cancelled', 'message', 'Task cancelled.', 'partial', progress),
          lease_owner = NULL, lease_expires_at = NULL, heartbeat_at = NULL,
          completed_at = now(), updated_at = now()
      WHERE status = 'running' AND cancel_requested_at IS NOT NULL
@@ -179,7 +179,7 @@ export async function markRunningJobCancelled({ jobId, workerId, database = pool
   const { rowCount } = await database.query(
     `UPDATE jobs
      SET status = 'cancelled',
-         progress = '{"stage":"cancelled","message":"Task cancelled."}'::jsonb,
+         progress = jsonb_build_object('stage', 'cancelled', 'message', 'Task cancelled.', 'partial', progress),
          lease_owner = NULL, lease_expires_at = NULL, heartbeat_at = NULL,
          completed_at = now(), updated_at = now()
      WHERE id = $1 AND lease_owner = $2 AND status = 'running' AND cancel_requested_at IS NOT NULL`,
@@ -213,7 +213,12 @@ export async function cancelOwnedJob({ userId, jobId, database = pool }) {
     }
     if (['completed', 'failed', 'cancelled'].includes(job.status)) {
       await client.query('COMMIT')
-      return job
+      return {
+        ...job,
+        already_finished: true,
+        cancel_outcome: 'already_finished',
+        message: `This task already finished with status "${job.status}"; there was nothing to cancel.`,
+      }
     }
     if (job.status === 'running') {
       await client.query(
@@ -226,7 +231,7 @@ export async function cancelOwnedJob({ userId, jobId, database = pool }) {
     } else {
       await client.query(
         `UPDATE jobs SET status = 'cancelled', cancel_requested_at = now(),
-           progress = '{"stage":"cancelled","message":"Task cancelled."}'::jsonb,
+           progress = jsonb_build_object('stage', 'cancelled', 'message', 'Task cancelled.', 'partial', progress),
            completed_at = now(), updated_at = now()
          WHERE id = $1`,
         [jobId],
@@ -259,7 +264,15 @@ export async function cancelOwnedJob({ userId, jobId, database = pool }) {
       }
     }
     await client.query('COMMIT')
-    return { ...job, status: job.status === 'running' ? 'running' : 'cancelled' }
+    return {
+      ...job,
+      status: job.status === 'running' ? 'running' : 'cancelled',
+      already_finished: false,
+      cancel_outcome: job.status === 'running' ? 'cancel_requested' : 'cancelled',
+      message: job.status === 'running'
+        ? 'Cancellation requested; the worker will stop the task and record it as cancelled.'
+        : 'Task cancelled.',
+    }
   } catch (error) {
     await client.query('ROLLBACK')
     throw error

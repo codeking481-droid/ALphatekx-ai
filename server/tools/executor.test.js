@@ -1,8 +1,9 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { decideApproval, deleteResolvedApproval, editPendingApproval, executeTool } from './executor.js'
-import { getTool, registerTool, serializeApprovalDescription } from './registry.js'
+import { getTool, registerTool, serializeApprovalDescription, withScopedTools } from './registry.js'
 import { registerLinkedInTools } from '../linkedin/tools.js'
+import { registerGmailTools } from './gmail.js'
 
 function createTool(id, overrides = {}) {
   return registerTool({
@@ -804,4 +805,85 @@ test('tool timeouts are marked uncertain, never retry-safe, and reconciled if a 
   } finally {
     unregister()
   }
+})
+
+function createPendingApprovalDatabase() {
+  const state = { approvalCreated: false, executionStatus: null }
+  const database = {
+    state,
+    async connect() {
+      return {
+        async query(sql, values = []) {
+          if (['BEGIN', 'COMMIT', 'ROLLBACK'].includes(sql)) return { rowCount: 0, rows: [] }
+          if (sql.includes('FROM agent_runs')) {
+            return { rowCount: 1, rows: [{ status: 'running', permissions: ['tool:approved', 'tool:read'] }] }
+          }
+          if (sql.includes('FROM tool_permission_grants')) return { rowCount: 0, rows: [] }
+          if (sql.includes('INSERT INTO tool_definitions')) return { rowCount: 1, rows: [] }
+          if (sql.includes('SELECT id, status FROM tool_executions')) return { rowCount: 0, rows: [] }
+          if (sql.includes('INSERT INTO tool_executions')) {
+            state.executionStatus = values[3]
+            return { rowCount: 1, rows: [{ id: 'execution-1' }] }
+          }
+          if (sql.includes('INSERT INTO approval_requests')) {
+            state.approvalCreated = true
+            return { rowCount: 1, rows: [{ id: 'approval-1' }] }
+          }
+          if (sql.includes('INSERT INTO audit_logs')) return { rowCount: 1, rows: [] }
+          assert.fail(`Unexpected query (tool handler must not run): ${sql}`)
+        },
+        release() {},
+      }
+    },
+    async query(sql) {
+      assert.fail(`Unexpected database query (tool handler must not run): ${sql}`)
+    },
+  }
+  return database
+}
+
+test('gmail_send without approval is blocked pending approval and its handler never runs', async () => {
+  const unregister = registerGmailTools()
+  const database = createPendingApprovalDatabase()
+  try {
+    assert.equal(getTool('gmail_send').requiresApproval, true)
+    const execution = await executeTool({
+      toolId: 'gmail_send',
+      userId: 'user-1',
+      agentRunId: 'run-1',
+      input: { to: 'person@example.com', subject: 'Hello', body: 'This must wait for approval.' },
+      database,
+    })
+    assert.equal(execution.status, 'pending_approval')
+    assert.equal(execution.approvalId, 'approval-1')
+    assert.equal(database.state.approvalCreated, true)
+    assert.equal(database.state.executionStatus, 'pending_approval')
+  } finally {
+    unregister.forEach((remove) => remove())
+  }
+})
+
+test('scoped tool with no approval flag defaults to approval-required and handler never runs', async () => {
+  let executions = 0
+  const database = createPendingApprovalDatabase()
+  const scopedTool = {
+    id: 'mcp_unclassified_send',
+    name: 'Unclassified Send',
+    connector: 'mcp',
+    description: 'Send something through an MCP server.',
+    inputSchema: { type: 'object', properties: { value: { type: 'string' } }, required: ['value'] },
+    validate: (input) => typeof input?.value === 'string',
+    execute: async () => { executions += 1; return { sent: true } },
+    // requiresApproval/readOnly deliberately omitted: must fail closed.
+  }
+  const execution = await withScopedTools([scopedTool], () => executeTool({
+    toolId: 'mcp_unclassified_send',
+    userId: 'user-1',
+    agentRunId: 'run-1',
+    input: { value: 'x' },
+    database,
+  }))
+  assert.equal(execution.status, 'pending_approval')
+  assert.equal(executions, 0)
+  assert.equal(database.state.approvalCreated, true)
 })

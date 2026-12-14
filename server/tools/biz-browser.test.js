@@ -129,3 +129,118 @@ test('Biz Browser tool continues with DuckDuckGo when no web-search connector is
     unregisterBrowser()
   }
 })
+
+function fakeToolBrowser() {
+  const page = {
+    setViewportSize: async () => {},
+    setDefaultNavigationTimeout: () => {},
+    route: async () => {},
+    screenshot: async () => screenshot,
+    goto: async (url) => { page.currentUrl = url },
+    waitForTimeout: async () => {},
+    url: () => page.currentUrl,
+    locator: () => ({ innerText: async () => 'Example pricing page.' }),
+  }
+  return {
+    newPage: async () => page,
+    newContext: async () => ({ newPage: async () => page, pages: () => [page], on: () => {}, close: async () => {} }),
+    close: async () => {},
+  }
+}
+
+const fakeFramePublisher = async ({ streamId }) => ({
+  streamId,
+  connected: false,
+  onStatus: () => () => {},
+  sendFrame: () => false,
+  close: () => {},
+})
+
+test('daemon offline falls back to Playwright and says so in progress and result', async () => {
+  const unregister = registerBizBrowserTool({
+    useDesktopDaemon: true,
+    bizComputer: {
+      browse: async () => { throw Object.assign(new Error('daemon unreachable'), { status: 503 }) },
+      performAction: async () => { throw Object.assign(new Error('daemon unreachable'), { status: 503 }) },
+      approvalScreenshot: async () => { throw Object.assign(new Error('daemon unreachable'), { status: 503 }) },
+    },
+    launchBrowser: async () => fakeToolBrowser(),
+    createFramePublisher: fakeFramePublisher,
+    liveSessionDurationMs: 0,
+    resolveHost: async () => [{ address: '93.184.216.34', family: 4 }],
+  })
+  try {
+    const tool = getTool('biz_browser_browse')
+    const progress = []
+    const result = await tool.execute({
+      input: { url: 'https://example.test/pricing' },
+      userId: 'daemon-offline-user',
+      onProgress: async (item) => progress.push(item),
+    })
+    assert.equal(result.lane, 'playwright')
+    assert.match(result.fallback_notice, /daemon is offline.*Playwright browser instead/)
+    assert.match(result.steps[0], /daemon is offline/)
+    assert.ok(progress.some((item) => /daemon is offline.*Playwright/.test(item.message)))
+    assert.equal(tool.verifyResult(result), true)
+  } finally {
+    unregister()
+  }
+})
+
+test('Playwright failure falls back to web search and says so, without a screenshot claim', async () => {
+  let fallbackCalls = 0
+  const unregister = registerBizBrowserTool({
+    launchBrowser: async () => { throw new Error('Failed to launch Chromium: missing libnss3') },
+    createFramePublisher: fakeFramePublisher,
+    liveSessionDurationMs: 0,
+    resolveHost: async () => [{ address: '93.184.216.34', family: 4 }],
+    fallbackSearch: async () => {
+      fallbackCalls += 1
+      return { results: [{ title: 'Example pricing', url: 'https://example.test/pricing', snippet: 'Plans from $5' }] }
+    },
+  })
+  try {
+    const tool = getTool('biz_browser_browse')
+    const progress = []
+    const result = await tool.execute({
+      input: { topic: 'Example pricing' },
+      userId: 'playwright-fail-user',
+      onProgress: async (item) => progress.push(item),
+    })
+    assert.equal(result.lane, 'web_search')
+    assert.match(result.fallback_notice, /Playwright browser could not open the page, so I used web search instead/)
+    assert.match(result.fallback_notice, /not an opened page/)
+    assert.equal(result.screenshot, '')
+    assert.match(result.text, /Example pricing/)
+    assert.ok(progress.some((item) => /used web search instead/.test(item.message)))
+    assert.equal(tool.verifyResult(result), true)
+    assert.ok(fallbackCalls >= 1)
+  } finally {
+    unregister()
+  }
+})
+
+test('blocked private URL is not laundered into a search fallback', async () => {
+  let fallbackCalls = 0
+  const unregister = registerBizBrowserTool({
+    launchBrowser: async () => fakeToolBrowser(),
+    createFramePublisher: fakeFramePublisher,
+    liveSessionDurationMs: 0,
+    resolveHost: async () => [{ address: '93.184.216.34', family: 4 }],
+    fallbackSearch: async () => { fallbackCalls += 1; return { results: [] } },
+  })
+  try {
+    const tool = getTool('biz_browser_browse')
+    await assert.rejects(
+      tool.execute({
+        input: { url: 'https://127.0.0.1/admin' },
+        userId: 'blocked-url-user',
+        onProgress: async () => {},
+      }),
+      /only opens public HTTPS/,
+    )
+    assert.equal(fallbackCalls, 0)
+  } finally {
+    unregister()
+  }
+})

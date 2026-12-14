@@ -89,6 +89,14 @@ export function createGuestService({
     if (isBizIdentityQuestion(cleanMessage)) {
       return { reply: BIZ_IDENTITY_REPLY, results: {} }
     }
+    const privateToolCategory = guestPrivateToolCategory(cleanMessage)
+    if (privateToolCategory) {
+      return {
+        reply: `Guest mode cannot use ${privateToolCategory}. Sign in to Biz and connect that tool first; guest sessions only chat, draft LinkedIn posts for preview, make motion graphics, and browse public pages. Nothing was sent, posted, scheduled, or changed.`,
+        results: {},
+        blocked: privateToolCategory,
+      }
+    }
     const wantsMotion = isMotionGraphicsRequest(cleanMessage)
     const wantsLinkedIn = /\blinkedin\b/i.test(cleanMessage) &&
       /\b(?:draft|write|create|post|schedule|publish)\b/i.test(cleanMessage)
@@ -293,6 +301,40 @@ async function createGuestDrafts({ registry, message, timezone, requestId, datab
     schedule: schedulePreview,
     note: 'Temporary guest drafts only. They were not saved to Approvals, scheduled, or posted.',
   }
+}
+
+// Deterministic guest fencing: requests that would need a private/account
+// tool are refused before any provider or browser call. Guest mode has no
+// tool-registry access at all; this guard keeps that boundary explicit and
+// testable instead of relying on the model declining.
+const GUEST_PRIVATE_TOOL_PATTERNS = [
+  ['your laptop or Biz Computer', /\b(?:biz computer|local agent|paired (?:runner|agent|laptop))\b/i],
+  ['your laptop or Biz Computer', /\b(?:screenshot|click|type|scroll|control|open|use|press|move)\b[^.]{0,60}\b(?:my|the)\s+(?:laptop|computer|desktop|pc|screen)\b/i],
+  ['your laptop or Biz Computer', /\b(?:my|the)\s+(?:laptop|computer|desktop|pc|screen)\b[^.]{0,60}\b(?:screenshot|click|type|scroll|control|open|press)\b/i],
+  ['Gmail', /\b(?:send|read|check|open|delete|reply|forward|search|show|list)\b[^.]{0,60}\b(?:gmail|inbox|e-?mails?)\b/i],
+  ['Gmail', /\b(?:gmail|inbox)\b[^.]{0,60}\b(?:send|read|check|delete|reply|forward)\b/i],
+  ['Google Sheets', /\b(?:read|append|update|edit|write|add|delete|open|check)\b[^.]{0,60}\b(?:google sheets|spreadsheets?|sheets?)\b/i],
+  ['Google Sheets', /\b(?:google sheets|spreadsheets?)\b[^.]{0,60}\b(?:read|append|update|edit|write|add|delete)\b/i],
+  ['LinkedIn publishing', /\b(?:publish|post|schedule)\b[^.]{0,60}\blinkedin\b/i],
+  ['LinkedIn publishing', /\blinkedin\b[^.]{0,60}\b(?:publish|schedule)\b/i],
+  ['Google Calendar', /\b(?:create|add|delete|remove|schedule|book|check|read|list)\b[^.]{0,60}\b(?:google calendar|calendar|events?|meetings?)\b/i],
+  ['MCP tools', /\b(?:use|run|call|connect|invoke)\b[^.]{0,40}\bmcp\b/i],
+  ['payments', /\b(?:stripe|charge my card|pay (?:for|the|my)|checkout|send money|transfer money)\b/i],
+  ['deployments', /\b(?:deploy|publish (?:my|the) (?:site|website|app)|push to github)\b/i],
+  ['your workspace files', /\b(?:read|write|edit|delete|open|list)\b[^.]{0,60}\b(?:my|the|workspace)\s+files?\b/i],
+  ['automations', /\b(?:create|run|schedule|set up)\b[^.]{0,40}\bautomations?\b/i],
+]
+
+function guestPrivateToolCategory(message) {
+  // LinkedIn draft previews are an intended guest feature; only actual
+  // publishing/scheduling to the account is fenced.
+  const linkedinDraftOnly = /\blinkedin\b/i.test(message) && /\bdrafts?\b/i.test(message) &&
+    !/\b(?:publish|post it|post this|schedule it)\b/i.test(message)
+  for (const [category, pattern] of GUEST_PRIVATE_TOOL_PATTERNS) {
+    if (category === 'LinkedIn publishing' && linkedinDraftOnly) continue
+    if (pattern.test(message)) return category
+  }
+  return null
 }
 
 function extractGuestUrl(message) {

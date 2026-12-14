@@ -41,7 +41,7 @@ export function resolveStdioCommand({
   if (platform !== 'win32') return { command, args: [...args] }
   const baseName = path.win32.basename(command).toLowerCase()
   if (baseName === 'npx' || baseName === 'npx.cmd') {
-    const npxScript = path.join(path.dirname(execPath), 'node_modules', 'npm', 'bin', 'npx-cli.js')
+    const npxScript = path.win32.join(path.win32.dirname(execPath), 'node_modules', 'npm', 'bin', 'npx-cli.js')
     if (!exists(npxScript)) {
       throw new Error('The local Node.js installation does not include npx-cli.js; install Node.js with npm or use a direct executable.')
     }

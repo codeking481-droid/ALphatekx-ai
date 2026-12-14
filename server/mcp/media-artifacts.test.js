@@ -67,3 +67,23 @@ test('media MCP output with invalid bytes is rejected instead of reported as gen
     content: [{ type: 'video', mimeType: 'video/mp4', data: Buffer.from('pretend').toString('base64') }],
   }, { mediaKind: 'video', userId: 'user-1', database: {}, ...store }), /valid MP4 file/)
 })
+
+test('HTML error page returned as MP3 music is rejected with the real reason', async () => {
+  const store = fileStore()
+  const html = Buffer.from('<!doctype html><html><body>502 Bad Gateway</body></html>')
+  await assert.rejects(persistMcpMediaArtifact({
+    content: [{ type: 'audio', mimeType: 'audio/mpeg', data: html.toString('base64') }],
+  }, { mediaKind: 'audio', userId: 'user-1', database: {}, ...store }),
+  /valid MP3 or WAV file: the bytes are actually a HTML document.*Nothing was generated/)
+})
+
+test('stored media that vanished from disk is not reported as generated', async () => {
+  const bytes = makeMp3()
+  await assert.rejects(persistMcpMediaArtifact({
+    content: [{ type: 'audio', mimeType: 'audio/mpeg', data: bytes.toString('base64') }],
+  }, {
+    mediaKind: 'audio', userId: 'user-1', database: {},
+    saveUpload: async ({ file }) => ({ id: FILE_ID, name: file.originalname, url: `/api/files/${FILE_ID}` }),
+    getSavedFile: async () => null,
+  }), /missing from file storage.*NOT created/)
+})

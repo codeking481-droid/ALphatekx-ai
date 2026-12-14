@@ -1,6 +1,7 @@
 import dns from 'node:dns/promises'
 import https from 'node:https'
 import { createPinnedLookup, validateMcpUrl } from './client.js'
+import { verifyArtifactBytes } from '../files/artifact-verification.js'
 
 const MEDIA_HOST = 'media.pollinations.ai'
 const MAX_IMAGE_BYTES = 8 * 1024 * 1024
@@ -45,6 +46,10 @@ export async function fetchPollinationsImage(result, {
     const bytes = Buffer.isBuffer(response.body) ? response.body : Buffer.from(response.body || [])
     if (!bytes.length || bytes.length > MAX_IMAGE_BYTES) {
       throw new Error('Pollinations media download was empty or exceeded the 8 MB image limit.')
+    }
+    const check = verifyArtifactBytes(bytes, mimeType)
+    if (!check.ok) {
+      throw new Error(`Pollinations media download was not a real image: ${check.reason}. No image was generated.`)
     }
     return { mimeType, data: bytes.toString('base64') }
   }

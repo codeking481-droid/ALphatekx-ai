@@ -1,5 +1,8 @@
 import { fetchProvider, ProviderError, providerError, providerRequestSignal } from './errors.js'
 
+// Current balanced Claude model (Dec 2026 lineup). Override with AI_MODEL_ANTHROPIC.
+export const DEFAULT_ANTHROPIC_MODEL = 'claude-sonnet-5-5'
+
 export function createAnthropicProvider({ apiKey, model, timeoutMs }) {
   const headers = {
     'x-api-key': apiKey || '',

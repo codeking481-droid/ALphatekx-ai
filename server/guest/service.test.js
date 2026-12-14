@@ -194,3 +194,46 @@ test('guest artifacts expire and are no longer downloadable after their short li
     unregisterMotionTool()
   }
 })
+
+test('guest attempts to use private tools are blocked for every category without provider or browser calls', async () => {
+  let providerCalls = 0
+  let browserCalls = 0
+  const guest = createGuestService({
+    registry: {
+      list: () => [{
+        id: 'guest-test-provider',
+        model: 'guest-test-model',
+        available: true,
+        capabilities: { textGeneration: true },
+        async generate() { providerCalls += 1; return { text: 'must not be used' } },
+      }],
+      get: () => null,
+    },
+    browse: async () => { browserCalls += 1; throw new Error('must not browse') },
+  })
+  const attempts = [
+    ['Send an email from my Gmail to person@example.com', 'Gmail'],
+    ['Read my inbox and summarize it', 'Gmail'],
+    ['Append a row to my Google Sheet', 'Google Sheets'],
+    ['Update the spreadsheet with these values', 'Google Sheets'],
+    ['Publish this post on LinkedIn now', 'LinkedIn publishing'],
+    ['Schedule my LinkedIn post for tomorrow', 'LinkedIn publishing'],
+    ['Take a screenshot of my laptop screen', 'your laptop or Biz Computer'],
+    ['Click the button on my computer', 'your laptop or Biz Computer'],
+    ['Open Biz Computer and type hello', 'your laptop or Biz Computer'],
+    ['Use the MCP tool to search my repos', 'MCP tools'],
+    ['Create a calendar event tomorrow at 9am', 'Google Calendar'],
+    ['Charge my card with Stripe', 'payments'],
+    ['Deploy my website now', 'deployments'],
+    ['Delete my workspace files', 'your workspace files'],
+  ]
+  for (const [message, category] of attempts) {
+    const result = await guest.processMessage({ message, timezone: 'UTC' })
+    assert.equal(result.blocked, category, message)
+    assert.deepEqual(result.results, {}, message)
+    assert.match(result.reply, /Guest mode cannot use/, message)
+    assert.match(result.reply, /Nothing was sent, posted, scheduled, or changed/, message)
+  }
+  assert.equal(providerCalls, 0)
+  assert.equal(browserCalls, 0)
+})

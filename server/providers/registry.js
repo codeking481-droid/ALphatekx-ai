@@ -1,5 +1,5 @@
 import { config } from '../config.js'
-import { createAnthropicProvider } from './anthropic.js'
+import { createAnthropicProvider, DEFAULT_ANTHROPIC_MODEL } from './anthropic.js'
 import { createGeminiProvider } from './gemini.js'
 import { assertProviderContract } from './interface.js'
 import { createOpenAICompatibleProvider } from './openai-compatible.js'
@@ -112,10 +112,24 @@ export function createProviderRegistry(env = process.env) {
   }
   providers.set('anthropic', createAnthropicProvider({
     apiKey: env.ANTHROPIC_API_KEY,
-    model: env.AI_MODEL_ANTHROPIC,
+    model: env.AI_MODEL_ANTHROPIC || DEFAULT_ANTHROPIC_MODEL,
     timeoutMs,
   }))
   metrics.set('anthropic', providerMetrics('anthropic', env))
+  // Self-hosted Qwen lane (e.g. Ollama on the Oracle VM) over its
+  // OpenAI-compatible /v1 API. Inert until OLLAMA_BASE_URL is set;
+  // OLLAMA_API_KEY is optional (gatekeeper key when one fronts Ollama).
+  const ollamaBaseUrl = typeof env.OLLAMA_BASE_URL === 'string' ? env.OLLAMA_BASE_URL.trim().replace(/\/+$/, '') : ''
+  providers.set('ollama', createOpenAICompatibleProvider({
+    id: 'ollama',
+    name: 'Ollama (Qwen)',
+    baseUrl: ollamaBaseUrl,
+    apiKey: env.OLLAMA_API_KEY || (ollamaBaseUrl ? 'ollama' : ''),
+    model: env.AI_MODEL_OLLAMA || 'qwen3:4b',
+    timeoutMs,
+    supports: { textGeneration: true, streaming: true, toolCalling: true },
+  }))
+  metrics.set('ollama', providerMetrics('ollama', env))
   const geminiKeys = parseProviderApiKeys(env, 'GEMINI_API_KEYS', 'GEMINI_API_KEY')
   providers.set('gemini', createProviderKeyPool({
     id: 'gemini',

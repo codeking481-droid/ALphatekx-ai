@@ -2877,6 +2877,7 @@ function renderCompositeBizProgress(planGraph, executionReport, _scheduleIntent,
       ? page.text.replace(/\s+/g, ' ').trim().slice(0, 900)
       : ''
     sections.push([
+      ...(page.fallback_notice ? [page.fallback_notice] : []),
       `Muse.ai: [${page.title || 'Page title unavailable'}](${page.url || 'https://muse.ai/'})`,
       excerpt ? `What the page says: “${excerpt}”` : 'The browser returned no readable page text.',
       page.screenshot ? 'A real page screenshot was captured and attached.' : 'The browser did not return a screenshot.',
@@ -2970,6 +2971,10 @@ function renderFileWriteResult(artifact) {
 
 function renderBizBrowserResult(result, request = '') {
   if (!result) return null
+  if (result.lane === 'web_search') {
+    // Search lane: never claim a page was opened or a screenshot captured.
+    return `${result.fallback_notice || 'The browser could not open the page, so I used web search instead. These are search results, not an opened page.'}\n\n${result.text || ''}`.trim()
+  }
   if (typeof result.url !== 'string' || typeof result.title !== 'string' ||
     typeof result.screenshot !== 'string') {
     return 'The browser tool failed because it did not return a verified URL, page title, and screenshot. I cannot confirm live details without that evidence. Try again, or I can use web search now.'
@@ -2992,7 +2997,11 @@ function renderBizBrowserResult(result, request = '') {
   const screenshotProof = getBizBrowserScreenshot(result)
     ? 'A real page screenshot is attached in chat.'
     : 'The browser did not return a screenshot.'
-  return `Biz Computer opened [${result.title || result.url}](${result.url}).\n\n${details}\n\n${screenshotProof}`
+  const opener = result.lane === 'playwright'
+    ? `The Playwright browser opened [${result.title || result.url}](${result.url}).`
+    : `Biz Computer opened [${result.title || result.url}](${result.url}).`
+  const notice = result.fallback_notice ? `${result.fallback_notice}\n\n` : ''
+  return `${notice}${opener}\n\n${details}\n\n${screenshotProof}`
 }
 
 function renderVerifiedToolProof(planGraph, executionReport) {

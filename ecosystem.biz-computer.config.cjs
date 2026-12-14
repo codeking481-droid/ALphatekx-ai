@@ -12,6 +12,7 @@ module.exports = {
     env: {
       NODE_ENV: 'production',
       BIZ_COMPUTER_PORT: '3020',
+      BIZ_COMPUTER_HOST: '127.0.0.1',
       BIZ_COMPUTER_DISPLAY: ':99',
       BIZ_COMPUTER_CHROMIUM_PATH: '/usr/bin/chromium-browser',
     },

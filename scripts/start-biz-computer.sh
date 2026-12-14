@@ -58,7 +58,10 @@ if ! ss -ltnH 'sport = :6080' | grep -q .; then
     echo "noVNC web files were not found at $NOVNC_WEB." >&2
     exit 1
   fi
-  start_logged 'websockify.*6080' /tmp/biz-novnc.log websockify --web="$NOVNC_WEB" 127.0.0.1:6080 127.0.0.1:5900
+  # Localhost by default: noVNC is reached through the authenticated
+  # Biz stream/proxy, never directly from the public internet.
+  WEBSOCKIFY_HOST="${WEBSOCKIFY_HOST:-127.0.0.1}"
+  start_logged 'websockify.*6080' /tmp/biz-novnc.log websockify --web="$NOVNC_WEB" "${WEBSOCKIFY_HOST}:6080" 127.0.0.1:5900
 fi
 
 echo "Biz Computer display $DISPLAY is ready (Xvfb/XFCE/VNC/noVNC reused or started)."

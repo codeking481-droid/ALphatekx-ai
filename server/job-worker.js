@@ -13,6 +13,8 @@ import { registerCalendarTools } from './tools/calendar.js'
 import { processDueAutomations } from './automations/service.js'
 import { registerFileTools } from './tools/file-tools.js'
 import { registerMotionGraphicsTool } from './tools/motion-graphics.js'
+import { registerMorningBriefTool } from './briefing/service.js'
+import { registerMusicTool } from './music/service.js'
 import { registerSkillCreateTool } from './skills/skill-create.js'
 import { registerSkillTools } from './skills/tools.js'
 import { registerComputerTools } from './computer/tools.js'
@@ -24,10 +26,12 @@ import { initializeSkills } from './skills/service.js'
 import { recoverStaleJobs } from './jobs/service.js'
 import { createJobWorker } from './jobs/worker.js'
 import { log } from './observability/logger.js'
+import { installProcessGuards, retryWithBackoff } from './observability/process-guards.js'
 import { syncAllUsersMcpToolBooks, withUserMcpTools } from './mcp/registry.js'
 import { publishDueLinkedInPosts } from './linkedin/scheduler.js'
 
 validateWorkerConfig()
+installProcessGuards({ name: 'job-worker' })
 registerWebSearchTool()
 registerTimeNowTool()
 registerAutomationTool()
@@ -37,19 +41,25 @@ registerCalendarTools()
 registerLinkedInTools()
 registerFileTools()
 registerMotionGraphicsTool()
+registerMorningBriefTool()
+registerMusicTool()
 registerSkillCreateTool()
 registerSkillTools()
 registerComputerTools()
 registerBizBrowserTool()
 registerCoderTools()
 await initializeSkills()
-await pool.query('SELECT 1')
-await syncProviderCatalog(providerRegistry)
-await syncAgentDefinitions()
-await syncToolDefinitions()
-await syncAllUsersMcpToolBooks(pool)
-log('info', 'job.recovery.completed', await recoverStaleJobs({ database: pool }))
-log('info', 'execution.recovery.completed', await recoverStaleExecutions({ database: pool }))
+// Boot must survive a briefly-unavailable database instead of
+// crash-looping under PM2: retry with capped backoff, logging why.
+await retryWithBackoff(async () => {
+  await pool.query('SELECT 1')
+  await syncProviderCatalog(providerRegistry)
+  await syncAgentDefinitions()
+  await syncToolDefinitions()
+  await syncAllUsersMcpToolBooks(pool)
+  log('info', 'job.recovery.completed', await recoverStaleJobs({ database: pool }))
+  log('info', 'execution.recovery.completed', await recoverStaleExecutions({ database: pool }))
+}, { name: 'job-worker.boot' })
 if (!process.env.TAVILY_API_KEY) {
   log('warn', 'tool.web_search.tavily_unconfigured', { message: 'TAVILY_API_KEY is not set; web_search needs a connected Pipedream Brave/Web Search tool or a Tavily key.' })
 }
@@ -112,20 +122,47 @@ const processScheduledPosts = async () => {
 await processScheduledPosts()
 await processAutomations()
 await processComputerCommands()
+let staleRecoveryBusy = false
+const processStaleRecovery = async () => {
+  if (staleRecoveryBusy || stopping) return
+  staleRecoveryBusy = true
+  try {
+    const recovered = await recoverStaleJobs({ database: pool })
+    if (recovered.cancelled || recovered.requeued || recovered.failed) {
+      log('info', 'job.recovery.completed', recovered)
+    }
+  } catch (error) {
+    log('error', 'job.recovery.failed', { error: { name: error.name, message: error.message } })
+  } finally {
+    staleRecoveryBusy = false
+  }
+}
+const staleRecoveryTimer = setInterval(processStaleRecovery, 60_000)
+staleRecoveryTimer.unref()
 const scheduledPostsTimer = setInterval(processScheduledPosts, 30_000)
 scheduledPostsTimer.unref()
 const automationsTimer = setInterval(processAutomations, AUTOMATION_POLL_INTERVAL_MS)
 automationsTimer.unref()
 const computerCommandsTimer = setInterval(processComputerCommands, 5_000)
 computerCommandsTimer.unref()
+const SHUTDOWN_GRACE_MS = Number(process.env.WORKER_SHUTDOWN_GRACE_MS || 25_000)
 const shutdown = () => {
   if (stopping) return
   stopping = true
   clearInterval(scheduledPostsTimer)
   clearInterval(automationsTimer)
   clearInterval(computerCommandsTimer)
+  clearInterval(staleRecoveryTimer)
+  // Stop claiming new jobs; the in-flight job gets a grace window to
+  // finish. If it cannot, we exit anyway and its lease expires, so
+  // stale-job recovery requeues it for the next worker (resume, not
+  // fail). Keep PM2 kill_timeout above this grace window.
   worker.stop()
-  log('info', 'job.worker.stopping', { workerId: worker.workerId })
+  log('info', 'job.worker.stopping', { workerId: worker.workerId, graceMs: SHUTDOWN_GRACE_MS })
+  setTimeout(() => {
+    log('warn', 'job.worker.shutdown_grace_expired', { workerId: worker.workerId })
+    process.exit(0)
+  }, SHUTDOWN_GRACE_MS).unref()
 }
 process.once('SIGINT', shutdown)
 process.once('SIGTERM', shutdown)

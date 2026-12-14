@@ -57,3 +57,16 @@ test('other external URLs in MCP output are not fetched as images', async () => 
   assert.equal(image, null)
   assert.equal(requested, false)
 })
+
+test('Pollinations HTML error page served as image/png is rejected, not reported as an image', async () => {
+  await assert.rejects(fetchPollinationsImage({
+    content: [{ type: 'text', text: 'https://media.pollinations.ai/generated/cat.png' }],
+  }, {
+    lookup: async () => [{ address: '93.184.216.34', family: 4 }],
+    requestImpl: async () => ({
+      statusCode: 200,
+      headers: { 'content-type': 'image/png' },
+      body: Buffer.from('<!doctype html><html><body>502 Bad Gateway</body></html>'),
+    }),
+  }), /not a real image.*HTML document.*No image was generated/)
+})

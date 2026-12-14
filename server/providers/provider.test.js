@@ -599,3 +599,33 @@ test('provider capability declarations are explicit and cannot claim missing str
     capabilities: { textGeneration: true },
   }), /must explicitly declare streaming support/)
 })
+
+test('anthropic defaults to the current Claude model and honors AI_MODEL_ANTHROPIC', () => {
+  assert.equal(createProviderRegistry({}).get('anthropic').model, 'claude-sonnet-5-5')
+  assert.equal(
+    createProviderRegistry({ AI_MODEL_ANTHROPIC: 'claude-opus-5-5' }).get('anthropic').model,
+    'claude-opus-5-5',
+  )
+  assert.equal(
+    createProviderRegistry({ ANTHROPIC_API_KEY: 'test-only-key' }).get('anthropic').isAvailable,
+    true,
+  )
+})
+
+test('groq lane is registered and the ollama Qwen lane is env-gated', () => {
+  const idle = createProviderRegistry({})
+  assert.equal(idle.get('groq').model, 'openai/gpt-oss-120b')
+  assert.equal(idle.get('ollama').isAvailable, false)
+  assert.equal(idle.get('ollama').model, 'qwen3:4b')
+
+  const active = createProviderRegistry({ OLLAMA_BASE_URL: 'http://127.0.0.1:11434/v1/' })
+  assert.equal(active.get('ollama').isAvailable, true)
+  assert.equal(active.get('ollama').model, 'qwen3:4b')
+
+  const custom = createProviderRegistry({
+    OLLAMA_BASE_URL: 'https://ollama.example.test/v1',
+    AI_MODEL_OLLAMA: 'qwen3:1.7b',
+  })
+  assert.equal(custom.get('ollama').model, 'qwen3:1.7b')
+  assert.doesNotMatch(JSON.stringify(custom.list()), /ollama\.example\.test/)
+})

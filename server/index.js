@@ -4,8 +4,10 @@ import { fromNodeHeaders } from 'better-auth/node'
 import { auth } from './auth/auth.js'
 import { attachBizBrowserStreamServer } from './computer/biz-browser-stream.js'
 import { attachMcpRunnerGateway } from './mcp/runner-gateway.js'
+import { installProcessGuards } from './observability/process-guards.js'
 
 validateConfig()
+installProcessGuards({ name: 'api' })
 const [
   { default: app },
   { pool },
@@ -56,11 +58,29 @@ try {
     syncAgentDefinitions,
     syncToolDefinitions,
     syncMcpToolBooks: syncAllUsersMcpToolBooks,
-    startServer: () => server.listen(config.port, '0.0.0.0', () => {
-      log('info', 'api.started', { port: config.port, nodeEnv: config.nodeEnv })
+    startServer: () => server.listen(config.port, config.host, () => {
+      log('info', 'api.started', { host: config.host, port: config.port, nodeEnv: config.nodeEnv })
     }),
     log,
   })
+  let shuttingDown = false
+  const shutdown = (signal) => {
+    if (shuttingDown) return
+    shuttingDown = true
+    log('info', 'api.stopping', { signal })
+    // Stop accepting connections, drain in-flight requests, then
+    // close the pool. Force-exit after the grace window so PM2 does
+    // not have to SIGKILL a hung process.
+    const force = setTimeout(() => process.exit(0), 15_000)
+    force.unref()
+    server.close(async () => {
+      clearTimeout(force)
+      await pool.end().catch(() => {})
+      process.exit(0)
+    })
+  }
+  process.once('SIGINT', () => shutdown('SIGINT'))
+  process.once('SIGTERM', () => shutdown('SIGTERM'))
 } catch (error) {
   log('error', 'api.startup.failed', {
     error: { name: error.name || 'Error', message: error.message || 'Database bootstrap failed.' },

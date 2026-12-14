@@ -292,10 +292,10 @@ export function validatePostSchedule(schedule) {
     throw httpError('Different scheduled posts require one text for each date.', 400)
   }
   const texts = schedule.texts?.map((value) => validateText(value, 'Post text', 3000))
-  if (schedule.count === 7 && schedule.sameText === false && texts) {
+  if (schedule.sameText === false && texts) {
     const uniqueTexts = new Set(texts.map((text) => text.trim().replace(/\s+/g, ' ').toLowerCase()))
-    if (uniqueTexts.size !== 7) {
-      throw httpError('7 texts must all be different, you have duplicates', 400)
+    if (uniqueTexts.size !== schedule.count) {
+      throw httpError(`${schedule.count} texts must all be different, you have duplicates`, 400)
     }
   }
   return {

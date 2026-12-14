@@ -3,7 +3,15 @@ import { pool } from '../db/pool.js'
 const MEMORY_KINDS = new Set(['preference', 'conversation_context', 'project_context', 'task_history', 'agent_history'])
 const MEMORY_TYPES = new Set(['fact', 'preference', 'project', 'lesson-learned', ...MEMORY_KINDS])
 
+function requireUserId(userId) {
+  if (typeof userId !== 'string' || !userId.trim()) {
+    throw Object.assign(new Error('A signed-in user is required to access memory.'), { status: 401 })
+  }
+  return userId
+}
+
 export async function createMemory({ userId, kind, content, source, projectId = null, database = pool }) {
+  requireUserId(userId)
   validateMemory(kind, content)
   if (typeof source !== 'string' || !source.trim() || source.length > 240) {
     throw Object.assign(new Error('A memory source of up to 240 characters is required.'), { status: 400 })
@@ -21,6 +29,7 @@ export async function createMemory({ userId, kind, content, source, projectId = 
 }
 
 export async function updateMemory({ userId, memoryId, kind, content, projectId, database = pool }) {
+  requireUserId(userId)
   const { rows: existing } = await database.query(
     'SELECT kind, content, project_id FROM memory_records WHERE id = $1 AND user_id = $2',
     [memoryId, userId],
@@ -45,6 +54,7 @@ export async function updateMemory({ userId, memoryId, kind, content, projectId,
 }
 
 export async function listMemories(userId, database = pool) {
+  requireUserId(userId)
   const { rows } = await database.query(
     'SELECT id, kind, content, source, project_id, created_at, updated_at FROM memory_records WHERE user_id = $1 ORDER BY updated_at DESC',
     [userId],
@@ -53,11 +63,13 @@ export async function listMemories(userId, database = pool) {
 }
 
 export async function deleteMemory(userId, memoryId, database = pool) {
+  requireUserId(userId)
   const result = await database.query('DELETE FROM memory_records WHERE id = $1 AND user_id = $2', [memoryId, userId])
   return result.rowCount > 0
 }
 
 export async function deleteAllMemories(userId, database = pool) {
+  requireUserId(userId)
   const result = await database.query('DELETE FROM memory_records WHERE user_id = $1', [userId])
   return result.rowCount
 }
