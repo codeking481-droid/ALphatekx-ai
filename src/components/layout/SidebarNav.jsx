@@ -51,7 +51,7 @@ export default function SidebarNav({ onNavigate, onClose, pendingApprovals = 0 }
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-sidebar text-sidebar-foreground">
-      <div className="flex shrink-0 items-center justify-between gap-3 border-b border-border/60 px-5 pb-4 pt-5">
+      <div className="flex shrink-0 items-center justify-between gap-3 border-b border-border/60 px-5 pb-[clamp(0.5rem,1.8dvh,1rem)] pt-[clamp(0.75rem,2.4dvh,1.25rem)]">
         <Brand />
         {onClose && (
           <button
@@ -78,13 +78,13 @@ export default function SidebarNav({ onNavigate, onClose, pendingApprovals = 0 }
                   onClick={onNavigate}
                   aria-current={active ? "page" : undefined}
                   className={cn(
-                    "flex min-h-[52px] items-center gap-4 rounded-2xl px-3.5 py-2.5 text-[17px] font-medium tracking-[-0.01em] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                    "flex min-h-[clamp(44px,6.4dvh,52px)] items-center gap-3.5 rounded-2xl px-3.5 py-2 text-[clamp(15px,2.3dvh,17px)] font-medium tracking-[-0.01em] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
                     active
                       ? "bg-primary/[0.13] text-foreground"
                       : "text-foreground/90 hover:bg-accent/70 hover:text-foreground"
                   )}
                 >
-                  <Icon className="h-[26px] w-[26px] shrink-0 text-primary" strokeWidth={1.65} aria-hidden="true" />
+                  <Icon className="h-[clamp(22px,3.4dvh,26px)] w-[clamp(22px,3.4dvh,26px)] shrink-0 text-primary" strokeWidth={1.65} aria-hidden="true" />
                   <span className="min-w-0 flex-1 truncate">{item.label}</span>
                   {badge !== null && (
                     <span
@@ -101,7 +101,7 @@ export default function SidebarNav({ onNavigate, onClose, pendingApprovals = 0 }
         </ul>
       </nav>
 
-      <div className="shrink-0 px-3 pb-4 pt-2">
+      <div className="shrink-0 px-3 pb-[clamp(0.5rem,1.8dvh,1rem)] pt-2">
         <Link
           to="/settings"
           onClick={onNavigate}

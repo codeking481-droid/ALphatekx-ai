@@ -246,7 +246,7 @@ export default function Composer({
                 type="button"
                 aria-label="More message options"
                 title="More options"
-                className={cn(iconButton, "h-10 w-10 shrink-0 md:hidden")}
+                className={cn(iconButton, "h-10 w-9 shrink-0 min-[420px]:w-10 md:hidden")}
               >
                 <Plus className="h-5 w-5" strokeWidth={1.8} />
               </button>
@@ -309,7 +309,7 @@ export default function Composer({
             onChange={handleInput}
             onKeyDown={handleKeyDown}
             placeholder="Ask Biz anything..."
-            className="max-h-[84px] min-h-11 min-w-0 flex-1 resize-none overflow-y-auto bg-transparent px-1 py-1 text-[16px] leading-[1.5] text-foreground placeholder:text-muted-foreground focus:outline-none md:min-h-12 md:max-h-[220px]"
+            className="max-h-[84px] min-h-11 min-w-0 flex-1 resize-none overflow-y-auto bg-transparent px-0.5 py-1 text-[16px] leading-[1.5] text-foreground placeholder:text-muted-foreground focus:outline-none md:min-h-12 md:max-h-[220px]"
           />
           <button
             type="button"
@@ -318,7 +318,7 @@ export default function Composer({
             title="Dictate a message"
             className={cn(
               iconButton,
-              "h-11 w-11 shrink-0",
+              "h-11 w-10 shrink-0 min-[420px]:w-11",
               listening && "bg-primary/[0.15] text-primary hover:bg-primary/20 hover:text-primary"
             )}
           >
@@ -335,7 +335,7 @@ export default function Composer({
             aria-label="Send message"
             title="Send"
             className={cn(
-              "flex h-[52px] w-[52px] shrink-0 items-center justify-center rounded-full bg-primary text-[#04120b] shadow-[0_10px_28px_-10px_hsl(var(--primary)/0.9)] transition-all hover:brightness-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-45 md:ml-auto md:h-11 md:w-11"
+              "flex h-12 w-12 min-[420px]:h-[52px] min-[420px]:w-[52px] shrink-0 items-center justify-center rounded-full bg-primary text-[#04120b] shadow-[0_10px_28px_-10px_hsl(var(--primary)/0.9)] transition-all hover:brightness-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-45 md:ml-auto md:h-11 md:w-11"
             )}
           >
             {sending ? (

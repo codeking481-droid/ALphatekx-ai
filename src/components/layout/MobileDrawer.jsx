@@ -8,7 +8,7 @@ export default function MobileDrawer({ open, onOpenChange, pendingApprovals = 0 
       <SheetContent
         side="left"
         hideClose
-        className="w-[min(88vw,340px)] max-w-[340px] border-r border-border/70 bg-sidebar p-0 pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] shadow-[24px_0_64px_-24px_rgb(0_0_0/0.9)]"
+        className="w-[min(86vw,340px)] max-w-[340px] border-r border-border/70 bg-sidebar p-0 pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] shadow-[24px_0_64px_-24px_rgb(0_0_0/0.9)]"
       >
         <SheetTitle className="sr-only">Biz navigation</SheetTitle>
         <SheetDescription className="sr-only">

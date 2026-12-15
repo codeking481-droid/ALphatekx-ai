@@ -66,7 +66,7 @@ export default function ChatWelcome({ onPick, userName = "" }) {
   const greeting = greetingForTimezone();
 
   return (
-    <div className="flex w-full flex-col items-center text-center">
+    <div className="biz-welcome">
       <div className="biz-hero" aria-hidden="true">
         <img
           src="/images/biz-avatar.png"
@@ -79,27 +79,27 @@ export default function ChatWelcome({ onPick, userName = "" }) {
         <span className="biz-hero__glow" />
       </div>
 
-      <h1 className="mt-1 max-w-full text-balance font-heading text-[32px] font-semibold leading-[1.12] tracking-[-0.03em] text-foreground sm:text-[44px]">
+      <h1 className="biz-greeting font-heading text-foreground">
         {greeting}
         {firstName ? `, ${firstName}.` : "."}
       </h1>
-      <p className="mt-2.5 text-[17px] leading-relaxed text-muted-foreground sm:text-[20px]">
+      <p className="biz-subtitle text-muted-foreground">
         What should we build today?
       </p>
 
-      <div className="mt-7 grid w-full grid-cols-3 gap-2.5 sm:mt-9 sm:gap-4">
+      <div className="biz-cards">
         {SUGGESTIONS.map(({ label, prompt, icon: Icon }) => (
           <button
             key={label}
             type="button"
             onClick={() => onPick(prompt)}
             aria-label={`${label} — load this prompt into the message box`}
-            className="biz-glass group flex min-h-[168px] flex-col items-center rounded-[22px] px-2.5 pb-5 pt-7 text-center transition-all hover:-translate-y-0.5 hover:border-primary/45 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring sm:min-h-[210px] sm:rounded-[26px] sm:px-4 sm:pb-6 sm:pt-9"
+            className="biz-glass biz-card group flex min-w-0 flex-col items-center text-center transition-all hover:-translate-y-0.5 hover:border-primary/45 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           >
-            <span className="flex h-14 w-14 items-center justify-center rounded-[18px] border border-primary/45 bg-primary/[0.07] text-primary shadow-[inset_0_0_24px_hsl(var(--primary)/0.10)] transition-colors group-hover:bg-primary/[0.13] sm:h-[72px] sm:w-[72px] sm:rounded-[22px]">
-              <Icon className="h-7 w-7 sm:h-9 sm:w-9" strokeWidth={1.9} aria-hidden="true" />
+            <span className="biz-card-icon flex shrink-0 items-center justify-center border border-primary/45 bg-primary/[0.07] text-primary shadow-[inset_0_0_24px_hsl(var(--primary)/0.10)] transition-colors group-hover:bg-primary/[0.13]">
+              <Icon strokeWidth={1.9} aria-hidden="true" />
             </span>
-            <span className="mt-auto whitespace-nowrap pt-8 text-[12px] font-medium leading-snug text-foreground min-[420px]:text-[13px] sm:text-[16px]">
+            <span className="biz-card-label text-foreground">
               {label}
             </span>
           </button>

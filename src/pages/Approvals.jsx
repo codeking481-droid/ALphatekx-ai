@@ -234,7 +234,7 @@ export default function Approvals() {
   ];
 
   return (
-    <div className="mx-auto w-full max-w-3xl px-5 py-8 sm:px-8 sm:py-12">
+    <div className="mx-auto w-full max-w-3xl px-4 py-6 pb-[calc(3rem+env(safe-area-inset-bottom))] sm:px-8 sm:py-12">
       <div className="mb-7 flex items-center gap-3">
         <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-primary/[0.15] text-primary">
           <ShieldCheck className="h-5 w-5" strokeWidth={1.8} />

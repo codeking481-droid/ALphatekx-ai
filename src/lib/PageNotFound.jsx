@@ -8,7 +8,7 @@ export default function PageNotFound() {
   const { data: user } = useQuery({ queryKey: ['user'], queryFn: api.auth.me, retry: false })
 
   return (
-    <div className="min-h-screen flex items-center justify-center p-6 bg-background text-foreground">
+    <div className="min-h-[100dvh] flex items-center justify-center p-6 bg-background text-foreground">
       <div className="max-w-md w-full text-center space-y-6">
         <div className="space-y-2">
           <h1 className="text-7xl font-light text-muted-foreground/50">404</h1>

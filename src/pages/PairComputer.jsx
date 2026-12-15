@@ -91,7 +91,7 @@ export default function PairComputer() {
 
 function PairLayout({ children }) {
   return (
-    <main className="flex min-h-screen items-center justify-center bg-background px-5 py-10 text-foreground">
+    <main className="flex min-h-[100dvh] items-center justify-center bg-background px-5 py-10 text-foreground">
       <section className="w-full max-w-md rounded-2xl border border-border bg-card p-6 shadow-sm sm:p-8">
         {children}
       </section>

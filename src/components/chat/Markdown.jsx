@@ -26,7 +26,7 @@ export default function Markdown({ content, className, enableCodePreview = false
           li: ({ children }) => <li className="pl-0.5">{children}</li>,
           table: ({ children }) => (
             <div className="mb-4 max-w-full overflow-x-auto rounded-xl border border-border/70 last:mb-0">
-              <table className="w-full min-w-[32rem] border-collapse text-left text-[13px] leading-relaxed">
+              <table className="w-full border-collapse text-left text-[12.5px] leading-relaxed sm:text-[13px]">
                 {children}
               </table>
             </div>
@@ -35,10 +35,10 @@ export default function Markdown({ content, className, enableCodePreview = false
           tbody: ({ children }) => <tbody className="divide-y divide-border/60">{children}</tbody>,
           tr: ({ children }) => <tr className="transition-colors hover:bg-accent/50">{children}</tr>,
           th: ({ children }) => (
-            <th className="border-b border-border/70 px-3 py-2.5 font-semibold">{children}</th>
+            <th className="break-words border-b border-border/70 px-2 py-2 font-semibold sm:px-3 sm:py-2.5">{children}</th>
           ),
           td: ({ children }) => (
-            <td className="border-b border-border/50 px-3 py-2.5 align-top last:border-b-0">{children}</td>
+            <td className="break-words border-b border-border/50 px-2 py-2 align-top last:border-b-0 sm:px-3 sm:py-2.5">{children}</td>
           ),
           h1: ({ children }) => (
             <h3 className="mb-2 mt-5 text-[17px] font-semibold tracking-tight text-foreground first:mt-0">
@@ -94,7 +94,7 @@ export default function Markdown({ content, className, enableCodePreview = false
             </code>
           ),
           pre: ({ children }) => (
-            <pre className="mb-3 overflow-x-auto rounded-xl border border-border/80 bg-card/70 p-4 text-[13px] leading-6 last:mb-0">
+            <pre className="mb-3 overflow-x-auto whitespace-pre-wrap break-words rounded-xl border border-border/80 bg-card/70 p-3 text-[12.5px] leading-6 last:mb-0 sm:p-4 sm:text-[13px]">
               {children}
             </pre>
           ),

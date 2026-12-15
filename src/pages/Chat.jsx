@@ -786,7 +786,7 @@ export default function Chat() {
   );
 
   const footnote = (
-    <p className="mt-3 text-center text-[11px] text-muted-foreground/60">
+    <p className="biz-footnote text-center text-[11px] text-muted-foreground/60">
       Biz can make mistakes. Check important information.
     </p>
   );
@@ -819,8 +819,8 @@ export default function Chat() {
       {isEmpty ? (
         <div className="flex min-h-0 flex-1 flex-col">
           <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
-            <div className="mx-auto flex min-h-full w-full max-w-3xl flex-col px-5 pb-2 pt-1 sm:px-8 sm:pt-4">
-              <div className="flex flex-1 flex-col justify-start py-2 sm:justify-center">
+            <div className="mx-auto flex h-full min-h-0 w-full max-w-3xl flex-col px-4 pb-1 pt-0 sm:px-8">
+              <div className="flex min-h-0 flex-1 flex-col">
                 <ChatWelcome
                   userName={user?.full_name || user?.name || ""}
                   onPick={(prompt) => {
@@ -837,7 +837,7 @@ export default function Chat() {
           </div>
 
           <div className="shrink-0 bg-gradient-to-t from-background via-background to-background/0">
-            <div className="mx-auto w-full max-w-3xl px-4 pb-[calc(0.75rem+env(safe-area-inset-bottom))] pt-3 sm:px-8 sm:pb-5">
+            <div className="mx-auto w-full max-w-3xl px-3 pb-[calc(0.5rem+env(safe-area-inset-bottom))] pt-2 sm:px-8 sm:pb-[calc(1rem+env(safe-area-inset-bottom))]">
               {errorBanner}
               {composer}
               {footnote}
@@ -847,7 +847,7 @@ export default function Chat() {
       ) : (
         <>
           <div ref={scrollRef} className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
-            <div className="mx-auto w-full max-w-3xl px-4 pb-8 pt-6 sm:px-8 sm:pb-10 sm:pt-10">
+            <div className="mx-auto w-full max-w-3xl px-3.5 pb-6 pt-4 sm:px-8 sm:pb-10 sm:pt-8">
               {loading ? (
                 <div className="flex items-center justify-center py-24 text-muted-foreground">
                   <Loader2 className="h-5 w-5 animate-spin" strokeWidth={1.8} />
@@ -923,7 +923,7 @@ export default function Chat() {
           </div>
 
           <div className="shrink-0 bg-gradient-to-t from-background via-background to-background/0">
-            <div className="mx-auto w-full max-w-3xl px-4 pb-[calc(0.75rem+env(safe-area-inset-bottom))] sm:px-8 sm:pb-5">
+            <div className="mx-auto w-full max-w-3xl px-3 pb-[calc(0.5rem+env(safe-area-inset-bottom))] pt-1 sm:px-8 sm:pb-[calc(1rem+env(safe-area-inset-bottom))]">
               {clarificationQuestions.length > 0 && !sending && (
                 <QuestionCard
                   key={latestAssistant.id}

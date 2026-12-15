@@ -18,7 +18,7 @@ export default function TopBar({ onMenu, pendingApprovals = 0 }) {
   const email = user?.email || "";
 
   return (
-    <header className="flex h-[calc(4.25rem+env(safe-area-inset-top))] shrink-0 items-center justify-between gap-3 px-4 pt-[env(safe-area-inset-top)] sm:px-6 lg:h-[4.5rem] lg:border-b lg:border-border/50">
+    <header className="flex h-[calc(clamp(3.5rem,8.5dvh,4.25rem)+env(safe-area-inset-top))] shrink-0 items-center justify-between gap-2 pl-[max(1rem,env(safe-area-inset-left))] pr-[max(1rem,env(safe-area-inset-right))] pt-[env(safe-area-inset-top)] sm:gap-3 sm:px-6 lg:h-[4.5rem] lg:border-b lg:border-border/50">
       <button
         type="button"
         onClick={onMenu}

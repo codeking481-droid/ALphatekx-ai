@@ -97,7 +97,7 @@ export default function MessageItem({ message, onApprovalDecision, onApprovalEdi
             </div>
           )}
           {message.content && (
-            <div className="whitespace-pre-wrap break-words rounded-[26px] bg-[#262a31] px-5 py-3.5 text-[16px] leading-[1.45] text-white shadow-[0_16px_36px_-24px_rgb(0_0_0/0.9)] sm:text-[17px]">
+            <div className="whitespace-pre-wrap break-words rounded-[26px] bg-[#262a31] px-4 py-3 sm:px-5 sm:py-3.5 text-[16px] leading-[1.45] text-white shadow-[0_16px_36px_-24px_rgb(0_0_0/0.9)] sm:text-[17px]">
               {message.content}
             </div>
           )}
@@ -108,7 +108,7 @@ export default function MessageItem({ message, onApprovalDecision, onApprovalEdi
 
   return (
     <div className={`${animateIn ? "chat-message-enter " : ""}group relative`}>
-      <div className="min-w-0 pt-px pr-8">
+      <div className="min-w-0 pt-px pr-1 sm:pr-8">
         {usedSkill && (
           <span className="mb-2 inline-flex items-center gap-1.5 rounded-full border border-primary/20 bg-primary/[0.06] px-2.5 py-1 text-[11px] font-medium text-primary">
             <Sparkles className="h-3 w-3" strokeWidth={1.8} />
@@ -191,7 +191,7 @@ export default function MessageItem({ message, onApprovalDecision, onApprovalEdi
         type="button"
         onClick={copy}
         aria-label="Copy reply"
-        className="absolute -top-1 right-0 flex h-7 w-7 items-center justify-center rounded-md text-muted-foreground opacity-0 transition-opacity hover:bg-accent hover:text-foreground focus:opacity-100 group-hover:opacity-100"
+        className="absolute -top-1 right-0 hidden h-8 w-8 sm:flex items-center justify-center rounded-md text-muted-foreground opacity-0 transition-opacity hover:bg-accent hover:text-foreground focus:opacity-100 group-hover:opacity-100"
       >
         {copied ? (
           <Check className="h-3.5 w-3.5" strokeWidth={2} />
