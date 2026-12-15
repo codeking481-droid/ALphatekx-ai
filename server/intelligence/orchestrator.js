@@ -5,7 +5,7 @@ import { audit } from '../observability/audit.js'
 import { getSpecialistAttemptLimit, runSpecialistTask } from '../agents/specialist-runner.js'
 import { getAttachmentText } from '../files/service.js'
 import { retrieveContext } from './context.js'
-import { createLinkedInPostObjective, parseObjectiveSpec, understandObjective } from './objective.js'
+import { createDirectResponseObjective, createLinkedInPostObjective, parseObjectiveSpec, understandObjective } from './objective.js'
 import { createMotionGraphicsPlan, createPlanGraph, recoverPlanGraph } from './planner.js'
 import { selectProvider } from './provider-selector.js'
 import { evaluateProviderResult } from './result-evaluator.js'
@@ -672,6 +672,55 @@ export async function processChatRequest({
       contextMessages = budgeted.messages
     }
   }
+  // Deterministic objective bypass: chat/planning/writing/clarify requests
+  // with no attachment and no LinkedIn/schedule/explicit-tool/media/image/MCP
+  // (or automation/animation/HTML/browser/skill) intent are direct responses.
+  // Constructing the objective locally skips the understandObjective model
+  // call, which otherwise carries the huge context plus every tool
+  // description and can hang a simple planning prompt for >100s before the
+  // planner/execution stages even start. scheduleIntent and
+  // linkedinPostIntent are both parsed above this point, so they are safe to
+  // gate on. The deterministic parsers below (Gmail, calendar, sheets, web
+  // search, Drive, coder, time) still run afterwards and mutate this
+  // objective to planningRequired when they match, so tool-bound requests
+  // that classify as chat still reach their tools.
+  const directIntent = classifyIntent(intentMessage)
+  // Explicit research/search or artifact-creation wording is a tool request
+  // even when it classifies as chat ("research this app", "find the docs",
+  // "create a PDF"): the model objective is what plans the search/file tool,
+  // so these must not bypass. Conservative on purpose — a false positive
+  // only costs the old understanding call, never a wrong direct answer.
+  const explicitResearchOrArtifactRequest =
+    /\b(?:research|search|look\s?up|google|browse|find)\b/i.test(intentMessage) ||
+    /\b(?:create|make|build|generate|produce|export)\b[\s\S]{0,60}\b(?:file|document|spreadsheet|presentation|pdf|docx|xlsx|csv)\b/i.test(intentMessage)
+  const directObjectiveBypass = ['chat', 'planning', 'writing', 'clarify'].includes(directIntent.kind) &&
+    !explicitResearchOrArtifactRequest &&
+    !attachments.length &&
+    !attachmentContext &&
+    !linkedinPostIntent &&
+    !scheduleIntent &&
+    !scheduleCorrection &&
+    !continuingLinkedInTask &&
+    !explicitToolRequest.isExplicit &&
+    !explicitMcpRequest &&
+    !mediaIntent &&
+    !selectedMediaTools.length &&
+    !requestedMcpTools.length &&
+    !imageGenerationRequest &&
+    !isImageConfigurationOnly(intentMessage) &&
+    !automationCreateRequest &&
+    !generatedAnimationRequest &&
+    !htmlArtifactRequest &&
+    !bizBrowserIntent &&
+    !compositeBizTaskRequested &&
+    !selectedSkill &&
+    !requestedSkillName &&
+    !clarificationAnswers.length
+  if (directObjectiveBypass) {
+    log('info', 'routing.direct_objective_bypass', {
+      requestId, kind: directIntent.kind, reason: directIntent.reason,
+    })
+  }
   const understanding = scheduleCorrection
     ? {
         objective: createLinkedInPostObjective({ hasText: true, exactText: true }),
@@ -708,6 +757,19 @@ export async function processChatRequest({
         objective: createLinkedInPostObjective({
           hasText: linkedinPostIntent.kind !== 'missing_text',
           exactText: linkedinPostIntent.kind === 'post',
+        }),
+        provider,
+        model: provider.model,
+        usage: null,
+        fallbackUsed: false,
+        objectiveFallback: false,
+      }
+    : directObjectiveBypass
+    ? {
+        objective: createDirectResponseObjective(intentMessage, {
+          clarificationQuestion: directIntent.needsClarification
+            ? directIntent.clarificationQuestion
+            : null,
         }),
         provider,
         model: provider.model,
@@ -1142,12 +1204,21 @@ export async function processChatRequest({
       if (!taskSpecificToolIds.has(tool.id)) allowedToolIds.push(tool.id)
     }
   }
-  const requestTools = objective.planningRequired
-    ? registeredTools.filter(({ id }) => allowedToolIds.includes(id))
-    : registeredTools
+  // Direct responses (no planning, no external action) get no tools at all:
+  // previously they received every registered tool with full descriptions,
+  // which bloated the synthesis prompt for a plain chat/planning/writing
+  // answer. Keep only the available tool names, short, for reference.
+  const directResponse = !objective.planningRequired && !objective.requiresExternalAction
+  const requestTools = directResponse
+    ? []
+    : objective.planningRequired
+      ? registeredTools.filter(({ id }) => allowedToolIds.includes(id))
+      : registeredTools
   contextMessages.push({
     role: 'system',
-    content: `Connected and available tools:\nTools available: ${formatAvailableTools(registeredTools)}\n\nTools enabled for this request (only use tools from this subset):\n${requestTools.map(({ id, name, description, whenToUse, readOnly, needsApproval }) => `- ${id} (${name}; when to use: ${whenToUse}; read-only: ${readOnly}; needs approval: ${needsApproval}): ${description}`).join('\n')}\n\nWhen filling a selected tool's schema, extract only the task-relevant details. Remove conversational setup, tool-selection wording, and unrelated provider/API-key status from free-text arguments. Never invent credentials or pass secrets unless the user explicitly supplied a schema-required value for the requested operation.`,
+    content: directResponse
+      ? `No tools are needed for this direct response. Answer the user directly and do not claim any tool was used or any external action was taken. Available tool names (reference only, not enabled for this request): ${registeredTools.map(({ name }) => name).join(', ') || 'none'}.`
+      : `Connected and available tools:\nTools available: ${formatAvailableTools(registeredTools)}\n\nTools enabled for this request (only use tools from this subset):\n${requestTools.map(({ id, name, description, whenToUse, readOnly, needsApproval }) => `- ${id} (${name}; when to use: ${whenToUse}; read-only: ${readOnly}; needs approval: ${needsApproval}): ${description}`).join('\n')}\n\nWhen filling a selected tool's schema, extract only the task-relevant details. Remove conversational setup, tool-selection wording, and unrelated provider/API-key status from free-text arguments. Never invent credentials or pass secrets unless the user explicitly supplied a schema-required value for the requested operation.`,
   })
   {
     const budgeted = budgetContextMessages(contextMessages, { query: intentMessage })

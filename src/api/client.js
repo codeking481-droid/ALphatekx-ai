@@ -2,28 +2,141 @@ const API_BASE_URL = import.meta.env?.PROD
   ? ''
   : (import.meta.env?.VITE_API_URL || '').replace(/\/+$/, '')
 
+const GENERIC_SERVER_MESSAGE = 'The request could not be completed.'
+const RETRYABLE_STATUSES = new Set([408, 425, 429, 500, 502, 503, 504, 524])
+
+// Plain-language error for the UI: what happened (reason), what Biz tried,
+// and what to do next. A real server message is always preserved verbatim;
+// only a missing/generic one is replaced by the status mapping. Never
+// returns the generic "The request could not be completed."
+export function describeApiError({ status = null, serverMessage = null, code = null } = {}) {
+  const cleanServerMessage = typeof serverMessage === 'string' ? serverMessage.trim() : ''
+  const retryable = status === null ? true : RETRYABLE_STATUSES.has(status)
+  if (cleanServerMessage && cleanServerMessage !== GENERIC_SERVER_MESSAGE) {
+    return { message: cleanServerMessage, code: code || (status ? `http_${status}` : 'request_failed'), retryable }
+  }
+  const busy = (detail) => ({
+    message: `Biz's server lanes are busy or restarting right now (${detail}). I tried to reach Biz and it did not answer in time. Wait a moment, then tap Retry — your message is kept.`,
+    code: code || `http_${status}`,
+    retryable: true,
+  })
+  switch (status) {
+    case 524: return busy('error 524, the server took too long to respond')
+    case 504: return busy('error 504, the server timed out')
+    case 502: return busy('error 502, the server lane dropped the request')
+    case 503: return busy('error 503, the service is temporarily unavailable')
+    case 500:
+      return {
+        message: 'Biz hit an internal error on the server (error 500). I tried to complete your request and the server failed partway. Tap Retry in a moment; if it keeps happening, tell Biz what you asked for so it can be checked.',
+        code: code || 'http_500',
+        retryable: true,
+      }
+    case 429:
+      return {
+        message: 'Biz is at its request limit for the moment (error 429). I tried to send your request and was told to slow down. Wait for the countdown, then tap Retry.',
+        code: code || 'http_429',
+        retryable: true,
+      }
+    case 408:
+      return {
+        message: 'The request timed out before Biz answered (error 408). I tried to reach Biz and waited, but no reply came. Check your connection, then tap Retry.',
+        code: code || 'http_408',
+        retryable: true,
+      }
+    case 401:
+      return {
+        message: 'Your session has expired or you are not signed in (error 401). I tried to send your request and Biz asked for sign-in first. Sign in again, then resend.',
+        code: code || 'http_401',
+        retryable: false,
+      }
+    case 403:
+      return {
+        message: 'Biz refused that request (error 403) — this account is not allowed to do it. I tried and was turned away. Check the account or connection involved, then try again.',
+        code: code || 'http_403',
+        retryable: false,
+      }
+    case 404:
+      return {
+        message: 'Biz could not find what that request pointed at (error 404). I tried to load it and it was not there. Refresh the page; if it is still missing, it may have been removed.',
+        code: code || 'http_404',
+        retryable: false,
+      }
+    case 400:
+    case 422:
+      return {
+        message: `Biz rejected that request as invalid (error ${status}). I tried to send it and the server would not accept it as-is. Check what you entered, adjust it, then send again.`,
+        code: code || `http_${status}`,
+        retryable: false,
+      }
+    default:
+      if (status && status >= 500) return busy(`error ${status}`)
+      return {
+        message: status
+          ? `Biz returned an unexpected error (error ${status}). I tried to complete your request and it did not go through. Tap Retry; if it repeats, note the error number.`
+          : 'Something went wrong before Biz could answer. I tried to send your request and got no usable reply. Check your connection, then tap Retry.',
+        code: code || (status ? `http_${status}` : 'request_failed'),
+        retryable,
+      }
+  }
+}
+
+// Network-level failure (fetch itself threw): no HTTP status exists.
+export function describeNetworkError(error) {
+  if (error?.name === 'TimeoutError') {
+    return {
+      message: 'Biz took too long to answer and the request timed out. I tried to reach Biz and waited, but no reply came. Wait a moment, then tap Retry — your message is kept.',
+      code: 'timeout',
+      retryable: true,
+    }
+  }
+  return {
+    message: 'I could not reach Biz — the connection dropped, or the server is offline. I tried to send your request and got no answer at all. Check your internet connection, then tap Retry — your message is kept.',
+    code: 'network_unreachable',
+    retryable: true,
+  }
+}
+
+function toApiError(described, extra = {}) {
+  return Object.assign(new Error(described.message), {
+    code: described.code,
+    retryable: described.retryable,
+    ...extra,
+  })
+}
+
 async function request(path, options = {}) {
   const headers = new Headers(options.headers || {})
   if (options.body && !(options.body instanceof FormData)) headers.set('Content-Type', 'application/json')
-  const response = await fetch(`${API_BASE_URL}${path}`, {
-    credentials: 'include',
-    ...options,
-    headers,
-    body: options.body && !(options.body instanceof FormData) ? JSON.stringify(options.body) : options.body,
-  })
+  let response
+  try {
+    response = await fetch(`${API_BASE_URL}${path}`, {
+      credentials: 'include',
+      ...options,
+      headers,
+      body: options.body && !(options.body instanceof FormData) ? JSON.stringify(options.body) : options.body,
+    })
+  } catch (error) {
+    // Caller-initiated aborts (job polling, unmount) keep their identity.
+    if (error?.name === 'AbortError') throw error
+    throw toApiError(describeNetworkError(error), { status: null, cause: error })
+  }
   if (response.status === 204) return null
   const data = await response.json().catch(() => ({}))
   if (!response.ok) {
-    const error = Object.assign(
-      new Error(data.error || data.message || 'The request could not be completed.'),
+    throw toApiError(
+      describeApiError({
+        status: response.status,
+        serverMessage: data.error || data.message || null,
+        code: typeof data.code === 'string' ? data.code : null,
+      }),
       {
         status: response.status,
         upstreamStatus: data.upstreamStatus || null,
         retryAfterSeconds: Number.isFinite(data.retryAfterSeconds) ? data.retryAfterSeconds : null,
         retryAt: typeof data.retryAt === 'string' ? data.retryAt : null,
+        requestId: typeof data.requestId === 'string' ? data.requestId : null,
       },
     )
-    throw error
   }
   return data
 }
@@ -142,7 +255,10 @@ export const api = {
       })
       if (!response.ok) {
         const data = await response.json().catch(() => ({}))
-        throw new Error(data.error || 'The guest file could not be loaded.')
+        throw toApiError(
+          describeApiError({ status: response.status, serverMessage: data.error || data.message || null }),
+          { status: response.status },
+        )
       }
       return response.blob()
     },

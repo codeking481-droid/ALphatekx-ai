@@ -1,6 +1,12 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { invokeFallbackChain, formatFallbackTrace, freeQuotaFailureMessage } from './fallback-chain.js'
+import {
+  invokeFallbackChain,
+  formatFallbackTrace,
+  freeQuotaFailureMessage,
+  localFallbackProvider,
+  PROVIDER_CONTEXT_CAPS,
+} from './fallback-chain.js'
 import { ProviderError } from './errors.js'
 import { parsePlanGraph } from '../intelligence/plan-graph.js'
 import { getTool } from '../tools/registry.js'
@@ -576,4 +582,186 @@ test('fallback results never expose provider secrets', async () => {
 
   assert.equal(JSON.stringify(result).includes(secret), false)
   assert.equal(formatFallbackTrace(result.fallbackTrace).includes(secret), false)
+})
+
+const totalChars = (messages) => messages.reduce(
+  (sum, message) => sum + (typeof message.content === 'string' ? message.content.length : 0),
+  0,
+)
+const longMessages = () => [
+  { role: 'system', content: `System context. ${'s'.repeat(30_000)}` },
+  { role: 'user', content: `Explain this in detail. ${'u'.repeat(30_000)}` },
+]
+const noDb = { database: { query: async () => ({ rowCount: 1 }) } }
+
+test('each lane receives context within its own per-provider cap', async () => {
+  const received = {}
+  const failing = (id, name) => mockProvider(id, name, ({ messages }) => {
+    received[id] = totalChars(messages)
+    throw new ProviderError(`${name} unavailable`, {
+      provider: id, retryable: false, upstreamStatus: 401, status: 502,
+    })
+  })
+  const ollama = mockProvider('ollama', 'Ollama', ({ messages }) => {
+    received.ollama = totalChars(messages)
+    return { text: 'Ollama answer' }
+  })
+  const providers = [
+    failing('groq', 'Groq'),
+    failing('gemini', 'Google Gemini'),
+    failing('openrouter', 'OpenRouter'),
+    failing('worker1', 'AI Worker 1'),
+    failing('worker2', 'AI Worker 2'),
+    failing('workers_ai', 'Cloudflare Workers AI'),
+    ollama,
+  ]
+  const result = await invokeFallbackChain(
+    mockRegistry(providers), providers[0], longMessages(), noDb,
+  )
+  assert.equal(result.provider.id, 'ollama')
+  assert.ok(received.groq <= PROVIDER_CONTEXT_CAPS.groq, `groq got ${received.groq}`)
+  assert.ok(received.gemini <= PROVIDER_CONTEXT_CAPS.gemini, `gemini got ${received.gemini}`)
+  assert.ok(received.openrouter <= PROVIDER_CONTEXT_CAPS.openrouter, `openrouter got ${received.openrouter}`)
+  assert.ok(received.worker1 <= PROVIDER_CONTEXT_CAPS.worker1, `worker1 got ${received.worker1}`)
+  assert.ok(received.worker2 <= PROVIDER_CONTEXT_CAPS.worker2, `worker2 got ${received.worker2}`)
+  assert.ok(received.workers_ai <= 32_000, `workers_ai got ${received.workers_ai}`)
+  assert.ok(received.ollama <= PROVIDER_CONTEXT_CAPS.ollama, `ollama got ${received.ollama}`)
+})
+
+test('a Groq 413 retries once at half the total budget', async () => {
+  const received = []
+  const groq = mockProvider('groq', 'Groq', ({ messages }) => {
+    received.push(totalChars(messages))
+    if (received.length === 1) {
+      throw new ProviderError('Payload too large', {
+        provider: 'groq', retryable: true, upstreamStatus: 413, status: 503, code: 'payload_too_large',
+      })
+    }
+    return { text: 'Recovered after shrinking' }
+  })
+  const result = await invokeFallbackChain(mockRegistry([groq]), groq, longMessages(), noDb)
+  assert.equal(result.result.text, 'Recovered after shrinking')
+  assert.equal(received.length, 2)
+  assert.ok(received[0] <= 16_000, `first attempt got ${received[0]}`)
+  assert.ok(received[1] <= 8_000, `413 retry got ${received[1]}`)
+})
+
+test('invalid JSON retries at half the total budget', async () => {
+  const received = []
+  const groq = mockProvider('groq', 'Groq', ({ messages }) => {
+    received.push(totalChars(messages))
+    return received.length === 1 ? { text: 'not json' } : { text: '{"goal":"Reply"}' }
+  })
+  const result = await invokeFallbackChain(mockRegistry([groq]), groq, longMessages(), {
+    ...noDb,
+    jsonSchema: { type: 'OBJECT' },
+  })
+  assert.equal(JSON.parse(result.result.text).goal, 'Reply')
+  assert.equal(received.length, 2)
+  assert.ok(received[0] <= 16_000, `first attempt got ${received[0]}`)
+  assert.ok(received[1] <= 8_000, `invalid-json retry got ${received[1]}`)
+})
+
+test('lanes are skipped once under 4000ms of the deadline remains', async () => {
+  const calls = []
+  const groq = mockProvider('groq', 'Groq', async () => {
+    calls.push('groq')
+    await new Promise((resolve) => { setTimeout(resolve, 300) })
+    throw new ProviderError('Groq unavailable', {
+      provider: 'groq', retryable: false, upstreamStatus: 401, status: 502,
+    })
+  })
+  const gemini = mockProvider('gemini', 'Google Gemini', () => {
+    calls.push('gemini')
+    return { text: 'Gemini answer' }
+  })
+  const result = await invokeFallbackChain(
+    mockRegistry([groq, gemini]), groq,
+    [{ role: 'user', content: 'Explain this example.' }],
+    { ...noDb, deadlineMs: 4_200 },
+  )
+  assert.deepEqual(calls, ['groq'])
+  assert.equal(result.provider.id, 'local-fallback')
+  assert.ok(result.fallbackTrace.some(
+    (item) => item.provider === 'gemini' && item.status === 'skipped' && item.reason === 'deadline',
+  ))
+  assert.match(formatFallbackTrace(result.fallbackTrace), /Google Gemini skipped \(deadline\)/)
+})
+
+test('Ollama needs over 8000ms left, other lanes still run below that', async () => {
+  const calls = []
+  const ollama = mockProvider('ollama', 'Ollama', () => {
+    calls.push('ollama')
+    return { text: 'Ollama answer' }
+  })
+  const groq = mockProvider('groq', 'Groq', () => {
+    calls.push('groq')
+    return { text: 'Groq answer' }
+  })
+  const result = await invokeFallbackChain(
+    mockRegistry([ollama, groq]), ollama,
+    [{ role: 'user', content: 'Explain this example.' }],
+    { ...noDb, deadlineMs: 7_000 },
+  )
+  assert.deepEqual(calls, ['groq'])
+  assert.equal(result.result.text, 'Groq answer')
+  assert.ok(result.fallbackTrace.some(
+    (item) => item.provider === 'ollama' && item.status === 'skipped' && item.reason === 'deadline',
+  ))
+})
+
+test('Ollama runs when over 8000ms of the deadline remains', async () => {
+  const groq = mockProvider('groq', 'Groq', () => {
+    throw new ProviderError('Groq unavailable', {
+      provider: 'groq', retryable: false, upstreamStatus: 401, status: 502,
+    })
+  })
+  const ollama = mockProvider('ollama', 'Ollama', () => ({ text: 'Ollama answer' }))
+  const result = await invokeFallbackChain(
+    mockRegistry([groq, ollama]), groq,
+    [{ role: 'user', content: 'Explain this example.' }],
+    { ...noDb, deadlineMs: 9_000 },
+  )
+  assert.equal(result.provider.id, 'ollama')
+  assert.equal(result.result.text, 'Ollama answer')
+})
+
+test('a hanging lane is cut off at the remaining deadline, not left hanging', async () => {
+  const calls = []
+  const groq = mockProvider('groq', 'Groq', () => {
+    calls.push('groq')
+    return new Promise(() => {}) // ignores its abort signal entirely
+  })
+  const gemini = mockProvider('gemini', 'Google Gemini', () => {
+    calls.push('gemini')
+    return { text: 'Gemini answer' }
+  })
+  const startedAt = Date.now()
+  const result = await invokeFallbackChain(
+    mockRegistry([groq, gemini]), groq,
+    [{ role: 'user', content: 'Explain this example.' }],
+    { ...noDb, deadlineMs: 4_300 },
+  )
+  const elapsed = Date.now() - startedAt
+  assert.deepEqual(calls, ['groq'])
+  assert.equal(result.provider.id, 'local-fallback')
+  assert.ok(elapsed >= 4_000 && elapsed < 6_500, `elapsed ${elapsed}ms`)
+  assert.ok(result.fallbackTrace.some(
+    (item) => item.provider === 'groq' && item.status === 'failed' && item.code === 'provider_timeout',
+  ))
+})
+
+test('localFallbackProvider.generate returns honest local text', async () => {
+  assert.equal(typeof localFallbackProvider.generate, 'function')
+  const greeting = await localFallbackProvider.generate({
+    messages: [{ role: 'user', content: 'hi' }],
+  })
+  assert.equal(greeting.text, 'Hello, how can I help you today?')
+  assert.equal(greeting.usage, null)
+  const unavailable = await localFallbackProvider.generate({
+    messages: [{ role: 'user', content: 'Explain the latest changes in quantum networking.' }],
+  })
+  assert.match(unavailable.text, /AI service unavailable/i)
+  assert.match(unavailable.text, /No action was completed/i)
+  assert.doesNotMatch(unavailable.text, /quantum networking/)
 })

@@ -1058,13 +1058,21 @@ function allowListedToolSkill(toolId) {
   }]
 }
 
-test('clear requests use ObjectiveSpec and skip planning and research', async () => {
+test('clear requests skip understanding, planning and research with a local objective', async () => {
   const database = createDatabase()
   const { registry, calls } = createRegistry()
 
   const result = await request({ database, registry, message: 'What is a database index?' })
 
-  assert.deepEqual(calls.map(({ stage }) => stage), ['understanding', 'synthesis'])
+  // Deterministic objective bypass: one direct synthesis call, no
+  // understandObjective model call and no planner/execution stages.
+  assert.deepEqual(calls.map(({ stage }) => stage), ['synthesis'])
+  const synthesisPrompt = calls[0].messages.map(({ content }) => content).join('\n')
+  assert.match(synthesisPrompt, /No tools are needed for this direct response/)
+  assert.doesNotMatch(synthesisPrompt, /Tools enabled for this request/)
+  assert.doesNotMatch(synthesisPrompt, /when to use:/)
+  assert.match(synthesisPrompt, /"planningRequired":false/)
+  assert.match(synthesisPrompt, /"requiresExternalAction":false/)
   assert.equal(result.skill, null)
   assert.equal(database.state.persistedMessages[1].metadata.skill, null)
   assert.equal(database.state.agentRuns.length, 0)
@@ -1072,6 +1080,27 @@ test('clear requests use ObjectiveSpec and skip planning and research', async ()
   assert.equal(database.state.persistedMessages[1].content, result.reply)
   assert.equal(database.state.auditEvents.length, 1)
   assert.equal(database.state.commits, 1)
+})
+
+test('planning prompts answer directly without understanding, planner or tool descriptions', async () => {
+  const database = createDatabase()
+  const { registry, calls } = createRegistry()
+
+  const result = await request({
+    database,
+    registry,
+    message: 'Plan my work week: I run a small shop, want deep work in the mornings, and need a daily plan with priorities.',
+  })
+
+  assert.equal(result.reply, 'Here is the requested response.')
+  assert.deepEqual(calls.map(({ stage }) => stage), ['synthesis'])
+  assert.equal(database.state.agentRuns.length, 0)
+  assert.equal(database.state.toolExecutions.length, 0)
+  const synthesisPrompt = calls[0].messages.map(({ content }) => content).join('\n')
+  assert.match(synthesisPrompt, /No tools are needed for this direct response/)
+  assert.doesNotMatch(synthesisPrompt, /Tools enabled for this request/)
+  assert.doesNotMatch(synthesisPrompt, /when to use:/)
+  assert.match(synthesisPrompt, /"goal":"Plan my work week/)
 })
 
 test('uploaded text attachments reach Biz as extracted user context', async () => {
@@ -1168,12 +1197,12 @@ test('general creative requests are answered directly without an unnecessary too
     const result = await request({ database, registry, message })
 
     assert.equal(result.reply, response)
-    assert.equal(calls.some(({ stage }) => stage === 'planning'), false)
+    assert.deepEqual(calls.map(({ stage }) => stage), ['synthesis'])
     assert.equal(database.state.toolExecutions.length, 0)
-    const understanding = calls.find(({ stage }) => stage === 'understanding')
-    const objectivePrompt = understanding.messages[0].content
-    assert.doesNotMatch(objectivePrompt, /"id":"gmail_send"/)
-    assert.match(objectivePrompt, /"id":"motion_graphics_create"/)
+    const synthesisPrompt = calls[0].messages.map(({ content }) => content).join('\n')
+    assert.match(synthesisPrompt, /No tools are needed for this direct response/)
+    assert.doesNotMatch(synthesisPrompt, /"id":"gmail_send"/)
+    assert.doesNotMatch(synthesisPrompt, /when to use:/)
   }
 })
 
@@ -2696,7 +2725,7 @@ test('invalid specialist JSON gets one repair attempt before task completion', a
   const result = await request({
     database,
     registry,
-    message: 'Analyze this request carefully.',
+    message: 'Publish the analysis of this request carefully.',
     skillResolver: async () => [],
   })
 
@@ -3003,7 +3032,7 @@ test('multiple deliverables create independent tasks and explicit dependent task
   await request({
     database,
     registry,
-    message: 'Prepare a phased launch plan with audience, budget, owners, milestones, risks, and measurable criteria.',
+    message: 'Publish a phased launch plan with audience, budget, owners, milestones, risks, and measurable criteria.',
   })
 
   assert.deepEqual(calls.map(({ stage }) => stage).sort(), [
@@ -3059,7 +3088,7 @@ test('a one-task plan is dispatched to one bounded specialist before synthesis',
     },
   })
 
-  const result = await request({ database, registry, message: 'Analyze this metric.' })
+  const result = await request({ database, registry, message: 'Publish the analysis of this metric.' })
 
   assert.equal(result.execution.status, 'completed')
   assert.deepEqual(calls.map(({ stage }) => stage).sort(), ['understanding', 'planning', 'task_execution', 'task_verification', 'synthesis'].sort())
@@ -3087,7 +3116,7 @@ test('independent planned tasks are both dispatched and remain independently tra
     },
   })
 
-  const result = await request({ database, registry, message: 'Analyze both items independently.' })
+  const result = await request({ database, registry, message: 'Publish the analysis of both items independently.' })
 
   assert.equal(result.execution.status, 'completed')
   assert.equal(calls.filter(({ stage }) => stage === 'task_execution').length, 2)
@@ -3099,7 +3128,7 @@ test('ambiguous, conflicting, and missing-source requests stop before planning',
   const cases = [
     {
       name: 'ambiguous objective',
-      message: 'Can you make this better?',
+      message: 'Publish this and make it better?',
       objective: objective({
         missingInformation: [{
           item: 'The item to improve',
@@ -3113,7 +3142,7 @@ test('ambiguous, conflicting, and missing-source requests stop before planning',
     },
     {
       name: 'conflicting requirements',
-      message: 'Write a report under 100 words and at least 500 words.',
+      message: 'Publish a report under 100 words and at least 500 words.',
       objective: objective({
         ambiguities: [{
           kind: 'conflict',
@@ -3127,7 +3156,7 @@ test('ambiguous, conflicting, and missing-source requests stop before planning',
     },
     {
       name: 'missing document',
-      message: 'Summarize the report for me.',
+      message: 'Publish a summary of the report for me.',
       objective: objective({
         missingInformation: [{
           item: 'The report',
@@ -3187,7 +3216,7 @@ test('execution-only missing information allows a draft and records a pre-execut
     },
   })
 
-  const result = await request({ database, registry, message: 'Draft and send a message about the launch.' })
+  const result = await request({ database, registry, message: 'Send Alex a message about the launch.' })
 
   assert.deepEqual(calls.map(({ stage }) => stage), ['understanding', 'synthesis'])
   assert.match(result.reply, /no message was sent/i)
@@ -3227,7 +3256,7 @@ test('provider retry is bounded to one fallback during structured understanding'
     },
   })
 
-  const result = await request({ database, registry, message: 'What is a database index?' })
+  const result = await request({ database, registry, message: 'Publish an explanation of database indexes.' })
 
   assert.deepEqual(calls.map(({ id, stage }) => `${id}:${stage}`), [
     'mock-primary:understanding',
@@ -3577,7 +3606,7 @@ test('conversation history and project memory reach every applicable model stage
   const result = await request({
     database,
     registry,
-    message: 'Prepare and analyze a launch plan with milestones, risks, owners, timeline, and success measures.',
+    message: 'Publish the launch plan analysis with milestones, risks, owners, timeline, and success measures.',
   })
 
   for (const stage of ['understanding', 'planning', 'task_execution', 'synthesis']) {
@@ -3688,8 +3717,8 @@ test("a short reply is contextualized as an answer to Biz's latest question", as
 
   await request({ database, registry, message: 'Next Friday.' })
 
-  const understanding = calls.find(({ stage }) => stage === 'understanding')
-  const followUpContext = understanding.messages.find(({ content }) =>
+  assert.deepEqual(calls.map(({ stage }) => stage), ['synthesis'])
+  const followUpContext = calls[0].messages.find(({ content }) =>
     content.includes('Follow-up context from this conversation'))
   assert.ok(followUpContext)
   assert.match(followUpContext.content, /Help me plan the product launch/)
@@ -3720,7 +3749,7 @@ test('repeated invalid ObjectiveSpec output uses safe conversational handling wi
     handlers: { 'mock-primary': { understanding: () => ({ text: '{"goal":"incomplete"}' }) } },
   })
 
-  const result = await request({ database, registry, message: 'Tell me about yourself.' })
+  const result = await request({ database, registry, message: 'Share a profile of yourself.' })
 
   assert.deepEqual(calls.map(({ stage }) => stage), ['understanding', 'understanding', 'synthesis'])
   assert.match(result.reply, /Here is the requested response/)
@@ -3776,7 +3805,7 @@ test('invalid PlanGraphs are rejected before agent assignment and persistence', 
       })
 
       await assert.rejects(
-        request({ database, registry, message: 'Prepare a multi-step plan with clear outputs.' }),
+        request({ database, registry, message: 'Publish a multi-step plan with clear outputs.' }),
         scenario.error,
       )
 
@@ -3803,7 +3832,7 @@ test('invalid specialist output exhausts bounded attempts and cannot be synthesi
     },
   })
 
-  const result = await request({ database, registry, message: 'Analyze this request.' })
+  const result = await request({ database, registry, message: 'Publish the analysis of this request.' })
 
   assert.equal(result.execution.status, 'failed')
   assert.equal(calls.filter(({ stage }) => stage === 'task_execution').length, 2)
@@ -4654,7 +4683,8 @@ test('Sheets write without a known spreadsheet link asks for it before planning 
   assert.match(result.reply, /What is the spreadsheet ID or link\? Biz will not guess it/)
   assert.equal(database.state.agentRuns.length, 0)
   assert.equal(database.state.toolExecutions.length, 0)
-  assert.deepEqual(calls.map(({ stage }) => stage), ['understanding'])
+  // Sheets clarification is deterministic; no model call is needed at all.
+  assert.deepEqual(calls.map(({ stage }) => stage), [])
 })
 
 test('Sheets append with a link creates an exact approval and overrides any model-invented ID', async () => {
@@ -4869,7 +4899,7 @@ test('interrupted orchestrator execution reports completed evidence without clai
   const result = await request({
     database,
     registry,
-    message: 'Analyze the two items.',
+    message: 'Publish the analysis of the two items.',
     signal: controller.signal,
   })
 
@@ -4894,7 +4924,7 @@ test('failed final synthesis returns a local reply while preserving verified tas
     },
   })
 
-  const result = await request({ database, registry, message: 'Analyze requirements and prepare a multi-stage recommendation.' })
+  const result = await request({ database, registry, message: 'Publish the requirements analysis and multi-stage recommendation.' })
   assert.match(result.reply, /requested response/i)
   assert.doesNotMatch(result.reply, /plan was completed|successfully completed/i)
 

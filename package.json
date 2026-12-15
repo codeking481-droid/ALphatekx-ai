@@ -26,7 +26,8 @@
     "benchmark:intelligence": "node server/intelligence/benchmarks/run.js --mode fixtures",
     "benchmark:intelligence:real": "node server/intelligence/benchmarks/run.js --mode real",
     "preview": "vite preview",
-    "eval:gauntlet": "node scripts/eval-gauntlet.mjs"
+    "eval:gauntlet": "node scripts/eval-gauntlet.mjs",
+    "eval:live": "node scripts/live-gauntlet.mjs"
   },
   "dependencies": {
     "@hello-pangea/dnd": "^17.0.0",

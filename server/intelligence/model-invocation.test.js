@@ -42,3 +42,30 @@ test('usage persistence failure does not replace the original provider error', a
     console.error = previousError
   }
 })
+
+test('local-fallback usage is never recorded (no providers-table row for the FK)', async () => {
+  let queries = 0
+  const database = { query: async () => { queries += 1; throw new Error('FK violation') } }
+  const result = await invokeModel(
+    { id: 'local-fallback', model: null, generate: async () => ({ text: 'local answer', usage: null }) },
+    [{ role: 'user', content: 'hello' }],
+    { requestId: 'request-local', database },
+  )
+  assert.equal(result.text, 'local answer')
+  assert.equal(queries, 0)
+})
+
+test('local-fallback failure is not recorded either and still propagates', async () => {
+  let queries = 0
+  const database = { query: async () => { queries += 1 } }
+  const failure = new Error('local failure')
+  await assert.rejects(
+    invokeModel(
+      { id: 'local-fallback', model: null, generate: async () => { throw failure } },
+      [],
+      { database },
+    ),
+    (error) => error === failure,
+  )
+  assert.equal(queries, 0)
+})

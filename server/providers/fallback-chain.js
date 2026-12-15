@@ -4,9 +4,34 @@ import { invokeModel } from '../intelligence/model-invocation.js'
 import { isMotionGraphicsRequest } from '../intelligence/motion-graphics-intent.js'
 import { BIZ_IDENTITY_REPLY, isBizIdentityQuestion } from '../intelligence/identity.js'
 import { extractLinkedInTopic } from '../intelligence/linkedin-post-intent.js'
-import { budgetMessages, createProviderHealth, providerHealth } from './provider-health.js'
+import { budgetMessages, createProviderHealth, estimateChars, providerHealth } from './provider-health.js'
 
 const MAX_RATE_LIMIT_RETRY_WAIT_MS = 15_000
+const DEFAULT_DEADLINE_MS = 50_000
+const MAX_ATTEMPT_TIMEOUT_MS = 20_000
+// A lane needs at least this much of the chain deadline left to be worth
+// starting; the self-hosted Ollama lane is slower to first token, so it
+// needs a larger slice or it just burns the remaining budget.
+const MIN_LANE_REMAINING_MS = 4_000
+const MIN_OLLAMA_REMAINING_MS = 8_000
+
+// Per-provider total-context caps (chars, all messages summed). Free-tier
+// TPM limits (Groq especially) reject the old one-size 48k budget with
+// 413s, so each lane gets a budget it can actually accept.
+export const PROVIDER_CONTEXT_CAPS = {
+  groq: 16_000,
+  openrouter: 24_000,
+  worker1: 16_000,
+  worker2: 16_000,
+  gemini: 40_000,
+  ollama: 32_000,
+}
+const DEFAULT_CONTEXT_CAP = 32_000
+
+function contextCapFor(provider, options) {
+  const cap = PROVIDER_CONTEXT_CAPS[provider.id] ?? DEFAULT_CONTEXT_CAP
+  return options.maxContextChars ? Math.min(cap, options.maxContextChars) : cap
+}
 
 // Lane order: fast free lanes, worker lanes, then the self-hosted Qwen
 // (Ollama) unlimited lane before local fallback. A configured preferred
@@ -20,6 +45,13 @@ export const localFallbackProvider = {
   model: null,
   isAvailable: true,
   capabilities: { textGeneration: true, structuredOutput: false, toolCalling: false },
+  // Callers that select this provider directly (provider-selector) invoke
+  // it through invokeModel like any other lane, so it must implement
+  // generate() — returning the same honest local text the chain's final
+  // fallback produces, never a fabricated AI answer.
+  async generate({ messages = [] } = {}) {
+    return { text: createLocalFallback(messages, []), toolCalls: [], usage: null, model: null }
+  },
 }
 
 export function createLocalConversationalResponse(message, { languageStyle = 'professional', preferredName = null } = {}) {
@@ -67,6 +99,8 @@ export function formatFallbackTrace(trace) {
   }
   const uniqueIssues = [...new Map(issues.map((item) => [item.provider, item])).values()]
   const providerNames = uniqueIssues.map((item) => {
+    if (item.status === 'skipped' && item.reason === 'deadline') return `${item.name} skipped (deadline)`
+    if (item.status === 'skipped' && item.reason === 'circuit_open') return `${item.name} cooling down`
     if (item.status === 'skipped') return `${item.name} not configured`
     if (isFreeQuotaFailure(item.provider, item.upstreamStatus)) return `${item.name} free quota used`
     if (item.upstreamStatus === 429) return `${item.name} rate-limited (429)`
@@ -126,7 +160,20 @@ export async function invokeFallbackChain(registry, preferredProvider, messages,
   const trace = []
   const ordered = []
   const health = options.providerHealth || healthForRegistry(registry)
-  const budgetedMessages = budgetMessages(messages || [], { maxChars: options.maxContextChars || 48_000 })
+  // Overall chain deadline: no lane may push the whole request past this,
+  // however many lanes fail slowly in sequence.
+  const deadlineMs = Number.isFinite(options.deadlineMs) && options.deadlineMs > 0
+    ? options.deadlineMs
+    : DEFAULT_DEADLINE_MS
+  const chainStartedAt = Date.now()
+  const remainingMs = () => deadlineMs - (Date.now() - chainStartedAt)
+  const {
+    deadlineMs: _deadlineMs,
+    maxContextChars: _maxContextChars,
+    providerHealth: _providerHealth,
+    exclude: _exclude,
+    ...providerOptions
+  } = options
   const hasPrimaryChain = PRIMARY_PROVIDER_IDS.some((id) => registry.get(id))
   const candidateIds = hasPrimaryChain
     ? [preferredProvider?.id, ...FALLBACK_PROVIDER_IDS].filter(Boolean)
@@ -140,7 +187,8 @@ export async function invokeFallbackChain(registry, preferredProvider, messages,
   }
 
   const anyClosedCircuit = ordered.some((provider) => !health.isOpen(provider.id))
-  for (const provider of ordered) {
+  providerLoop: for (let providerIndex = 0; providerIndex < ordered.length; providerIndex += 1) {
+    const provider = ordered[providerIndex]
     if (anyClosedCircuit && health.isOpen(provider.id)) {
       trace.push({ name: provider.name, provider: provider.id, status: 'skipped', reason: 'circuit_open' })
       log('warn', 'ai.provider.circuit_open', { provider: provider.id, providerName: provider.name })
@@ -155,16 +203,43 @@ export async function invokeFallbackChain(registry, preferredProvider, messages,
       })
       continue
     }
+    const cap = contextCapFor(provider, options)
+    // Attempt 2 budget: halved after a 413 / invalid-JSON failure (the
+    // payload itself was the problem), full cap after transient failures.
+    let attemptCap = cap
     for (let attempt = 1; attempt <= 2; attempt += 1) {
+      const remaining = remainingMs()
+      const minRemaining = provider.id === 'ollama' ? MIN_OLLAMA_REMAINING_MS : MIN_LANE_REMAINING_MS
+      const laneStarved = provider.id === 'ollama' ? remaining <= minRemaining : remaining < minRemaining
+      if (laneStarved) {
+        trace.push({ name: provider.name, provider: provider.id, status: 'skipped', reason: 'deadline' })
+        log('warn', 'ai.provider.deadline_skip', {
+          provider: provider.id,
+          providerName: provider.name,
+          remainingMs: Math.max(0, Math.round(remaining)),
+        })
+        if (remaining < MIN_LANE_REMAINING_MS) {
+          // No later lane can run either; record them as skipped too.
+          for (const later of ordered.slice(providerIndex + 1)) {
+            trace.push({ name: later.name, provider: later.id, status: 'skipped', reason: 'deadline' })
+          }
+          break providerLoop
+        }
+        break
+      }
       const startedAt = Date.now()
       try {
-        const signal = shorterRequestSignal(options.signal, 30_000)
+        const attemptTimeoutMs = Math.min(MAX_ATTEMPT_TIMEOUT_MS, Math.max(1, remaining))
+        const signal = shorterRequestSignal(options.signal, attemptTimeoutMs)
         const requiresJson = options.jsonSchema || (hasPrimaryChain && expectsJson(messages))
-        const result = await invokeModel(provider, attempt === 1 ? budgetedMessages : shortenMessages(budgetedMessages, requiresJson), {
-          ...options,
+        const attemptMessages = attempt === 1
+          ? budgetToCap(messages || [], attemptCap)
+          : budgetToCap([retryHintMessage(requiresJson), ...(messages || [])], attemptCap)
+        const result = await invokeWithTimeout(provider, attemptMessages, {
+          ...providerOptions,
           signal,
           capability: options.capability || 'textGeneration',
-        })
+        }, attemptTimeoutMs)
         if (requiresJson) {
           try {
             JSON.parse(result.text)
@@ -202,6 +277,7 @@ export async function invokeFallbackChain(registry, preferredProvider, messages,
         const upstreamStatus = error.upstreamStatus || (error.status >= 400 ? error.status : null)
         const freeQuotaFailure = isFreeQuotaFailure(provider.id, upstreamStatus)
         if (error.code === 'invalid_json' && attempt === 1) {
+          attemptCap = Math.floor(cap / 2)
           log('warn', 'ai.provider.invalid_json', {
             provider: provider.id,
             providerName: provider.name,
@@ -231,15 +307,31 @@ export async function invokeFallbackChain(registry, preferredProvider, messages,
             ? 'Free-tier quota exhausted.'
             : redactSecrets(error.message || 'Provider request failed.'),
         })
+        if (attempt === 1 && upstreamStatus === 413) {
+          // Payload too large for this lane: one retry at half the total
+          // budget, regardless of the provider's retryable flag.
+          attemptCap = Math.floor(cap / 2)
+          continue
+        }
         if (!freeQuotaFailure && error.retryable !== false && attempt === 1) {
+          if (error.code === 'timeout' || error.code === 'provider_timeout') {
+            // A lane that just burned its whole attempt slice will not get
+            // faster on retry; advance to the next lane instead.
+            health.recordFailure(provider.id, { code: error.code, upstreamStatus })
+            break
+          }
           if (/^worker[12]$/.test(provider.id) && upstreamStatus >= 500) {
             health.recordFailure(provider.id, { code: error.code, upstreamStatus })
             break
           }
           if (upstreamStatus === 429) {
             const retryDelayMs = parseRetryAfter(error.retryAfter)
-            if (retryDelayMs === null) {
-              health.recordFailure(provider.id, { code: error.code, upstreamStatus })
+            if (retryDelayMs === null || retryDelayMs > remainingMs() - MIN_LANE_REMAINING_MS) {
+              health.recordFailure(provider.id, {
+                code: error.code,
+                upstreamStatus,
+                retryAfterMs: retryDelayMs,
+              })
               break
             }
             await waitForRetry(retryDelayMs, options.signal)
@@ -334,20 +426,52 @@ function waitForRetry(delayMs, signal) {
   })
 }
 
-function shortenMessages(messages, requiresJson) {
-  const shortened = messages.map((message) => ({
-    ...message,
-    content: typeof message.content === 'string'
-      ? message.content.slice(0, 12_000)
-      : message.content,
-  }))
-  const retryHint = {
+function retryHintMessage(requiresJson) {
+  return {
     role: 'system',
     content: requiresJson
       ? 'Retry with a shorter prompt. Return ONLY valid JSON, no markdown, no explanation.'
       : 'Retry with a shorter prompt and answer the user request directly.',
   }
-  return [retryHint, ...shortened]
+}
+
+// Total-budget guarantee: budgetMessages protects per-message floors, so
+// with many messages (or a halved retry cap) its result can still exceed
+// the cap. Hard-trim the largest messages until the summed chars fit —
+// a per-message slice is what let 413s through before.
+function budgetToCap(messages, cap) {
+  const budgeted = budgetMessages(messages, { maxChars: cap }).map((message) => ({ ...message }))
+  let guard = 0
+  while (estimateChars(budgeted) > cap && guard < 1000) {
+    guard += 1
+    const excess = estimateChars(budgeted) - cap
+    let largest = -1
+    budgeted.forEach((message, index) => {
+      if (typeof message.content !== 'string' || !message.content.length) return
+      if (largest === -1 || message.content.length > budgeted[largest].content.length) largest = index
+    })
+    if (largest === -1) break
+    const content = budgeted[largest].content
+    budgeted[largest] = { ...budgeted[largest], content: content.slice(0, Math.max(0, content.length - excess)) }
+  }
+  return budgeted
+}
+
+// Enforce the per-attempt timeout even if a provider ignores its abort
+// signal; the signal still lets well-behaved providers cancel upstream.
+async function invokeWithTimeout(provider, messages, options, timeoutMs) {
+  let timer
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new ProviderError(
+      `The ${provider.name || provider.id} request timed out.`,
+      { provider: provider.id, status: 504, retryable: false, code: 'provider_timeout' },
+    )), timeoutMs)
+  })
+  try {
+    return await Promise.race([invokeModel(provider, messages, options), timeout])
+  } finally {
+    clearTimeout(timer)
+  }
 }
 
 function redactSecrets(value) {

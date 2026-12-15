@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { evaluateClarification } from './clarification.js'
-import { buildObjectiveMessages, OBJECTIVE_SPEC_SCHEMA, parseObjectiveSpec, understandObjective } from './objective.js'
+import { buildObjectiveMessages, createDirectResponseObjective, OBJECTIVE_SPEC_SCHEMA, parseObjectiveSpec, understandObjective } from './objective.js'
 
 function objective(overrides = {}) {
   return {
@@ -277,4 +277,27 @@ test('unsafe assumptions require a question instead of silently entering a draft
   })
 
   assert.equal(parseObjectiveSpec(JSON.stringify(spec)).clarificationRequired, true)
+})
+
+test('direct response objective is a complete local ObjectiveSpec with no planning or external action', () => {
+  const objective = createDirectResponseObjective('Plan my work week.')
+  assert.equal(objective.goal, 'Plan my work week.')
+  assert.equal(objective.planningRequired, false)
+  assert.equal(objective.requiresExternalAction, false)
+  assert.equal(objective.clarificationRequired, false)
+  assert.deepEqual(objective.clarificationQuestions, [])
+  assert.deepEqual(objective.executionQuestions, [])
+  assert.equal(objective.riskClassification, 'low')
+  for (const key of ['deliverables', 'resources', 'scopeConstraints', 'timeConstraints', 'instructions', 'successCriteria', 'missingInformation', 'ambiguities', 'assumptions']) {
+    assert.ok(Array.isArray(objective[key]), key)
+  }
+})
+
+test('direct response objective truncates long goals and carries clarification questions', () => {
+  const long = createDirectResponseObjective('x'.repeat(5000))
+  assert.ok(long.goal.length <= 1000)
+  const clarify = createDirectResponseObjective('Draft a post.', { clarificationQuestion: 'What topic?' })
+  assert.equal(clarify.clarificationRequired, true)
+  assert.deepEqual(clarify.clarificationQuestions, ['What topic?'])
+  assert.equal(clarify.planningRequired, false)
 })

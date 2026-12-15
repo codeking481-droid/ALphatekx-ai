@@ -28,6 +28,10 @@ export async function invokeModel(provider, messages, {
 }
 
 async function recordUsageSafely(usageEvent) {
+  // local-fallback is not a row in the providers table, so recording it
+  // violates the ai_usage_events FK on every local reply. It also has no
+  // model or token usage worth metering.
+  if (usageEvent.providerId === 'local-fallback') return
   try {
     await recordUsage(usageEvent)
   } catch (error) {

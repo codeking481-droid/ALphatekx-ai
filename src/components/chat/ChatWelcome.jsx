@@ -28,8 +28,33 @@ const SUGGESTIONS = [
   },
 ];
 
-function greeting() {
-  const hour = new Date().getHours();
+export const DEFAULT_GREETING_TIME_ZONE = "Africa/Lagos";
+
+// Greeting by wall-clock hour in the given IANA timezone (owner default:
+// Africa/Lagos), not the device clock — a phone/browser set to another
+// timezone must not greet the owner with the wrong time of day. An invalid
+// timezone falls back to the browser timezone, then to Africa/Lagos.
+export function greetingForTimezone(date = new Date(), timeZone = DEFAULT_GREETING_TIME_ZONE) {
+  const hourIn = (zone) => {
+    const parts = new Intl.DateTimeFormat("en-GB", {
+      timeZone: zone,
+      hour: "numeric",
+      hourCycle: "h23",
+    }).formatToParts(date);
+    const hour = Number(parts.find((part) => part.type === "hour")?.value);
+    if (!Number.isFinite(hour)) throw new RangeError(`No hour for timezone ${zone}`);
+    return hour % 24;
+  };
+  let hour;
+  try {
+    hour = hourIn(timeZone || DEFAULT_GREETING_TIME_ZONE);
+  } catch {
+    try {
+      hour = hourIn(Intl.DateTimeFormat().resolvedOptions().timeZone);
+    } catch {
+      hour = hourIn(DEFAULT_GREETING_TIME_ZONE);
+    }
+  }
   if (hour < 12) return "Good morning";
   if (hour < 18) return "Good afternoon";
   return "Good evening";
@@ -39,7 +64,7 @@ export default function ChatWelcome({ onPick }) {
   return (
     <div className="flex flex-col items-center text-center">
       <h1 className="font-heading text-[32px] font-bold leading-[1.05] tracking-[-0.035em] text-foreground sm:text-[42px]">
-        {greeting()}
+        {greetingForTimezone()}
       </h1>
       <p className="mt-3 max-w-sm text-[15px] leading-relaxed text-muted-foreground sm:mt-3.5 sm:text-[18px]">
         What should Biz do for you today?

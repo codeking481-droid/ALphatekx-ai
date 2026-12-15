@@ -231,8 +231,8 @@ test('real provider failures retry and use deterministic local fallback when no 
 
   assert.equal(report.provider, primary.id)
   assert.equal(report.results[0].passed, false)
-  assert.equal(report.results[0].providerFailureCount, 2)
-  assert.equal(report.results[0].modelCallCount, 2)
+  assert.equal(report.results[0].providerFailureCount, 1)
+  assert.equal(report.results[0].modelCallCount, 1)
   assert.equal(report.results[0].fallbackUsed, true)
   assert.equal(fallbackCalls, 0)
 })

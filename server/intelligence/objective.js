@@ -113,6 +113,43 @@ export function createLinkedInPostObjective({ hasText = true, exactText = false 
   }))
 }
 
+// Deterministic objective for chat/planning/writing/clarify requests that
+// need no tool or external action. Built locally so a direct response never
+// pays for an understandObjective model call (which carries the full context
+// plus every tool description and can hang the whole request). The shape is
+// a complete ObjectiveSpec via parseObjectiveSpec, so every later code path
+// that reads or mutates objective fields behaves exactly as before — the
+// deterministic intent parsers that run after understanding (Gmail, calendar,
+// web search, coder, ...) can still flip planningRequired on if they match.
+export function createDirectResponseObjective(message, { clarificationQuestion = null } = {}) {
+  const text = String(message || '').trim()
+  const goal = text.length > 1000 ? `${text.slice(0, 997)}...` : text || 'Respond to the current user request.'
+  const missingInformation = clarificationQuestion
+    ? [{
+        item: 'Clarification',
+        reason: 'The request is missing information needed to produce a useful response.',
+        requiredFor: 'drafting',
+        clarificationQuestion: String(clarificationQuestion).slice(0, 500),
+        safeAssumption: '',
+      }]
+    : []
+  return parseObjectiveSpec(JSON.stringify({
+    goal,
+    deliverables: ['A direct response to the current user request'],
+    resources: [],
+    scopeConstraints: ['Answer directly; do not use tools or take external action for this request.'],
+    timeConstraints: [],
+    instructions: ['Address the current user request using the supplied conversation context.'],
+    successCriteria: ['The response addresses the current user request clearly.'],
+    missingInformation,
+    ambiguities: [],
+    assumptions: [],
+    riskClassification: 'low',
+    planningRequired: false,
+    requiresExternalAction: false,
+  }))
+}
+
 export function buildObjectiveMessages({
   message,
   contextMessages = [],

@@ -1,0 +1,48 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+
+// ChatWelcome.jsx cannot be imported by `node --test` (unknown .jsx
+// extension, JSX syntax), so extract the self-contained exported
+// greetingForTimezone function and exercise the real source directly.
+const source = readFileSync(new URL('./ChatWelcome.jsx', import.meta.url), 'utf8')
+const match = source.match(/export function greetingForTimezone[\s\S]*?\n}\n/)
+assert.ok(match, 'greetingForTimezone must be exported from ChatWelcome.jsx')
+const defaultZone = source.match(/export const DEFAULT_GREETING_TIME_ZONE = "[^"]+"/)
+assert.ok(defaultZone, 'DEFAULT_GREETING_TIME_ZONE must be exported from ChatWelcome.jsx')
+const greetingForTimezone = new Function(
+  `${defaultZone[0].replace('export const', 'const')}\n${match[0].replace('export function', 'function')}\nreturn greetingForTimezone`,
+)()
+
+test('greeting follows Africa/Lagos wall clock by default', () => {
+  // 06:30Z = 07:30 in Lagos (UTC+1)
+  assert.equal(greetingForTimezone(new Date('2026-12-15T06:30:00Z')), 'Good morning')
+  // 11:30Z = 12:30 in Lagos, even though it is still morning in New York
+  assert.equal(greetingForTimezone(new Date('2026-12-15T11:30:00Z')), 'Good afternoon')
+  assert.equal(
+    greetingForTimezone(new Date('2026-12-15T11:30:00Z'), 'America/New_York'),
+    'Good morning',
+  )
+  // 17:30Z = 18:30 in Lagos
+  assert.equal(greetingForTimezone(new Date('2026-12-15T17:30:00Z')), 'Good evening')
+  // 23:30Z = 00:30 next day in Lagos
+  assert.equal(greetingForTimezone(new Date('2026-12-15T23:30:00Z')), 'Good morning')
+})
+
+test('explicit timezone is honoured and boundaries are 12:00 / 18:00', () => {
+  // 11:00Z = 12:00 Lagos exactly -> afternoon; 10:59Z = 11:59 -> morning
+  assert.equal(greetingForTimezone(new Date('2026-12-15T10:59:00Z'), 'Africa/Lagos'), 'Good morning')
+  assert.equal(greetingForTimezone(new Date('2026-12-15T11:00:00Z'), 'Africa/Lagos'), 'Good afternoon')
+  assert.equal(greetingForTimezone(new Date('2026-12-15T16:59:00Z'), 'Africa/Lagos'), 'Good afternoon')
+  assert.equal(greetingForTimezone(new Date('2026-12-15T17:00:00Z'), 'Africa/Lagos'), 'Good evening')
+})
+
+test('invalid timezone falls back to the browser timezone instead of throwing', () => {
+  const date = new Date('2026-12-15T11:30:00Z')
+  const browserZone = Intl.DateTimeFormat().resolvedOptions().timeZone
+  assert.equal(
+    greetingForTimezone(date, 'Not/AZone'),
+    greetingForTimezone(date, browserZone),
+  )
+  assert.match(greetingForTimezone(date, ''), /^Good (morning|afternoon|evening)$/)
+})

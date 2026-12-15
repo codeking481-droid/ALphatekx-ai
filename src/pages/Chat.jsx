@@ -46,6 +46,7 @@ export default function Chat() {
   const [loading, setLoading] = useState(Boolean(conversationId));
   const [sending, setSending] = useState(false);
   const [error, setError] = useState("");
+  const [failedSend, setFailedSend] = useState(null);
   const [limitRetryAt, setLimitRetryAt] = useState(null);
   const [limitCountdown, setLimitCountdown] = useState(0);
   const [voiceOpen, setVoiceOpen] = useState(false);
@@ -86,13 +87,16 @@ export default function Chat() {
       setLimitCountdown(remaining);
       if (remaining === 0) {
         setLimitRetryAt(null);
-        setError((current) => /(?:chat|tool job) limit reached/i.test(current) ? "" : current);
+        // Keep the banner when a failed send is waiting so Retry stays reachable.
+        if (!failedSend) {
+          setError((current) => /(?:chat|tool job) limit reached/i.test(current) ? "" : current);
+        }
       }
     };
     updateCountdown();
     const timer = window.setInterval(updateCountdown, 1000);
     return () => window.clearInterval(timer);
-  }, [limitRetryAt]);
+  }, [limitRetryAt, failedSend]);
 
   const stopReplyTyping = useCallback(() => {
     const controller = replyControllerRef.current;
@@ -468,6 +472,7 @@ export default function Chat() {
       setMessages((prev) => [...prev, { id: assistantId, role: "assistant", content: "" }]);
       setSending(true);
       setError("");
+      setFailedSend(null);
       setLimitRetryAt(null);
 
       try {
@@ -538,6 +543,7 @@ export default function Chat() {
       } catch (requestError) {
         if (!submittedJobId) {
           setMessages((prev) => prev.filter((message) => message.id !== tempId && message.id !== assistantId));
+          setFailedSend({ text, attachments, clarificationAnswers });
           setError(requestError.message || "The message could not be submitted. Check your connection, then send it again.");
           const fallbackRetryAt = requestError.status === 429
             ? (requestError.retryAt || new Date(Date.now() + ((requestError.retryAfterSeconds || 30) * 1000)).toISOString())
@@ -546,6 +552,7 @@ export default function Chat() {
           setSending(false);
           return false;
         }
+        setFailedSend(null);
         if (requestError.name !== "AbortError") {
           setMessages((previous) => previous.map((message) =>
             message.id === assistantId
@@ -786,6 +793,29 @@ export default function Chat() {
     </p>
   );
 
+  const retryFailedSend = () => {
+    if (!failedSend || sending) return;
+    void handleSend(failedSend.text, failedSend.attachments || [], failedSend.clarificationAnswers || []);
+  };
+
+  const errorBanner = error ? (
+    <div className="mb-2.5 flex items-start gap-3 rounded-xl border border-destructive/25 bg-destructive/[0.06] px-3 py-2 text-[12.5px] text-destructive">
+      <span className="min-w-0 flex-1">
+        {error}{limitRetryAt && limitCountdown > 0 ? ` Try again in ${limitCountdown}s.` : ""}
+      </span>
+      {failedSend && (
+        <button
+          type="button"
+          onClick={retryFailedSend}
+          disabled={sending || (limitRetryAt && limitCountdown > 0)}
+          className="shrink-0 rounded-lg border border-destructive/40 px-2.5 py-1 text-[12px] font-semibold transition-colors hover:bg-destructive/10 disabled:cursor-not-allowed disabled:opacity-50"
+        >
+          Retry
+        </button>
+      )}
+    </div>
+  ) : null;
+
   return (
     <div className="flex h-full flex-col">
       {bizBuddyEnabled && (
@@ -810,11 +840,7 @@ export default function Chat() {
 
           <div className="shrink-0 bg-gradient-to-t from-background via-background to-background/0">
             <div className="mx-auto w-full max-w-2xl px-4 pb-[calc(0.75rem+env(safe-area-inset-bottom))] pt-3 sm:px-8 sm:pb-5">
-              {error && (
-                <div className="mb-2.5 rounded-xl border border-destructive/25 bg-destructive/[0.06] px-3 py-2 text-[12.5px] text-destructive">
-                  {error}{limitRetryAt && limitCountdown > 0 ? ` Try again in ${limitCountdown}s.` : ""}
-                </div>
-              )}
+              {errorBanner}
               {composer}
               {footnote}
             </div>
@@ -933,11 +959,7 @@ export default function Chat() {
                     handleSend(message, [], clarificationAnswers)}
                 />
               )}
-              {error && (
-                <div className="mb-2.5 rounded-xl border border-destructive/25 bg-destructive/[0.06] px-3 py-2 text-[12.5px] text-destructive">
-                  {error}{limitRetryAt && limitCountdown > 0 ? ` Try again in ${limitCountdown}s.` : ""}
-                </div>
-              )}
+              {errorBanner}
               {composer}
               {footnote}
             </div>
