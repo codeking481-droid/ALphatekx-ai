@@ -682,3 +682,42 @@ test('a 401 key is parked long so one dead key cannot poison the pool', async ()
   const second = await pool.generate({ messages: [] })
   assert.equal(second.text, 'ok')
 })
+
+
+test('OpenRouter Gemma interim lane shares Ember key pool and quota state', async () => {
+  const registry = createProviderRegistry({ OPENROUTER_API_KEY: 'sk-or-v1-test' })
+  const gemma = registry.get('openrouter_gemma')
+  assert.equal(gemma.model, 'google/gemma-4-31b-it:free')
+  assert.equal(gemma.isConfigured, true)
+  assert.equal(registry.get('requesty').isConfigured, false)
+  const originalFetch = globalThis.fetch
+  const models = []
+  globalThis.fetch = async (_url, options) => {
+    models.push(JSON.parse(options.body).model)
+    return new Response(JSON.stringify({ choices: [{ message: { content: 'Gemma answer' } }] }))
+  }
+  try {
+    const result = await gemma.generate({ messages: [{ role: 'user', content: 'hello' }] })
+    assert.equal(result.text, 'Gemma answer')
+    assert.deepEqual(models, ['google/gemma-4-31b-it:free'])
+  } finally { globalThis.fetch = originalFetch }
+})
+
+test('Requesty Gemma lane is env-gated and OpenAI-compatible', async () => {
+  const registry = createProviderRegistry({ REQUESTY_API_KEY: 'requesty-test' })
+  const requesty = registry.get('requesty')
+  assert.equal(requesty.model, 'google/gemma-4-31b-it')
+  assert.equal(requesty.isConfigured, true)
+  const originalFetch = globalThis.fetch
+  let seenUrl; let seenModel
+  globalThis.fetch = async (url, options) => {
+    seenUrl = String(url); seenModel = JSON.parse(options.body).model
+    return new Response(JSON.stringify({ choices: [{ message: { content: 'Requesty Gemma' } }] }))
+  }
+  try {
+    const result = await requesty.generate({ messages: [{ role: 'user', content: 'hi' }] })
+    assert.equal(result.text, 'Requesty Gemma')
+    assert.equal(seenUrl, 'https://router.requesty.ai/v1/chat/completions')
+    assert.equal(seenModel, 'google/gemma-4-31b-it')
+  } finally { globalThis.fetch = originalFetch }
+})

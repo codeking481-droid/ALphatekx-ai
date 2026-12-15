@@ -325,7 +325,7 @@ test('fallback trace distinguishes provider failures from the successful fallbac
 
   assert.equal(
     message,
-    'Groq rate-limited (429), Cloudflare Workers AI not configured, OpenRouter rate-limited (429), Google Gemini access denied (403); AI Worker 1 fallback succeeded.',
+    'Groq rate-limited (429), Cloudflare Workers AI not configured, OpenRouter free quota used, Google Gemini access denied (403); AI Worker 1 fallback succeeded.',
   )
 })
 

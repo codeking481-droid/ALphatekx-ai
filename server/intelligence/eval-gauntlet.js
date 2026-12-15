@@ -112,7 +112,7 @@ export const GAUNTLET_CASES = [
   },
   {
     name: 'brain stack: Gemma primary, Groq speed, Ember heavy, Ollama floor', klass: 'provider-routing',
-    run: () => providerOrderForRoute('main').slice(0, 3).join(',') === 'gemini,groq,openrouter' &&
+    run: () => providerOrderForRoute('main').slice(0, 5).join(',') === 'gemini,requesty,openrouter_gemma,groq,openrouter' &&
       providerOrderForRoute('main').at(-1) === 'ollama' &&
       providerOrderForRoute('speed')[0] === 'groq' &&
       providerOrderForRoute('heavy')[0] === 'openrouter' &&

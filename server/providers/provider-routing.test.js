@@ -36,7 +36,7 @@ test('route classification: main, speed, heavy, vision, private', () => {
 })
 
 test('approved stack order per route', () => {
-  assert.deepEqual(providerOrderForRoute('main').slice(0, 3), ['gemini', 'groq', 'openrouter'])
+  assert.deepEqual(providerOrderForRoute('main').slice(0, 5), ['gemini', 'requesty', 'openrouter_gemma', 'groq', 'openrouter'])
   assert.equal(providerOrderForRoute('main').at(-1), 'ollama')
   assert.equal(providerOrderForRoute('speed')[0], 'groq')
   assert.equal(providerOrderForRoute('heavy')[0], 'openrouter')
@@ -44,7 +44,7 @@ test('approved stack order per route', () => {
   assert.deepEqual(providerOrderForRoute('private'), ['anthropic', 'ollama'])
 })
 
-test('main route tries Gemma first, then Groq, Ember, Ollama floor', async () => {
+test('main route tries Google Gemma, Requesty Gemma, OpenRouter Gemma, Groq, Ember, Ollama floor', async () => {
   const calls = []
   const fail = (id) => ({
     ...mock(id, calls),
@@ -53,11 +53,11 @@ test('main route tries Gemma first, then Groq, Ember, Ollama floor', async () =>
       throw new ProviderError('down', { provider: id, retryable: false, upstreamStatus: 403, status: 502 })
     },
   })
-  const providers = [fail('openrouter'), mock('ollama', calls), fail('groq'), fail('gemini')]
+  const providers = [fail('openrouter'), mock('ollama', calls), fail('groq'), fail('gemini'), fail('requesty'), fail('openrouter_gemma')]
   const result = await invokeFallbackChain(mockRegistry(providers), providers[3], [
     { role: 'user', content: 'Plan my work week end-to-end' },
   ], noDb)
-  assert.deepEqual(calls, ['gemini', 'groq', 'openrouter', 'ollama'])
+  assert.deepEqual(calls, ['gemini', 'requesty', 'openrouter_gemma', 'groq', 'openrouter', 'ollama'])
   assert.equal(result.provider.id, 'ollama')
   assert.equal(result.routeClass, 'main')
 })

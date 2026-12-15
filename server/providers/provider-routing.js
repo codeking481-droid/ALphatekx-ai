@@ -1,5 +1,8 @@
 // Biz brain stack (owner-approved 2026-12-15):
 //   Gemma 4 31B on Google AI Studio  -> main / agent / vision / long context
+//   Gemma 4 on Requesty free (200/day, when REQUESTY_API_KEY set)
+//   Gemma 4 on OpenRouter free (50/day shared free quota, interim lane
+//     while the Google project returns free-tier 403)
 //   Groq Qwen/GPT-OSS                -> tiny speed routing + classification
 //   OpenRouter Muse Ember free       -> heavy coding / very long documents
 //   Oracle Ollama Qwen               -> self-hosted floor, always last
@@ -14,6 +17,20 @@ export const PROVIDER_LANES = {
     label: 'Primary brain',
     contextWindowTokens: 262_144,
     dailyRequestBudget: 14_400,
+    privacyTier: 'free-cloud',
+  },
+  requesty: {
+    role: 'primary-free',
+    label: 'Gemma 4 free (Requesty)',
+    contextWindowTokens: 262_144,
+    dailyRequestBudget: 200,
+    privacyTier: 'free-cloud',
+  },
+  openrouter_gemma: {
+    role: 'primary-free',
+    label: 'Gemma 4 free (OpenRouter)',
+    contextWindowTokens: 262_144,
+    dailyRequestBudget: 50,
     privacyTier: 'free-cloud',
   },
   groq: {
@@ -40,7 +57,8 @@ export const PROVIDER_LANES = {
 }
 
 export const FALLBACK_PROVIDER_IDS = [
-  'gemini', 'groq', 'openrouter', 'worker1', 'worker2', 'workers_ai', 'ollama',
+  'gemini', 'requesty', 'openrouter_gemma', 'groq', 'openrouter',
+  'worker1', 'worker2', 'workers_ai', 'ollama',
 ]
 export const PRIMARY_PROVIDER_IDS = FALLBACK_PROVIDER_IDS.filter(
   (id) => !['worker1', 'worker2'].includes(id),
@@ -48,9 +66,9 @@ export const PRIMARY_PROVIDER_IDS = FALLBACK_PROVIDER_IDS.filter(
 
 const ROUTE_ORDERS = {
   main: FALLBACK_PROVIDER_IDS,
-  speed: ['groq', 'gemini', 'openrouter', 'worker1', 'worker2', 'workers_ai', 'ollama'],
-  heavy: ['openrouter', 'gemini', 'groq', 'worker1', 'worker2', 'workers_ai', 'ollama'],
-  vision: ['gemini', 'groq', 'openrouter', 'pollinations', 'workers_ai', 'ollama'],
+  speed: ['groq', 'gemini', 'requesty', 'openrouter_gemma', 'openrouter', 'worker1', 'worker2', 'workers_ai', 'ollama'],
+  heavy: ['openrouter', 'gemini', 'requesty', 'openrouter_gemma', 'groq', 'worker1', 'worker2', 'workers_ai', 'ollama'],
+  vision: ['gemini', 'requesty', 'openrouter_gemma', 'groq', 'openrouter', 'pollinations', 'workers_ai', 'ollama'],
   private: ['anthropic', 'ollama'],
 }
 

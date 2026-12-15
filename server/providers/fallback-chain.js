@@ -33,6 +33,8 @@ export const PROVIDER_CONTEXT_CAPS = {
   gemini: 240_000,
   groq: 12_000,
   openrouter: 240_000,
+  openrouter_gemma: 240_000,
+  requesty: 240_000,
   worker1: 16_000,
   worker2: 16_000,
   workers_ai: 16_000,
@@ -128,7 +130,7 @@ export function formatFallbackTrace(trace) {
 }
 
 function isFreeQuotaFailure(provider, upstreamStatus) {
-  return (provider === 'openrouter' && upstreamStatus === 402) ||
+  return ((provider === 'openrouter' || provider === 'openrouter_gemma') && (upstreamStatus === 402 || upstreamStatus === 429)) ||
     (provider === 'gemini' && upstreamStatus === 429)
 }
 

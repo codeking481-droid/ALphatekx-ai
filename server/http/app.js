@@ -835,7 +835,7 @@ app.get('/api/health', async (_req, res, next) => {
         configured: providers.filter((provider) => provider.configured).length,
         available: providers.filter((provider) => provider.available).length,
         circuitOpen: circuits.filter((item) => item.circuitOpen).map((item) => item.provider),
-        lanes: ['gemini', 'groq', 'openrouter', 'ollama'].map((id) => {
+        lanes: ['gemini', 'requesty', 'openrouter_gemma', 'groq', 'openrouter', 'ollama'].map((id) => {
           const provider = providers.find((item) => item.id === id)
           const circuit = circuits.find((item) => item.provider === id)
           return {

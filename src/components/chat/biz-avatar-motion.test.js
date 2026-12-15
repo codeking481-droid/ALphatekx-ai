@@ -63,7 +63,14 @@ test("persistent presence: avatar never unmounts, idle <-> typing in place", () 
   assert.match(component, /biz-avatar-presence/);
   assert.match(component, /data-biz-avatar-state=\{showVideo \? "typing" : "idle"\}/);
   assert.ok(component.includes("biz-avatar-idle"), "idle poster gets breathing class");
-  assert.match(component, /preload="none"/);
+  assert.match(component, /preload=\{animate \? "metadata" : "none"\}/);
+  // Poster stays until real frames play; play rejection retries, never permanent.
+  assert.match(component, /const showVideo = Boolean\(wantVideo && playing\)/);
+  assert.match(component, /addEventListener\("playing"/);
+  assert.match(component, /addEventListener\("canplay", tryPlay/);
+  assert.doesNotMatch(component, /setFailed\(true\)/);
+  assert.match(component, /video\.muted = true/);
+  assert.match(component, /ASSET_VERSION/);
   assert.doesNotMatch(component, /if \(!active/);
   // Home/guest heroes and chat presence pass active from real work state.
   assert.match(read("./ChatWelcome.jsx"), /BizAnimatedAvatar variant="hero" active=\{active\}/);

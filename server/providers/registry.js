@@ -14,6 +14,11 @@ import { createProviderKeyPool, parseProviderApiKeys } from './key-pool.js'
 const OPENROUTER_FREE_MODELS = [
   'meta/muse-ember-1.1:free',
 ]
+// Interim Gemma lane on the existing OpenRouter keys while the Google
+// project returns free-tier 403. Shares the 50/day free-model quota
+// with Muse Ember (same key pool), so routing is quota-aware.
+export const OPENROUTER_GEMMA_MODEL = 'google/gemma-4-31b-it:free'
+export const REQUESTY_GEMMA_MODEL = 'google/gemma-4-31b-it'
 const GEMINI_FREE_MODEL = GEMMA_PRIMARY_MODEL
 const GROQ_FREE_MODEL = 'qwen/qwen3.8-27b'
 const GROQ_FALLBACK_MODEL = 'openai/gpt-oss-120b'
@@ -38,6 +43,15 @@ const compatibleProviders = [
     supports: { textGeneration: true, streaming: true, toolCalling: true, imageUnderstanding: true },
   },
   { id: 'xai', name: 'xAI', baseUrl: 'https://api.x.ai/v1', key: 'XAI_API_KEY' },
+  {
+    id: 'requesty',
+    name: 'Requesty (Gemma 4 free)',
+    baseUrl: 'https://router.requesty.ai/v1',
+    key: 'REQUESTY_API_KEY',
+    keys: 'REQUESTY_API_KEYS',
+    defaultModel: REQUESTY_GEMMA_MODEL,
+    supports: { textGeneration: true, streaming: true, toolCalling: true, structuredOutput: true, imageUnderstanding: true },
+  },
   {
     id: 'openrouter',
     name: 'OpenRouter',
@@ -91,6 +105,41 @@ export function createProviderRegistry(env = process.env) {
         })
       : createProvider(apiKeys[0] || ''))
   }
+  // OpenRouter Gemma wrapper over the SAME key pool as Muse Ember:
+  // one shared 50/day free quota, one cooldown state, model override
+  // per call. Inert when no OpenRouter key is configured.
+  const openrouterPool = providers.get('openrouter')
+  const openrouterGemmaModel = env.AI_MODEL_OPENROUTER_GEMMA || OPENROUTER_GEMMA_MODEL
+  providers.set('openrouter_gemma', {
+    id: 'openrouter_gemma',
+    name: 'OpenRouter (Gemma 4 free)',
+    model: openrouterGemmaModel,
+    models: [openrouterGemmaModel],
+    lane: PROVIDER_LANES.openrouter_gemma,
+    capabilities: {
+      textGeneration: true, streaming: true, structuredOutput: true,
+      toolCalling: true, imageUnderstanding: true,
+      fileProcessing: false, embeddings: false,
+    },
+    get isConfigured() { return openrouterPool.isConfigured },
+    get isAvailable() { return openrouterPool.isAvailable },
+    get keysCount() { return openrouterPool.keysCount },
+    get healthyKeysCount() { return openrouterPool.healthyKeysCount },
+    get coolingDownKeysCount() { return openrouterPool.coolingDownKeysCount },
+    get lastError() { return openrouterPool.lastError },
+    async generate(request) {
+      return openrouterPool.generate({ ...request, modelOverride: openrouterGemmaModel })
+    },
+    async generateVision(request) {
+      return openrouterPool.generate({ ...request, modelOverride: openrouterGemmaModel })
+    },
+    async *stream(request) {
+      const result = await this.generate(request)
+      if (result.text) yield result.text
+    },
+    async discoverModels() { return [openrouterGemmaModel] },
+  })
+  metrics.set('openrouter_gemma', providerMetrics('openrouter_gemma', env))
   metrics.set('pollinations', providerMetrics('pollinations', env))
   providers.set('pollinations', createOpenAICompatibleProvider({
     id: 'pollinations',
@@ -182,7 +231,7 @@ export function createProviderRegistry(env = process.env) {
           healthyKeysCount: isPooled ? provider.healthyKeysCount : (configured && provider.isAvailable !== false ? 1 : 0),
           coolingDownKeysCount: isPooled ? provider.coolingDownKeysCount : 0,
           lastError: provider.lastError || null,
-          secretSource: ['groq', 'openrouter', 'gemini'].includes(provider.id) && configured
+          secretSource: ['groq', 'openrouter', 'openrouter_gemma', 'requesty', 'gemini'].includes(provider.id) && configured
             ? 'Set in server environment'
             : null,
           ...metrics.get(provider.id),

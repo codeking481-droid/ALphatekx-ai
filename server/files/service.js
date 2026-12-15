@@ -216,7 +216,7 @@ async function analyzeImage({ registry, image, signal, question = '', instructio
     'Describe the image, answer the user question, and transcribe visible text accurately. Preserve line breaks and explain any error message if present.',
     question ? `User question/request: ${question.slice(0, 4000)}` : '',
   ].filter(Boolean).join('\n\n')
-  const visionOrder = ['gemini', 'groq', 'openrouter', 'pollinations', 'workers_ai']
+  const visionOrder = ['gemini', 'requesty', 'openrouter_gemma', 'groq', 'openrouter', 'pollinations', 'workers_ai']
   const providers = registry.list()
     .filter((item) => item.capabilities?.imageUnderstanding && (item.available || item.configured))
     .sort((a, b) => {
