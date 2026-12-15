@@ -85,7 +85,7 @@ export async function generateLinkedInDrafts({
         throw new Error('Provider failed while preparing the LinkedIn post.')
       }
       const drafts = parseDrafts(completion.result?.text)
-      log('info', 'linkedin.draft.batch_checked', { requestId, batchIndex, attempt, provider: completion.provider.id, draftCount: drafts?.length ?? 0, textChars: completion.result?.text?.length ?? 0, wordCounts: (drafts || []).map((d) => typeof d === 'string' ? (d.match(/\b[\w'-]+\b/g) || []).length : 0) })
+      log('info', 'linkedin.draft.batch_checked', { requestId, batchIndex, attempt, provider: completion.provider.id, draftCount: drafts?.length ?? 0, textChars: completion.result?.text?.length ?? 0, wordCounts: (drafts || []).map((d) => typeof d === 'string' ? (d.match(/\b[\w'-]+\b/g) || []).length : 0), checks: (drafts || []).map((d) => typeof d === 'string' ? { pidgin: hasPidginMarkers(d), leak: hasInternalLinkedInDraftLeak(d), complete: isCompleteLinkedInDraft(d, cleanTopic), hashtags: hasRelevantHashtags(d, cleanTopic) } : null) })
       if (drafts && drafts.length === batchCount &&
         drafts.every((d) => typeof d === 'string' && !hasPidginMarkers(d) &&
           !hasInternalLinkedInDraftLeak(d) && isCompleteLinkedInDraft(d, cleanTopic) &&
