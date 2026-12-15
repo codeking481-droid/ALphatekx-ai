@@ -165,8 +165,8 @@ test('partial valid drafts are preserved instead of discarded (5/7 class)', asyn
   let call = 0
   const { provider, registry } = draftProvider(async () => {
     call += 1
-    if (call === 1) {
-      return { text: JSON.stringify({ drafts: [createLinkedInDraft('Python', 1), createLinkedInDraft('Python', 2)] }), model: 'm' }
+    if (call <= 2) {
+      return { text: JSON.stringify({ drafts: [createLinkedInDraft('Python', call)] }), model: 'm' }
     }
     return { text: JSON.stringify({ drafts: ['Too short. #Python #Code'] }), model: 'm' }
   })
@@ -180,7 +180,7 @@ test('partial valid drafts are preserved instead of discarded (5/7 class)', asyn
   assert.equal(drafts.requestedCount, 7)
 })
 
-test('draft batches request up to 3 per call, serialized', async () => {
+test('draft calls are single and serialized for free-lane rate limits', async () => {
   const counts = []
   let active = 0
   let maxActive = 0
@@ -197,6 +197,6 @@ test('draft batches request up to 3 per call, serialized', async () => {
     database: { query: async () => ({ rows: [] }) },
   })
   assert.equal(drafts.length, 7)
-  assert.deepEqual(counts, [3, 3, 1])
+  assert.deepEqual(counts, [1, 1, 1, 1, 1, 1, 1])
   assert.equal(maxActive, 1)
 })

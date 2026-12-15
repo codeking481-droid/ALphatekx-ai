@@ -122,6 +122,7 @@ export function createGuestService({
           userId: null,
           requestId,
           database,
+          maxTokens: 900,
         })
         if (completion.provider?.id === 'local-fallback') throw new Error('No configured AI provider is available for the plan.')
         results.plan = { status: 'ready', text: completion.reply }
@@ -309,7 +310,7 @@ async function createGuestDrafts({ registry, message, timezone, requestId, datab
     database,
     // Guest chat is synchronous: bound generation well under the
     // gateway timeout so it answers or fails honestly, never 504s.
-    budgetMs: 88_000,
+    budgetMs: 75_000,
     allowPartial: true,
   })
   let schedulePreview = null

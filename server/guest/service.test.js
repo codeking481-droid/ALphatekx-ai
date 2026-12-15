@@ -239,6 +239,7 @@ test('guest attempts to use private tools are blocked for every category without
 })
 
 test('guest multi-intent plan + 3 LinkedIn posts produces both', async () => {
+  let draftCall = 0
   const provider = {
     id: 'guest-multi-provider', model: 'm', qualityScore: 5, latencyScore: 1, costScore: 1,
     capabilities: { textGeneration: true, structuredOutput: true },
@@ -247,7 +248,8 @@ test('guest multi-intent plan + 3 LinkedIn posts produces both', async () => {
       if (system.includes('Write original LinkedIn post drafts')) {
         const count = Number(/Number of distinct drafts: (\d+)/.exec(messages[1].content)?.[1]) || 1
         assert.match(messages[1].content, /growing website business/i)
-        return { text: JSON.stringify({ drafts: Array.from({ length: count }, (_, i) => ({ text: createLinkedInDraft('growing website business', i + 1) })) }), model: 'm' }
+        draftCall += 1
+        return { text: JSON.stringify({ drafts: Array.from({ length: count }, (_, i) => ({ text: createLinkedInDraft('growing website business', draftCall * 10 + i) })) }), model: 'm' }
       }
       return { text: 'Monday: outreach. Tuesday: follow-ups. Wednesday: demos. Thursday: content. Friday: review.', model: 'm' }
     },

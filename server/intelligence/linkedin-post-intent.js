@@ -396,7 +396,7 @@ export function extractLinkedInTopic(value) {
   const topic = (match?.[1] || match?.[2] || '')
     .replace(/^(?:the\s+)?topic\s+/i, '')
     .trim()
-  const cleanedTopic = topic
+  const cleanedTopic = topic.split(/,\s*(?:\d+\s+(?:different\s+)?(?:linkedin\s+)?(?:drafts?|posts?)|professional\s+english)\b/i)[0]
     .replace(/\s+(?:for\s+(?:one|a|the|next|\d+)\s+(?:week|days?|weeks?)|daily|weekly|every\s+day|every\s+week|at\s+\d{1,2}(?::\d{2})?\s*(?:am|pm)|and\s+(?:browse|search|open|visit)\b|then\b)[\s\S]*$/i, '')
     .replace(/(?:\s+(?:for\s+(?:me|us)|abeg|oya|please)[.! ]*)+$/i, '')
     .replace(/[.!?,"'“”]+$/, '')

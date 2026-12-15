@@ -32,11 +32,12 @@ export async function generateBizCoreResponse({
   requestId,
   database,
   signal,
+  maxTokens = null,
 }) {
   const completion = await invokeWithProviderFallback(
     registry,
     provider,
-    { messages },
+    { messages, ...(maxTokens ? { maxTokens } : {}) },
     { userId, requestId, database, signal },
   )
   return {

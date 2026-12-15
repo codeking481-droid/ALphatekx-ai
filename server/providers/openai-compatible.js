@@ -30,7 +30,7 @@ export function createOpenAICompatibleProvider({
       embeddings: false,
     },
     isAvailable: Boolean(baseUrl && apiKey && model),
-    async generate({ messages, tools, jsonSchema, signal, images = [], modelOverride = null }) {
+    async generate({ messages, tools, jsonSchema, signal, images = [], modelOverride = null, maxTokens = null }) {
       if (!baseUrl || !apiKey || !model) throw new ProviderError(`${name} is not configured.`, { provider: id, status: 503 })
       let lastError
       const activeModels = modelOverride ? [modelOverride] : models
@@ -86,6 +86,7 @@ export function createOpenAICompatibleProvider({
                   ? { type: 'json_schema', json_schema: { name: 'biz_response', strict: false, schema: jsonSchema } }
                   : { type: 'json_object' },
               } : {}),
+              ...(maxTokens ? { max_tokens: maxTokens } : {}),
               ...(tools?.length ? { tools, tool_choice: 'auto' } : {}),
             }),
           })

@@ -66,11 +66,11 @@ export async function generateLinkedInDrafts({
   let drafts = []
   let lastError = null
   let rounds = 0
-  while (drafts.length < count && rounds < 6) {
+  while (drafts.length < count && rounds < count + 4) {
     if (remainingBudgetMs() < 5_000) break
     rounds += 1
     const needed = count - drafts.length
-    const batchSize = rounds <= 2 ? Math.min(3, needed) : Math.min(2, needed)
+    const batchSize = 1
     try {
       const batch = await generateBatch(batchSize, drafts.length, count)
       let progressed = false
@@ -153,8 +153,8 @@ export async function generateLinkedInDrafts({
       let completion
       try {
         completion = await invokeWithProviderFallback(registry, provider, {
-          messages, jsonSchema: LINKEDIN_DRAFTS_SCHEMA,
-        }, { userId, requestId, database, signal, deadlineMs: Math.min(60_000, Math.max(5_000, remainingBudgetMs())) })
+          messages, jsonSchema: LINKEDIN_DRAFTS_SCHEMA, maxTokens: 800,
+        }, { userId, requestId, database, signal, deadlineMs: Math.min(45_000, Math.max(5_000, remainingBudgetMs())) })
       } catch (error) {
         if (collected.length > 0) return collected
         error.partialDrafts = collected
