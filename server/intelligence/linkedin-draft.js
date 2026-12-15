@@ -66,8 +66,8 @@ export function isCompleteLinkedInDraft(text, topic) {
   const paragraphs = trimmed.split(/\n\s*\n/)
   const body = paragraphs.slice(1).join(' ').replace(/#[\p{L}\p{N}_]+/gu, ' ')
   const words = trimmed.replace(/#[\p{L}\p{N}_]+/gu, ' ').match(/\b[\w'-]+\b/g) || []
-  return words.length >= 150 &&
-    words.length <= 250 &&
+  return words.length >= 110 &&
+    words.length <= 280 &&
     trimmed.toLowerCase() !== String(topic || '').trim().toLowerCase() &&
     !hasInternalLinkedInDraftLeak(trimmed) &&
     !/\bthis(?:\s+broad)?\s+subject\b/i.test(body) &&
@@ -159,7 +159,7 @@ function isOnTopic(body, topic) {
   const meaningfulWords = topicWords.filter((word) => word.length > 2 && !ignored.has(word))
   if (!meaningfulWords.length) return true
   return meaningfulWords.some((word) =>
-    (normalizedBody.match(new RegExp(`\\b${escapeRegExp(word)}\\b`, 'g')) || []).length >= 3)
+    (normalizedBody.match(new RegExp(`\\b${escapeRegExp(word)}\\b`, 'g')) || []).length >= 2)
 }
 
 function escapeRegExp(value) {
