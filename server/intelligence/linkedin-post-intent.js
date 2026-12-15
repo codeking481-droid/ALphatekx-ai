@@ -392,8 +392,9 @@ function composeIntent(request, topicSource, state = {}) {
 export function extractLinkedInTopic(value) {
   if (typeof value !== 'string') return null
   const text = value.split(/\r?\n/, 1)[0].trim()
-  const match = /\babout\s+(.+?)(?:\s+(?:on|for)\s+linkedin\b|$)|\blinkedin\s+post\b[\s:–-]*(?:about|on|for)\s+(.+?)$/i.exec(text)
-  const topic = (match?.[1] || match?.[2] || '')
+  const match = /\babout\s+([^,.;]+?)(?:\s+(?:on|for)\s+linkedin\b|,|;|\.|$)/i.exec(text) ||
+    /\blinkedin\s+post\b[\s:–-]*(?:about|on|for)\s+(.+?)$/i.exec(text)
+  const topic = (match?.[1] || '')
     .replace(/^(?:the\s+)?topic\s+/i, '')
     .trim()
   const cleanedTopic = topic.split(/,\s*(?:\d+\s+(?:different\s+)?(?:linkedin\s+)?(?:drafts?|posts?)|professional\s+english)\b/i)[0]

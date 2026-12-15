@@ -80,7 +80,7 @@ export function createOpenAICompatibleProvider({
               model: activeModel,
               messages: attachImages(messages, images),
               ...(['groq', 'openrouter'].includes(id) ? { temperature: 0.3 } : {}),
-              ...(id === 'groq' ? { reasoning_effort: 'low' } : {}),
+              ...(['groq', 'requesty', 'openrouter'].includes(id) ? { reasoning_effort: 'low' } : {}),
               ...(jsonSchema ? {
                 response_format: id === 'openrouter'
                   ? { type: 'json_schema', json_schema: { name: 'biz_response', strict: false, schema: jsonSchema } }
