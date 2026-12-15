@@ -85,7 +85,7 @@ export async function generateLinkedInDrafts({
         throw new Error('Provider failed while preparing the LinkedIn post.')
       }
       const drafts = parseDrafts(completion.result?.text)
-      log('info', 'linkedin.draft.batch_checked', { requestId, batchIndex, attempt, provider: completion.provider.id, draftCount: drafts?.length ?? 0, wordCounts: (drafts || []).map((d) => typeof d === 'string' ? (d.match(/\b[\w'-]+\b/g) || []).length : 0) })
+      log('info', 'linkedin.draft.batch_checked', { requestId, batchIndex, attempt, provider: completion.provider.id, draftCount: drafts?.length ?? 0, textChars: completion.result?.text?.length ?? 0, wordCounts: (drafts || []).map((d) => typeof d === 'string' ? (d.match(/\b[\w'-]+\b/g) || []).length : 0) })
       if (drafts && drafts.length === batchCount &&
         drafts.every((d) => typeof d === 'string' && !hasPidginMarkers(d) &&
           !hasInternalLinkedInDraftLeak(d) && isCompleteLinkedInDraft(d, cleanTopic) &&
@@ -96,11 +96,13 @@ export async function generateLinkedInDrafts({
 }
 
 function parseDrafts(value) {
-  if (typeof value !== 'string') return null
+  if (typeof value !== 'string' || !value.trim()) return null
   try {
     const parsed = parseModelJson(value)
-    if (!parsed || !Array.isArray(parsed.drafts)) return null
-    return parsed.drafts.map((draft) => typeof draft === 'string' ? draft : draft?.text)
+    const list = Array.isArray(parsed) ? parsed
+      : parsed?.drafts || parsed?.posts || parsed?.items || parsed?.results || null
+    if (!Array.isArray(list)) return null
+    return list.map((draft) => typeof draft === 'string' ? draft : draft?.text || draft?.content || draft?.post)
   } catch {
     return null
   }
