@@ -39,7 +39,7 @@ test('BYOK credentials are encrypted and only the last four characters are retur
 test('a saved user provider overrides its default and preserves other providers without exposing keys', async () => {
   assert.equal(
     listSupportedApiKeyProviders().find(({ id }) => id === 'groq').defaultModel,
-    'openai/gpt-oss-120b',
+    'qwen/qwen3.8-27b',
   )
   const { encryptCredential } = await import('../integrations/credential-vault.js')
   const sealed = encryptCredential(JSON.stringify({ apiKey: 'sk-user-owned-9876' }))
@@ -64,7 +64,7 @@ test('a saved user provider overrides its default and preserves other providers 
     env: { AI_MODEL_OPENAI: 'test-model', AI_MODEL_GROQ: 'paid-groq-model' },
   }, async (registry) => {
     selected = registry.list()
-    assert.equal(registry.get('groq').model, 'openai/gpt-oss-120b')
+    assert.equal(registry.get('groq').model, 'qwen/qwen3.8-27b')
     assert.equal(registry.get('workers_ai'), fallback)
   })
 
@@ -96,7 +96,7 @@ test('a saved Gemini key is restricted to the configured free-tier model', async
     registry,
     env: { AI_MODEL_GEMINI: 'gemini-pro' },
   }, async (userRegistry) => {
-    assert.equal(userRegistry.get('gemini').model, 'gemini-2.5-flash')
+    assert.equal(userRegistry.get('gemini').model, 'gemma-4-31b-it')
   })
 })
 

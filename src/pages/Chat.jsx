@@ -3,7 +3,7 @@ import { useNavigate, useParams } from "react-router-dom";
 import { Loader2 } from "lucide-react";
 
 import ChatWelcome from "@/components/chat/ChatWelcome";
-import JobProgress from "@/components/chat/JobProgress";
+import JobProgress, { BizTypingAvatar } from "@/components/chat/JobProgress";
 import MessageList from "@/components/chat/MessageList";
 import Composer from "@/components/chat/Composer";
 import QuestionCard, { getClarificationQuestions } from "@/components/chat/QuestionCard";
@@ -12,7 +12,6 @@ import { BizBrowserPreview, mergeBizBrowserProgress } from "@/components/chat/Li
 import BizComputerMonitor from "@/components/chat/BizComputerMonitor.jsx";
 import { useComputerAgent } from "@/components/computer/ComputerAgentContext";
 import { api } from "@/api/client";
-import { getBizBuddyEnabled } from "@/lib/biz-buddy";
 import { useAuth } from "@/lib/AuthContext";
 import { isUiPreview } from "@/lib/ui-preview";
 import { typeReply } from "@/lib/reply-typewriter";
@@ -41,7 +40,7 @@ export default function Chat() {
   const commandMessagesRef = useRef(new Map());
   const connectionNoticeRef = useRef("");
   const computerAgent = useComputerAgent();
-  const { user } = useAuth();
+  const { user, accountStatus, checkUserAuth } = useAuth();
 
   const [messages, setMessages] = useState([]);
   const [value, setValue] = useState("");
@@ -59,7 +58,6 @@ export default function Chat() {
   const [bizBrowserProgress, setBizBrowserProgress] = useState(null);
   const [coderBuildProgress, setCoderBuildProgress] = useState(null);
   const [computerMode, setComputerMode] = useState(/** @type {"laptop" | "biz"} */ ("laptop"));
-  const [bizBuddyEnabled] = useState(getBizBuddyEnabled);
   const [, setBuddyJobStage] = useState("");
   const [, setBuddyDone] = useState(false);
   const [showAds, setShowAds] = useState(false);
@@ -70,6 +68,12 @@ export default function Chat() {
     window.clearTimeout(buddyDoneTimerRef.current);
     buddyDoneTimerRef.current = window.setTimeout(() => setBuddyDone(false), 1800);
   }, []);
+
+  const bizWorking = Boolean(activeJobId || sending);
+  const confirmAge18 = useCallback(async () => {
+    await api.auth.confirmAge18();
+    await checkUserAuth();
+  }, [checkUserAuth]);
 
   useEffect(() => {
     if (!limitRetryAt) return undefined;
@@ -819,6 +823,7 @@ export default function Chat() {
             <div className="mx-auto flex h-full min-h-0 w-full max-w-3xl flex-col px-4 pb-1 pt-0 sm:px-8">
               <div className="flex min-h-0 flex-1 flex-col">
                 <ChatWelcome
+                  active={bizWorking}
                   userName={user?.full_name || user?.name || ""}
                   onPick={(prompt) => {
                     setValue(prompt);
@@ -845,6 +850,20 @@ export default function Chat() {
         <>
           <div ref={scrollRef} className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
             <div className="mx-auto w-full max-w-3xl px-3.5 pb-6 pt-4 sm:px-8 sm:pb-10 sm:pt-8">
+              <div className="biz-presence-row sticky top-0 z-10 -mt-2 mb-5 bg-background/85 py-2 backdrop-blur" role="status" aria-label={bizWorking ? "Biz is typing" : "Biz is here"}>
+                <BizTypingAvatar active={bizWorking} className="biz-presence-avatar" />
+                <div className="min-w-0">
+                  <p className="text-[15px] font-semibold leading-tight text-foreground">Biz</p>
+                  <p className="truncate text-[13px] leading-tight text-muted-foreground">
+                    {bizWorking ? "Typing…" : accountStatus?.verificationPrompt && accountStatus?.grandfathered
+                      ? "Here with you · please verify your email when you can"
+                      : "Here with you"}
+                  </p>
+                </div>
+                {accountStatus?.verificationPrompt && accountStatus?.grandfathered && (
+                  <a href={`/verify-email?email=${encodeURIComponent(user?.email || "")}`} className="ml-auto shrink-0 rounded-full border border-primary/35 px-3 py-1.5 text-xs font-semibold text-primary hover:bg-primary/10">Verify email</a>
+                )}
+              </div>
               {loading ? (
                 <div className="flex items-center justify-center py-24 text-muted-foreground">
                   <Loader2 className="h-5 w-5 animate-spin" strokeWidth={1.8} />
@@ -853,7 +872,9 @@ export default function Chat() {
                 <MessageList
                   messages={messages}
                   thinking={false}
-                  showAds={showAds}
+                  showAds={showAds && !bizWorking}
+                  ageConfirmed18={Boolean(accountStatus?.ageConfirmed18)}
+                  onConfirmAge={confirmAge18}
                   hiddenMessageId={clarificationQuestions.length ? latestAssistant.id : null}
                   onApprovalDecision={handleApprovalDecision}
                   onApprovalEdit={handleApprovalEdit}
@@ -861,11 +882,9 @@ export default function Chat() {
                   retryDisabled={sending}
                 />
               )}
-              {/* Typing avatar lifecycle: idle -> ask -> typing -> answer -> idle.
-                  Mounted only while a job/send is actually running; the moment
-                  the answer lands (applyJobResult + sending/activeJob cleared)
-                  it unmounts immediately — it must not linger through the
-                  reply typewriter reveal (replyTyping). */}
+              {/* Persistent avatar lifecycle: idle -> ask -> typing -> answer -> idle
+                  in the same sticky presence row above. Only the progress text
+                  appears/disappears here; Biz himself never unmounts. */}
               {!loading && (activeJobId || sending) && (
                 <div className="mt-6">
                   <JobProgress
@@ -873,7 +892,7 @@ export default function Chat() {
                     steps={jobSteps}
                     canStop={Boolean(activeJobId)}
                     onStop={cancelActiveJob}
-                    showAvatar={bizBuddyEnabled}
+                    showAvatar={false}
                   />
                 </div>
               )}

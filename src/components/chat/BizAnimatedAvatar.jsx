@@ -1,17 +1,13 @@
 import React, { useEffect, useRef, useState } from "react";
 import { bizAvatarMotionPreference } from "./biz-avatar-motion";
 
-// Biz's living avatar: the owner-supplied robot-typing loop, muted and
-// cropped for the web (square for the typing badge, wide for the home
-// hero). The typing video exists ONLY while `active` — after the owner
-// sends a question and Biz's job is running. Idle surfaces (home/guest
-// hero on entry, finished work) render the still poster with a subtle
-// CSS breathing motion and never mount or preload the video, so Biz
-// never appears to type before being asked. While active it pauses when
-// the tab is hidden or it scrolls off-screen, and falls back to the
-// still poster for reduced-motion / data-saver / slow connections or if
-// the browser refuses autoplay. Fixed box from the caller's classes, so
-// it can never shift layout or break screen-fit.
+// Persistent Biz presence, like Muse's avatar: the same fixed box stays
+// mounted before, during, and after an answer. Idle is the still poster
+// with gentle breathing; while Biz works the typing loop fades in over
+// the exact same place; when the answer lands it fades back to idle.
+// Nothing unmounts, disappears, or shifts layout. The video is
+// preload="none" and only plays while active + visible + on-screen;
+// reduced-motion/data-saver/slow links keep the still poster.
 const ASSETS = {
   typing: {
     mp4: "/images/biz-typing.mp4",
@@ -34,6 +30,7 @@ export default function BizAnimatedAvatar({ variant = "typing", className = "", 
   const videoRef = useRef(null);
   const [animate, setAnimate] = useState(false);
   const [failed, setFailed] = useState(false);
+  const showVideo = Boolean(active && animate && !failed);
 
   useEffect(() => {
     setAnimate(bizAvatarMotionPreference());
@@ -41,8 +38,11 @@ export default function BizAnimatedAvatar({ variant = "typing", className = "", 
 
   useEffect(() => {
     const video = videoRef.current;
-    if (!video || !active || !animate || failed) return undefined;
-
+    if (!video) return undefined;
+    if (!showVideo) {
+      video.pause();
+      return undefined;
+    }
     const play = () => {
       if (document.visibilityState === "visible") {
         video.play().catch(() => setFailed(true));
@@ -53,7 +53,6 @@ export default function BizAnimatedAvatar({ variant = "typing", className = "", 
       else play();
     };
     document.addEventListener("visibilitychange", onVisibility);
-
     let observer;
     if (typeof IntersectionObserver === "function") {
       observer = new IntersectionObserver(
@@ -69,49 +68,45 @@ export default function BizAnimatedAvatar({ variant = "typing", className = "", 
     } else {
       play();
     }
-
     return () => {
       document.removeEventListener("visibilitychange", onVisibility);
       observer?.disconnect();
       video.pause();
     };
-  }, [active, animate, failed]);
+  }, [showVideo]);
 
-  // Idle (not asked yet / work finished): still poster only. No <video>
-  // element is mounted, so nothing autoplays and no video bytes preload.
-  // The idle class adds a gentle CSS breathing scale — alive, not typing.
-  if (!active || !animate || failed) {
-    return (
+  return (
+    <span
+      className={`biz-avatar-presence ${className}`.trim()}
+      data-biz-avatar-state={showVideo ? "typing" : "idle"}
+      aria-hidden="true"
+    >
       <img
         src={asset.poster}
         alt=""
         width={asset.width}
         height={asset.height}
-        className={`${className} biz-avatar-idle`.trim()}
+        className={`biz-avatar-presence__layer biz-avatar-idle ${showVideo ? "opacity-0" : "opacity-100"}`}
         draggable="false"
       />
-    );
-  }
-
-  return (
-    <video
-      ref={videoRef}
-      className={className}
-      width={asset.width}
-      height={asset.height}
-      poster={asset.poster}
-      autoPlay
-      muted
-      loop
-      playsInline
-      preload="metadata"
-      disablePictureInPicture
-      aria-hidden="true"
-      tabIndex={-1}
-      onError={() => setFailed(true)}
-    >
-      <source src={asset.mp4} type="video/mp4" />
-      <source src={asset.webm} type="video/webm" />
-    </video>
+      <video
+        ref={videoRef}
+        className={`biz-avatar-presence__layer ${showVideo ? "opacity-100" : "opacity-0"}`}
+        width={asset.width}
+        height={asset.height}
+        poster={asset.poster}
+        muted
+        loop
+        playsInline
+        preload="none"
+        disablePictureInPicture
+        aria-hidden="true"
+        tabIndex={-1}
+        onError={() => setFailed(true)}
+      >
+        <source src={asset.mp4} type="video/mp4" />
+        <source src={asset.webm} type="video/webm" />
+      </video>
+    </span>
   );
 }

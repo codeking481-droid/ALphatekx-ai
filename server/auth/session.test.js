@@ -9,9 +9,10 @@ function response() {
     json(value) { this.body = value; return this },
   }
 }
+const noState = async () => null
 
 test('authorization middleware rejects missing sessions', async () => {
-  const middleware = createRequireUser(async () => null)
+  const middleware = createRequireUser(async () => null, { getState: noState })
   const res = response()
   let nextCalled = false
   await middleware({ headers: {} }, res, () => { nextCalled = true })
@@ -19,13 +20,46 @@ test('authorization middleware rejects missing sessions', async () => {
   assert.equal(nextCalled, false)
 })
 
-test('authorization middleware attaches the authenticated identity and session', async () => {
-  const session = { user: { id: 'user-1' }, session: { id: 'session-1' } }
-  const middleware = createRequireUser(async () => session)
+test('verified user attaches identity and passes', async () => {
+  const session = { user: { id: 'user-1', emailVerified: true }, session: { id: 'session-1' } }
+  const middleware = createRequireUser(async () => session, { getState: noState })
   const req = { headers: {} }
   let nextCalled = false
   await middleware(req, response(), () => { nextCalled = true })
-  assert.equal(req.user, session.user)
+  assert.equal(req.user.id, 'user-1')
   assert.equal(req.session, session.session)
+  assert.equal(nextCalled, true)
+})
+
+test('new unverified user is blocked from platform APIs', async () => {
+  const session = { user: { id: 'new', emailVerified: false }, session: { id: 's' } }
+  const middleware = createRequireUser(async () => session, { getState: noState })
+  const res = response()
+  let nextCalled = false
+  await middleware({ headers: {} }, res, () => { nextCalled = true })
+  assert.equal(res.statusCode, 403)
+  assert.equal(res.body.code, 'email_verification_required')
+  assert.equal(nextCalled, false)
+})
+
+test('legacy grandfathered owner is not locked out and not marked verified', async () => {
+  const session = { user: { id: 'owner', emailVerified: false }, session: { id: 's' } }
+  const middleware = createRequireUser(async () => session, {
+    getState: async () => ({ id: 'owner', emailVerified: false, authGrandfatheredAt: new Date(), plan: 'free' }),
+  })
+  const req = { headers: {} }
+  let nextCalled = false
+  await middleware(req, response(), () => { nextCalled = true })
+  assert.equal(nextCalled, true)
+  assert.equal(req.user.emailVerified, false)
+  assert.equal(req.accountAccess.grandfathered, true)
+  assert.equal(req.accountAccess.verificationPrompt, true)
+})
+
+test('allowUnverified session route lets verification page read status', async () => {
+  const session = { user: { id: 'new', emailVerified: false }, session: { id: 's' } }
+  const middleware = createRequireUser(async () => session, { getState: noState, allowUnverified: true })
+  let nextCalled = false
+  await middleware({ headers: {} }, response(), () => { nextCalled = true })
   assert.equal(nextCalled, true)
 })

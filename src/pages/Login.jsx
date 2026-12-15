@@ -24,7 +24,7 @@ export default function Login() {
     setError("");
     setLoading(true);
     try {
-      const result = await api.auth.signIn({ email, password });
+      const result = await api.auth.signIn({ email: email.trim().toLowerCase(), password });
       if (result.twoFactorRedirect) {
         window.location.href = "/mfa?twoFactor=1";
         return;

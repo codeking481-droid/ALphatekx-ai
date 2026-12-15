@@ -1,5 +1,5 @@
 import { useEffect } from 'react';
-import { Outlet } from 'react-router-dom';
+import { Navigate, Outlet, useLocation } from 'react-router-dom';
 import { useAuth } from '@/lib/AuthContext';
 
 const DefaultFallback = () => (
@@ -9,7 +9,8 @@ const DefaultFallback = () => (
 );
 
 export default function ProtectedRoute({ fallback = <DefaultFallback />, unauthenticatedElement }) {
-  const { isAuthenticated, isLoadingAuth, authChecked, checkUserAuth } = useAuth();
+  const { isAuthenticated, isLoadingAuth, authChecked, checkUserAuth, verificationRequired, user } = useAuth();
+  const location = useLocation();
 
   useEffect(() => {
     if (!authChecked && !isLoadingAuth) {
@@ -23,6 +24,10 @@ export default function ProtectedRoute({ fallback = <DefaultFallback />, unauthe
 
   if (!isAuthenticated) {
     return unauthenticatedElement;
+  }
+  if (verificationRequired) {
+    const email = user?.email ? `?email=${encodeURIComponent(user.email)}` : '';
+    return <Navigate to={`/verify-email${email}`} replace state={{ from: location.pathname }} />;
   }
 
   return <Outlet />;

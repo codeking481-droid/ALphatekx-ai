@@ -1475,12 +1475,18 @@ export default function Settings() {
           <p className="mt-2 text-xs leading-relaxed text-muted-foreground">
             {plan.plan === "pro"
               ? "Pro is intended to use Biz's configured provider without ads. The plan flag is a placeholder; billing is not enabled yet."
-              : "Free uses the configured Biz provider when no personal API key is saved. Chat may show a quiet placeholder promotion."}
+              : "Free Biz may show exactly one clearly sponsored card below the latest answer. Premium shows no ads, and ads never influence answers."}
           </p>
           <p className="mt-2 text-[11px] text-muted-foreground">
             {plan.hasOwnKey ? "A personal API key is active for AI requests." : "No personal API key is active."}
           </p>
         </div>
+      </Section>
+
+      <Section title="Advertise on Biz" description="Submit a campaign for admin review. One sponsored card only; no conversation data goes to advertisers.">
+        <Link to="/advertise" className="text-[13px] font-medium text-primary hover:underline">
+          Open advertiser dashboard
+        </Link>
       </Section>
 
       <Section title="Memory" description="Review and manage the private facts and preferences Biz remembers.">

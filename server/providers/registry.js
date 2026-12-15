@@ -1,17 +1,22 @@
 import { config } from '../config.js'
 import { createAnthropicProvider, DEFAULT_ANTHROPIC_MODEL } from './anthropic.js'
-import { createGeminiProvider } from './gemini.js'
+import { createGeminiProvider, GEMMA_PRIMARY_MODEL } from './gemini.js'
+import { PROVIDER_LANES } from './provider-routing.js'
 import { assertProviderContract } from './interface.js'
 import { createOpenAICompatibleProvider } from './openai-compatible.js'
 import { createCloudflareWorkerProvider } from './cloudflare-worker.js'
 import { createCloudflareWorkersAiProvider } from './cloudflare-workers-ai.js'
 import { createProviderKeyPool, parseProviderApiKeys } from './key-pool.js'
 
+// Approved Biz brain stack (2026-12-15): Gemma 4 primary on Google
+// AI Studio, Groq for tiny speed routing, Muse Ember free on
+// OpenRouter for heavy coding/long documents, Ollama as the floor.
 const OPENROUTER_FREE_MODELS = [
-  'google/gemma-4-31b-it:free',
+  'meta/muse-ember-1.1:free',
 ]
-const GEMINI_FREE_MODEL = 'gemini-2.5-flash'
-const GROQ_FREE_MODEL = 'openai/gpt-oss-120b'
+const GEMINI_FREE_MODEL = GEMMA_PRIMARY_MODEL
+const GROQ_FREE_MODEL = 'qwen/qwen3.8-27b'
+const GROQ_FALLBACK_MODEL = 'openai/gpt-oss-120b'
 const GROQ_VISION_MODEL = 'qwen/qwen3.8-27b'
 const WORKERS_AI_FREE_MODELS = [
   '@cf/meta/llama-3.3-70b-instruct-fp8-fast',
@@ -29,6 +34,7 @@ const compatibleProviders = [
     key: 'GROQ_API_KEY',
     keys: 'GROQ_API_KEYS',
     defaultModel: GROQ_FREE_MODEL,
+    fallbackModels: [GROQ_FALLBACK_MODEL],
     supports: { textGeneration: true, streaming: true, toolCalling: true, imageUnderstanding: true },
   },
   { id: 'xai', name: 'xAI', baseUrl: 'https://api.x.ai/v1', key: 'XAI_API_KEY' },
@@ -61,11 +67,7 @@ export function createProviderRegistry(env = process.env) {
 
   for (const definition of compatibleProviders) {
     metrics.set(definition.id, providerMetrics(definition.id, env))
-    const model = definition.id === 'openrouter'
-        ? definition.defaultModel
-        : definition.id === 'groq'
-          ? GROQ_FREE_MODEL
-          : env[`AI_MODEL_${definition.id.toUpperCase()}`]
+    const model = env[`AI_MODEL_${definition.id.toUpperCase()}`] || definition.defaultModel
     const createProvider = (apiKey) => createOpenAICompatibleProvider({
       ...definition,
       apiKey,
@@ -75,6 +77,7 @@ export function createProviderRegistry(env = process.env) {
       extraHeaders: definition.headers,
       supports: definition.supports,
       visionModel: definition.id === 'groq' ? GROQ_VISION_MODEL : null,
+      lane: PROVIDER_LANES[definition.id] || null,
     })
     const apiKeys = definition.keys
       ? parseProviderApiKeys(env, definition.keys, definition.key)
@@ -110,11 +113,13 @@ export function createProviderRegistry(env = process.env) {
       timeoutMs,
     }))
   }
-  providers.set('anthropic', createAnthropicProvider({
+  const anthropic = createAnthropicProvider({
     apiKey: env.ANTHROPIC_API_KEY,
     model: env.AI_MODEL_ANTHROPIC || DEFAULT_ANTHROPIC_MODEL,
     timeoutMs,
-  }))
+  })
+  anthropic.lane = PROVIDER_LANES.anthropic
+  providers.set('anthropic', anthropic)
   metrics.set('anthropic', providerMetrics('anthropic', env))
   // Self-hosted Qwen lane (e.g. Ollama on the Oracle VM) over its
   // OpenAI-compatible /v1 API. Inert until OLLAMA_BASE_URL is set;
@@ -128,16 +133,21 @@ export function createProviderRegistry(env = process.env) {
     model: env.AI_MODEL_OLLAMA || 'qwen3:4b',
     timeoutMs,
     supports: { textGeneration: true, streaming: true, toolCalling: true },
+    lane: PROVIDER_LANES.ollama,
   }))
   metrics.set('ollama', providerMetrics('ollama', env))
-  const geminiKeys = parseProviderApiKeys(env, 'GEMINI_API_KEYS', 'GEMINI_API_KEY')
+  const geminiKeys = [...new Set([
+    ...parseProviderApiKeys(env, 'GEMINI_API_KEYS', 'GEMINI_API_KEY'),
+    ...parseProviderApiKeys(env, 'GOOGLE_AI_API_KEYS', 'GOOGLE_AI_API_KEY'),
+    ...parseProviderApiKeys(env, 'GOOGLE_API_KEYS', 'GOOGLE_API_KEY'),
+  ])]
   providers.set('gemini', createProviderKeyPool({
     id: 'gemini',
-    name: 'Google Gemini',
+    name: 'Google AI Studio (Gemma 4)',
     keys: geminiKeys,
     createProvider: (apiKey) => createGeminiProvider({
       apiKey,
-      model: GEMINI_FREE_MODEL,
+      model: env.AI_MODEL_GEMINI || GEMINI_FREE_MODEL,
       timeoutMs,
     }),
   }))
@@ -163,6 +173,8 @@ export function createProviderRegistry(env = process.env) {
           id: provider.id,
           name: provider.name,
           model: provider.model || null,
+          models: provider.models || (provider.model ? [provider.model] : []),
+          lane: provider.lane || PROVIDER_LANES[provider.id] || null,
           capabilities: provider.capabilities,
           configured,
           available: provider.isAvailable,

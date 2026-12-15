@@ -1,10 +1,10 @@
 import { decryptCredential, encryptCredential } from '../integrations/credential-vault.js'
 import { config } from '../config.js'
 import { createAnthropicProvider, DEFAULT_ANTHROPIC_MODEL } from '../providers/anthropic.js'
-import { createGeminiProvider } from '../providers/gemini.js'
+import { createGeminiProvider, GEMMA_PRIMARY_MODEL } from '../providers/gemini.js'
 import { createOpenAICompatibleProvider } from '../providers/openai-compatible.js'
 
-const GROQ_FREE_MODEL = 'openai/gpt-oss-120b'
+const GROQ_FREE_MODEL = 'qwen/qwen3.8-27b'
 
 const PROVIDERS = {
   openai: {
@@ -29,11 +29,11 @@ const PROVIDERS = {
     }),
   },
   gemini: {
-    name: 'Gemini',
-    defaultModel: 'gemini-2.5-flash',
+    name: 'Google AI Studio (Gemma 4)',
+    defaultModel: GEMMA_PRIMARY_MODEL,
     create: (key) => createGeminiProvider({
       apiKey: key,
-      model: 'gemini-2.5-flash',
+      model: GEMMA_PRIMARY_MODEL,
       timeoutMs: config.aiRequestTimeoutMs,
     }),
   },
@@ -53,7 +53,7 @@ const PROVIDERS = {
 
 export async function saveUserApiKey({ userId, providerId, apiKey, database }) {
   const provider = PROVIDERS[providerId]
-  if (!provider) throw Object.assign(new Error('Choose OpenAI, Claude, Gemini, or Groq.'), { status: 400 })
+  if (!provider) throw Object.assign(new Error('Choose OpenAI, Claude, Google AI Studio (Gemma 4), or Groq.'), { status: 400 })
   if (typeof apiKey !== 'string' || apiKey.trim().length < 8 || apiKey.length > 2000 ||
     /[\r\n]/.test(apiKey)) {
     throw Object.assign(new Error('API key must be between 8 and 2000 characters.'), { status: 400 })
@@ -89,7 +89,7 @@ export async function listUserApiKeys({ userId, database }) {
 }
 
 export async function removeUserApiKey({ userId, providerId, database }) {
-  if (!PROVIDERS[providerId]) throw Object.assign(new Error('Choose OpenAI, Claude, Gemini, or Groq.'), { status: 400 })
+  if (!PROVIDERS[providerId]) throw Object.assign(new Error('Choose OpenAI, Claude, Google AI Studio (Gemma 4), or Groq.'), { status: 400 })
   const result = await database.query(
     'DELETE FROM integration_accounts WHERE user_id = $1 AND provider_id = $2',
     [userId, `byok:${providerId}`],

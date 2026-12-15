@@ -1,14 +1,16 @@
 import { config } from '../config.js'
+import { localFallbackProvider } from '../providers/fallback-chain.js'
 import {
   FALLBACK_PROVIDER_IDS,
   PRIMARY_PROVIDER_IDS,
-  localFallbackProvider,
-} from '../providers/fallback-chain.js'
+  providerOrderForRoute,
+} from '../providers/provider-routing.js'
 
 export function selectProvider(registry, {
   preferred = config.aiProvider,
   exclude = [],
   capability = 'textGeneration',
+  routeClass = null,
 } = {}) {
   const allProviders = registry.list()
   const hasPrimaryChain = allProviders.some((provider) => PRIMARY_PROVIDER_IDS.includes(provider.id))
@@ -21,8 +23,11 @@ export function selectProvider(registry, {
     const selected = candidates.find((provider) => provider.id === preferred)
     if (selected) return registry.get(selected.id)
   }
+  const routeOrder = routeClass
+    ? providerOrderForRoute(routeClass)
+    : PRIMARY_PROVIDER_IDS
   const selected = hasPrimaryChain
-    ? PRIMARY_PROVIDER_IDS.map((id) => candidates.find((provider) => provider.id === id)).find(Boolean) ||
+    ? routeOrder.map((id) => candidates.find((provider) => provider.id === id)).find(Boolean) ||
       candidates.find((provider) => FALLBACK_PROVIDER_IDS.includes(provider.id))
     : candidates.sort((left, right) => providerScore(right) - providerScore(left))[0]
   if (!selected) return localFallbackProvider

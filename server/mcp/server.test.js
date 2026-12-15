@@ -263,7 +263,7 @@ test('MCP bearer auth delegates session validation to Better Auth', async (t) =>
   let sessionCookie
   const requireUser = createMcpRequireUser(async (headers) => {
     sessionCookie = headers.get('cookie')
-    return { user: { id: 'mcp-test-user' }, session: { id: 'session' } }
+    return { user: { id: 'mcp-test-user', emailVerified: true }, session: { id: 'session' } }
   })
   const server = await startServer({ requireUser })
   t.after(() => server.close())

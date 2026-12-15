@@ -12,12 +12,16 @@ import { detectMediaIntent } from './tool-matcher.js'
 import { isMotionGraphicsRequest } from './motion-graphics-intent.js'
 import { createProviderHealth, budgetMessages, estimateChars } from '../providers/provider-health.js'
 import { classifyUpstreamStatus } from '../providers/errors.js'
+import { classifyProviderRoute, providerOrderForRoute } from '../providers/provider-routing.js'
 import { classifyError, honestFailureMessage } from '../observability/error-taxonomy.js'
 import { verifyArtifactBytes } from '../files/artifact-verification.js'
 import { budgetContextMessages, fitAgentInput, sectionSizes, AGENT_INPUT_LIMIT_BYTES } from './context-budget.js'
 import { parseGmailSendRequest } from '../tools/gmail.js'
 import { normalizeMcpTool, mcpToolRequiresApproval } from '../mcp/client.js'
 import { sanitizeMalformedTaskOutputReferences, collectTaskOutputReferences } from './task-output-references.js'
+import { validateEmailSyntax } from '../auth/email-validation.js'
+import { accountAccess } from '../auth/account.js'
+import { adEligibility, classifyAdContext } from '../ads/service.js'
 
 const intentCase = (name, klass, message, expected) => ({
   name, klass,
@@ -105,6 +109,19 @@ export const GAUNTLET_CASES = [
       health.recordFailure('gemini', { upstreamStatus: 403 })
       return health.isOpen('groq') && health.isOpen('gemini')
     },
+  },
+  {
+    name: 'brain stack: Gemma primary, Groq speed, Ember heavy, Ollama floor', klass: 'provider-routing',
+    run: () => providerOrderForRoute('main').slice(0, 3).join(',') === 'gemini,groq,openrouter' &&
+      providerOrderForRoute('main').at(-1) === 'ollama' &&
+      providerOrderForRoute('speed')[0] === 'groq' &&
+      providerOrderForRoute('heavy')[0] === 'openrouter' &&
+      classifyProviderRoute([{ role: 'user', content: 'Plan my work week' }]) === 'main',
+  },
+  {
+    name: 'private work never routes to free cloud lanes', klass: 'provider-routing',
+    run: () => classifyProviderRoute([{ role: 'user', content: 'Help me store my password and bank account number' }]) === 'private' &&
+      providerOrderForRoute('private').join(',') === 'anthropic,ollama',
   },
   {
     name: '413 classifies as shorten-and-retry', klass: 'provider-failure',
@@ -308,6 +325,20 @@ export const GAUNTLET_CASES = [
       })
       return drafts.length === 3 && new Set(drafts).size === 3
     },
+  },
+  {
+    name: 'real-email gate blocks nonsense and new unverified, grandfather stays in', klass: 'auth',
+    run: () => !validateEmailSyntax('x@mailinator.com').ok &&
+      accountAccess({ emailVerified: false }).verificationRequired === true &&
+      accountAccess({ emailVerified: false, authGrandfatheredAt: new Date() }).verificationRequired === false &&
+      accountAccess({ emailVerified: true }).verificationRequired === false,
+  },
+  {
+    name: 'one sponsored card eligibility: free only, never premium/sensitive/unknown-age', klass: 'ads',
+    run: () => adEligibility({ plan: 'free', ageConfirmed18: true }).eligible &&
+      !adEligibility({ plan: 'pro', ageConfirmed18: true }).eligible &&
+      !adEligibility({ plan: 'free', ageConfirmed18: false }).eligible &&
+      classifyAdContext('my bank account password').sensitive === true,
   },
   {
     name: 'routing decision always carries a reason', klass: 'observability',

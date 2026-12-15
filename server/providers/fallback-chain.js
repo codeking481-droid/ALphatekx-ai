@@ -5,6 +5,14 @@ import { isMotionGraphicsRequest } from '../intelligence/motion-graphics-intent.
 import { BIZ_IDENTITY_REPLY, isBizIdentityQuestion } from '../intelligence/identity.js'
 import { extractLinkedInTopic } from '../intelligence/linkedin-post-intent.js'
 import { budgetMessages, createProviderHealth, estimateChars, providerHealth } from './provider-health.js'
+import {
+  classifyProviderRoute,
+  FALLBACK_PROVIDER_IDS,
+  PRIMARY_PROVIDER_IDS,
+  providerOrderForRoute,
+} from './provider-routing.js'
+
+export { FALLBACK_PROVIDER_IDS, PRIMARY_PROVIDER_IDS }
 
 const MAX_RATE_LIMIT_RETRY_WAIT_MS = 15_000
 const DEFAULT_DEADLINE_MS = 60_000
@@ -19,11 +27,15 @@ const MIN_OLLAMA_REMAINING_MS = 8_000
 // TPM limits (Groq especially) reject the old one-size 48k budget with
 // 413s, so each lane gets a budget it can actually accept.
 export const PROVIDER_CONTEXT_CAPS = {
-  groq: 16_000,
-  openrouter: 24_000,
+  // Gemma 4: 262K-token window; cap chars well inside it while still
+  // carrying long agent context. Groq free TPM is the choke (8K/min),
+  // so its slice stays tiny. Muse Ember: 1M window for heavy docs.
+  gemini: 240_000,
+  groq: 12_000,
+  openrouter: 240_000,
   worker1: 16_000,
   worker2: 16_000,
-  gemini: 40_000,
+  workers_ai: 16_000,
   ollama: 16_000,
 }
 const DEFAULT_CONTEXT_CAP = 32_000
@@ -33,11 +45,9 @@ function contextCapFor(provider, options) {
   return options.maxContextChars ? Math.min(cap, options.maxContextChars) : cap
 }
 
-// Lane order: fast free lanes, worker lanes, then the self-hosted Qwen
-// (Ollama) unlimited lane before local fallback. A configured preferred
-// provider (e.g. Anthropic premium) is tried first when supplied.
-export const FALLBACK_PROVIDER_IDS = ['groq', 'gemini', 'openrouter', 'worker1', 'worker2', 'workers_ai', 'ollama']
-export const PRIMARY_PROVIDER_IDS = FALLBACK_PROVIDER_IDS.filter((id) => !['worker1', 'worker2'].includes(id))
+// Lane order lives in provider-routing.js: Gemma 4 primary, Groq
+// speed, Muse Ember heavy, workers, then Ollama floor. Route class
+// (main/speed/heavy/vision/private) reorders or fences the stack.
 
 export const localFallbackProvider = {
   id: 'local-fallback',
@@ -172,11 +182,18 @@ export async function invokeFallbackChain(registry, preferredProvider, messages,
     maxContextChars: _maxContextChars,
     providerHealth: _providerHealth,
     exclude: _exclude,
+    routeClass: _routeClass,
+    taskKind: _taskKind,
+    route: _route,
+    sensitivity: _sensitivity,
+    privacy: _privacy,
+    private: _private,
     ...providerOptions
   } = options
+  const routeClass = classifyProviderRoute(messages || [], options)
   const hasPrimaryChain = PRIMARY_PROVIDER_IDS.some((id) => registry.get(id))
-  const candidateIds = hasPrimaryChain
-    ? [preferredProvider?.id, ...FALLBACK_PROVIDER_IDS].filter(Boolean)
+  const candidateIds = hasPrimaryChain || routeClass === 'private'
+    ? providerOrderForRoute(routeClass, preferredProvider?.id)
     : [preferredProvider?.id, ...registry.list().filter((item) => item.available !== false).map((item) => item.id)].filter(Boolean)
   for (const id of candidateIds) {
     const provider = registry.get(id) || (preferredProvider?.id === id ? preferredProvider : null)
@@ -264,7 +281,7 @@ export async function invokeFallbackChain(registry, preferredProvider, messages,
           }
         }
         health.recordSuccess(provider.id)
-        trace.push({ name: provider.name, provider: provider.id, status: 'used', latencyMs: Date.now() - startedAt })
+        trace.push({ name: provider.name, provider: provider.id, model: result?.model || provider.model || null, routeClass, status: 'used', latencyMs: Date.now() - startedAt })
         log('info', 'ai.provider.used', { provider: provider.id, attempt, latencyMs: Date.now() - startedAt })
         return {
           provider,
@@ -272,6 +289,7 @@ export async function invokeFallbackChain(registry, preferredProvider, messages,
           fallbackUsed: trace.some((item) => item.status === 'skipped') ||
             trace.some((item) => item.status === 'failed' && item.provider !== provider.id),
           fallbackTrace: trace,
+          routeClass,
         }
       } catch (error) {
         if (options.signal?.aborted) throw options.signal.reason || error
@@ -368,6 +386,7 @@ export async function invokeFallbackChain(registry, preferredProvider, messages,
     },
     fallbackUsed: true,
     fallbackTrace: trace,
+    routeClass,
   }
 }
 
@@ -563,6 +582,10 @@ function createLocalFallback(messages, trace = []) {
   if (isMotionGraphicsRequest(userMessage, messages)) return localFailureResponse(messages, trace)
   if (/\blinkedin\b/i.test(userMessage) && /\b(?:draft|write|create|compose)\b/i.test(userMessage)) {
     return createLinkedInDraft(userMessage)
+  }
+  if (trace.some((item) => item.provider === 'anthropic' || item.provider === 'ollama') &&
+      /\b(?:password|api[_ -]?key|secret|private|confidential|bvn|nin|passport|bank account)\b/i.test(userMessage)) {
+    return 'I kept this private request off the free cloud lanes, and the self-hosted/premium lane is unavailable right now. No action was completed. Please retry in 1 minute.'
   }
   const quotedRequest = String(userMessage).trim().replace(/\s+/g, ' ').slice(0, 1200)
   const localConversation = createLocalConversationalResponse(quotedRequest, {

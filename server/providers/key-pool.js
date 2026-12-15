@@ -48,6 +48,7 @@ export function createProviderKeyPool({
     name,
     model: initialProvider.model,
     models: initialProvider.models,
+    lane: initialProvider.lane || null,
     capabilities: initialProvider.capabilities,
     async generateVision(request) {
       return invoke('generateVision', [request], request?.signal)
@@ -85,7 +86,7 @@ export function createProviderKeyPool({
   function recordError(entry, error) {
     const status = getStatus(error)
     const code = getErrorCode(error)
-    const effectiveCooldownMs = [401, 402].includes(status) ? DEAD_KEY_COOLDOWN_MS : cooldownMs
+    const effectiveCooldownMs = [401, 402, 403].includes(status) ? DEAD_KEY_COOLDOWN_MS : cooldownMs
     if (COOLDOWN_STATUSES.has(status)) entry.cooldownUntil = now() + effectiveCooldownMs
     const state = {
       key: entry.label,
@@ -137,18 +138,22 @@ export function createProviderKeyPool({
     const commonStatus = statusSet.size === 1
       ? [...statusSet][0]
       : allRateLimited ? 429 : null
-    return new ProviderError(
-      allRateLimited
-        ? `All ${name} API keys are currently rate limited.`
-        : `${name} API keys are temporarily unavailable.`,
+    const firstFailure = failures.find((failure) => failure.detail || failure.code !== 'provider_error')
+    const error = new ProviderError(
+      firstFailure?.detail ||
+        (allRateLimited
+          ? `All ${name} API keys are currently rate limited.`
+          : `${name} API keys are temporarily unavailable.`),
       {
         provider: id,
         status: commonStatus === 429 || commonStatus === 500 ? 503 : 502,
         upstreamStatus: commonStatus || undefined,
         retryable: false,
-        code: allRateLimited ? 'rate_limited' : 'key_pool_unavailable',
+        code: allRateLimited ? 'rate_limited' : (firstFailure?.code || 'key_pool_unavailable'),
       },
     )
+    error.detail = firstFailure?.detail || null
+    return error
   }
 
   async function invoke(method, args, signal = null) {
@@ -168,7 +173,7 @@ export function createProviderKeyPool({
         if (signal?.aborted) throw signal.reason || error
         const status = recordError(candidate.entry, error)
         if (!COOLDOWN_STATUSES.has(status)) throw sanitizeProviderError(error, id, name, status)
-        failures.push({ status })
+        failures.push({ status, code: getErrorCode(error), detail: safeDetail(error) })
         const nextCandidate = getNextEntry(attempted)
         if (nextCandidate) logger('info', 'ai.provider.key_rotation', {
           provider: id,
@@ -208,7 +213,7 @@ export function createProviderKeyPool({
         if (yielded || !COOLDOWN_STATUSES.has(status)) {
           throw sanitizeProviderError(error, id, name, status)
         }
-        failures.push({ status })
+        failures.push({ status, code: getErrorCode(error), detail: safeDetail(error) })
       } finally {
         if (typeof iterator.return === 'function') await iterator.return()
       }
@@ -241,4 +246,15 @@ function sanitizeProviderError(error, provider, name, status) {
       code,
     },
   )
+}
+
+function safeDetail(error) {
+  const detail = typeof error?.detail === 'string' ? error.detail : ''
+  if (!detail) return null
+  return detail
+    .replace(/AIza[0-9A-Za-z_-]+/gi, '[REDACTED]')
+    .replace(/sk-or-v1-[A-Za-z0-9_-]+/gi, '[REDACTED]')
+    .replace(/gsk_[A-Za-z0-9_-]+/gi, '[REDACTED]')
+    .replace(/Bearer\s+[A-Za-z0-9._~-]+/gi, 'Bearer [REDACTED]')
+    .slice(0, 500)
 }

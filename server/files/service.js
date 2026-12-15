@@ -216,7 +216,13 @@ async function analyzeImage({ registry, image, signal, question = '', instructio
     'Describe the image, answer the user question, and transcribe visible text accurately. Preserve line breaks and explain any error message if present.',
     question ? `User question/request: ${question.slice(0, 4000)}` : '',
   ].filter(Boolean).join('\n\n')
-  const providers = registry.list().filter((item) => item.capabilities?.imageUnderstanding && (item.available || item.configured))
+  const visionOrder = ['gemini', 'groq', 'openrouter', 'pollinations', 'workers_ai']
+  const providers = registry.list()
+    .filter((item) => item.capabilities?.imageUnderstanding && (item.available || item.configured))
+    .sort((a, b) => {
+      const ai = visionOrder.indexOf(a.id); const bi = visionOrder.indexOf(b.id)
+      return (ai === -1 ? 99 : ai) - (bi === -1 ? 99 : bi)
+    })
   if (!providers.length) {
     throw Object.assign(new Error('Image understanding failed: no vision provider is configured.'), { status: 503 })
   }

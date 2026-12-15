@@ -3,6 +3,7 @@ import { Link, useLocation } from "react-router-dom";
 import { Bell, Plus } from "lucide-react";
 import Brand, { accountInitials } from "@/components/Brand";
 import { useAuth } from "@/lib/AuthContext";
+import BizAnimatedAvatar from "@/components/chat/BizAnimatedAvatar";
 
 /**
  * Approved home/chat header: green B + Biz on the left (opens navigation on
@@ -28,7 +29,10 @@ export default function TopBar({ onMenu, pendingApprovals = 0 }) {
       >
         <Brand />
       </button>
-      <span className="hidden min-w-0 lg:block" aria-hidden="true" />
+      <span className="hidden min-w-0 items-center gap-2.5 lg:flex" aria-hidden="true">
+        <BizAnimatedAvatar variant="typing" className="h-10 w-10 rounded-full ring-1 ring-primary/50" />
+        <span className="text-sm font-medium text-muted-foreground">Biz is here</span>
+      </span>
 
       <div className="flex shrink-0 items-center gap-2 sm:gap-3">
         {inConversation && (

@@ -14,6 +14,7 @@ import { api } from '@/api/client'
 import Brand from '@/components/Brand'
 import { TypingIndicator } from '@/components/chat/JobProgress'
 import BizAnimatedAvatar from '@/components/chat/BizAnimatedAvatar'
+import SponsoredCard from '@/components/chat/SponsoredCard'
 
 const examplePrompt = 'Make a motion graphics intro for Biz, create 7 different LinkedIn drafts for one week at 9am daily, and browse muse.ai and tell me what it does.'
 
@@ -187,6 +188,7 @@ export default function GuestChat() {
   const [messages, setMessages] = useState([])
   const [draft, setDraft] = useState('')
   const [busy, setBusy] = useState(false)
+  const [ageConfirmed18, setAgeConfirmed18] = useState(() => { try { return localStorage.getItem('biz-age-18') === 'yes' } catch { return false } })
   const endRef = useRef(null)
   const inputRef = useRef(null)
 
@@ -228,8 +230,9 @@ export default function GuestChat() {
       <header className="z-10 shrink-0 border-b border-border bg-background/95 pt-[env(safe-area-inset-top)] backdrop-blur">
         <div className="mx-auto flex max-w-5xl items-center justify-between gap-3 px-4 py-2.5 sm:px-6">
           <a href="/" aria-label="Biz home" className="flex items-center gap-2.5">
+            <BizAnimatedAvatar variant="typing" active={busy} className="h-10 w-10 rounded-full ring-1 ring-primary/50" />
             <Brand compact />
-            <span className="text-sm text-muted-foreground">· Guest test</span>
+            <span className="text-sm text-muted-foreground">· {busy ? 'Biz is typing…' : 'Guest test'}</span>
           </a>
           <a href="/login" className="text-sm font-medium text-primary hover:underline">Sign in</a>
         </div>
@@ -240,7 +243,7 @@ export default function GuestChat() {
           {messages.length === 0 ? (
             <div className="text-center">
               <div className="biz-hero biz-hero--guest" aria-hidden="true">
-                <BizAnimatedAvatar variant="hero" className="biz-hero__img" />
+                <BizAnimatedAvatar variant="hero" active={busy} className="biz-hero__img" />
                 <span className="biz-hero__glow" />
               </div>
               <h1 className="font-heading text-[clamp(24px,min(7.4vw,4.4dvh),48px)] font-semibold leading-[1.12] tracking-[-0.03em] text-foreground">Try Biz without signing in</h1>
@@ -260,7 +263,7 @@ export default function GuestChat() {
                   ) : (
                     <div className="min-w-0">
                       {message.loading ? (
-                        <TypingIndicator label="Biz is working on your guest test" />
+                        <TypingIndicator label="Biz is working on your guest test" showAvatar={false} />
                       ) : (
                         <>
                           <div className={`prose prose-sm max-w-none break-words leading-6 ${message.failed ? 'text-rose-700' : 'text-foreground'}`}>
@@ -273,6 +276,24 @@ export default function GuestChat() {
                   )}
                 </article>
               ))}
+              {!busy && (() => {
+                const latestIndex = messages.reduce((found, item, index) => item.role === 'assistant' && item.content && !item.loading && !item.failed ? index : found, -1)
+                if (latestIndex < 0) return null
+                const latest = messages[latestIndex]
+                const priorUser = [...messages.slice(0, latestIndex)].reverse().find((item) => item.role === 'user')
+                return (
+                  <SponsoredCard
+                    answerKey={String(latest.id)}
+                    contextText={`${priorUser?.content || ''}\n${latest.content || ''}`}
+                    guest
+                    ageConfirmed18={ageConfirmed18}
+                    onConfirmAge={async () => {
+                      try { localStorage.setItem('biz-age-18', 'yes') } catch {}
+                      setAgeConfirmed18(true)
+                    }}
+                  />
+                )
+              })()}
               <div ref={endRef} />
             </div>
           )}

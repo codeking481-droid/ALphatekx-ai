@@ -68,7 +68,7 @@ test('Groq uses its configured primary model with low reasoning effort', async (
   }
   try {
     await provider.generate({ messages: [{ role: 'user', content: 'hello' }] })
-    assert.equal(request.model, 'openai/gpt-oss-120b')
+    assert.equal(request.model, 'qwen/qwen3.8-27b')
     assert.equal(request.reasoning_effort, 'low')
   } finally {
     globalThis.fetch = originalFetch
@@ -337,7 +337,7 @@ test('OpenRouter uses only its configured free model and reports quota failures'
   }
   try {
     const result = await provider.generate({ messages: [{ role: 'user', content: 'hello' }] })
-    assert.deepEqual(requests, ['google/gemma-4-31b-it:free'])
+    assert.deepEqual(requests, ['meta/muse-ember-1.1:free'])
     assert.equal(result.text, 'Free model answer')
   } finally {
     globalThis.fetch = originalFetch
@@ -353,7 +353,7 @@ test('OpenRouter uses only its configured free model and reports quota failures'
       assert.equal(error.upstreamStatus, 402)
       return true
     })
-    assert.deepEqual(quotaRequests, ['google/gemma-4-31b-it:free'])
+    assert.deepEqual(quotaRequests, ['meta/muse-ember-1.1:free'])
   } finally {
     globalThis.fetch = originalFetch
   }
@@ -487,7 +487,7 @@ test('AI worker availability depends only on its URL', () => {
   assert.equal(registry.list().find(({ id }) => id === 'worker2').available, false)
 })
 
-test('primary chain models stay on the configured free-tier model IDs', () => {
+test('primary chain models default to the approved stack and honor server overrides', () => {
   const registry = createProviderRegistry({
     OPENROUTER_API_KEY: 'sk-or-v1-1234567890abcd',
     OPENROUTER_MODEL: 'anthropic/claude-sonnet-4',
@@ -499,15 +499,15 @@ test('primary chain models stay on the configured free-tier model IDs', () => {
     GROQ_API_KEY: 'gsk_test-secret-key',
     AI_MODEL_GROQ: 'paid-groq-model',
   })
-  assert.equal(registry.get('openrouter').model, 'google/gemma-4-31b-it:free')
-  assert.deepEqual(registry.get('openrouter').models, ['google/gemma-4-31b-it:free'])
-  assert.equal(registry.get('gemini').model, 'gemini-2.5-flash')
+  assert.equal(registry.get('openrouter').model, 'meta/muse-ember-1.1:free')
+  assert.deepEqual(registry.get('openrouter').models, ['meta/muse-ember-1.1:free'])
+  assert.equal(registry.get('gemini').model, 'gemma-4-31b-it')
   assert.equal(registry.get('workers_ai').model, '@cf/meta/llama-3.3-70b-instruct-fp8-fast')
   assert.deepEqual(registry.get('workers_ai').models, [
     '@cf/meta/llama-3.3-70b-instruct-fp8-fast',
     '@cf/qwen/qwen2.5-coder-32b-instruct',
   ])
-  assert.equal(registry.get('groq').model, 'openai/gpt-oss-120b')
+  assert.equal(registry.get('groq').model, 'paid-groq-model')
   const providers = registry.list()
   assert.equal(providers.find(({ id }) => id === 'openrouter').keysCount, 1)
   assert.equal(providers.find(({ id }) => id === 'gemini').keysCount, 1)
@@ -526,7 +526,7 @@ test('provider selector respects the configured fallback order', () => {
     CLOUDFLARE_API_TOKEN: 'cloudflare-secret-token',
     GROQ_API_KEY: 'gsk_test-secret-key',
   })
-  assert.equal(selectProvider(primaryRegistry, { preferred: 'gemini' }).id, 'groq')
+  assert.equal(selectProvider(primaryRegistry, { preferred: 'gemini' }).id, 'gemini')
 
   const workersRegistry = createProviderRegistry({
     CLOUDFLARE_ACCOUNT_ID: 'cloudflare-account',
@@ -558,7 +558,7 @@ test('Workers AI and Groq are available using only their server environment conf
   assert.equal(registry.get('workers_ai').isAvailable, true)
   assert.equal(registry.get('workers_ai').model, '@cf/meta/llama-3.3-70b-instruct-fp8-fast')
   assert.equal(registry.get('groq').isAvailable, true)
-  assert.equal(registry.get('groq').model, 'openai/gpt-oss-120b')
+  assert.equal(registry.get('groq').model, 'qwen/qwen3.8-27b')
   const catalog = JSON.stringify(registry.list())
   assert.equal(catalog.includes('cloudflare-secret-token'), false)
   assert.equal(catalog.includes('gsk_test-secret-key'), false)
@@ -614,7 +614,7 @@ test('anthropic defaults to the current Claude model and honors AI_MODEL_ANTHROP
 
 test('groq lane is registered and the ollama Qwen lane is env-gated', () => {
   const idle = createProviderRegistry({})
-  assert.equal(idle.get('groq').model, 'openai/gpt-oss-120b')
+  assert.equal(idle.get('groq').model, 'qwen/qwen3.8-27b')
   assert.equal(idle.get('ollama').isAvailable, false)
   assert.equal(idle.get('ollama').model, 'qwen3:4b')
 

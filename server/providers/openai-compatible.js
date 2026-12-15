@@ -11,6 +11,7 @@ export function createOpenAICompatibleProvider({
   extraHeaders = {},
   supports = { textGeneration: true, streaming: true, toolCalling: true },
   visionModel = null,
+  lane = null,
 }) {
   const models = [...new Set([model, ...fallbackModels].filter((value) => typeof value === 'string' && value.trim()))]
   return {
@@ -18,6 +19,7 @@ export function createOpenAICompatibleProvider({
     name,
     model,
     models,
+    lane,
     capabilities: {
       textGeneration: Boolean(model),
       streaming: Boolean(model) && Boolean(supports.streaming),
@@ -79,7 +81,11 @@ export function createOpenAICompatibleProvider({
               messages: attachImages(messages, images),
               ...(['groq', 'openrouter'].includes(id) ? { temperature: 0.3 } : {}),
               ...(id === 'groq' ? { reasoning_effort: 'low' } : {}),
-              ...(jsonSchema ? { response_format: { type: 'json_object' } } : {}),
+              ...(jsonSchema ? {
+                response_format: id === 'openrouter'
+                  ? { type: 'json_schema', json_schema: { name: 'biz_response', strict: false, schema: jsonSchema } }
+                  : { type: 'json_object' },
+              } : {}),
               ...(tools?.length ? { tools, tool_choice: 'auto' } : {}),
             }),
           })
@@ -91,7 +97,7 @@ export function createOpenAICompatibleProvider({
             toolCalls: (choice?.message?.tool_calls || []).map((call) => ({
               id: call.id,
               name: call.function.name,
-              arguments: JSON.parse(call.function.arguments || '{}'),
+              arguments: parseToolArguments(call.function.arguments),
             })),
             usage: data.usage || null,
             model: data.model || activeModel,
@@ -203,6 +209,13 @@ async function responseErrorDetail(response, apiKey) {
 }
 
 function canTryAlternateModel(error) {
-  return Boolean(error.upstreamStatus) &&
-    ![401, 402, 403, 429].includes(error.upstreamStatus)
+  // Only a missing/unavailable model justifies burning a second model
+  // on the same key; generic 400/5xx must rotate keys/lanes instead.
+  return error.upstreamStatus === 404 ||
+    /model[^.]{0,60}(?:not found|unavailable|does not exist|not supported)/i.test(error.message || '')
+}
+
+function parseToolArguments(value) {
+  if (value && typeof value === 'object') return value
+  try { return JSON.parse(value || '{}') } catch { return {} }
 }

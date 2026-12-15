@@ -1,13 +1,34 @@
 import { auth } from './auth.js'
 import { fromNodeHeaders } from 'better-auth/node'
+import { accountAccess, getAccountState, isAdminUser } from './account.js'
 
-export function createRequireUser(getSession = (headers) => auth.api.getSession({ headers })) {
+export function createRequireUser(
+  getSession = (headers) => auth.api.getSession({ headers }),
+  { allowUnverified = false, getState = getAccountState } = {},
+) {
   return async function requireUser(req, res, next) {
     try {
       const session = await getSession(fromNodeHeaders(req.headers))
-      if (!session?.user?.id) return res.status(401).json({ error: 'Authentication required' })
-      req.user = session.user
+      if (!session?.user?.id) return res.status(401).json({ error: 'Authentication required', code: 'authentication_required' })
+      let state = null
+      try { state = await getState(session.user.id) } catch { state = null }
+      // DB state is authoritative (cookie cache can be stale after OTP
+      // verification or grandfather migration). If the lookup is
+      // unavailable, fall back to the session user rather than inventing
+      // a verification state.
+      const user = state ? { ...session.user, ...state } : session.user
+      const access = accountAccess(user)
+      req.user = user
       req.session = session.session
+      req.accountAccess = access
+      if (!allowUnverified && access.verificationRequired) {
+        return res.status(403).json({
+          error: 'Verify your email before entering Biz. Enter the 6-digit code sent to your inbox.',
+          code: 'email_verification_required',
+          emailVerified: false,
+          grandfathered: false,
+        })
+      }
       next()
     } catch (error) {
       next(error)
@@ -16,3 +37,21 @@ export function createRequireUser(getSession = (headers) => auth.api.getSession(
 }
 
 export const requireUser = createRequireUser()
+export const requireSession = createRequireUser(undefined, { allowUnverified: true })
+
+export function requireVerifiedUser(req, res, next) {
+  if (!req.user?.id) return res.status(401).json({ error: 'Authentication required', code: 'authentication_required' })
+  if (!req.user.emailVerified) {
+    return res.status(403).json({
+      error: 'Verify your email first. Advertiser and admin actions need a proven inbox.',
+      code: 'email_verification_required',
+    })
+  }
+  next()
+}
+
+export function requireAdmin(req, res, next) {
+  if (!req.user?.id) return res.status(401).json({ error: 'Authentication required', code: 'authentication_required' })
+  if (!isAdminUser(req.user)) return res.status(403).json({ error: 'Admin access required.', code: 'admin_required' })
+  next()
+}

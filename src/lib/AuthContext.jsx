@@ -11,6 +11,7 @@ export const AuthProvider = ({ children }) => {
   const [isLoadingAuth, setIsLoadingAuth] = useState(!uiPreview);
   const [authError, setAuthError] = useState(null);
   const [authChecked, setAuthChecked] = useState(uiPreview);
+  const [accountStatus, setAccountStatus] = useState(uiPreview ? { emailVerified: true, verificationRequired: false, ageConfirmed18: true, plan: 'free' } : null);
 
   const checkUserAuth = useCallback(async () => {
     setIsLoadingAuth(true)
@@ -19,6 +20,13 @@ export const AuthProvider = ({ children }) => {
       const currentUser = session?.user
       setUser(currentUser ? { ...currentUser, full_name: currentUser.name } : null)
       setIsAuthenticated(Boolean(currentUser))
+      if (currentUser) {
+        const status = await api.auth.accountStatus().catch(() => null)
+        setAccountStatus(status)
+        if (status?.user) setUser({ ...currentUser, ...status.user, full_name: status.user.name || currentUser.name })
+      } else {
+        setAccountStatus(null)
+      }
       setAuthError(null)
     } catch (error) {
       setUser(null)
@@ -49,6 +57,7 @@ export const AuthProvider = ({ children }) => {
     await api.auth.signOut()
     setUser(null)
     setIsAuthenticated(false)
+    setAccountStatus(null)
     setAuthChecked(true)
     if (shouldRedirect) window.location.assign('/login')
   }
@@ -65,6 +74,8 @@ export const AuthProvider = ({ children }) => {
       isLoadingAuth,
       authError,
       authChecked,
+      accountStatus,
+      verificationRequired: Boolean(accountStatus?.verificationRequired),
       logout,
       navigateToLogin,
       checkUserAuth,

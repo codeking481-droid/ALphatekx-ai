@@ -6,6 +6,7 @@ import { evaluateToolResult } from '../intelligence/result-evaluator.js'
 import { executeTool } from '../tools/executor.js'
 import { getTool, listTools } from '../tools/registry.js'
 import { withUserMcpTools } from './registry.js'
+import { accountAccess, getAccountState } from '../auth/account.js'
 
 export const MCP_PROTOCOL_VERSION = '2025-03-26'
 const EXPOSED_TOOL_IDS = Object.freeze([
@@ -29,7 +30,7 @@ const SECRET_VALUE_PATTERNS = [
   /\b([A-Z][A-Z0-9_]*(?:API_KEY|ACCESS_TOKEN|SECRET|PASSWORD))\s*=\s*['"]?[^'"\s]+/gi,
 ]
 
-export function createMcpRequireUser(getSession) {
+export function createMcpRequireUser(getSession, { getState = getAccountState } = {}) {
   if (typeof getSession !== 'function') throw new TypeError('A session lookup function is required.')
 
   return async function requireMcpUser(req, res, next) {
@@ -48,7 +49,15 @@ export function createMcpRequireUser(getSession) {
 
       const session = await getSession(headers)
       if (!session?.user?.id) return res.status(401).json({ error: 'Authentication required' })
-      req.user = session.user
+      let state = null
+      if (!session.user.emailVerified && !session.user.authGrandfatheredAt) {
+        try { state = await getState(session.user.id) } catch { state = null }
+      }
+      const user = state ? { ...session.user, ...state } : session.user
+      if (accountAccess(user).verificationRequired) {
+        return res.status(403).json({ error: 'Verify your email before using Biz tools.', code: 'email_verification_required' })
+      }
+      req.user = user
       req.session = session.session
       next()
     } catch (error) {

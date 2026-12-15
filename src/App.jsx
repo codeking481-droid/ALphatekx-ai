@@ -31,6 +31,8 @@ import Projects from '@/pages/Projects';
 import Automations from '@/pages/Automations';
 import PairComputer from '@/pages/PairComputer';
 import GuestChat from '@/pages/GuestChat';
+import VerifyEmail from '@/pages/VerifyEmail';
+import Advertise from '@/pages/Advertise';
 
 applyTheme(getTheme(), getAccent(), getDesign());
 
@@ -126,6 +128,7 @@ const AuthenticatedApp = () => {
       <Route path="/forgot-password" element={<ForgotPassword />} />
       <Route path="/reset-password" element={<ResetPassword />} />
       <Route path="/mfa" element={<Mfa />} />
+      <Route path="/verify-email" element={<VerifyEmail />} />
       <Route path="/pair/:code" element={<PairComputer />} />
 
       <Route
@@ -144,6 +147,7 @@ const AuthenticatedApp = () => {
           <Route path="/memory" element={<Memory />} />
           <Route path="/projects" element={<Projects />} />
           <Route path="/automations" element={<Automations />} />
+          <Route path="/advertise" element={<Advertise />} />
         </Route>
       </Route>
 

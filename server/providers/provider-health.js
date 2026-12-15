@@ -78,14 +78,20 @@ export function budgetMessages(messages, { maxChars = 48_000 } = {}) {
   const lastUserIndex = list.map((m) => m.role).lastIndexOf('user')
   const firstSystemIndex = list.findIndex((m) => m.role === 'system')
   const floors = list.map((message, index) => {
-    if (index === lastUserIndex) return Math.min(8_000, maxChars)
-    if (index === firstSystemIndex) return 2_000
+    if (index === lastUserIndex) return Math.min(Math.max(8_000, Math.floor(maxChars * 0.5)), maxChars)
+    if (index === firstSystemIndex) return Math.min(2_000, maxChars)
     if (message.role === 'system') return 400
     return 200
   })
   const result = list.map((message, index) => {
     const content = typeof message.content === 'string' ? message.content : ''
-    const cap = index === lastUserIndex ? 12_000 : index === firstSystemIndex ? 8_000 : 6_000
+    // Long-context lanes (Gemma 262K / Ember 1M) must actually receive
+    // long documents; per-message caps scale with the lane budget.
+    const cap = index === lastUserIndex
+      ? Math.max(12_000, Math.floor(maxChars * 0.75))
+      : index === firstSystemIndex
+        ? Math.max(8_000, Math.floor(maxChars * 0.25))
+        : Math.max(6_000, Math.floor(maxChars * 0.5))
     return typeof message.content === 'string' && content.length > cap
       ? { ...message, content: `${content.slice(0, cap)}\n[context trimmed to fit provider limits]` }
       : message

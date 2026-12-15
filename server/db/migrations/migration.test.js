@@ -234,3 +234,22 @@ test('plugins migration stores per-user plugins additively without deleting data
   assert.match(migration, /CREATE INDEX IF NOT EXISTS user_plugins_user_enabled_idx/)
   assert.doesNotMatch(migration, /\bDROP\s+(?:TABLE|COLUMN)|\bDELETE\s+FROM|\bTRUNCATE\b/i)
 })
+
+test('secure email auth migration grandfathers without faking verification', async () => {
+  const migration = await readFile(new URL('./027_secure_email_auth.sql', import.meta.url), 'utf8')
+  assert.match(migration, /authGrandfatheredAt/)
+  assert.match(migration, /ageConfirmed18At/)
+  assert.doesNotMatch(migration, /"emailVerified"\s*=\s*TRUE/i)
+  assert.doesNotMatch(migration, /\bDROP\s+(?:TABLE|COLUMN)|\bDELETE\s+FROM|\bTRUNCATE\b/i)
+})
+
+test('biz ads migration seeds house ads and stores no conversation text', async () => {
+  const migration = await readFile(new URL('./028_biz_ads.sql', import.meta.url), 'utf8')
+  for (const table of ['ad_advertisers','ad_campaigns','ad_creatives','ad_impressions']) {
+    assert.match(migration, new RegExp(`CREATE TABLE IF NOT EXISTS ${table}`))
+  }
+  for (const name of ['Alphatekx','Alpha Study','SkinSnap']) assert.ok(migration.includes(name))
+  assert.match(migration, /pricing_model.*cpc.*cpm/s)
+  assert.doesNotMatch(migration, /conversation_text|message_text|prompt_text/i)
+  assert.doesNotMatch(migration, /\bDROP\s+(?:TABLE|COLUMN)|\bDELETE\s+FROM|\bTRUNCATE\b/i)
+})

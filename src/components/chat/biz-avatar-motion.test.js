@@ -47,7 +47,7 @@ test("typing + hero avatar assets exist, muted-sized for the web", () => {
 
 test("typing badge and heroes use the animated avatar, not the old still", () => {
   const read = (path) => readFileSync(new URL(path, import.meta.url), "utf8");
-  assert.match(read("./JobProgress.jsx"), /BizAnimatedAvatar variant="typing" active/);
+  assert.match(read("./JobProgress.jsx"), /BizAnimatedAvatar variant="typing" active=\{active\}/);
   assert.match(read("./ChatWelcome.jsx"), /BizAnimatedAvatar variant="hero"/);
   assert.match(read("../../pages/GuestChat.jsx"), /BizAnimatedAvatar variant="hero"/);
   const component = read("./BizAnimatedAvatar.jsx");
@@ -56,38 +56,40 @@ test("typing badge and heroes use the animated avatar, not the old still", () =>
   }
 });
 
-test("idle correction: hero never types before the owner asks", () => {
+test("persistent presence: avatar never unmounts, idle <-> typing in place", () => {
   const read = (path) => readFileSync(new URL(path, import.meta.url), "utf8");
   const component = read("./BizAnimatedAvatar.jsx");
-  // Active is opt-in and defaults off; idle renders the poster img and
-  // mounts no <video>, so nothing autoplays or preloads on entry.
   assert.match(component, /active = false/);
-  assert.match(component, /if \(!active \|\| !animate \|\| failed\)/);
+  assert.match(component, /biz-avatar-presence/);
+  assert.match(component, /data-biz-avatar-state=\{showVideo \? "typing" : "idle"\}/);
   assert.ok(component.includes("biz-avatar-idle"), "idle poster gets breathing class");
-  // Home + guest heroes must not pass active (idle on entry).
-  for (const hero of [read("./ChatWelcome.jsx"), read("../../pages/GuestChat.jsx")]) {
-    assert.doesNotMatch(hero, /BizAnimatedAvatar[^>]*\bactive\b/);
-  }
-  // Typing animation is gated to the active job progress badge only.
-  assert.match(read("./JobProgress.jsx"), /variant="typing" active/);
-  // Idle breathing is CSS-only and respects reduced motion.
+  assert.match(component, /preload="none"/);
+  assert.doesNotMatch(component, /if \(!active/);
+  // Home/guest heroes and chat presence pass active from real work state.
+  assert.match(read("./ChatWelcome.jsx"), /BizAnimatedAvatar variant="hero" active=\{active\}/);
+  assert.match(read("../../pages/GuestChat.jsx"), /BizAnimatedAvatar variant="hero" active=\{busy\}/);
+  assert.match(read("../../pages/Chat.jsx"), /BizTypingAvatar active=\{bizWorking\}/);
+  assert.match(read("../../components/layout/TopBar.jsx"), /BizAnimatedAvatar variant="typing"/);
   const css = read("../../index.css");
   assert.match(css, /\.biz-avatar-idle\s*\{[^}]*animation: biz-avatar-breathe/);
-  assert.match(css, /\.biz-typing-dots i \{ animation: none; \}\s*\.biz-avatar-idle \{ animation: none; \}/);
+  assert.match(css, /\.biz-avatar-presence\s*\{/);
 });
 
-test("lifecycle: idle -> ask -> typing -> answer -> stop immediately", () => {
+test("lifecycle: idle -> ask -> typing -> answer -> idle in same place", () => {
   const read = (path) => readFileSync(new URL(path, import.meta.url), "utf8");
   const chat = read("../../pages/Chat.jsx");
-  // Typing/progress mounts only while a job/send is running...
+  // Persistent presence row is always in conversation; progress text only while running.
+  assert.match(chat, /biz-presence-row sticky/);
   assert.match(chat, /\{!loading && \(activeJobId \|\| sending\) && \(/);
+  assert.match(chat, /showAvatar=\{false\}/);
   // ...and never lingers through the reply typewriter reveal.
   assert.doesNotMatch(chat, /activeJobId \|\| replyTyping/);
   // Answer application clears the running flags in the same flow.
   assert.match(chat, /applyJobResult\(assistantId, job\);\s*setActiveJobId\(null\);/);
   assert.match(chat, /setJobProgress\(""\);\s*setJobSteps\(\[\]\);\s*activePollRef\.current = null;\s*setSending\(false\);/);
-  // Guest: loading typing row is replaced by the answer (loading:false).
+  // Guest: header avatar persists; loading text is replaced by the answer.
   const guest = read("../../pages/GuestChat.jsx");
   assert.match(guest, /content: response\.reply, results: response\.results, loading: false/);
-  assert.match(guest, /message\.loading \? \(\s*<TypingIndicator/);
+  assert.match(guest, /BizAnimatedAvatar variant="typing" active=\{busy\}/);
+  assert.match(guest, /showAvatar=\{false\}/);
 });

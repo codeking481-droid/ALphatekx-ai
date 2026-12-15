@@ -62,14 +62,14 @@ export function firstNameOf(name) {
   return first;
 }
 
-export default function ChatWelcome({ onPick, userName = "" }) {
+export default function ChatWelcome({ onPick, userName = "", active = false }) {
   const firstName = firstNameOf(userName);
   const greeting = greetingForTimezone();
 
   return (
     <div className="biz-welcome">
       <div className="biz-hero" aria-hidden="true">
-        <BizAnimatedAvatar variant="hero" className="biz-hero__img" />
+        <BizAnimatedAvatar variant="hero" active={active} className="biz-hero__img" />
         <span className="biz-hero__glow" />
       </div>
 

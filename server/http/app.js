@@ -2,9 +2,14 @@ import express from 'express'
 import multer from 'multer'
 import { createReadStream } from 'node:fs'
 import path from 'node:path'
-import { fromNodeHeaders, toNodeHandler } from 'better-auth/node'
+import { fromNodeHeaders } from 'better-auth/node'
 import { auth } from '../auth/auth.js'
-import { requireUser } from '../auth/session.js'
+import { requireAdmin, requireSession, requireUser, requireVerifiedUser } from '../auth/session.js'
+import { createAuthGuard } from '../auth/auth-guard.js'
+import { publicAccountStatus } from '../auth/account.js'
+import { mailConfiguration } from '../auth/mail.js'
+import { recordAdClick, serveSponsoredAd, validateCampaignInput } from '../ads/service.js'
+import { randomUUID } from 'node:crypto'
 import { pool } from '../db/pool.js'
 import { config } from '../config.js'
 import { providerRegistry } from '../providers/registry.js'
@@ -213,9 +218,10 @@ registerBizBrowserTool()
 registerCoderTools()
 
 app.disable('x-powered-by')
+app.set('trust proxy', 'loopback')
 app.use(requestContext)
 app.use('/api', createCorsMiddleware(config.webOrigin))
-app.all('/api/auth/*', toNodeHandler(auth))
+app.all('/api/auth/*', createAuthGuard({ handler: auth.handler }))
 app.use('/api/computer', express.json({ limit: '8mb' }))
 app.use(express.json({ limit: '1mb' }))
 app.use('/mcp', createMcpCorsMiddleware())
@@ -223,6 +229,224 @@ app.use('/mcp', createMcpRouter({
   requireUser: createMcpRequireUser((headers) => auth.api.getSession({ headers })),
   database: pool,
 }))
+
+
+app.get('/api/account/status', requireSession, (req, res) => {
+  res.json(publicAccountStatus(req.user))
+})
+
+app.post('/api/account/age-confirmation', requireSession, requireObjectBody, async (req, res, next) => {
+  try {
+    if (req.body.confirmed18 !== true) {
+      return res.status(400).json({ error: 'Confirm you are 18 or older to enable sponsored cards.', code: 'age_confirmation_required' })
+    }
+    const { rows } = await pool.query(
+      'UPDATE "user" SET "ageConfirmed18At" = COALESCE("ageConfirmed18At", now()) WHERE id = $1 RETURNING "ageConfirmed18At"',
+      [req.user.id],
+    )
+    res.json({ ageConfirmed18: true, ageConfirmed18At: rows[0]?.ageConfirmed18At || null })
+  } catch (error) { next(error) }
+})
+
+const adsServeRateLimit = createRateLimiter({
+  limit: 30,
+  windowMs: 60_000,
+  key: (req) => req.user?.id || req.ip,
+  errorMessage: 'Sponsored card limit reached for this minute.',
+})
+
+app.post('/api/ads/serve', requireUser, adsServeRateLimit, requireObjectBody, async (req, res, next) => {
+  try {
+    res.json(await serveSponsoredAd({
+      viewerKey: `user:${req.user.id}`,
+      answerKey: String(req.body.answerKey || ''),
+      contextHint: req.body.contextHint,
+      sensitive: req.body.sensitive === true,
+      plan: req.accountAccess?.plan || req.user.plan || 'free',
+      ageConfirmed18: Boolean(req.accountAccess?.ageConfirmed18),
+    }))
+  } catch (error) { next(error) }
+})
+
+app.post('/api/ads/guest/serve', adsServeRateLimit, requireObjectBody, async (req, res, next) => {
+  try {
+    res.json(await serveSponsoredAd({
+      viewerKey: `guest:${req.ip}:${req.get('user-agent') || ''}`,
+      answerKey: String(req.body.answerKey || ''),
+      contextHint: req.body.contextHint,
+      sensitive: req.body.sensitive === true,
+      plan: 'free',
+      ageConfirmed18: req.body.ageConfirmed18 === true,
+      guest: true,
+    }))
+  } catch (error) { next(error) }
+})
+
+app.get('/api/ads/click/:token', async (req, res, next) => {
+  try {
+    const result = await recordAdClick({ token: req.params.token })
+    if (!result.ok) return res.status(result.status).json({ error: result.error, code: 'sponsored_link_expired' })
+    res.set('Cache-Control', 'no-store')
+    res.redirect(302, result.destinationUrl)
+  } catch (error) { next(error) }
+})
+
+app.get('/api/ads/advertiser', requireUser, requireVerifiedUser, async (req, res, next) => {
+  try {
+    const advertiser = await pool.query('SELECT * FROM ad_advertisers WHERE owner_user_id = $1', [req.user.id])
+    const campaigns = advertiser.rows[0]
+      ? await pool.query(
+          `SELECT c.*, cr.advertiser_name, cr.headline, cr.description, cr.cta_label, cr.destination_url,
+                  count(i.id)::int AS impressions,
+                  count(i.clicked_at)::int AS clicks
+             FROM ad_campaigns c
+             LEFT JOIN ad_creatives cr ON cr.campaign_id = c.id
+             LEFT JOIN ad_impressions i ON i.campaign_id = c.id
+            WHERE c.advertiser_id = $1
+            GROUP BY c.id, cr.id
+            ORDER BY c.created_at DESC`,
+          [advertiser.rows[0].id],
+        )
+      : { rows: [] }
+    res.json({
+      advertiser: advertiser.rows[0] || null,
+      campaigns: campaigns.rows,
+      payment: {
+        configured: false,
+        message: 'Online payment is not configured yet. Campaigns stay in review/waiting payment and never run or charge until payment is confirmed.',
+      },
+    })
+  } catch (error) { next(error) }
+})
+
+app.post('/api/ads/campaigns', requireUser, requireVerifiedUser, requireObjectBody, async (req, res, next) => {
+  const client = await pool.connect()
+  try {
+    const checked = validateCampaignInput(req.body)
+    if (!checked.ok) return res.status(400).json({ error: checked.errors[0], errors: checked.errors, code: 'invalid_campaign' })
+    const value = checked.value
+    await client.query('BEGIN')
+    let advertiser = await client.query('SELECT * FROM ad_advertisers WHERE owner_user_id = $1 FOR UPDATE', [req.user.id])
+    if (!advertiser.rows[0]) {
+      advertiser = await client.query(
+        `INSERT INTO ad_advertisers (id, owner_user_id, business_name, contact_email)
+         VALUES ($1,$2,$3,$4) RETURNING *`,
+        [randomUUID(), req.user.id, value.businessName, value.contactEmail],
+      )
+    }
+    const campaignId = randomUUID()
+    const campaign = await client.query(
+      `INSERT INTO ad_campaigns
+         (id, advertiser_id, name, status, pricing_model, bid_micros, budget_micros,
+          context_categories, payment_status)
+       VALUES ($1,$2,$3,'pending_review',$4,$5,$6,$7,'not_configured') RETURNING *`,
+      [campaignId, advertiser.rows[0].id, `${value.businessName} campaign`, value.pricingModel,
+        value.bidMicros, value.budgetMicros, value.categories],
+    )
+    const creative = await client.query(
+      `INSERT INTO ad_creatives
+         (id, campaign_id, advertiser_name, headline, description, cta_label, destination_url)
+       VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING *`,
+      [randomUUID(), campaignId, value.businessName, value.headline, value.description, value.ctaLabel, value.destinationUrl],
+    )
+    await client.query('COMMIT')
+    res.status(201).json({ campaign: campaign.rows[0], creative: creative.rows[0], paymentConfigured: false })
+  } catch (error) {
+    await client.query('ROLLBACK').catch(() => {})
+    next(error)
+  } finally { client.release() }
+})
+
+app.patch('/api/ads/campaigns/:campaignId/status', requireUser, requireVerifiedUser, requireObjectBody, async (req, res, next) => {
+  try {
+    if (!isUuid(req.params.campaignId)) return res.status(400).json({ error: 'Campaign ID is invalid.' })
+    const wanted = req.body.status
+    if (!['paused','active'].includes(wanted)) return res.status(400).json({ error: 'Status must be paused or active.' })
+    const { rows } = await pool.query(
+      `UPDATE ad_campaigns c SET status = $3, updated_at = now()
+         FROM ad_advertisers a
+        WHERE c.id = $1 AND c.advertiser_id = a.id AND a.owner_user_id = $2
+          AND (($3 = 'paused' AND c.status = 'active')
+            OR ($3 = 'active' AND c.status = 'paused' AND c.payment_status IN ('paid','house')))
+        RETURNING c.*`,
+      [req.params.campaignId, req.user.id, wanted],
+    )
+    if (!rows[0]) return res.status(409).json({ error: 'That campaign cannot change to that status yet. Approval and confirmed payment are required before it can run.' })
+    res.json({ campaign: rows[0] })
+  } catch (error) { next(error) }
+})
+
+app.get('/api/ads/admin/campaigns', requireUser, requireVerifiedUser, requireAdmin, async (_req, res, next) => {
+  try {
+    const { rows } = await pool.query(
+      `SELECT c.*, a.business_name, a.contact_email, a.is_house,
+              cr.advertiser_name, cr.headline, cr.description, cr.cta_label, cr.destination_url,
+              count(i.id)::int AS impressions, count(i.clicked_at)::int AS clicks
+         FROM ad_campaigns c
+         JOIN ad_advertisers a ON a.id = c.advertiser_id
+         LEFT JOIN ad_creatives cr ON cr.campaign_id = c.id
+         LEFT JOIN ad_impressions i ON i.campaign_id = c.id
+        GROUP BY c.id, a.id, cr.id
+        ORDER BY CASE c.status WHEN 'pending_review' THEN 0 ELSE 1 END, c.created_at DESC
+        LIMIT 200`,
+    )
+    res.json({ campaigns: rows })
+  } catch (error) { next(error) }
+})
+
+app.post('/api/ads/admin/campaigns/:campaignId/decision', requireUser, requireVerifiedUser, requireAdmin, requireObjectBody, async (req, res, next) => {
+  const client = await pool.connect()
+  try {
+    if (!isUuid(req.params.campaignId)) return res.status(400).json({ error: 'Campaign ID is invalid.' })
+    const decision = req.body.decision
+    if (!['approve','reject','mark_paid','pause'].includes(decision)) {
+      return res.status(400).json({ error: 'Decision must be approve, reject, mark_paid, or pause.' })
+    }
+    await client.query('BEGIN')
+    const current = await client.query('SELECT * FROM ad_campaigns WHERE id = $1 FOR UPDATE', [req.params.campaignId])
+    if (!current.rows[0]) { await client.query('ROLLBACK'); return res.status(404).json({ error: 'Campaign not found.' }) }
+    let updated
+    if (decision === 'approve') {
+      updated = await client.query(
+        `UPDATE ad_campaigns
+            SET status = CASE WHEN payment_status IN ('paid','house') THEN 'active' ELSE 'approved_waiting_payment' END,
+                payment_status = CASE WHEN payment_status = 'house' THEN 'house' WHEN payment_status = 'paid' THEN 'paid' ELSE 'waiting_payment' END,
+                approved_by = $2, approved_at = now(), rejection_reason = NULL, updated_at = now()
+          WHERE id = $1 RETURNING *`,
+        [req.params.campaignId, req.user.id],
+      )
+      await client.query("UPDATE ad_creatives SET status = 'approved', updated_at = now() WHERE campaign_id = $1", [req.params.campaignId])
+    } else if (decision === 'reject') {
+      updated = await client.query(
+        `UPDATE ad_campaigns SET status = 'rejected', rejection_reason = $2, updated_at = now()
+          WHERE id = $1 RETURNING *`,
+        [req.params.campaignId, String(req.body.reason || 'Not approved.').slice(0, 300)],
+      )
+      await client.query("UPDATE ad_creatives SET status = 'rejected', updated_at = now() WHERE campaign_id = $1", [req.params.campaignId])
+    } else if (decision === 'mark_paid') {
+      // Manual confirmation only (for example a bank transfer the owner
+      // has actually received). This is not an online payment charge.
+      updated = await client.query(
+        `UPDATE ad_campaigns
+            SET payment_status = 'paid',
+                status = CASE WHEN approved_at IS NOT NULL THEN 'active' ELSE status END,
+                updated_at = now()
+          WHERE id = $1 RETURNING *`,
+        [req.params.campaignId],
+      )
+    } else {
+      updated = await client.query(
+        "UPDATE ad_campaigns SET status = 'paused', updated_at = now() WHERE id = $1 RETURNING *",
+        [req.params.campaignId],
+      )
+    }
+    await client.query('COMMIT')
+    res.json({ campaign: updated.rows[0] })
+  } catch (error) {
+    await client.query('ROLLBACK').catch(() => {})
+    next(error)
+  } finally { client.release() }
+})
 
 app.post('/api/guest/chat', guestChatRateLimit, requireObjectBody, async (req, res, next) => {
   const { message, timezone = 'UTC' } = req.body
@@ -606,10 +830,24 @@ app.get('/api/health', async (_req, res, next) => {
       status: 'ok',
       database: 'ok',
       uptimeSeconds: Math.round(process.uptime()),
+      email: mailConfiguration(),
       providers: {
         configured: providers.filter((provider) => provider.configured).length,
         available: providers.filter((provider) => provider.available).length,
         circuitOpen: circuits.filter((item) => item.circuitOpen).map((item) => item.provider),
+        lanes: ['gemini', 'groq', 'openrouter', 'ollama'].map((id) => {
+          const provider = providers.find((item) => item.id === id)
+          const circuit = circuits.find((item) => item.provider === id)
+          return {
+            provider: id,
+            name: provider?.name || id,
+            model: provider?.model || null,
+            role: provider?.lane?.role || null,
+            configured: Boolean(provider?.configured),
+            available: Boolean(provider?.available) && !circuit?.circuitOpen,
+            circuitOpen: Boolean(circuit?.circuitOpen),
+          }
+        }),
       },
     })
   } catch (error) {
@@ -927,6 +1165,8 @@ app.get('/api/providers/health', requireUser, async (req, res, next) => {
       providers: registry.list().map((provider) => ({
         provider: provider.id,
         name: provider.name,
+        model: provider.model || null,
+        lane: provider.lane || null,
         configured: provider.configured,
         available: provider.available,
         keysCount: provider.keysCount,

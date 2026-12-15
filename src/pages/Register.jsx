@@ -29,8 +29,8 @@ export default function Register() {
     }
     setLoading(true)
     try {
-      await api.auth.signUp({ name: email.split("@")[0], email, password })
-      window.location.assign(returnTo)
+      await api.auth.signUp({ name: email.split("@")[0], email: email.trim().toLowerCase(), password })
+      window.location.assign(`/verify-email?email=${encodeURIComponent(email.trim().toLowerCase())}`)
     } catch (requestError) {
       setError(requestError.message || "Registration failed")
     } finally {
@@ -55,7 +55,7 @@ export default function Register() {
     <AuthLayout
       icon={UserPlus}
       title="Create your account"
-      subtitle="Sign up to get started"
+      subtitle="Real email only — we send a 6-digit code before Biz opens"
       footer={<>Already have an account? <Link to={loginPath} className="text-primary font-medium hover:underline">Log in</Link></>}
     >
       <Button variant="outline" className="w-full h-12 text-sm font-medium mb-6" onClick={handleGoogle}>
@@ -79,14 +79,14 @@ export default function Register() {
           <Label htmlFor="password">Password</Label>
           <div className="relative">
             <Lock className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" aria-hidden="true" />
-            <Input id="password" type="password" autoComplete="new-password" value={password} onChange={(event) => setPassword(event.target.value)} className="pl-10 h-12" required minLength={8} />
+            <Input id="password" type="password" autoComplete="new-password" value={password} onChange={(event) => setPassword(event.target.value)} className="pl-10 h-12" required minLength={10} />
           </div>
         </div>
         <div className="space-y-2">
           <Label htmlFor="confirm">Confirm Password</Label>
           <div className="relative">
             <Lock className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" aria-hidden="true" />
-            <Input id="confirm" type="password" autoComplete="new-password" value={confirmPassword} onChange={(event) => setConfirmPassword(event.target.value)} className="pl-10 h-12" required minLength={8} />
+            <Input id="confirm" type="password" autoComplete="new-password" value={confirmPassword} onChange={(event) => setConfirmPassword(event.target.value)} className="pl-10 h-12" required minLength={10} />
           </div>
         </div>
         <Button type="submit" className="w-full h-12 font-medium" disabled={loading}>
