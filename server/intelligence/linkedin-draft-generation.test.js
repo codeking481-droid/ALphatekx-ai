@@ -90,3 +90,73 @@ test('LinkedIn generation retries vague coding copy and requires practical topic
   assert.match(body, /\bdebugging\b/i)
   assert.doesNotMatch(body, /\bthis(?:\s+broad)?\s+subject\b/i)
 })
+
+function draftProvider(generate) {
+  const provider = {
+    id: 'slow-draft-provider', model: 'm',
+    capabilities: { textGeneration: true, structuredOutput: true },
+    generate,
+  }
+  return {
+    provider,
+    registry: { list: () => [{ ...provider, available: true }], get: (id) => id === provider.id ? provider : null },
+  }
+}
+
+test('slow provider: 7 drafts generate with real progress, no sync timeout class', async () => {
+  let call = 0
+  const { provider, registry } = draftProvider(async () => {
+    call += 1
+    const n = call
+    await new Promise((resolve) => setTimeout(resolve, 120)) // slow lane
+    return { text: JSON.stringify({ drafts: [createLinkedInDraft(`Python lesson ${n}`)] }), model: 'm' }
+  })
+  const progress = []
+  const started = Date.now()
+  const drafts = await generateLinkedInDrafts({
+    registry, provider, topic: 'Python', count: 7, userId: 'user-1',
+    database: { query: async () => ({ rows: [] }) },
+    onProgress: async (update) => progress.push(update),
+  })
+  assert.equal(drafts.length, 7)
+  assert.equal(new Set(drafts).size, 7)
+  // 4-wide parallelism: well under 7 serial slow calls.
+  assert.ok(Date.now() - started < 700, `took ${Date.now() - started}ms`)
+  assert.ok(progress.some((item) => item.stage === 'drafting' && item.draftsTotal === 7))
+  assert.ok(progress.some((item) => item.draftsCompleted >= 1))
+})
+
+test('generation budget fails honestly instead of hanging past a gateway', async () => {
+  const { provider, registry } = draftProvider(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    return { text: JSON.stringify({ drafts: ['Too short. #Python #Code'] }), model: 'm' }
+  })
+  await assert.rejects(
+    generateLinkedInDrafts({
+      registry, provider, topic: 'Python', count: 1, userId: 'user-1',
+      database: { query: async () => ({ rows: [] }) },
+      budgetMs: 1,
+    }),
+    /time budget|no approval was created/,
+  )
+})
+
+test('short draft retry tells the model the rejected word count', async () => {
+  const prompts = []
+  let call = 0
+  const { provider, registry } = draftProvider(async (request) => {
+    prompts.push(request.messages.map(({ content }) => content).join('\n'))
+    call += 1
+    return {
+      text: JSON.stringify({ drafts: [call === 1 ? 'Python is great. #Python #Code' : createLinkedInDraft('Python')] }),
+      model: 'm',
+    }
+  })
+  const drafts = await generateLinkedInDrafts({
+    registry, provider, topic: 'Python', count: 1, userId: 'user-1',
+    database: { query: async () => ({ rows: [] }) },
+  })
+  assert.equal(drafts.length, 1)
+  assert.match(prompts[1], /too short \(\d+ words\)/)
+  assert.match(prompts[1], /at least 170 words/)
+})

@@ -282,6 +282,9 @@ async function createGuestDrafts({ registry, message, timezone, requestId, datab
     userId: null,
     requestId,
     database,
+    // Guest chat is synchronous: bound generation well under the
+    // gateway timeout so it answers or fails honestly, never 504s.
+    budgetMs: 70_000,
   })
   let schedulePreview = null
   if (schedule?.mode === 'recurring') {

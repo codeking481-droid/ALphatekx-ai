@@ -33,11 +33,12 @@ export function createJobWorker({
   resumeApproval = resumeExecutionAfterApproval,
   withUserContext = async (_context, operation) => operation(registry),
   notifyPush = notifyJobPush,
+  concurrency = 3,
 }) {
   let stopped = false
 
-  async function runNext() {
-    const job = await claim({ workerId, leaseMs, database })
+  async function runNext(laneId = workerId) {
+    const job = await claim({ workerId: laneId, leaseMs, database })
     if (!job) return false
     const controller = new AbortController()
     let cancelRequested = false
@@ -66,7 +67,7 @@ export function createJobWorker({
         if (streamId) {
           log('info', 'job.biz_browser_stream.progress', {
             jobId: job.id,
-            workerId,
+            workerId: laneId,
             streamId,
             streamUrl: progress.streamUrl || progress.stream_url || null,
             liveFrameUrl: progress.liveFrameUrl || progress.live_frame_url || null,
@@ -75,10 +76,10 @@ export function createJobWorker({
       }
       // Progress reporting is non-critical: a DB hiccup here must not
       // kill the job (or the worker) — log it and keep executing.
-      return Promise.resolve(updateProgress({ jobId: job.id, workerId, progress, database }))
+      return Promise.resolve(updateProgress({ jobId: job.id, workerId: laneId, progress, database }))
         .catch((error) => {
           log('warn', 'job.progress_update.failed', {
-            jobId: job.id, workerId,
+            jobId: job.id, workerId: laneId,
             error: { name: error.name || 'Error', message: error.message || 'Progress update failed.' },
           })
         })
@@ -87,7 +88,7 @@ export function createJobWorker({
       if (heartbeatBusy) return
       heartbeatBusy = true
       try {
-        const lease = await heartbeat({ jobId: job.id, workerId, leaseMs, database })
+        const lease = await heartbeat({ jobId: job.id, workerId: laneId, leaseMs, database })
         if (!lease) {
           leaseLost = true
           controller.abort(new Error('The worker lease was lost.'))
@@ -97,7 +98,7 @@ export function createJobWorker({
         }
       } catch (error) {
         leaseLost = true
-        log('error', 'job.heartbeat.failed', { jobId: job.id, workerId, error: { name: error.name, message: error.message } })
+        log('error', 'job.heartbeat.failed', { jobId: job.id, workerId: laneId, error: { name: error.name, message: error.message } })
         controller.abort(error)
       } finally {
         heartbeatBusy = false
@@ -113,7 +114,7 @@ export function createJobWorker({
     timeout.unref?.()
 
     try {
-      const currentLease = await heartbeat({ jobId: job.id, workerId, leaseMs, database })
+      const currentLease = await heartbeat({ jobId: job.id, workerId: laneId, leaseMs, database })
       if (!currentLease) {
         leaseLost = true
         throw new Error('The worker lease was lost before execution started.')
@@ -142,7 +143,7 @@ export function createJobWorker({
             registry: userRegistry,
             database,
             jobId: job.id,
-            workerId,
+            workerId: laneId,
             signal: controller.signal,
             onProgress: update,
           })
@@ -163,7 +164,8 @@ export function createJobWorker({
             motionRegistry: registry,
             signal: controller.signal,
             jobId: job.id,
-            workerId,
+            workerId: laneId,
+            directMode: input.direct_mode === true,
             onProgress: update,
           })
         }
@@ -172,14 +174,14 @@ export function createJobWorker({
     } catch (error) {
       if (!cancelRequested && !leaseLost) {
         try {
-          const currentLease = await heartbeat({ jobId: job.id, workerId, leaseMs, database })
+          const currentLease = await heartbeat({ jobId: job.id, workerId: laneId, leaseMs, database })
           if (!currentLease) leaseLost = true
           else if (currentLease.cancelRequested) cancelRequested = true
         } catch (heartbeatError) {
           leaseLost = true
           log('error', 'job.heartbeat.failed', {
             jobId: job.id,
-            workerId,
+            workerId: laneId,
             error: { name: heartbeatError.name, message: heartbeatError.message },
           })
         }
@@ -188,24 +190,24 @@ export function createJobWorker({
         // Terminal-state writes are guarded: if the DB is down, the
         // lease expires and stale-job recovery settles the job; the
         // worker itself must survive and take the next job.
-        await cancel({ jobId: job.id, workerId, database }).catch((cancelError) => {
+        await cancel({ jobId: job.id, workerId: laneId, database }).catch((cancelError) => {
           log('error', 'job.cancel_record.failed', {
-            jobId: job.id, workerId,
+            jobId: job.id, workerId: laneId,
             error: { name: cancelError.name || 'Error', message: cancelError.message || 'Cancel record failed.' },
           })
         })
         await notifyTerminalState()
       } else if (!leaseLost) {
-        await fail({ jobId: job.id, workerId, error, database }).catch((failError) => {
+        await fail({ jobId: job.id, workerId: laneId, error, database }).catch((failError) => {
           log('error', 'job.fail_record.failed', {
-            jobId: job.id, workerId,
+            jobId: job.id, workerId: laneId,
             error: { name: failError.name || 'Error', message: failError.message || 'Fail record failed.' },
           })
         })
         await notifyTerminalState()
         log('error', 'job.execution.failed', {
           jobId: job.id,
-          workerId,
+          workerId: laneId,
           error: {
             name: error.name || 'Error',
             provider: error.provider || null,
@@ -223,6 +225,16 @@ export function createJobWorker({
   }
 
   async function start() {
+    // Concurrent lanes: every chat is now a durable job, so a single
+    // slow generation must never queue-block the next message. Each
+    // lane claims with its own lease owner; scoped tools are
+    // AsyncLocalStorage-isolated per job.
+    const lanes = Math.max(1, Math.min(8, Math.floor(concurrency) || 1))
+    await Promise.all(Array.from({ length: lanes }, (_, index) =>
+      startLane(lanes === 1 ? workerId : `${workerId}-${index + 1}`)))
+  }
+
+  async function startLane(laneId) {
     // A claim failure (e.g. database briefly unreachable) must never
     // kill the worker into a PM2 restart loop: log the real reason,
     // back off exponentially, and keep polling. One poison job fails
@@ -230,14 +242,14 @@ export function createJobWorker({
     let consecutiveFailures = 0
     while (!stopped) {
       try {
-        const ran = await runNext()
+        const ran = await runNext(laneId)
         consecutiveFailures = 0
         if (!ran && !stopped) await delay(pollIntervalMs)
       } catch (error) {
         consecutiveFailures += 1
         const backoffMs = Math.min(pollIntervalMs * 2 ** consecutiveFailures, 30_000)
         log('error', 'job.worker.poll_failed', {
-          workerId,
+          workerId: laneId,
           consecutiveFailures,
           nextDelayMs: backoffMs,
           error: { name: error.name || 'Error', code: error.code || null, message: error.message || 'Job poll failed.' },

@@ -448,7 +448,7 @@ export default function Chat() {
   };
 
   const handleSend = useCallback(
-    async (text, attachments, clarificationAnswers = []) => {
+    async (text, attachments, clarificationAnswers = [], options = {}) => {
       stopReplyTyping();
       if (sending) return false;
       if (isUiPreview()) {
@@ -456,6 +456,8 @@ export default function Chat() {
         return false;
       }
 
+      const clientMessageId = options.clientMessageId ||
+        (globalThis.crypto?.randomUUID ? globalThis.crypto.randomUUID() : `msg-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`);
       const tempId = `pending-${Date.now()}`;
       const assistantId = `assistant-pending-${Date.now()}`;
       let submittedJobId = null;
@@ -465,6 +467,7 @@ export default function Chat() {
       setMessages((prev) => [...prev, { id: tempId, role: "user", content: text, attachments }]);
       setMessages((prev) => [...prev, { id: assistantId, role: "assistant", content: "" }]);
       setSending(true);
+      setJobProgress("Working on your task…");
       setError("");
       setFailedSend(null);
       setLimitRetryAt(null);
@@ -474,6 +477,7 @@ export default function Chat() {
           conversation_id: conversationId || null,
           project_id: selectedProjectId || null,
           message: text,
+          client_message_id: clientMessageId,
           computer_mode: computerMode,
           timezone: userTimezone(),
           attachments: attachments.map((file) => ({ name: file.name, url: file.url })),
@@ -537,7 +541,7 @@ export default function Chat() {
       } catch (requestError) {
         if (!submittedJobId) {
           setMessages((prev) => prev.filter((message) => message.id !== tempId && message.id !== assistantId));
-          setFailedSend({ text, attachments, clarificationAnswers });
+          setFailedSend({ text, attachments, clarificationAnswers, clientMessageId });
           setError(requestError.message || "The message could not be submitted. Check your connection, then send it again.");
           const fallbackRetryAt = requestError.status === 429
             ? (requestError.retryAt || new Date(Date.now() + ((requestError.retryAfterSeconds || 30) * 1000)).toISOString())
@@ -764,10 +768,11 @@ export default function Chat() {
       value={value}
       onChange={setValue}
       onSend={async (text, attachments) => {
+        // Clear immediately and stay clear: the sent text is in the
+        // chat (and in the Retry banner if submission fails), never
+        // restored into the composer.
         setValue("");
-        const ok = await handleSend(text, attachments);
-        if (!ok) setValue(text);
-        return ok;
+        return handleSend(text, attachments);
       }}
       onVoice={() => {
         if (isUiPreview()) {
@@ -793,7 +798,7 @@ export default function Chat() {
 
   const retryFailedSend = () => {
     if (!failedSend || sending) return;
-    void handleSend(failedSend.text, failedSend.attachments || [], failedSend.clarificationAnswers || []);
+    void handleSend(failedSend.text, failedSend.attachments || [], failedSend.clarificationAnswers || [], { clientMessageId: failedSend.clientMessageId });
   };
 
   const errorBanner = error ? (

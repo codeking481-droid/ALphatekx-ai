@@ -147,3 +147,27 @@ test('a running scheduled job marks its automation run cancelled when the worker
   assert.equal(cancelled, true)
   assert.match(statements[1], /UPDATE automation_runs/)
 })
+
+test('idempotent chat submit returns the original job on retry, never a duplicate', async () => {
+  const queries = []
+  const database = {
+    async query(sql, params) {
+      queries.push({ sql, params })
+      if (/INSERT INTO jobs/.test(sql)) {
+        assert.match(sql, /ON CONFLICT \(user_id, idempotency_key\)/)
+        assert.equal(params[2], 'client-msg-123')
+        assert.equal(JSON.parse(params[1]).direct_mode, true)
+        return { rows: [] } // conflict: already submitted
+      }
+      assert.match(sql, /WHERE user_id = \$1 AND idempotency_key = \$2/)
+      return { rows: [{ id: 'job-original', status: 'running', progress: { stage: 'drafting' }, created_at: 'now' }] }
+    },
+  }
+  const job = await submitChatJob({
+    userId: 'user-1', message: 'About python',
+    idempotencyKey: 'client-msg-123', directMode: true, database,
+  })
+  assert.equal(job.id, 'job-original')
+  assert.equal(job.deduplicated, true)
+  assert.equal(queries.length, 2)
+})

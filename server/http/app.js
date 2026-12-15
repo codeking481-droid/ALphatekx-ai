@@ -138,7 +138,6 @@ import {
 } from '../settings/tavily.js'
 import { freeQuotaFailureMessage, healthForRegistry } from '../providers/fallback-chain.js'
 import { listCoderCredentialStatus, removeCoderCredential, saveCoderCredential } from '../coder/credentials.js'
-import { processChatRequest } from '../intelligence/orchestrator.js'
 import { requiresDurableChatJob } from '../intelligence/chat-routing.js'
 import {
   createScheduledAutomation,
@@ -1285,45 +1284,39 @@ app.post('/api/chat', requireUser, requireObjectBody, requireChatContent, chatSu
       }))
     }
     if (!message && !attachments.length) return res.status(400).json({ error: 'A message or attachment is required.' })
-    if (requiresDurableChatJob({ message, computerMode })) {
-      const job = await submitChatJob({
-        userId: req.user.id,
-        conversationId,
-        projectId,
-        message,
-        attachments,
-        clarificationAnswers,
-        requestId: req.requestId,
-        timezone,
-        computerMode,
-      })
-      return res.status(202).json({
-        job_id: job.id,
-        status: job.status,
-        progress: job.progress,
-        project_id: projectId,
-      })
+    const clientMessageId = req.body.client_message_id ?? null
+    if (clientMessageId !== null &&
+      (typeof clientMessageId !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9_-]{7,127}$/.test(clientMessageId))) {
+      return res.status(400).json({ error: 'The client message ID is invalid.' })
     }
-
-    const result = await withUserMcpTools(
-      { userId: req.user.id, database: pool },
-      () => processChatRequest({
-        userId: req.user.id,
-        requestId: req.requestId,
-        conversationId,
-        projectId,
-        message,
-        timezone,
-        computerMode,
-        attachments,
-        clarificationAnswers,
-        database: pool,
-        registry: providerRegistry,
-        motionRegistry: providerRegistry,
-        directMode: true,
-      }),
-    )
-    return res.status(200).json(result)
+    // NO-TIMEOUT FOUNDATION: every authenticated chat is a durable job.
+    // The HTTP request only enqueues (fast 202 ack) — generation, however
+    // slow the provider lanes are, runs in the worker and streams real
+    // progress via job polling. A synchronous chat held open behind
+    // Cloudflare/Pages died as a red 504 for normal tasks (owner,
+    // 2026-12-15 12:56 WAT: "About python" -> 7-draft generation).
+    // Routing telemetry is kept; it no longer decides sync vs async.
+    requiresDurableChatJob({ message, computerMode })
+    const job = await submitChatJob({
+      userId: req.user.id,
+      conversationId,
+      projectId,
+      message,
+      attachments,
+      clarificationAnswers,
+      requestId: req.requestId,
+      timezone,
+      computerMode,
+      idempotencyKey: clientMessageId,
+      directMode: true,
+    })
+    return res.status(202).json({
+      job_id: job.id,
+      status: job.status,
+      progress: job.progress,
+      project_id: projectId,
+      deduplicated: job.deduplicated === true,
+    })
   } catch (error) {
     next(error)
   }

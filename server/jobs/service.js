@@ -1,6 +1,6 @@
 import { pool } from '../db/pool.js'
 
-export async function submitChatJob({ userId, message, conversationId = null, projectId = null, attachments = [], clarificationAnswers = [], requestId = null, timezone = null, automationRunId = null, computerMode = 'laptop', database = pool }) {
+export async function submitChatJob({ userId, message, conversationId = null, projectId = null, attachments = [], clarificationAnswers = [], requestId = null, timezone = null, automationRunId = null, computerMode = 'laptop', idempotencyKey = null, directMode = false, database = pool }) {
   const input = {
     message,
     conversation_id: conversationId,
@@ -10,15 +10,28 @@ export async function submitChatJob({ userId, message, conversationId = null, pr
     request_id: requestId,
     timezone,
     computer_mode: computerMode,
+    direct_mode: directMode === true,
     ...(automationRunId ? { automation_run_id: automationRunId } : {}),
   }
+  // Idempotent submit: the same client_message_id (Retry tap, double
+  // tap, network replay) returns the original job — never a duplicate
+  // message, job, or approval draft.
   const { rows } = await database.query(
-    `INSERT INTO jobs (user_id, status, input)
-     VALUES ($1, 'queued', $2::jsonb)
+    `INSERT INTO jobs (user_id, status, input, idempotency_key)
+     VALUES ($1, 'queued', $2::jsonb, $3)
+     ON CONFLICT (user_id, idempotency_key) WHERE idempotency_key IS NOT NULL
+     DO NOTHING
      RETURNING id, status, progress, created_at`,
-    [userId, JSON.stringify(input)],
+    [userId, JSON.stringify(input), idempotencyKey || null],
   )
-  return rows[0]
+  if (rows[0]) return rows[0]
+  const existing = await database.query(
+    `SELECT id, status, progress, created_at FROM jobs
+     WHERE user_id = $1 AND idempotency_key = $2`,
+    [userId, idempotencyKey],
+  )
+  if (!existing.rows[0]) throw new Error('The chat job could not be submitted.')
+  return { ...existing.rows[0], deduplicated: true }
 }
 
 export async function getOwnedJob({ userId, jobId, database = pool }) {

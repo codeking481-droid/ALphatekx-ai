@@ -1439,6 +1439,7 @@ export async function processChatRequest({
             sourceText: linkedinPostIntent?.sourceText || null,
             brief: linkedinPostIntent?.brief || null,
             accountContext: accountContextForWriter(context),
+            onProgress,
           },
         )
       } catch (error) {
@@ -1575,6 +1576,7 @@ export async function processChatRequest({
                 sourceText: linkedinPostIntent?.sourceText || null,
                 brief: linkedinPostIntent?.brief || null,
                 accountContext: accountContextForWriter(context),
+                onProgress,
               },
             )
           }
@@ -3785,6 +3787,7 @@ async function ensureCompleteLinkedInDrafts(planGraph, topic, {
   sourceText = null,
   brief = null,
   accountContext = null,
+  onProgress = null,
 }) {
   const task = planGraph?.tasks.find((candidate) =>
     candidate.requiredInputs.some((input) =>
@@ -3812,6 +3815,7 @@ async function ensureCompleteLinkedInDrafts(planGraph, topic, {
     sourceText,
     brief,
     accountContext,
+    onProgress,
   })
   for (const draft of drafts) {
     const quality = assessLinkedInDraftQuality(draft, { topic, revision, sourceText })

@@ -265,6 +265,7 @@ export async function invokeFallbackChain(registry, preferredProvider, messages,
         }
         health.recordSuccess(provider.id)
         trace.push({ name: provider.name, provider: provider.id, status: 'used', latencyMs: Date.now() - startedAt })
+        log('info', 'ai.provider.used', { provider: provider.id, attempt, latencyMs: Date.now() - startedAt })
         return {
           provider,
           result,
@@ -303,6 +304,8 @@ export async function invokeFallbackChain(registry, preferredProvider, messages,
           model: provider.model || null,
           upstreamStatus,
           code: error.code || null,
+          attempt,
+          latencyMs: Date.now() - startedAt,
           message: freeQuotaFailure
             ? 'Free-tier quota exhausted.'
             : redactSecrets(error.message || 'Provider request failed.'),

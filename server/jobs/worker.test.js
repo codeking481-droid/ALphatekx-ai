@@ -90,3 +90,33 @@ test('worker restart recovery requeues only expired running jobs and fails exhau
   assert.match(recoverQuery, /lease_expires_at <= now\(\)/)
   assert.deepEqual(recovered, { cancelled: 0, requeued: 1, failed: 1 })
 })
+
+test('slow provider job completes in the worker with real progress, directMode preserved', async () => {
+  const progress = []
+  let seenDirectMode = null
+  const worker = createJobWorker({
+    database: {},
+    registry: {},
+    workerId: 'worker-slow',
+    heartbeatMs: 60_000,
+    claim: async () => ({
+      id: 'job-slow', user_id: 'user-1',
+      input: { message: 'About python', attachments: [], direct_mode: true },
+    }),
+    heartbeat: async () => ({ cancelRequested: false }),
+    updateProgress: async ({ progress: update }) => progress.push(update),
+    processChat: async (request) => {
+      seenDirectMode = request.directMode
+      await request.onProgress({ stage: 'drafting', message: 'Draft 1 of 7 written…' })
+      await new Promise((resolve) => setTimeout(resolve, 250)) // slow lane
+      await request.onProgress({ stage: 'drafting', message: 'Draft 7 of 7 written…' })
+    },
+    notifyPush: async () => {},
+  })
+  const started = Date.now()
+  assert.equal(await worker.runNext(), true)
+  assert.ok(Date.now() - started >= 250)
+  assert.equal(seenDirectMode, true)
+  assert.deepEqual(progress.map((item) => item.message),
+    ['Draft 1 of 7 written…', 'Draft 7 of 7 written…'])
+})
