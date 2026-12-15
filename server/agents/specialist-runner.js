@@ -8,6 +8,7 @@ import { evaluateProviderResult, evaluateSpecialistResult, evaluateToolResult } 
 import { resolveTaskOutputReferences } from '../intelligence/task-output-references.js'
 import { parseModelJson } from '../intelligence/json-extract.js'
 import { log } from '../observability/logger.js'
+import { budgetContextMessages, fitAgentInput } from '../intelligence/context-budget.js'
 
 export const SPECIALIST_OUTPUT_SCHEMA = {
   type: 'OBJECT',
@@ -63,15 +64,30 @@ export async function runSpecialistTask({
   const persistedTask = toolTask
     ? Object.fromEntries(Object.entries(task).filter(([key]) => key !== 'toolInput'))
     : task
-  const agentInput = {
+  const budgetedContext = toolTask
+    ? { messages: [], before: { total: 0 }, after: { total: 0 }, trimmed: false }
+    : budgetContextMessages(contextMessages, { query: request })
+  if (budgetedContext.trimmed) {
+    log('info', 'context.budgeted', {
+      requestId, taskId: task.id,
+      before: budgetedContext.before, after: budgetedContext.after,
+    })
+  }
+  const fitted = fitAgentInput({
     task: persistedTask,
     objective,
     request,
-    contextMessages: toolTask ? [] : contextMessages,
+    contextMessages: budgetedContext.messages,
     attachmentContext: toolTask ? '' : attachmentContext,
     dependencyOutputs: toolTask ? {} : dependencyOutputs,
     attempt,
     workflowContext: compactWorkflowContext(workflowContext),
+  }, { query: request })
+  const agentInput = fitted.input
+  if (fitted.trimmed) {
+    log('info', 'agent.input.fitted', {
+      requestId, taskId: task.id, beforeBytes: fitted.beforeBytes, afterBytes: fitted.bytes,
+    })
   }
   assertAgentInput(definition, agentInput)
   const agentRunId = await assignAgentTask({
@@ -117,15 +133,15 @@ export async function runSpecialistTask({
           `Return one JSON object with exactly these fields: ${definition.outputContract.join(', ')}. The output field must contain a non-empty string. Do not include Markdown or extra fields.`,
         ].join('\n'),
       },
-      ...contextMessages,
+      ...(agentInput.contextMessages || []),
       {
         role: 'user',
         content: `Specialist input:\n${JSON.stringify({
           task,
           objective,
           request,
-          attachmentContext,
-          dependencyOutputs,
+          attachmentContext: agentInput.attachmentContext,
+          dependencyOutputs: agentInput.dependencyOutputs,
           attempt,
         })}`,
       },

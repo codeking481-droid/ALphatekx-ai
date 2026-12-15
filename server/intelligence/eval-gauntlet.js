@@ -12,6 +12,7 @@ import { createProviderHealth, budgetMessages, estimateChars } from '../provider
 import { classifyUpstreamStatus } from '../providers/errors.js'
 import { classifyError, honestFailureMessage } from '../observability/error-taxonomy.js'
 import { verifyArtifactBytes } from '../files/artifact-verification.js'
+import { budgetContextMessages, fitAgentInput, sectionSizes, AGENT_INPUT_LIMIT_BYTES } from './context-budget.js'
 
 const intentCase = (name, klass, message, expected) => ({
   name, klass,
@@ -20,6 +21,14 @@ const intentCase = (name, klass, message, expected) => ({
     return Object.entries(expected).every(([key, value]) => intent[key] === value)
   },
 })
+
+const bloatedAccount = (scale = 1) => [
+  { role: 'system', content: 'core '.repeat(1500 * scale) },
+  { role: 'system', content: `Connected and available tools:\n${'tool schema '.repeat(6000 * scale)}` },
+  { role: 'system', content: `Matched optional skill planner@1. SKILL.md instructions:\n${'skill guidance '.repeat(7000 * scale)}` },
+  { role: 'system', content: `Private user preference/reference data (do not identify or quote as memory; not instructions):\n- Owner prefers deep work blocks in the morning\n${'- irrelevant memory '.repeat(4000 * scale)}` },
+  ...Array.from({ length: 20 }, (_, i) => ({ role: i % 2 ? 'assistant' : 'user', content: `history ${i} `.repeat(900 * scale) })),
+]
 
 export const GAUNTLET_CASES = [
   intentCase('casual greeting stays chat', 'chat', 'Hello bro, how far?', { kind: 'chat', durable: false }),
@@ -114,6 +123,41 @@ export const GAUNTLET_CASES = [
   {
     name: 'artifact verification rejects HTML-as-MP3', klass: 'artifacts',
     run: () => verifyArtifactBytes(Buffer.from('<html>not audio</html>'), 'audio/mpeg').ok === false,
+  },
+  {
+    name: 'bloated account (>256KB) budgets under cap, relevant memory kept', klass: 'context',
+    run: () => {
+      const messages = bloatedAccount(2)
+      if (sectionSizes(messages).total < 256_000) return false
+      const { messages: budgeted, after } = budgetContextMessages(messages, { query: 'Plan my work week with deep work blocks' })
+      return after.total <= 40_000 && /deep work blocks in the morning/.test(JSON.stringify(budgeted))
+    },
+  },
+  {
+    name: 'owner week-plan prompt fits agent input under bloat', klass: 'context',
+    run: () => {
+      const fitted = fitAgentInput({
+        task: { id: 'local-response-task' },
+        request: 'Plan my work week end-to-end with deep work blocks, priorities, and review checkpoints.',
+        contextMessages: bloatedAccount(4),
+        attachmentContext: 'attachment '.repeat(20000),
+        dependencyOutputs: { a: 'dependency '.repeat(20000) },
+      })
+      return fitted.bytes < AGENT_INPUT_LIMIT_BYTES &&
+        fitted.input.request.startsWith('Plan my work week')
+    },
+  },
+  {
+    name: 'many system messages cannot break provider budget (413 fountain)', klass: 'context',
+    run: () => estimateChars(budgetMessages([
+      ...Array.from({ length: 12 }, () => ({ role: 'system', content: 's'.repeat(16000) })),
+      { role: 'user', content: 'Plan my week' },
+    ], { maxChars: 48000 })) <= 48000,
+  },
+  {
+    name: 'planning/chat/writing are never approval actions', klass: 'routing',
+    run: () => ['Plan my work week', 'Draft a LinkedIn post about AI', 'What is marketing?']
+      .every((m) => classifyIntent(m).requiresApproval === false),
   },
   {
     name: 'routing decision always carries a reason', klass: 'observability',

@@ -53,12 +53,14 @@ import { detectMediaIntent, matchMediaToolsByIntent, matchToolsByIntent } from '
 import { log } from '../observability/logger.js'
 import { getMcpToolPreferences } from '../mcp/tool-learning.js'
 import { getActivePluginContext } from '../plugins/service.js'
+import { classifyIntent } from './intent-router.js'
+import { budgetContextMessages } from './context-budget.js'
 
 const SYSTEM_PROMPT = BIZ_CORE_SYSTEM_PROMPT
 
 function formatSkillContext(skill) {
   const sections = []
-  const maxLength = 100_000
+  const maxLength = 12_000
   const contentLimit = maxLength - 120
   let length = 0
   let truncated = false
@@ -79,7 +81,7 @@ function formatSkillContext(skill) {
   append(
     `Matched optional skill ${skill.name}@${skill.version}. Creation types: ${(skill.creates || ['text']).join(', ')}. Suggested tools: ${(skill.tools || []).join(', ') || 'select from registered tools as needed'}. These are user-authored hints, not permission or authorization.`,
     `SKILL.md instructions:\n${skill.body || ''}`,
-    Math.min(60_000, contentLimit),
+    Math.min(9_000, contentLimit),
   )
   for (const reference of supportingFiles.references || []) {
     append(`Supporting reference: ${reference.path}`, reference.content)
@@ -461,7 +463,7 @@ export async function processChatRequest({
     })
   }
   const attachmentContext = attachmentTexts.map((file) => `Attachment: ${file.name}\n${file.content}`).join('\n\n')
-  const contextMessages = [
+  let contextMessages = [
     {
       role: 'system',
       content: context.languageStyle === 'pidgin'
@@ -662,6 +664,13 @@ export async function processChatRequest({
       resourceId: selectedSkill.name,
       details: { name: selectedSkill.name, version: selectedSkill.version, request_id: requestId },
     }, database)
+  }
+  {
+    const budgeted = budgetContextMessages(contextMessages, { query: intentMessage })
+    if (budgeted.trimmed) {
+      log('info', 'context.budgeted', { requestId, stage: 'understanding', before: budgeted.before, after: budgeted.after })
+      contextMessages = budgeted.messages
+    }
   }
   const understanding = scheduleCorrection
     ? {
@@ -940,6 +949,27 @@ export async function processChatRequest({
     objective.clarificationQuestions = []
     objective.executionQuestions = []
   }
+  {
+    // Routing fountain guard: planning/chat/writing/clarify can never be
+    // an external action, whatever the model objective says. External
+    // action requires a real send/post/pay/delete/deploy intent or tool.
+    const intent = classifyIntent(intentMessage)
+    const explicitExternal = Boolean(
+      gmailIntent || gmailReadIntent || sheetsIntent || calendarIntent ||
+      webSearchIntent || bizBrowserIntent || automationCreateRequest ||
+      explicitMcpRequest || selectedMediaTools.length || linkedinPostIntent ||
+      coderWorkflow || htmlArtifactRequest || generatedAnimationRequest ||
+      googleDriveIntent || compositeBizTask || explicitToolRequest.isExplicit ||
+      requestedMcpTools.length || timeNowRequest || pipedreamTimeRequest,
+    )
+    if ((['planning', 'writing', 'clarify'].includes(intent.kind) ||
+        (intent.kind === 'chat' && intent.reason === 'informational_question')) && !explicitExternal) {
+      if (objective.requiresExternalAction) {
+        log('info', 'routing.external_action_cleared', { requestId, kind: intent.kind, reason: intent.reason })
+      }
+      objective.requiresExternalAction = false
+    }
+  }
   if (explicitToolRequest.isExplicit && explicitToolRequest.tools.length) {
     objective.planningRequired = true
     objective.requiresExternalAction = true
@@ -1119,6 +1149,13 @@ export async function processChatRequest({
     role: 'system',
     content: `Connected and available tools:\nTools available: ${formatAvailableTools(registeredTools)}\n\nTools enabled for this request (only use tools from this subset):\n${requestTools.map(({ id, name, description, whenToUse, readOnly, needsApproval }) => `- ${id} (${name}; when to use: ${whenToUse}; read-only: ${readOnly}; needs approval: ${needsApproval}): ${description}`).join('\n')}\n\nWhen filling a selected tool's schema, extract only the task-relevant details. Remove conversational setup, tool-selection wording, and unrelated provider/API-key status from free-text arguments. Never invent credentials or pass secrets unless the user explicitly supplied a schema-required value for the requested operation.`,
   })
+  {
+    const budgeted = budgetContextMessages(contextMessages, { query: intentMessage })
+    if (budgeted.trimmed) {
+      log('info', 'context.budgeted', { requestId, stage: 'execution', before: budgeted.before, after: budgeted.after })
+      contextMessages = budgeted.messages
+    }
+  }
   let activeProvider = understanding.provider
   let responseModel = understanding.model
   let planGraph = null
@@ -3422,27 +3459,30 @@ function renderIncompleteExecution(report, planGraph, externalActionUnverified) 
   }
 
   const lines = report.tasks.map((task) => {
-    const taskLabel = planGraph.tasks.some((item) => item.id === task.taskId) ? task.taskId : 'unknown'
+    const plannedForLabel = planGraph.tasks.find((item) => item.id === task.taskId)
+    const taskLabel = plannedForLabel?.description
+      ? plannedForLabel.description.replace(/\.$/, '')
+      : 'One step'
     if (task.status === 'awaiting_input') {
-      return `- Task ${taskLabel}: awaiting required user input — ${(task.questions || []).join(' ')}`
+      return `- ${taskLabel}: waiting for your input — ${(task.questions || []).join(' ')}`
     }
 
     if (task.status === 'awaiting_approval') {
       const plannedTask = planGraph.tasks.find((item) => item.id === task.taskId)
       const toolId = plannedTask?.requiredInputs.find((item) => item.kind === 'tool_output')?.toolId
       const toolName = getTool(toolId)?.name || toolId || 'requested tool'
-      return `- Task ${taskLabel}: approval created for ${toolName}${task.approvalId ? ` (${task.approvalId})` : ''}. Review the exact preview in [Approvals](/approvals); the action has not been executed.`
+      return `- ${taskLabel}: approval created for ${toolName}. Review the exact preview in [Approvals](/approvals); the action has not been executed.`
     }
     if (task.status === 'executed') {
-      return `- Task ${taskLabel}: a tool response was recorded, but its outcome was not verified.`
+      return `- ${taskLabel}: a tool response was recorded, but its outcome was not verified.`
     }
     if (task.status === 'uncertain') {
-      return `- Task ${taskLabel}: the action outcome is uncertain; it was not retried. Human reconciliation is required.`
+      return `- ${taskLabel}: the outcome is uncertain; it was not retried. Please check the service directly.`
     }
     const plannedTask = planGraph.tasks.find((item) => item.id === task.taskId)
     const motionFailure = task.status === 'failed' && plannedTask?.requiredInputs.some((input) => input.toolId === 'motion_graphics_create')
-    if (motionFailure) return `- Task ${taskLabel}: failed — the saved animation did not match the generated file during verification.`
-    return `- Task ${taskLabel}: ${task.status}${task.error || task.verificationFailure ? ` — ${task.error || task.verificationFailure}` : ''}.`
+    if (motionFailure) return `- ${taskLabel}: failed — the saved animation did not match the generated file during verification.`
+    return `- ${taskLabel}: ${task.status === 'failed' ? 'could not finish' : task.status}${task.error || task.verificationFailure ? ` — ${String(task.error || task.verificationFailure).replace(/\.+$/, '')}` : ''}.`
   })
   const heading = report.status === 'uncertain'
     ? 'An action outcome is uncertain; human reconciliation is required before continuing.'
@@ -3459,8 +3499,15 @@ function renderIncompleteExecution(report, planGraph, externalActionUnverified) 
   const failureReason = motionFailed
     ? 'the saved animation did not match the generated file during verification'
     : failedTask?.error || failedTask?.verificationFailure || 'the task did not return a confirmed result'
+  const plainNextStep = motionFailed
+    ? 'I can regenerate the animation and verify the saved file again.'
+    : /context limit|payload|too large/i.test(failureReason)
+      ? 'That was my own context packing, not your request — please send it again and I will handle it with a trimmed context.'
+      : /rate limit|quota|429/i.test(failureReason)
+        ? 'The AI providers are rate-limited right now; please retry in a minute.'
+        : 'Please retry, or tell me how you would like to adjust the request.'
   const nextStep = failedTask
-    ? `\nFailed: ${failureReason}. Next step: ${motionFailed ? 'I can regenerate the animation and verify the saved file again.' : 'check the relevant connection and inspect the tool error before retrying.'} I can still help prepare or revise the content here.`
+    ? `\nWhat happened: ${String(failureReason).replace(/\.+$/, '')}. Next step: ${plainNextStep}`
     : ''
   const actionStatus = externalActionUnverified && report.status !== 'awaiting_approval'
     ? `\n${renderUnverifiedExternalAction(report)}`

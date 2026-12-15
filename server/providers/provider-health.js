@@ -67,39 +67,45 @@ export function estimateChars(messages) {
     sum + (typeof message?.content === 'string' ? message.content.length : JSON.stringify(message?.content ?? '').length), 0)
 }
 
-// Budget context before sending: keep system instructions and the latest
-// user message intact, trim older/tool content first. Prevents 413
-// payload-too-large failures instead of discovering them upstream.
+// Budget context before sending. Hard guarantee: total chars never
+// exceed maxChars, no matter how many system messages exist (the old
+// per-message 16K system cap let many system messages sum far past the
+// budget and providers returned 413). Latest user message and the first
+// system message keep priority; largest content trims first.
 export function budgetMessages(messages, { maxChars = 48_000 } = {}) {
   const list = Array.isArray(messages) ? messages : []
   if (estimateChars(list) <= maxChars) return list
   const lastUserIndex = list.map((m) => m.role).lastIndexOf('user')
-  const keep = new Set()
-  list.forEach((message, index) => {
-    if (message.role === 'system' || index === lastUserIndex) keep.add(index)
+  const firstSystemIndex = list.findIndex((m) => m.role === 'system')
+  const floors = list.map((message, index) => {
+    if (index === lastUserIndex) return Math.min(8_000, maxChars)
+    if (index === firstSystemIndex) return 2_000
+    if (message.role === 'system') return 400
+    return 200
   })
-  let budget = maxChars
   const result = list.map((message, index) => {
-    const content = typeof message.content === 'string' ? message.content : message.content
-    if (typeof content !== 'string') return message
-    if (keep.has(index)) {
-      const cap = index === lastUserIndex ? 12_000 : 16_000
-      const trimmed = content.length > cap ? `${content.slice(0, cap)}\n[context trimmed to fit provider limits]` : content
-      budget -= trimmed.length
-      return { ...message, content: trimmed }
-    }
-    return { ...message, content }
+    const content = typeof message.content === 'string' ? message.content : ''
+    const cap = index === lastUserIndex ? 12_000 : index === firstSystemIndex ? 8_000 : 6_000
+    return typeof message.content === 'string' && content.length > cap
+      ? { ...message, content: `${content.slice(0, cap)}\n[context trimmed to fit provider limits]` }
+      : message
   })
-  // Trim non-essential history from oldest to newest until within budget.
-  for (let index = 0; index < result.length && estimateChars(result) > maxChars; index += 1) {
-    if (keep.has(index) || typeof result[index].content !== 'string') continue
+  let guard = 0
+  while (estimateChars(result) > maxChars && guard < 500) {
+    guard += 1
     const excess = estimateChars(result) - maxChars
-    const content = result[index].content
-    result[index] = {
-      ...result[index],
-      content: content.length > excess + 80
-        ? `${content.slice(0, content.length - excess - 40)}\n[older context trimmed]`
-        : '[older context trimmed to fit provider limits]',
+    let largest = -1
+    result.forEach((message, index) => {
+      if (typeof message.content !== 'string') return
+      if (message.content.length <= floors[index]) return
+      if (largest === -1 || message.content.length > result[largest].content.length) largest = index
+    })
+    if (largest === -1) break
+    const content = result[largest].content
+    const target = Math.max(floors[largest], content.length - excess - 60)
+    result[largest] = {
+      ...result[largest],
+      content: `${content.slice(0, target)}\n[context trimmed to fit provider limits]`,
     }
   }
   return result

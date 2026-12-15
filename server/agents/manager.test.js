@@ -21,15 +21,16 @@ test('agent input is bounded and remains a JSON context object', async () => {
   })
   assert.equal(runId, 'run-1')
   assert.deepEqual(JSON.parse(storedInput), { request: 'analyze this' })
-  await assert.rejects(
-    assignAgentTask({
-      agentId: 'research-reasoning',
-      userId: 'user-1',
-      input: { context: 'x'.repeat(65 * 1024) },
-      database,
-    }),
-    (error) => error.status === 413,
-  )
+  // Oversized packing is trimmed to fit, never rejected: the user must
+  // not fail for Biz's own context assembly (2026-12-15 live failure).
+  await assignAgentTask({
+    agentId: 'research-reasoning',
+    userId: 'user-1',
+    input: { request: 'Plan my week', context: 'x'.repeat(300 * 1024) },
+    database,
+  })
+  assert.ok(Buffer.byteLength(storedInput, 'utf8') < 64 * 1024)
+  assert.equal(JSON.parse(storedInput).request, 'Plan my week')
 })
 
 test('agent completion only transitions an active run to a terminal state', async () => {

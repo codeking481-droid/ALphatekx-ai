@@ -1,5 +1,6 @@
 import { pool } from '../db/pool.js'
 import { AGENT_DEFINITIONS } from './definitions.js'
+import { fitAgentInput, AGENT_INPUT_LIMIT_BYTES } from '../intelligence/context-budget.js'
 
 export async function assignAgentTask({ agentId, userId, taskId = null, input, database = pool }) {
   const definition = AGENT_DEFINITIONS.find((agent) => agent.id === agentId)
@@ -63,8 +64,9 @@ function serializeAgentInput(input) {
   if (typeof serialized !== 'string') {
     throw Object.assign(new Error('Agent input must serialize to a JSON object.'), { status: 400 })
   }
-  if (Buffer.byteLength(serialized, 'utf8') > 64 * 1024) {
-    throw Object.assign(new Error('Agent input exceeds the 64 KB context limit.'), { status: 413 })
+  if (Buffer.byteLength(serialized, 'utf8') > AGENT_INPUT_LIMIT_BYTES) {
+    // Last-resort fountain guard: trim Biz's own packing, never fail the user.
+    serialized = JSON.stringify(fitAgentInput(input).input)
   }
   return serialized
 }
@@ -80,8 +82,10 @@ function serializeOptionalPayload(value, label) {
   if (typeof serialized !== 'string') {
     throw Object.assign(new Error(`${label} must be JSON serializable.`), { status: 400 })
   }
-  if (Buffer.byteLength(serialized, 'utf8') > 64 * 1024) {
-    throw Object.assign(new Error(`${label} must not exceed the 64 KB context limit.`), { status: 413 })
+  if (Buffer.byteLength(serialized, 'utf8') > AGENT_INPUT_LIMIT_BYTES) {
+    serialized = JSON.stringify(fitAgentInput(
+      typeof value === 'object' && value !== null ? value : { value },
+    ).input)
   }
   return serialized
 }
