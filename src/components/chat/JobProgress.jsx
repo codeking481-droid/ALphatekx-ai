@@ -1,21 +1,21 @@
 import React from "react";
 import { Check, Loader2, X } from "lucide-react";
 import { cn } from "@/lib/utils";
+import BizAnimatedAvatar from "./BizAnimatedAvatar";
 
-export function BizTypingAvatar({ className = "h-11 w-11" }) {
+// Biz alive while typing/working: the robot-typing loop in a fixed circular
+// badge (poster still for reduced-motion/data-saver). Unmounts with the
+// progress row when work finishes, so it never loops in the background.
+export function BizTypingAvatar({ className = "h-12 w-12 sm:h-14 sm:w-14" }) {
   return (
     <span
       aria-hidden="true"
       className={cn(
-        "relative flex shrink-0 items-center justify-center overflow-hidden rounded-full bg-primary ring-1 ring-primary/50",
+        "relative flex shrink-0 items-center justify-center overflow-hidden rounded-full bg-[#06130c] ring-1 ring-primary/60 shadow-[0_0_18px_hsl(var(--primary)/0.35)]",
         className
       )}
     >
-      <img
-        src="/images/biz-avatar.png"
-        alt=""
-        className="h-full w-full scale-[1.9] object-cover object-[58%_30%]"
-      />
+      <BizAnimatedAvatar variant="typing" className="h-full w-full object-cover" />
     </span>
   );
 }

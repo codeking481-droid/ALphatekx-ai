@@ -28,3 +28,11 @@ pnpm-debug.log*
 *.njsproj
 *.sln
 *.sw?
+
+# Decoded at build time from committed .b64 (see scripts/decode-avatar-assets.mjs)
+public/images/biz-typing.mp4
+public/images/biz-typing.webm
+public/images/biz-typing-poster.jpg
+public/images/biz-hero.mp4
+public/images/biz-hero.webm
+public/images/biz-hero-poster.jpg

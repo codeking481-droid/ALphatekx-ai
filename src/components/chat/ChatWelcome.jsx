@@ -1,5 +1,6 @@
 import React from "react";
 import { CalendarDays, Play, Search } from "lucide-react";
+import BizAnimatedAvatar from "./BizAnimatedAvatar";
 
 // Exact three starter cards from the approved home mockup. Each one loads a
 // real prompt into the composer (the user can edit it, then send) — no dead
@@ -68,14 +69,7 @@ export default function ChatWelcome({ onPick, userName = "" }) {
   return (
     <div className="biz-welcome">
       <div className="biz-hero" aria-hidden="true">
-        <img
-          src="/images/biz-avatar.png"
-          alt=""
-          width="1152"
-          height="768"
-          fetchPriority="high"
-          className="biz-hero__img"
-        />
+        <BizAnimatedAvatar variant="hero" className="biz-hero__img" />
         <span className="biz-hero__glow" />
       </div>
 

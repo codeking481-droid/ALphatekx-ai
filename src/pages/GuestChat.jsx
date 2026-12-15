@@ -13,6 +13,7 @@ import {
 import { api } from '@/api/client'
 import Brand from '@/components/Brand'
 import { TypingIndicator } from '@/components/chat/JobProgress'
+import BizAnimatedAvatar from '@/components/chat/BizAnimatedAvatar'
 
 const examplePrompt = 'Make a motion graphics intro for Biz, create 7 different LinkedIn drafts for one week at 9am daily, and browse muse.ai and tell me what it does.'
 
@@ -239,7 +240,7 @@ export default function GuestChat() {
           {messages.length === 0 ? (
             <div className="text-center">
               <div className="biz-hero biz-hero--guest" aria-hidden="true">
-                <img src="/images/biz-avatar.png" alt="" width="1152" height="768" className="biz-hero__img" />
+                <BizAnimatedAvatar variant="hero" className="biz-hero__img" />
                 <span className="biz-hero__glow" />
               </div>
               <h1 className="font-heading text-[clamp(24px,min(7.4vw,4.4dvh),48px)] font-semibold leading-[1.12] tracking-[-0.03em] text-foreground">Try Biz without signing in</h1>
