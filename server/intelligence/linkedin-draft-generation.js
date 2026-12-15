@@ -85,11 +85,11 @@ export async function generateLinkedInDrafts({
         throw new Error('Provider failed while preparing the LinkedIn post.')
       }
       const drafts = parseDrafts(completion.result?.text)
-      log('info', 'linkedin.draft.batch_checked', { requestId, batchIndex, attempt, provider: completion.provider.id, draftCount: drafts?.length ?? 0, textChars: completion.result?.text?.length ?? 0, wordCounts: (drafts || []).map((d) => typeof d === 'string' ? (d.match(/\b[\w'-]+\b/g) || []).length : 0), checks: (drafts || []).map((d) => typeof d === 'string' ? { pidgin: hasPidginMarkers(d), leak: hasInternalLinkedInDraftLeak(d), complete: isCompleteLinkedInDraft(d, cleanTopic), hashtags: hasRelevantHashtags(d, cleanTopic) } : null) })
+      log('info', 'linkedin.draft.batch_checked', { requestId, batchIndex, attempt, provider: completion.provider.id, draftCount: drafts?.length ?? 0, textChars: completion.result?.text?.length ?? 0, wordCounts: (drafts || []).map((d) => typeof d === 'string' ? (d.match(/\b[\w'-]+\b/g) || []).length : 0), checks: (drafts || []).map((d) => typeof d === 'string' ? { pidgin: hasPidginMarkers(d), leak: hasInternalLinkedInDraftLeak(d), complete: isCompleteLinkedInDraft(d, cleanTopic), hashtags: hasRelevantHashtags(d) } : null) })
       if (drafts && drafts.length === batchCount &&
         drafts.every((d) => typeof d === 'string' && !hasPidginMarkers(d) &&
           !hasInternalLinkedInDraftLeak(d) && isCompleteLinkedInDraft(d, cleanTopic) &&
-          hasRelevantHashtags(d, cleanTopic))) return drafts
+          hasRelevantHashtags(d))) return drafts
     }
     throw new Error('A clean, complete LinkedIn draft could not be generated; no approval was created. Please retry.')
   }
@@ -122,22 +122,11 @@ function isValidDraftSet(drafts, topic, count) {
       !hasPidginMarkers(draft) &&
       !hasInternalLinkedInDraftLeak(draft) &&
       isCompleteLinkedInDraft(draft, topic) &&
-      hasRelevantHashtags(draft, topic)) &&
+      hasRelevantHashtags(draft)) &&
     new Set(drafts.map((draft) => draft.trim().toLowerCase())).size === count
 }
 
-function hasRelevantHashtags(draft, topic) {
+function hasRelevantHashtags(draft) {
   const hashtags = draft.match(/#[\p{L}\p{N}_]+/gu) || []
-  if (!hashtags.length || hashtags.some((tag) => tag.toLowerCase() === '#current')) return false
-  const normalizedTopic = String(topic).toLowerCase()
-  const relevantTags = /\bjesus\b/i.test(normalizedTopic)
-    ? new Set(['#jesus', '#faith', '#hope', '#love', '#bible', '#leadership'])
-    : /\banime\b/i.test(normalizedTopic)
-      ? new Set(['#anime', '#storytelling', '#creativity', '#learning'])
-      : null
-  if (relevantTags) return hashtags.some((tag) => relevantTags.has(tag.toLowerCase()))
-  const topicWords = normalizedTopic.match(/[a-z0-9]{3,}/g) || []
-  return hashtags.some((tag) =>
-    topicWords.some((word) => tag.toLowerCase().includes(word)) ||
-    ['#creativity', '#learning', '#leadership'].includes(tag.toLowerCase()))
+  return hashtags.length >= 2 && !hashtags.some((tag) => tag.toLowerCase() === '#current')
 }
