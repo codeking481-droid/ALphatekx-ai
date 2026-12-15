@@ -15,6 +15,9 @@ import { classifyUpstreamStatus } from '../providers/errors.js'
 import { classifyError, honestFailureMessage } from '../observability/error-taxonomy.js'
 import { verifyArtifactBytes } from '../files/artifact-verification.js'
 import { budgetContextMessages, fitAgentInput, sectionSizes, AGENT_INPUT_LIMIT_BYTES } from './context-budget.js'
+import { parseGmailSendRequest } from '../tools/gmail.js'
+import { normalizeMcpTool, mcpToolRequiresApproval } from '../mcp/client.js'
+import { sanitizeMalformedTaskOutputReferences, collectTaskOutputReferences } from './task-output-references.js'
 
 const intentCase = (name, klass, message, expected) => ({
   name, klass,
@@ -245,6 +248,66 @@ export const GAUNTLET_CASES = [
     ].every((bad) => !assessLinkedInDraftQuality(bad, { topic: 'python' }).ok &&
       !assessLinkedInDraftQuality(bad, { exact: true }).ok) &&
       assessLinkedInDraftQuality('Hello world', { exact: true }).ok,
+  },
+  {
+    name: 'email send missing recipient/body is deterministic clarification, no model needed', klass: 'tools',
+    run: () => {
+      const vague = parseGmailSendRequest('Can you help me send me an email now bro')
+      const complete = parseGmailSendRequest('Send an email to ada@example.com: Hello Ada, the report is ready.')
+      return vague && !vague.to && !vague.body &&
+        complete?.to === 'ada@example.com' && /report is ready/.test(complete.body || '')
+    },
+  },
+  {
+    name: 'MCP schema discovery normalizes tools and gates consequential calls', klass: 'tools',
+    run: () => {
+      const tool = normalizeMcpTool({
+        name: 'send_message', description: 'Send a message to a channel',
+        inputSchema: { type: 'object', properties: { text: { type: 'string' } }, required: ['text'] },
+      })
+      const readOnly = normalizeMcpTool({
+        name: 'resolve_library_id', description: 'Resolve a library name to an ID',
+        inputSchema: { type: 'object', properties: { query: { type: 'string' } } },
+        annotations: { readOnlyHint: true },
+      })
+      return tool.name === 'send_message' && tool.inputSchema.required.includes('text') &&
+        mcpToolRequiresApproval('send_message', 'Send a message') === true &&
+        mcpToolRequiresApproval(readOnly.name, readOnly.description, { readOnlyHint: true }) === false
+    },
+  },
+  {
+    name: 'malformed planner task-output marker is sanitized, job survives', klass: 'tools',
+    run: () => {
+      const cleaned = sanitizeMalformedTaskOutputReferences({
+        text: 'Post this {{task-output:draft#}} today',
+        exact: '{{task-output:draft#/text}}',
+      })
+      return !cleaned.text.includes('task-output') &&
+        collectTaskOutputReferences(cleaned).length === 1
+    },
+  },
+  {
+    name: 'draft set survives one poisoned slot and retries only the missing draft', klass: 'provider-failure',
+    run: async () => {
+      let calls = 0
+      const provider = {
+        id: 'gauntlet-flaky', model: 'm',
+        capabilities: { textGeneration: true, structuredOutput: true },
+        async generate({ messages }) {
+          calls += 1
+          if (calls === 2) throw Object.assign(new Error('lane dead'), { status: 500, upstreamStatus: 500 })
+          const prompt = messages.map(({ content }) => content).join('\n')
+          const n = /Draft numbers: (\d+)-/.exec(prompt)?.[1] || calls
+          return { text: JSON.stringify({ drafts: [{ text: createLinkedInDraft(`Python lesson ${n}`) }] }), model: 'm' }
+        },
+      }
+      const registry = { list: () => [{ ...provider, available: true }], get: () => provider }
+      const drafts = await generateLinkedInDrafts({
+        registry, provider, topic: 'Python', count: 3, userId: 'gauntlet',
+        database: { query: async () => ({ rows: [] }) }, budgetMs: 30_000,
+      })
+      return drafts.length === 3 && new Set(drafts).size === 3
+    },
   },
   {
     name: 'routing decision always carries a reason', klass: 'observability',

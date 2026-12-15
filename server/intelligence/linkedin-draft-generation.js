@@ -32,7 +32,7 @@ export async function generateLinkedInDrafts({
   brief = null,
   accountContext = null,
   onProgress = null,
-  budgetMs = 480_000,
+  budgetMs = 240_000,
 }) {
   const startedAt = Date.now()
   const remainingBudgetMs = () => budgetMs - (Date.now() - startedAt)
@@ -57,24 +57,41 @@ export async function generateLinkedInDrafts({
   // async jobs get minutes with real progress; sync guest calls pass
   // a small budget and fail honestly before any gateway timeout.
   await reportProgress(count > 1 ? `Writing ${count} LinkedIn drafts…` : 'Writing your LinkedIn draft…')
-  const batches = Array.from({ length: count }, () => 1)
-  const results = new Array(batches.length)
-  let cursor = 0
-  async function worker() {
-    while (cursor < batches.length) {
-      const index = cursor; cursor += 1
-      results[index] = await generateBatch(batches[index], index, batches.length)
-      completedDrafts += results[index].length
-      await reportProgress(`Draft ${Math.min(completedDrafts, count)} of ${count} written…`)
+  // Resilient set building: one poisoned slot (dead key, slow lane)
+  // must not discard the drafts that already passed. Keep successes,
+  // retry only the missing slots until the set is complete or the
+  // total budget ends — then fail honestly with the real count.
+  let drafts = []
+  let slot = 0
+  let lastError = null
+  while (drafts.length < count && slot < count + 12) {
+    if (remainingBudgetMs() < 5_000) break
+    const needed = count - drafts.length
+    const wave = Array.from({ length: Math.min(4, needed) }, () => slot++)
+    const settled = await Promise.allSettled(wave.map(async (index) => {
+      const batch = await generateBatch(1, index, Math.max(count, index + 1))
+      completedDrafts = Math.min(count, drafts.length + 1)
+      await reportProgress(`Draft ${Math.min(drafts.length + 1, count)} of ${count} written…`)
+      return batch
+    }))
+    let progressed = false
+    for (const result of settled) {
+      if (result.status === 'fulfilled') {
+        for (const draft of result.value) {
+          if (!drafts.includes(draft) && drafts.length < count) { drafts.push(draft); progressed = true }
+        }
+      } else {
+        lastError = result.reason
+      }
+    }
+    completedDrafts = drafts.length
+    if (!progressed && remainingBudgetMs() < 20_000) break
+    if (drafts.length < count) {
+      await reportProgress(`${drafts.length} of ${count} drafts ready — retrying the missing ${count - drafts.length}…`)
     }
   }
-  await Promise.all(Array.from({ length: Math.min(4, count) }, () => worker()))
-  // Batches can repeat each other; a series must be distinct. Dedupe
-  // across batches and top up with fresh batches instead of failing.
-  let drafts = [...new Set(results.flat())]
-  for (let extra = 0; drafts.length < count && extra < 3; extra += 1) {
-    const more = await generateBatch(1, batches.length + extra, batches.length + extra + 1)
-    drafts = [...new Set([...drafts, ...more])]
+  if (drafts.length < count) {
+    throw new Error(`Only ${drafts.length} of ${count} LinkedIn drafts could be generated (${lastError?.message || 'provider lanes unavailable'}); no approval was created. Please retry.`)
   }
   drafts = drafts.slice(0, count)
   if (isValidDraftSet(drafts, cleanTopic, count, { revision, sourceText })) return drafts
@@ -125,7 +142,7 @@ export async function generateLinkedInDrafts({
       ]
       const completion = await invokeWithProviderFallback(registry, provider, {
         messages, jsonSchema: LINKEDIN_DRAFTS_SCHEMA,
-      }, { userId, requestId, database, signal, deadlineMs: Math.min(50_000, Math.max(5_000, remainingBudgetMs())) })
+      }, { userId, requestId, database, signal, deadlineMs: Math.min(35_000, Math.max(5_000, remainingBudgetMs())) })
       if (completion.provider.id === 'local-fallback') {
         throw new Error('Provider failed while preparing the LinkedIn post.')
       }

@@ -68,11 +68,17 @@ const AuthenticatedApp = () => {
           const description = job.status === "waiting_approval"
             ? "Review the pending action in Approvals before it runs."
             : String(job.message || "Your task is complete.").slice(0, 180);
-          toast({
-            title,
-            description,
-            ...(["failed", "waiting_approval"].includes(job.status) ? { variant: "destructive" } : {}),
-          });
+          // Inside Biz (visible + focused) the result is inline; only
+          // pop a toast when the user is away from the tab. Push
+          // notifications are hidden-only inside notifyBizTask, and
+          // notifiedJobIds dedupes so nothing double-fires.
+          if (shouldShowForegroundToast()) {
+            toast({
+              title,
+              description,
+              ...(["failed", "waiting_approval"].includes(job.status) ? { variant: "destructive" } : {}),
+            });
+          }
           notifyBizTask({ jobId: job.id, title, body: description });
         }
         if (notifiedJobIds.current.size > 100) {

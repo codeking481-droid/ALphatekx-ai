@@ -7,7 +7,7 @@ import { extractLinkedInTopic } from '../intelligence/linkedin-post-intent.js'
 import { budgetMessages, createProviderHealth, estimateChars, providerHealth } from './provider-health.js'
 
 const MAX_RATE_LIMIT_RETRY_WAIT_MS = 15_000
-const DEFAULT_DEADLINE_MS = 50_000
+const DEFAULT_DEADLINE_MS = 60_000
 const MAX_ATTEMPT_TIMEOUT_MS = 20_000
 // A lane needs at least this much of the chain deadline left to be worth
 // starting; the self-hosted Ollama lane is slower to first token, so it
@@ -24,7 +24,7 @@ export const PROVIDER_CONTEXT_CAPS = {
   worker1: 16_000,
   worker2: 16_000,
   gemini: 40_000,
-  ollama: 32_000,
+  ollama: 16_000,
 }
 const DEFAULT_CONTEXT_CAP = 32_000
 
@@ -207,7 +207,7 @@ export async function invokeFallbackChain(registry, preferredProvider, messages,
     // Attempt 2 budget: halved after a 413 / invalid-JSON failure (the
     // payload itself was the problem), full cap after transient failures.
     let attemptCap = cap
-    for (let attempt = 1; attempt <= 2; attempt += 1) {
+    for (let attempt = 1; attempt <= 3; attempt += 1) {
       const remaining = remainingMs()
       const minRemaining = provider.id === 'ollama' ? MIN_OLLAMA_REMAINING_MS : MIN_LANE_REMAINING_MS
       const laneStarved = provider.id === 'ollama' ? remaining <= minRemaining : remaining < minRemaining
@@ -229,7 +229,7 @@ export async function invokeFallbackChain(registry, preferredProvider, messages,
       }
       const startedAt = Date.now()
       try {
-        const attemptTimeoutMs = Math.min(MAX_ATTEMPT_TIMEOUT_MS, Math.max(1, remaining))
+        const attemptTimeoutMs = Math.min(provider.id === 'ollama' ? 35_000 : MAX_ATTEMPT_TIMEOUT_MS, Math.max(1, remaining))
         const signal = shorterRequestSignal(options.signal, attemptTimeoutMs)
         const requiresJson = options.jsonSchema || (hasPrimaryChain && expectsJson(messages))
         const attemptMessages = attempt === 1
@@ -310,10 +310,11 @@ export async function invokeFallbackChain(registry, preferredProvider, messages,
             ? 'Free-tier quota exhausted.'
             : redactSecrets(error.message || 'Provider request failed.'),
         })
-        if (attempt === 1 && upstreamStatus === 413) {
-          // Payload too large for this lane: one retry at half the total
-          // budget, regardless of the provider's retryable flag.
-          attemptCap = Math.floor(cap / 2)
+        if (attempt < 3 && upstreamStatus === 413) {
+          // Payload too large: retry at half, then quarter budget. Owner
+          // context 413'd Groq twice at 16k/8k (2026-12-15); the third
+          // slice is what keeps a healthy lane usable.
+          attemptCap = Math.floor(cap / (attempt === 1 ? 2 : 4))
           continue
         }
         if (!freeQuotaFailure && error.retryable !== false && attempt === 1) {

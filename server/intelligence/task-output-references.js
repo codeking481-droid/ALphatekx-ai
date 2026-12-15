@@ -73,3 +73,18 @@ function isPlainObject(value) {
   const prototype = Object.getPrototypeOf(value)
   return prototype === Object.prototype || prototype === null
 }
+
+// Planners sometimes embed a malformed {{task-output:...}} marker in
+// prose. That must not fail the whole job: strip malformed markers,
+// keep exact whole-value references for validation/resolution.
+export function sanitizeMalformedTaskOutputReferences(value) {
+  if (typeof value === 'string') {
+    if (!value.includes(TASK_OUTPUT_MARKER) || TASK_OUTPUT_REFERENCE.test(value)) return value
+    return value.replace(/\{\{task-output:[^}]*\}\}/gi, '').replace(/\s{2,}/g, ' ').trim()
+  }
+  if (Array.isArray(value)) return value.map(sanitizeMalformedTaskOutputReferences)
+  if (isPlainObject(value)) {
+    return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, sanitizeMalformedTaskOutputReferences(v)]))
+  }
+  return value
+}

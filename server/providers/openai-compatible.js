@@ -35,6 +35,41 @@ export function createOpenAICompatibleProvider({
       for (let index = 0; index < activeModels.length; index += 1) {
         const activeModel = activeModels[index]
         try {
+          if (id === 'ollama') {
+            // Native Ollama API with think:false. The OpenAI-compatible
+            // door ignores think controls, so qwen3 burned its whole
+            // token/time budget reasoning and timed out at 20s as the
+            // last lane (2026-12-15). Native answers in ~2s.
+            const nativeBase = baseUrl.replace(/\/v1\/?$/, '')
+            const response = await fetchProvider(id, `${nativeBase}/api/chat`, {
+              method: 'POST',
+              signal: providerRequestSignal(signal, timeoutMs),
+              headers: { ...(apiKey ? { Authorization: `Bearer ${apiKey}` } : {}), 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                model: activeModel,
+                messages: attachImages(messages, images),
+                stream: false,
+                think: false,
+                ...(jsonSchema ? { format: 'json' } : {}),
+                ...(tools?.length ? { tools } : {}),
+                options: { num_predict: 1400, num_ctx: 8192, temperature: 0.3 },
+              }),
+            })
+            if (!response.ok) throw providerError(id, response, await responseErrorDetail(response, apiKey))
+            const data = await response.json()
+            return {
+              text: data.message?.content || '',
+              toolCalls: (data.message?.tool_calls || []).map((call) => ({
+                id: call.id || call.function?.name,
+                name: call.function?.name,
+                arguments: typeof call.function?.arguments === 'string'
+                  ? JSON.parse(call.function.arguments || '{}')
+                  : (call.function?.arguments || {}),
+              })),
+              usage: data.prompt_eval_count ? { prompt_tokens: data.prompt_eval_count, completion_tokens: data.eval_count || 0 } : null,
+              model: data.model || activeModel,
+            }
+          }
           const response = await fetchProvider(id, `${baseUrl}/chat/completions`, {
             method: 'POST',
             signal: providerRequestSignal(signal, timeoutMs),

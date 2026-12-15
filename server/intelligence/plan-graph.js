@@ -1,6 +1,6 @@
 import { getTool, getAllTools } from '../tools/registry.js'
 import { validateJsonSchema } from '../tools/schema-validation.js'
-import { collectTaskOutputReferences } from './task-output-references.js'
+import { collectTaskOutputReferences, sanitizeMalformedTaskOutputReferences } from './task-output-references.js'
 import { parseModelJson } from './json-extract.js'
 
 const TASK_TYPES = ['research', 'analysis', 'drafting', 'calculation', 'review', 'tool', 'decision']
@@ -475,7 +475,7 @@ export function normalizeToolTask(task, {
     throw new Error('The requested external action does not match an available registered tool.')
   }
 
-  let toolInput = mergeToolInputs(tool, [task.toolInput]) || {}
+  let toolInput = sanitizeMalformedTaskOutputReferences(mergeToolInputs(tool, [task.toolInput]) || {})
   const outputReferences = collectTaskOutputReferences(toolInput)
   if (outputReferences.length && (requiresExternalAction || !tool.readOnly)) {
     throw new Error('Task-output references are supported only for read-only tool tasks.')
@@ -843,6 +843,7 @@ export function validatePlanGraph(graph, { toolExists = (id) => Boolean(getTool(
         throw new Error(`PlanGraph tool task "${task.id}" must provide input for a registered tool.`)
       }
       const schemaErrors = validateJsonSchema(tool.inputSchema, task.toolInput)
+      task.toolInput = sanitizeMalformedTaskOutputReferences(task.toolInput)
       const outputReferences = collectTaskOutputReferences(task.toolInput)
       for (const reference of outputReferences) {
         if (!task.dependencies.includes(reference.taskId) ||

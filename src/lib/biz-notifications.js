@@ -1,3 +1,16 @@
+// Foreground rule (owner, 2026-12-15): while Biz is open and focused,
+// the result is already inline in chat — no popup/toast on top of it.
+// Popups are for when the user is outside the site (tab hidden or
+// unfocused); web-push service-worker notifications follow the same
+// rule and dedupe by job id.
+export function shouldShowForegroundToast(browser = globalThis) {
+  const doc = browser.document
+  if (!doc) return false
+  if (doc.visibilityState && doc.visibilityState !== "visible") return true
+  if (typeof doc.hasFocus === "function" && !doc.hasFocus()) return true
+  return false
+}
+
 export function getBizNotificationPermission(browser = globalThis) {
   if (typeof browser.Notification !== "function") return "unsupported";
   return browser.Notification.permission;

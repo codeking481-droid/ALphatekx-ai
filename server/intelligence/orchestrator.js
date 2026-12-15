@@ -857,6 +857,30 @@ export async function processChatRequest({
   const webSearchIntent = bizBrowserIntent || googleDriveIntent ? null : parseWebSearchRequest(intentMessage, { context })
   const gmailIntent = webSearchIntent ? null : parseGmailSendRequest(intentMessage)
   const gmailReadIntent = webSearchIntent || gmailIntent ? null : parseGmailReadRequest(intentMessage)
+  // Deterministic email clarification: a send request missing the
+  // recipient or the message must ask who/what WITHOUT a model call —
+  // it works even when every provider lane is down (owner 2026-12-15:
+  // "send me an email now bro" died as AI-service-unavailable). The
+  // question reply carries pending-question state into the next turn.
+  if (gmailIntent && (!gmailIntent.to || !gmailIntent.body)) {
+    const question = !gmailIntent.to && !gmailIntent.body
+      ? "What is the recipient's email address, and what should the email say?"
+      : !gmailIntent.to
+        ? "What is the recipient's email address? Tell me it and I will prepare the email for your approval."
+        : `What should the email to ${gmailIntent.to} say? Tell me the message and I will prepare it for your approval — nothing sends without your OK.`
+    const missing = connectedToolContext.connected.gmail
+      ? question
+      : `Gmail is not connected yet. Connect it in Connections, then I can use it. Meanwhile, ${question.charAt(0).toLowerCase()}${question.slice(1)}`
+    return persistRecentHistoryReply({
+      userId, requestId, conversationId,
+      projectId: context.projectId || projectId,
+      message, reply: missing, count: 0, attachments,
+      activeTask: context.activeTask, database, signal, jobId, workerId,
+      auditEvent: 'conversation.email.clarification_asked',
+      auditDetails: { request_id: requestId, has_recipient: Boolean(gmailIntent.to), has_body: Boolean(gmailIntent.body) },
+      progressMessage: 'Email details requested.',
+    })
+  }
   const sheetsIntent = webSearchIntent ? null : parseSheetsRequest(intentMessage, context)
   const calendarIntent = webSearchIntent ? null : parseCalendarRequest(intentMessage, { context, timezone, now })
   const driveTools = googleDriveIntent

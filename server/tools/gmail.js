@@ -15,7 +15,7 @@ export function isValidEmail(value) {
 
 export function parseGmailSendRequest(message) {
   if (typeof message !== 'string') return null
-  if (/\b(?:read|search|list|check|find)\b[\s\S]*\bgmail\b/i.test(message)) return null
+  if (/\b(?:read|search|list|check|find|show)\b[\s\S]*\b(?:gmail|emails?|inbox)\b/i.test(message) && !/\bsend\b/i.test(message)) return null
   if (!/\b(?:send|email|mail)\b/i.test(message) && /\bgmail\b/i.test(message)) return null
   if (!/\b(?:email|mail|gmail)\b/i.test(message)) return null
   const addressMatch = /([A-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Z0-9.-]+\.[A-Z]{2,})(?=[:,\s]|$)/i.exec(message)

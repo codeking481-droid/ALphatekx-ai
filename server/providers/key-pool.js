@@ -3,7 +3,11 @@ import { ProviderError } from './errors.js'
 
 export const PROVIDER_KEY_COOLDOWN_MS = 60 * 1000
 
-const COOLDOWN_STATUSES = new Set([400, 403, 429, 500])
+const COOLDOWN_STATUSES = new Set([400, 401, 402, 403, 429, 500])
+// A 401/402 key is dead (revoked / no credit), not strained: park it
+// far longer so one bad key in the pool cannot keep poisoning calls
+// (groq-key-8 401 with cooldown 0 killed a draft batch, 2026-12-15).
+const DEAD_KEY_COOLDOWN_MS = 15 * 60 * 1000
 
 export function parseProviderApiKeys(env, listName, singleName) {
   const listed = typeof env[listName] === 'string'
@@ -81,7 +85,8 @@ export function createProviderKeyPool({
   function recordError(entry, error) {
     const status = getStatus(error)
     const code = getErrorCode(error)
-    if (COOLDOWN_STATUSES.has(status)) entry.cooldownUntil = now() + cooldownMs
+    const effectiveCooldownMs = [401, 402].includes(status) ? DEAD_KEY_COOLDOWN_MS : cooldownMs
+    if (COOLDOWN_STATUSES.has(status)) entry.cooldownUntil = now() + effectiveCooldownMs
     const state = {
       key: entry.label,
       code,
@@ -95,7 +100,7 @@ export function createProviderKeyPool({
       key: entry.label,
       code,
       upstreamStatus: status,
-      cooldownMs: COOLDOWN_STATUSES.has(status) ? cooldownMs : 0,
+      cooldownMs: COOLDOWN_STATUSES.has(status) ? effectiveCooldownMs : 0,
     })
     return status
   }

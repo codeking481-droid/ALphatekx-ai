@@ -629,3 +629,56 @@ test('groq lane is registered and the ollama Qwen lane is env-gated', () => {
   assert.equal(custom.get('ollama').model, 'qwen3:1.7b')
   assert.doesNotMatch(JSON.stringify(custom.list()), /ollama\.example\.test/)
 })
+
+test('ollama lane uses native /api/chat with think:false so the floor lane answers fast', async () => {
+  const registry = createProviderRegistry({
+    OLLAMA_BASE_URL: 'http://127.0.0.1:11434/v1',
+    AI_MODEL_OLLAMA: 'qwen3:1.7b',
+  })
+  const ollama = registry.get('ollama')
+  const originalFetch = globalThis.fetch
+  let seenUrl = null
+  let seenBody = null
+  globalThis.fetch = async (url, options) => {
+    seenUrl = String(url)
+    seenBody = JSON.parse(options.body)
+    return new Response(JSON.stringify({
+      model: 'qwen3:1.7b',
+      message: { role: 'assistant', content: 'Hello from the local lane.' },
+      prompt_eval_count: 10, eval_count: 5,
+    }), { status: 200, headers: { 'content-type': 'application/json' } })
+  }
+  try {
+    const result = await ollama.generate({ messages: [{ role: 'user', content: 'hello' }] })
+    assert.equal(result.text, 'Hello from the local lane.')
+    assert.match(seenUrl, /\/api\/chat$/)
+    assert.equal(seenBody.think, false)
+    assert.equal(seenBody.stream, false)
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})
+
+test('a 401 key is parked long so one dead key cannot poison the pool', async () => {
+  let now = 1_000_000
+  const pool = createProviderKeyPool({
+    id: 'groq', name: 'Groq', keys: ['dead-key', 'good-key'], now: () => now,
+    createProvider: (key) => ({
+      id: 'groq', name: 'Groq', model: 'm', models: ['m'],
+      capabilities: { textGeneration: true },
+      async generate() {
+        if (key === 'dead-key') {
+          throw Object.assign(new Error('unauthorized'), { status: 401, upstreamStatus: 401 })
+        }
+        return { text: 'ok', toolCalls: [], model: 'm' }
+      },
+    }),
+  })
+  const first = await pool.generate({ messages: [] })
+  assert.equal(first.text, 'ok')
+  assert.equal(pool.coolingDownKeysCount, 1)
+  now += 61_000 // past the normal 60s cooldown: dead key still parked
+  assert.equal(pool.coolingDownKeysCount, 1)
+  const second = await pool.generate({ messages: [] })
+  assert.equal(second.text, 'ok')
+})

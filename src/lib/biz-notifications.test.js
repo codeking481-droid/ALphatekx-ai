@@ -117,3 +117,11 @@ test("disabling push removes the server subscription before unsubscribing this d
   assert.deepEqual(await disableBizPush(api, browser), { state: "unsubscribed" });
   assert.deepEqual(events, ["server:https://fcm.googleapis.com/fcm/send/test", "browser"]);
 });
+
+test("foreground toast is suppressed while Biz is visible and focused", async () => {
+  const { shouldShowForegroundToast } = await import("./biz-notifications.js")
+  assert.equal(shouldShowForegroundToast({ document: { visibilityState: "visible", hasFocus: () => true } }), false)
+  assert.equal(shouldShowForegroundToast({ document: { visibilityState: "hidden", hasFocus: () => false } }), true)
+  assert.equal(shouldShowForegroundToast({ document: { visibilityState: "visible", hasFocus: () => false } }), true)
+  assert.equal(shouldShowForegroundToast({}), false)
+})

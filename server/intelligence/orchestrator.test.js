@@ -3285,6 +3285,22 @@ test('email to a name without an address asks for the email instead of guessing'
   assert.equal(calls.some(({ stage }) => stage === 'planning'), false)
 })
 
+test('owner email prompt clarifies deterministically with no model planning', async () => {
+  const database = createDatabase()
+  const { registry, calls } = createRegistry()
+  const result = await request({
+    database,
+    registry,
+    message: 'Can you help me send me an email now bro',
+    skillResolver: async () => [],
+  })
+  assert.match(result.reply, /recipient's email address/)
+  assert.match(result.reply, /what should the email say/i)
+  assert.equal(database.state.toolExecutions.length, 0)
+  assert.equal(database.state.approvals.length, 0)
+  assert.equal(calls.some(({ stage }) => stage === 'planning'), false)
+})
+
 test('Pipedream MCP Time is used only for an explicit Pipedream time request', async () => {
   const unregister = registerTool({
     id: 'mcp:pipedream:get-current-time:time1',
