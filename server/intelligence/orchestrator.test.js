@@ -487,7 +487,7 @@ function createRegistry({ ids = ['mock-primary', 'mock-reviewer'], handlers = {}
         return {
           text: JSON.stringify({
             drafts: Array.from({ length: count }, (_value, index) => ({
-              text: createLinkedInDraft(topic, index),
+              text: createLinkedInDraft(topic, (Number(/Draft numbers: (\d+)-/.exec(prompt)?.[1] || 1) - 1) + index),
             })),
           }),
         }
@@ -1886,7 +1886,8 @@ test('composite Biz request creates the animation, verifies the requested site a
     assert.equal(new Set(linkedinExecution.input.schedule.texts).size, 7)
     assert.ok(linkedinExecution.input.schedule.texts.every((draft) => draft.split(/\s+/).length > 80))
     assert.match(linkedinExecution.input.schedule.scheduledAt, /^\d{4}-\d\d-\d\dT/)
-    assert.match(paused.reply, /7 distinct drafts are waiting in Approvals/)
+    assert.match(paused.reply, /7 distinct drafts are waiting in \[Approvals\]\(\/approvals\)/)
+  assert.doesNotMatch(paused.reply, /approval-\d|approval ID/i)
     for (const draft of linkedinExecution.input.schedule.texts) assert.ok(paused.reply.includes(draft))
     assert.match(paused.reply, /Muse.ai: navigation is queued behind the pending approval/)
 
@@ -2028,7 +2029,7 @@ test('composite request creates no motion template when provider HTML is rejecte
     assert.match(result.reply, /generated HTML does not contain a supported animation/)
     assert.match(result.reply, /No animation file was created/)
     assert.doesNotMatch(result.reply, /built-in renderer|Motion graphic: biz-intro\.html/)
-    assert.match(result.reply, /7 distinct drafts are waiting in Approvals/)
+    assert.match(result.reply, /7 distinct drafts are waiting in \[Approvals\]\(\/approvals\)/)
     assert.match(result.reply, /Muse.ai: navigation is queued behind the pending approval/)
     const generatedDrafts = database.state.toolExecutions.find(({ toolId }) => toolId === 'linkedin_post').input.schedule.texts
     assert.equal(new Set(generatedDrafts).size, 7)
@@ -3992,7 +3993,7 @@ test('LinkedIn topic requests create a complete generated draft for approval bef
   assert.ok(database.state.auditEvents.some((event) => event[1] === 'conversation.message.awaiting_approval'))
   assert.ok(JSON.parse(database.state.approvals[0].description).description.includes(generatedDraft))
   assert.match(result.reply, /Draft ready in Approvals/)
-  assert.match(result.reply, /\(approval ID: approval-1\)/)
+  assert.doesNotMatch(result.reply, /approval-1|approval ID/i)
   assert.match(result.reply, /\[Go to Approvals\]\(\/approvals\)/)
   assert.ok(result.reply.includes(generatedDraft))
 
@@ -4084,15 +4085,13 @@ test('LinkedIn prompt leakage is rejected before an approval can be created', as
   const database = createDatabase()
   const { registry } = createRegistry()
 
-  await assert.rejects(
-    request({
-      database,
-      registry,
-      message: 'Post this to LinkedIn now: Current user request: ObjectiveSpec {"goal":"Submit the LinkedIn post"}',
-      skillResolver: async () => [],
-    }),
-    /missing required information/,
-  )
+  const result = await request({
+    database,
+    registry,
+    message: 'Post this to LinkedIn now: Current user request: ObjectiveSpec {"goal":"Submit the LinkedIn post"}',
+    skillResolver: async () => [],
+  })
+  assert.match(result.reply, /did not create an approval/i)
 
   assert.equal(database.state.approvals.length, 0)
   assert.equal(database.state.toolExecutions.some(({ status }) => status === 'pending_approval'), false)
@@ -4989,4 +4988,168 @@ test('external-action requests without a planned tool do not claim completion', 
   } finally {
     unregister()
   }
+})
+
+test('smart conversation: draft request, QuestionCard topic answer, real Python post approval', async () => {
+  const database = createDatabase()
+  const { registry, calls } = createRegistry({
+    handlers: {
+      'mock-primary': {
+        planning: () => ({ text: JSON.stringify(linkedInPostGraph('About python')) }),
+      },
+    },
+  })
+  const first = await request({
+    database, registry,
+    message: 'Draft a linkedin post for me',
+    skillResolver: async () => [],
+  })
+  assert.match(first.reply, /What topic should the LinkedIn post be about\?/)
+  assert.equal(database.state.approvals.length, 0)
+
+  const second = await request({
+    database, registry,
+    message: '1. What text should I post?: About python',
+    clarificationAnswers: [{
+      question_id: 'assistant-question:q1',
+      question_text: 'What text should I post?',
+      option_clicked: 'Something else',
+      answer_text: 'About python',
+    }],
+    skillResolver: async () => [],
+  })
+  assert.equal(second.execution.status, 'awaiting_approval')
+  assert.equal(database.state.approvals.length, 1)
+  const draft = database.state.toolExecutions[0].input.text
+  assert.match(draft, /Python/)
+  assert.ok(draft.split(/\s+/).length > 100)
+  assert.doesNotMatch(draft, /What text should I post|About python$/)
+  assert.doesNotMatch(second.reply, /approval-1|approval ID/i)
+  assert.ok(calls.some(({ stage }) => stage === 'linkedin_draft'))
+})
+
+test('smart conversation: shorter and one-week follow-ups reuse the draft topic', async () => {
+  const database = createDatabase()
+  const shortDraft = [
+    'Python can save a busy team hours every week.',
+    'Python is readable, so small Python scripts are easy to review and improve. Start with one repeated task, automate it with Python, and measure the time saved before expanding to larger workflows.',
+    'The lesson is simple: begin small, prove value, then build. Python rewards steady iteration more than a perfect first version, and clear code keeps the next change safe.',
+    'What task would you automate first?',
+    '#Python #Automation',
+  ].join('\n\n')
+  let draftCalls = 0
+  const { registry } = createRegistry({
+    handlers: {
+      'mock-primary': {
+        planning: () => ({ text: JSON.stringify(linkedInPostGraph('About Python')) }),
+        linkedin_draft: ({ messages }) => {
+          draftCalls += 1
+          const prompt = messages.map(({ content }) => content).join('\n')
+          if (/shorter revision/i.test(prompt)) {
+            return { text: JSON.stringify({ drafts: [{ text: shortDraft }] }) }
+          }
+          const topic = JSON.parse(/Topic: ("[^"]+")/.exec(prompt)?.[1] || '"Python"')
+          const count = Number(/Number of distinct drafts: (\d+)/.exec(prompt)?.[1]) || 1
+          const offset = (Number(/Draft numbers: (\d+)-/.exec(prompt)?.[1] || 1) - 1)
+          return {
+            text: JSON.stringify({
+              drafts: Array.from({ length: count }, (_value, index) => ({
+                text: createLinkedInDraft(topic, offset + index),
+              })),
+            }),
+          }
+        },
+      },
+    },
+  })
+  const first = await request({
+    database, registry,
+    message: 'Draft a LinkedIn post about Python',
+    skillResolver: async () => [],
+  })
+  assert.equal(first.execution.status, 'awaiting_approval')
+  const originalDraft = database.state.toolExecutions[0].input.text
+
+  const shorter = await request({
+    database, registry,
+    message: 'make it shorter',
+    skillResolver: async () => [],
+  })
+  assert.equal(shorter.execution.status, 'awaiting_approval')
+  const shortInput = database.state.toolExecutions.at(-1).input
+  assert.equal(shortInput.text, shortDraft)
+  assert.ok(shortInput.text.split(/\s+/).length < originalDraft.split(/\s+/).length)
+
+  const week = await request({
+    database, registry,
+    message: 'make it one week',
+    skillResolver: async () => [],
+  })
+  assert.equal(week.execution.status, 'awaiting_approval')
+  const weekInput = database.state.toolExecutions.at(-1).input
+  assert.equal(weekInput.schedule.count, 7)
+  assert.equal(weekInput.schedule.texts.length, 7)
+  assert.equal(new Set(weekInput.schedule.texts).size, 7)
+  assert.ok(weekInput.schedule.texts.every((text) => /Python/i.test(text)))
+  assert.ok(draftCalls >= 3)
+})
+
+test('smart conversation: a LinkedIn skill flow cannot bypass writer generation', async () => {
+  const database = createDatabase()
+  const skill = {
+    name: 'post-writer',
+    description: 'Write LinkedIn posts.',
+    version: '1.0.0',
+    body: 'Post the topic phrase exactly as given. Do not expand it.',
+    tools: ['linkedin_post'],
+    enabled: true,
+  }
+  const { registry, calls } = createRegistry({
+    handlers: {
+      'mock-primary': {
+        planning: () => ({ text: JSON.stringify(linkedInPostGraph('About Python')) }),
+      },
+    },
+  })
+  const result = await request({
+    database, registry,
+    message: 'Use post-writer skill to write one about Python',
+    skillResolver: async () => [skill],
+  })
+  assert.equal(result.execution.status, 'awaiting_approval')
+  const draft = database.state.toolExecutions[0].input.text
+  assert.ok(draft.split(/\s+/).length > 100)
+  assert.notEqual(draft.trim(), 'About Python')
+  assert.ok(calls.some(({ stage }) => stage === 'linkedin_draft'))
+})
+
+test('smart conversation: planning uses account memory context instead of a generic week', async () => {
+  const database = createDatabase({
+    memories: [
+      { project_id: null, kind: 'fact', content: 'Business: Alphatekx Digital sells websites to UK businesses.', source: 'chat' },
+      { project_id: null, kind: 'fact', content: 'Project: Alpha Study helps students prepare for WAEC and JAMB.', source: 'chat' },
+      { project_id: null, kind: 'preference', content: 'Prefers deep work blocks in the morning.', source: 'settings' },
+    ],
+  })
+  let synthesisPrompt = ''
+  const { registry } = createRegistry({
+    handlers: {
+      'mock-primary': {
+        synthesis: ({ messages }) => {
+          synthesisPrompt = messages.map(({ content }) => content).join('\n')
+          return { text: 'Monday: Alphatekx outreach. Tuesday: Alpha Study. Deep work first.' }
+        },
+      },
+    },
+  })
+  const result = await request({
+    database, registry,
+    message: 'Plan my work week end-to-end with priorities and review checkpoints.',
+    skillResolver: async () => [],
+  })
+  assert.match(result.reply, /Alphatekx/)
+  assert.match(synthesisPrompt, /Alphatekx Digital/)
+  assert.match(synthesisPrompt, /Alpha Study/)
+  assert.match(synthesisPrompt, /Personalization: account context is assembled/)
+  assert.match(synthesisPrompt, /Do not invent facts/)
 })

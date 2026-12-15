@@ -52,3 +52,23 @@ test('Jesus drafts stay on topic and internal planner text is rejected', () => {
   }
   assert.equal(hasInternalLinkedInDraftLeak('Connected tools can help teams spend more time on important work.'), false)
 })
+
+test('quality gate rejects question echoes, topic echoes, placeholders, and short nonsense', async () => {
+  const { assessLinkedInDraftQuality, hasLinkedInDraftEcho } = await import('./linkedin-draft.js')
+  for (const bad of [
+    '1. What text should I post?: About python',
+    'What topic should the LinkedIn post be about?',
+    'About python',
+    'python',
+    'Draft about Python.',
+    'Draft 3 about Python.',
+    'User clarification: About python',
+  ]) {
+    assert.equal(assessLinkedInDraftQuality(bad, { topic: 'python' }).ok, false, bad)
+    assert.equal(assessLinkedInDraftQuality(bad, { exact: true }).ok, false, bad)
+  }
+  assert.equal(hasLinkedInDraftEcho('Hello world'), false)
+  assert.equal(assessLinkedInDraftQuality('Hello world', { exact: true }).ok, true)
+  assert.equal(assessLinkedInDraftQuality(createLinkedInDraft('Python'), { topic: 'Python' }).ok, true)
+  assert.equal(assessLinkedInDraftQuality('Python is great.', { topic: 'Python' }).ok, false)
+})

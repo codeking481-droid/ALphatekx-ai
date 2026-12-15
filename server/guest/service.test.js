@@ -25,7 +25,7 @@ function createTestRegistry() {
         return {
           text: JSON.stringify({
             drafts: Array.from({ length: count }, (_value, index) => ({
-              text: createLinkedInDraft(topic, index),
+              text: createLinkedInDraft(topic, (Number(/Draft numbers: (\d+)-/.exec(messages[1]?.content || '')?.[1] || 1) - 1) + index),
             })),
           }),
           model: this.model,

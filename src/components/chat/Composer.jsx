@@ -1,8 +1,9 @@
 import React, { useEffect, useRef, useState } from "react";
-import { ArrowUp, AudioLines, Check, Cloud, FileText, FolderKanban, Laptop, Loader2, Linkedin, Mic, Paperclip, Plus, Square, X } from "lucide-react";
+import { AudioLines, Check, Cloud, FileText, FolderKanban, Laptop, Loader2, Linkedin, Mic, Paperclip, Plus, Send, Square, X } from "lucide-react";
 
 import { cn } from "@/lib/utils";
 import { api } from "@/api/client";
+import { isUiPreview } from "@/lib/ui-preview";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -56,6 +57,7 @@ export default function Composer({
   const canSend = (value.trim().length > 0 || attachments.length > 0) && !sending && !uploading;
 
   useEffect(() => {
+    if (isUiPreview()) return undefined;
     let active = true;
     api.linkedin.status()
       .then((status) => {
@@ -197,8 +199,8 @@ export default function Composer({
     <div>
       <div
         className={cn(
-          "rounded-[24px] border border-primary/20 bg-secondary px-3 py-2 shadow-[0_8px_32px_-18px_hsl(var(--foreground)/0.18)] backdrop-blur-xl transition-colors md:rounded-[28px] md:pb-3 md:pt-3",
-          "focus-within:border-primary/40 focus-within:bg-secondary",
+          "biz-composer rounded-[34px] px-2.5 py-2 transition-colors md:rounded-[30px] md:px-3 md:pb-3 md:pt-3",
+          "focus-within:border-primary/45",
           listening && "border-primary/40"
         )}
       >
@@ -299,13 +301,15 @@ export default function Composer({
             </DropdownMenuContent>
           </DropdownMenu>
           <textarea
+            id="biz-composer-input"
+            aria-label="Ask Biz anything"
             ref={textareaRef}
             rows={1}
             value={value}
             onChange={handleInput}
             onKeyDown={handleKeyDown}
-            placeholder="Message Biz..."
-            className="max-h-[84px] min-h-11 min-w-0 flex-1 resize-none overflow-y-auto bg-transparent px-1 py-1 text-[16px] leading-[1.5] text-foreground placeholder:text-muted-foreground/70 focus:outline-none md:min-h-12 md:max-h-[220px]"
+            placeholder="Ask Biz anything..."
+            className="max-h-[84px] min-h-11 min-w-0 flex-1 resize-none overflow-y-auto bg-transparent px-1 py-1 text-[16px] leading-[1.5] text-foreground placeholder:text-muted-foreground focus:outline-none md:min-h-12 md:max-h-[220px]"
           />
           <button
             type="button"
@@ -314,7 +318,7 @@ export default function Composer({
             title="Dictate a message"
             className={cn(
               iconButton,
-              "h-10 w-10 shrink-0 md:hidden",
+              "h-11 w-11 shrink-0",
               listening && "bg-primary/[0.15] text-primary hover:bg-primary/20 hover:text-primary"
             )}
           >
@@ -331,16 +335,13 @@ export default function Composer({
             aria-label="Send message"
             title="Send"
             className={cn(
-              "flex h-11 w-11 shrink-0 items-center justify-center rounded-full transition-all md:ml-auto",
-              canSend
-                ? "bg-primary text-white hover:opacity-90"
-                : "bg-muted text-muted-foreground/50"
+              "flex h-[52px] w-[52px] shrink-0 items-center justify-center rounded-full bg-primary text-[#04120b] shadow-[0_10px_28px_-10px_hsl(var(--primary)/0.9)] transition-all hover:brightness-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-45 md:ml-auto md:h-11 md:w-11"
             )}
           >
             {sending ? (
-              <Loader2 className="h-4 w-4 animate-spin" strokeWidth={2} />
+              <Loader2 className="h-5 w-5 animate-spin" strokeWidth={2.2} aria-hidden="true" />
             ) : (
-              <ArrowUp className="h-5 w-5" strokeWidth={2.1} />
+              <Send className="h-6 w-6 -translate-x-[1px] translate-y-[1px] md:h-5 md:w-5" strokeWidth={2.1} fill="currentColor" aria-hidden="true" />
             )}
           </button>
         </div>
@@ -362,23 +363,6 @@ export default function Composer({
               )}
             </button>
 
-            <button
-              type="button"
-              onClick={toggleDictation}
-              aria-label={listening ? "Stop dictation" : "Dictate a message"}
-              title="Dictate a message"
-              className={cn(
-                iconButton,
-                "h-9 w-9",
-                listening && "bg-primary/[0.15] text-primary hover:bg-primary/20 hover:text-primary"
-              )}
-            >
-              {listening ? (
-                <Square className="h-3 w-3" strokeWidth={2} fill="currentColor" />
-              ) : (
-                <Mic className="h-5 w-5" strokeWidth={1.7} />
-              )}
-            </button>
 
             <button
               type="button"

@@ -161,7 +161,8 @@ test('MCP write tool calls return an approval id without executing the action', 
   })
 
   assert.equal(body.result.isError, false)
-  assert.match(body.result.content[0].text, /Approval required in Biz Approvals - approvalId: approval-123/)
+  assert.match(body.result.content[0].text, /Approval required in Biz Approvals/)
+  assert.doesNotMatch(body.result.content[0].text, /approval-123/)
 })
 
 test('MCP forces approval for write tools but not read-only tools', async () => {

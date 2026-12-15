@@ -1,15 +1,18 @@
 import React, { useState } from "react";
-import { Check, Copy, Download, FileText, RotateCw, Sparkles } from "lucide-react";
+import { CalendarDays, Check, Copy, Download, FileText, RotateCw, Sparkles } from "lucide-react";
 import Markdown from "@/components/chat/Markdown";
 import InlineApprovalCard from "@/components/chat/InlineApprovalCard";
 import { BizBrowserScreenshot } from "./LiveVideo.js";
 import { getMotionGraphicId, getVerifiedMediaArtifacts } from "./media-artifact.js";
+import { parseWeekPlan } from "@/lib/week-plan";
 
 function displayContent(content) {
   return String(content || "")
     .replace(/^\s*(?:Used skill:.*|No skill - built-in only|Task task[_-]\d+.*|tool-task-\d+.*)\s*$/gim, "")
     .replace(/\btool-task-\d+\b/gi, "Task")
     .replace(/\bTask\s+task_\d+\b/gi, "Task")
+    .replace(/\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi, "")
+    .replace(/[ \t]{2,}/g, " ")
     .replace(/\n{3,}/g, "\n\n")
     .trim();
 }
@@ -29,6 +32,39 @@ function AttachmentChip({ file }) {
   );
 }
 
+
+function WeekPlanCard({ plan, fullContent }) {
+  return (
+    <section aria-label="Week Plan" className="biz-week-plan">
+      <h3 className="flex items-center gap-2.5 text-[22px] font-semibold tracking-[-0.02em] text-foreground">
+        <CalendarDays className="h-6 w-6 text-primary" strokeWidth={1.9} aria-hidden="true" />
+        Week Plan
+      </h3>
+      <ul className="mt-5 space-y-4">
+        {plan.rows.map((row) => (
+          <li key={row.day} className="flex min-w-0 items-baseline gap-2 text-[15px] leading-snug sm:text-[16px]">
+            <span className="h-1.5 w-1.5 shrink-0 translate-y-[-2px] rounded-full bg-primary" aria-hidden="true" />
+            <span className="w-10 shrink-0 font-semibold text-foreground">{row.day}</span>
+            <span className="h-1.5 w-1.5 shrink-0 translate-y-[-2px] rounded-full bg-primary" aria-hidden="true" />
+            <span className="min-w-0 flex-1 break-words font-medium text-foreground/95">{row.text}</span>
+            {row.time && (
+              <span className="shrink-0 tabular-nums text-foreground/85">{row.time}</span>
+            )}
+          </li>
+        ))}
+      </ul>
+      <details className="mt-5 border-t border-white/10 pt-3">
+        <summary className="cursor-pointer text-[13px] font-medium text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+          Full plan details
+        </summary>
+        <div className="mt-3">
+          <Markdown content={fullContent} enableCodePreview />
+        </div>
+      </details>
+    </section>
+  );
+}
+
 export default function MessageItem({ message, onApprovalDecision, onApprovalEdit, onRetry, retryDisabled = false, animateIn = false }) {
   const [copied, setCopied] = useState(false);
   const isUser = message.role === "user";
@@ -37,6 +73,7 @@ export default function MessageItem({ message, onApprovalDecision, onApprovalEdi
   const usedSkill = !isUser && typeof message.skill?.name === "string" ? message.skill.name : null;
   const motionGraphicId = !isUser ? getMotionGraphicId(content) : null;
   const mediaArtifact = !isUser ? getVerifiedMediaArtifacts(content) : [];
+  const weekPlan = !isUser && !message.isTyping ? parseWeekPlan(content) : null;
 
   const copy = async () => {
     try {
@@ -51,7 +88,7 @@ export default function MessageItem({ message, onApprovalDecision, onApprovalEdi
   if (isUser) {
     return (
       <div className={`${animateIn ? "chat-message-enter " : ""}flex justify-end`}>
-        <div className="max-w-[80%] space-y-2">
+        <div className="max-w-[86%] space-y-2 sm:max-w-[78%]">
           {attachments.length > 0 && (
             <div className="flex flex-wrap justify-end gap-2">
               {attachments.map((file, index) => (
@@ -60,7 +97,7 @@ export default function MessageItem({ message, onApprovalDecision, onApprovalEdi
             </div>
           )}
           {message.content && (
-            <div className="whitespace-pre-wrap rounded-2xl rounded-br-md border border-primary/20 bg-primary/[0.12] px-3.5 py-2.5 text-[16px] leading-[1.6] text-foreground sm:px-4">
+            <div className="whitespace-pre-wrap break-words rounded-[26px] bg-[#262a31] px-5 py-3.5 text-[16px] leading-[1.45] text-white shadow-[0_16px_36px_-24px_rgb(0_0_0/0.9)] sm:text-[17px]">
               {message.content}
             </div>
           )}
@@ -78,9 +115,13 @@ export default function MessageItem({ message, onApprovalDecision, onApprovalEdi
             Used skill: {usedSkill}
           </span>
         )}
-        <Markdown content={content} enableCodePreview />
+        {weekPlan ? (
+          <WeekPlanCard plan={weekPlan} fullContent={content} />
+        ) : content ? (
+          <Markdown content={content} enableCodePreview />
+        ) : null}
         {mediaArtifact.map((file) => (
-          <div key={file.fileId} className="mt-3 max-w-xl overflow-hidden rounded-2xl border border-border/70 bg-card/80 shadow-sm">
+          <div key={file.fileId} className="biz-glass mt-3 max-w-xl overflow-hidden rounded-[22px]">
             <div className="flex items-center justify-between gap-2 border-b border-border/60 bg-muted/30 px-3.5 py-2 text-xs">
               <span className="truncate font-medium text-foreground">{file.name}</span>
               <span className="shrink-0 text-[11px] text-muted-foreground">{file.size.toLocaleString()} bytes</span>
@@ -124,7 +165,7 @@ export default function MessageItem({ message, onApprovalDecision, onApprovalEdi
           />
         )}
         {motionGraphicId && (
-          <div className="mt-4 overflow-hidden rounded-2xl border border-border/70 bg-card/80 shadow-sm">
+          <div className="biz-glass mt-4 overflow-hidden rounded-[22px]">
             <div className="flex items-center justify-between border-b border-border/60 bg-muted/30 px-3.5 py-2">
               <span className="text-xs font-medium text-foreground">Interactive Motion Graphic</span>
               <a
@@ -145,6 +186,7 @@ export default function MessageItem({ message, onApprovalDecision, onApprovalEdi
           </div>
         )}
       </div>
+      {content && (
       <button
         type="button"
         onClick={copy}
@@ -157,6 +199,7 @@ export default function MessageItem({ message, onApprovalDecision, onApprovalEdi
           <Copy className="h-3.5 w-3.5" strokeWidth={1.7} />
         )}
       </button>
+      )}
     </div>
   );
 }

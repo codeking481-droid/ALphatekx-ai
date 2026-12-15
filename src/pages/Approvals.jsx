@@ -3,6 +3,7 @@ import { Link } from "react-router-dom";
 import { Check, Loader2, ShieldCheck, Trash2, X } from "lucide-react";
 
 import { api } from "@/api/client";
+import { cleanLabel, humanStatus } from "@/lib/clean-label";
 import { useComputerAgent } from "@/components/computer/ComputerAgentContext";
 
 const TERMINAL_JOB_STATES = new Set(["completed", "failed", "cancelled", "waiting_approval"]);
@@ -239,7 +240,7 @@ export default function Approvals() {
           <ShieldCheck className="h-5 w-5" strokeWidth={1.8} />
         </span>
         <div>
-          <h1 className="text-xl font-semibold tracking-tight">Approvals</h1>
+          <h1 className="text-[30px] font-semibold leading-tight tracking-[-0.03em]">Approvals</h1>
           <p className="mt-1 text-sm text-muted-foreground">Review pending requests and see past tool decisions.</p>
         </div>
       </div>
@@ -261,7 +262,7 @@ export default function Approvals() {
           <ul className="mt-3 space-y-2">
             {permissions.map((permission) => (
               <li key={`${permission.tool_id}:${permission.granted_at}`} className="flex items-center justify-between gap-3 text-sm">
-                <span>{permission.tool_id === "file_write" ? "File writes" : permission.tool_id}</span>
+                <span>{permission.tool_id === "file_write" ? "File writes" : cleanLabel(permission.tool_id)}</span>
                 <button
                   type="button"
                   disabled={revokingToolId === permission.tool_id}
@@ -280,12 +281,12 @@ export default function Approvals() {
         <section className="mb-6 space-y-3">
           <h2 className="text-sm font-semibold">Skills awaiting approval</h2>
           {skillApprovals.map((approval) => (
-            <article key={approval.id} className="rounded-[20px] border border-[#F59E0B]/30 bg-card p-4 sm:p-5">
+            <article key={approval.id} className="biz-glass rounded-[24px] p-4 sm:p-5">
               <p className="text-sm font-medium">
                 {approval.action === "install" ? "Install" : "Enable"} skill: {approval.name}
               </p>
               <p className="mt-1 text-xs text-muted-foreground">
-                Requested tools: {approval.tools?.join(", ")}. Tool permissions and per-action approvals still apply.
+                Requested tools: {(approval.tools || []).map(cleanLabel).join(", ")}. Tool permissions and per-action approvals still apply.
               </p>
               {approval.markdown && (
                 <pre className="mt-3 max-h-72 overflow-auto whitespace-pre-wrap break-words rounded-xl border border-border/70 bg-background/70 p-3 text-xs">
@@ -329,17 +330,17 @@ export default function Approvals() {
             const pending = approval.status === "pending" && new Date(approval.expires_at) > new Date();
             const resolved = approval.can_delete === true;
             return (
-              <article key={approval.id} className="rounded-[20px] border border-border/70 bg-card p-4 sm:p-5">
+              <article key={approval.id} className="biz-glass rounded-[24px] p-4 sm:p-5">
                 <div className="flex flex-wrap items-start justify-between gap-3">
                   <div className="min-w-0">
-                    <p className="text-sm font-medium">{approval.description}</p>
+                    <p className="break-words text-[15px] font-medium">{cleanLabel(approval.description)}</p>
                     <p className="mt-1 text-xs text-muted-foreground">
-                      Tool: {approval.tool_name || approval.tool_id} · Expires {new Date(approval.expires_at).toLocaleString()}
+                      {cleanLabel(approval.tool_name || approval.tool_id) || "Biz action"} · Expires {new Date(approval.expires_at).toLocaleString()}
                     </p>
                   </div>
                   <div className="flex items-center gap-2">
                     <span className="rounded-full bg-muted px-2.5 py-1 text-[11px] text-muted-foreground">
-                      {job?.status || (pending ? "Pending" : approval.status === "pending" ? "Expired" : approval.status)}
+                      {humanStatus(job?.status || (pending ? "pending" : approval.status === "pending" ? "expired" : approval.status))}
                     </span>
                     {resolved && (
                       <button

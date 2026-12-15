@@ -1,9 +1,9 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
-import { Loader2, X } from "lucide-react";
+import { Loader2 } from "lucide-react";
 
 import ChatWelcome from "@/components/chat/ChatWelcome";
-import BizBuddy from "@/components/chat/BizBuddy";
+import JobProgress from "@/components/chat/JobProgress";
 import MessageList from "@/components/chat/MessageList";
 import Composer from "@/components/chat/Composer";
 import QuestionCard, { getClarificationQuestions } from "@/components/chat/QuestionCard";
@@ -12,7 +12,8 @@ import { BizBrowserPreview, mergeBizBrowserProgress } from "@/components/chat/Li
 import BizComputerMonitor from "@/components/chat/BizComputerMonitor.jsx";
 import { useComputerAgent } from "@/components/computer/ComputerAgentContext";
 import { api } from "@/api/client";
-import { getBizBuddyEnabled, getBizBuddyState } from "@/lib/biz-buddy";
+import { getBizBuddyEnabled } from "@/lib/biz-buddy";
+import { useAuth } from "@/lib/AuthContext";
 import { isUiPreview } from "@/lib/ui-preview";
 import { typeReply } from "@/lib/reply-typewriter";
 
@@ -40,6 +41,7 @@ export default function Chat() {
   const commandMessagesRef = useRef(new Map());
   const connectionNoticeRef = useRef("");
   const computerAgent = useComputerAgent();
+  const { user } = useAuth();
 
   const [messages, setMessages] = useState([]);
   const [value, setValue] = useState("");
@@ -59,21 +61,11 @@ export default function Chat() {
   const [coderBuildProgress, setCoderBuildProgress] = useState(null);
   const [computerMode, setComputerMode] = useState(/** @type {"laptop" | "biz"} */ ("laptop"));
   const [bizBuddyEnabled] = useState(getBizBuddyEnabled);
-  const [buddyJobStage, setBuddyJobStage] = useState("");
-  const [buddyDone, setBuddyDone] = useState(false);
+  const [, setBuddyJobStage] = useState("");
+  const [, setBuddyDone] = useState(false);
   const [showAds, setShowAds] = useState(false);
   const [projects, setProjects] = useState([]);
   const [selectedProjectId, setSelectedProjectId] = useState("");
-  const buddyState = getBizBuddyState({
-    enabled: bizBuddyEnabled,
-    value,
-    sending,
-    activeJobId,
-    jobStage: buddyJobStage,
-    replyTyping,
-    replyThinking,
-    done: buddyDone,
-  });
   const markBuddyDone = useCallback(() => {
     setBuddyDone(true);
     window.clearTimeout(buddyDoneTimerRef.current);
@@ -237,6 +229,7 @@ export default function Chat() {
   }, []);
 
   useEffect(() => {
+    if (isUiPreview()) return undefined;
     let active = true;
     api.projects.list()
       .then(({ items }) => {
@@ -267,6 +260,7 @@ export default function Chat() {
   }, [computerAgent.status, conversationId, loading]);
 
   useEffect(() => {
+    if (isUiPreview()) return undefined;
     let active = true;
     api.settings.plan()
       .then((currentPlan) => {
@@ -352,7 +346,7 @@ export default function Chat() {
         scrollFrameRef.current = null;
       }
     };
-  }, [messages, replyTyping, sending, loading]);
+  }, [messages, replyTyping, sending, loading, jobSteps, jobProgress]);
 
   const trackConversation = useCallback((id) => {
     if (!conversationId && id) {
@@ -603,6 +597,7 @@ export default function Chat() {
         const job = await pollJob(data.job_id, controller.signal, (update) => {
           setBuddyJobStage(update.progress?.stage || "");
           setJobProgress(update.progress?.message || "Biz is thinking...");
+          if (Array.isArray(update.progress?.planSteps)) setJobSteps(update.progress.planSteps);
         });
         applyJobResult(assistantId, job);
         return job.result?.reply || "";
@@ -664,6 +659,7 @@ export default function Chat() {
         const job = await pollJob(result.job_id, controller.signal, (update) => {
           setBuddyJobStage(update.progress?.stage || "");
           setJobProgress(update.progress?.message || "Continuing the approved task…");
+          if (Array.isArray(update.progress?.planSteps)) setJobSteps(update.progress.planSteps);
           if (update.progress?.stage === "biz_browser") {
             setBizBrowserProgress((current) => mergeBizBrowserProgress(current, {
               ...update.progress,
@@ -731,6 +727,7 @@ export default function Chat() {
           const job = await pollJob(jobId, controller.signal, (update) => {
             setBuddyJobStage(update.progress?.stage || "");
             setJobProgress(update.progress?.message || "Biz is recording the local action…");
+            if (Array.isArray(update.progress?.planSteps)) setJobSteps(update.progress.planSteps);
           });
           applyJobResult(message.id, job, status === "completed" ? "approved" : "computer_failed");
         } catch (requestError) {
@@ -767,8 +764,9 @@ export default function Chat() {
       value={value}
       onChange={setValue}
       onSend={async (text, attachments) => {
+        setValue("");
         const ok = await handleSend(text, attachments);
-        if (ok) setValue("");
+        if (!ok) setValue(text);
         return ok;
       }}
       onVoice={() => {
@@ -818,28 +816,28 @@ export default function Chat() {
 
   return (
     <div className="flex h-full flex-col">
-      {bizBuddyEnabled && (
-        <header
-          className={`mx-auto flex w-full max-w-2xl shrink-0 justify-center px-4 sm:px-8 ${
-            isEmpty ? "py-3 sm:py-4" : "h-12 items-center"
-          }`}
-          aria-label="Chat header"
-        >
-          <BizBuddy state={buddyState} size={isEmpty ? "hero" : "compact"} showBrandPill={isEmpty} />
-        </header>
-      )}
       {isEmpty ? (
         <div className="flex min-h-0 flex-1 flex-col">
           <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
-            <div className="mx-auto flex min-h-full w-full max-w-2xl flex-col px-4 pt-4 sm:px-8 sm:pt-10">
-              <div className="flex flex-1 flex-col justify-center py-4">
-                <ChatWelcome onPick={setValue} />
+            <div className="mx-auto flex min-h-full w-full max-w-3xl flex-col px-5 pb-2 pt-1 sm:px-8 sm:pt-4">
+              <div className="flex flex-1 flex-col justify-start py-2 sm:justify-center">
+                <ChatWelcome
+                  userName={user?.full_name || user?.name || ""}
+                  onPick={(prompt) => {
+                    setValue(prompt);
+                    window.requestAnimationFrame(() => {
+                      const input = document.getElementById("biz-composer-input");
+                      input?.focus();
+                      input?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+                    });
+                  }}
+                />
               </div>
             </div>
           </div>
 
           <div className="shrink-0 bg-gradient-to-t from-background via-background to-background/0">
-            <div className="mx-auto w-full max-w-2xl px-4 pb-[calc(0.75rem+env(safe-area-inset-bottom))] pt-3 sm:px-8 sm:pb-5">
+            <div className="mx-auto w-full max-w-3xl px-4 pb-[calc(0.75rem+env(safe-area-inset-bottom))] pt-3 sm:px-8 sm:pb-5">
               {errorBanner}
               {composer}
               {footnote}
@@ -849,7 +847,7 @@ export default function Chat() {
       ) : (
         <>
           <div ref={scrollRef} className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
-            <div className="mx-auto w-full max-w-2xl px-4 pb-8 pt-6 sm:px-8 sm:pb-10 sm:pt-10">
+            <div className="mx-auto w-full max-w-3xl px-4 pb-8 pt-6 sm:px-8 sm:pb-10 sm:pt-10">
               {loading ? (
                 <div className="flex items-center justify-center py-24 text-muted-foreground">
                   <Loader2 className="h-5 w-5 animate-spin" strokeWidth={1.8} />
@@ -857,7 +855,7 @@ export default function Chat() {
               ) : (
                 <MessageList
                   messages={messages}
-                  thinking={sending}
+                  thinking={false}
                   showAds={showAds}
                   hiddenMessageId={clarificationQuestions.length ? latestAssistant.id : null}
                   onApprovalDecision={handleApprovalDecision}
@@ -865,6 +863,19 @@ export default function Chat() {
                   onRetry={handleRetryMessage}
                   retryDisabled={sending}
                 />
+              )}
+              {!loading && (activeJobId || replyTyping || sending) && (
+                <div className="mt-6">
+                  <JobProgress
+                    message={jobProgress}
+                    steps={replyTyping ? [] : jobSteps}
+                    typing={replyTyping}
+                    thinking={replyThinking}
+                    canStop={Boolean(activeJobId)}
+                    onStop={cancelActiveJob}
+                    showAvatar={bizBuddyEnabled}
+                  />
+                </div>
               )}
               <BizComputerMonitor enabled={computerMode === "biz"} />
               {bizBrowserProgress && computerMode !== "biz" && (
@@ -912,44 +923,7 @@ export default function Chat() {
           </div>
 
           <div className="shrink-0 bg-gradient-to-t from-background via-background to-background/0">
-            <div className="mx-auto w-full max-w-2xl px-4 pb-[calc(0.75rem+env(safe-area-inset-bottom))] sm:px-8 sm:pb-5">
-              {(activeJobId || replyTyping || sending) && (
-                <div className="mb-2 rounded-xl border border-border/70 bg-card/70 px-3 py-2 text-xs text-muted-foreground">
-                  <div className="flex items-center justify-between gap-3">
-                    <span className="flex min-w-0 items-center gap-2">
-                      <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-primary" />
-                      <span className="truncate font-medium text-foreground/90">
-                        {replyTyping
-                          ? replyThinking ? "Biz is thinking..." : "Biz is typing..."
-                          : jobProgress || "Biz is thinking..."}
-                      </span>
-                    </span>
-                    {activeJobId && (
-                      <button type="button" onClick={cancelActiveJob} className="inline-flex shrink-0 items-center gap-1 rounded-md px-2 py-1 hover:bg-accent hover:text-foreground">
-                        <X className="h-3 w-3" /> Stop
-                      </button>
-                    )}
-                  </div>
-                  {jobSteps.length > 0 && !replyTyping && (
-                    <ul className="mt-2 space-y-1 border-t border-border/50 pt-2">
-                      {jobSteps.map((step) => (
-                        <li key={step.id} className="flex items-center gap-2 text-[11px]">
-                          {step.status === "completed" ? (
-                            <span className="inline-flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded-full bg-primary/15 text-primary">✓</span>
-                          ) : step.status === "running" ? (
-                            <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-primary" />
-                          ) : (
-                            <span className="h-2 w-2 shrink-0 rounded-full bg-muted-foreground/40" />
-                          )}
-                          <span className={`truncate ${step.status === "completed" ? "text-muted-foreground line-through" : "text-foreground/85"}`}>
-                            {step.label}
-                          </span>
-                        </li>
-                      ))}
-                    </ul>
-                  )}
-                </div>
-              )}
+            <div className="mx-auto w-full max-w-3xl px-4 pb-[calc(0.75rem+env(safe-area-inset-bottom))] sm:px-8 sm:pb-5">
               {clarificationQuestions.length > 0 && !sending && (
                 <QuestionCard
                   key={latestAssistant.id}

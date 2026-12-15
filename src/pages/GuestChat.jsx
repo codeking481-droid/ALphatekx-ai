@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import ReactMarkdown from 'react-markdown'
 import {
-  ArrowUp,
+  Send,
   CheckCircle2,
   Clapperboard,
   Download,
@@ -9,9 +9,10 @@ import {
   Globe2,
   Linkedin,
   LoaderCircle,
-  Sparkles,
 } from 'lucide-react'
 import { api } from '@/api/client'
+import Brand from '@/components/Brand'
+import { TypingIndicator } from '@/components/chat/JobProgress'
 
 const examplePrompt = 'Make a motion graphics intro for Biz, create 7 different LinkedIn drafts for one week at 9am daily, and browse muse.ai and tell me what it does.'
 
@@ -60,7 +61,7 @@ function useGuestFile(path) {
 function MotionResult({ result }) {
   const guestFile = useGuestFile(result.status === 'ready' ? result.previewUrl : null)
   return (
-    <section className="overflow-hidden rounded-2xl border border-border bg-card">
+    <section className="biz-glass overflow-hidden rounded-[24px]">
       <div className="flex items-center justify-between gap-3 border-b border-border px-4 py-3">
         <div className="flex min-w-0 items-center gap-2 font-medium text-foreground">
           <Clapperboard className="h-4 w-4 shrink-0 text-primary" />
@@ -99,7 +100,7 @@ function MotionResult({ result }) {
 
 function LinkedInResult({ result }) {
   return (
-    <section className="rounded-2xl border border-border bg-card">
+    <section className="biz-glass rounded-[24px]">
       <div className="flex items-center justify-between gap-3 border-b border-border px-4 py-3">
         <div className="flex items-center gap-2 font-medium text-foreground">
           <Linkedin className="h-4 w-4 text-sky-700" />
@@ -136,7 +137,7 @@ function LinkedInResult({ result }) {
 
 function BrowserResult({ result }) {
   return (
-    <section className="overflow-hidden rounded-2xl border border-border bg-card">
+    <section className="biz-glass overflow-hidden rounded-[24px]">
       <div className="flex items-center justify-between gap-3 border-b border-border px-4 py-3">
         <div className="flex items-center gap-2 font-medium text-foreground">
           <Globe2 className="h-4 w-4 text-primary" />
@@ -222,12 +223,12 @@ export default function GuestChat() {
   }
 
   return (
-    <main className="min-h-full bg-background text-foreground">
+    <main className="biz-shell min-h-full bg-background text-foreground">
       <header className="sticky top-0 z-10 border-b border-border bg-background/95 backdrop-blur">
         <div className="mx-auto flex max-w-5xl items-center justify-between gap-3 px-4 py-3 sm:px-6">
-          <a href="/" className="flex items-center gap-2 font-semibold tracking-tight text-foreground">
-            <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-primary text-primary-foreground"><Sparkles className="h-5 w-5" /></span>
-            <span>Biz <span className="font-normal text-muted-foreground">· Guest test</span></span>
+          <a href="/" aria-label="Biz home" className="flex items-center gap-2.5">
+            <Brand compact />
+            <span className="text-sm text-muted-foreground">· Guest test</span>
           </a>
           <a href="/login" className="text-sm font-medium text-primary hover:underline">Sign in</a>
         </div>
@@ -237,25 +238,28 @@ export default function GuestChat() {
         <section className={`mx-auto w-full max-w-3xl ${messages.length ? 'py-6' : 'my-auto py-10'}`}>
           {messages.length === 0 ? (
             <div className="mb-8 text-center">
-              <div className="mx-auto mb-5 flex h-14 w-14 items-center justify-center rounded-2xl bg-primary/10 text-primary"><Sparkles className="h-7 w-7" /></div>
-              <h1 className="font-display text-4xl text-foreground sm:text-5xl">Try Biz without signing in</h1>
+              <div className="biz-hero" aria-hidden="true">
+                <img src="/images/biz-avatar.png" alt="" width="1152" height="768" className="biz-hero__img" />
+                <span className="biz-hero__glow" />
+              </div>
+              <h1 className="font-heading text-4xl font-semibold tracking-[-0.03em] text-foreground sm:text-5xl">Try Biz without signing in</h1>
               <p className="mx-auto mt-3 max-w-xl text-sm leading-6 text-muted-foreground sm:text-base">
                 Test chat, motion graphics, LinkedIn draft generation, and public browsing in an isolated guest session.
               </p>
-              <div className="mx-auto mt-5 max-w-2xl rounded-xl border border-border bg-card/80 px-4 py-3 text-left text-xs leading-5 text-muted-foreground sm:text-sm">
+              <div className="mx-auto mt-5 max-w-2xl biz-glass rounded-[20px] px-4 py-3 text-left text-xs leading-5 text-muted-foreground sm:text-sm">
                 Guest activity is temporary: no account data is read or saved. LinkedIn drafts are not sent, scheduled, or added to Approvals. Generated HTML previews run in a sandbox.
               </div>
             </div>
           ) : (
             <div className="space-y-6">
               {messages.map((message) => (
-                <article key={message.id} className={message.role === 'user' ? 'ml-auto max-w-[90%] rounded-2xl bg-primary px-4 py-3 text-primary-foreground sm:max-w-[80%]' : 'max-w-full'}>
+                <article key={message.id} className={message.role === 'user' ? 'ml-auto w-fit max-w-[86%] rounded-[26px] bg-[#262a31] px-5 py-3.5 text-white sm:max-w-[78%]' : 'max-w-full'}>
                   {message.role === 'user' ? (
-                    <p className="whitespace-pre-wrap text-sm leading-6">{message.content}</p>
+                    <p className="whitespace-pre-wrap break-words text-[16px] leading-[1.45]">{message.content}</p>
                   ) : (
-                    <div className="rounded-2xl border border-border bg-card p-4 shadow-sm sm:p-5">
+                    <div className="min-w-0">
                       {message.loading ? (
-                        <div className="flex items-center gap-2 text-sm text-muted-foreground"><LoaderCircle className="h-4 w-4 animate-spin text-primary" /> Working on your guest test…</div>
+                        <TypingIndicator label="Biz is working on your guest test" />
                       ) : (
                         <>
                           <div className={`prose prose-sm max-w-none break-words leading-6 ${message.failed ? 'text-rose-700' : 'text-foreground'}`}>
@@ -272,7 +276,7 @@ export default function GuestChat() {
             </div>
           )}
 
-          <form onSubmit={submitMessage} className="rounded-2xl border border-border bg-card p-2 shadow-[0_8px_35px_hsl(var(--primary)/0.08)]">
+          <form onSubmit={submitMessage} className="biz-composer mt-6 rounded-[34px] p-2.5">
             {!messages.length && (
               <button type="button" onClick={() => setDraft(examplePrompt)} className="mb-2 ml-2 max-w-full rounded-lg bg-primary/5 px-3 py-2 text-left text-xs leading-5 text-primary hover:bg-primary/10 sm:text-sm">
                 Try the full motion + LinkedIn + muse.ai task
@@ -290,15 +294,15 @@ export default function GuestChat() {
                   void submitMessage(event)
                 }
               }}
-              placeholder="Ask Biz to create, draft, browse, or answer…"
+              placeholder="Ask Biz anything..."
               aria-label="Message Biz"
               disabled={busy}
-              className="max-h-48 min-h-20 w-full resize-y border-0 bg-transparent px-3 py-2 text-sm leading-6 outline-none placeholder:text-muted-foreground disabled:opacity-70"
+              className="max-h-48 min-h-12 w-full resize-y border-0 bg-transparent px-3 py-2 text-[16px] leading-6 text-foreground outline-none placeholder:text-muted-foreground disabled:opacity-70"
             />
             <div className="flex items-center justify-between gap-3 px-2 pb-1">
               <span className="text-xs text-muted-foreground">{draft.length}/4000 · Enter to send</span>
-              <button type="submit" disabled={!draft.trim() || busy} aria-label="Send message" className="flex h-9 w-9 items-center justify-center rounded-xl bg-primary text-primary-foreground transition hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40">
-                {busy ? <LoaderCircle className="h-4 w-4 animate-spin" /> : <ArrowUp className="h-4 w-4" />}
+              <button type="submit" disabled={!draft.trim() || busy} aria-label="Send message" className="flex h-[52px] w-[52px] shrink-0 items-center justify-center rounded-full bg-primary text-[#04120b] shadow-[0_10px_28px_-10px_hsl(var(--primary)/0.9)] transition hover:brightness-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-45">
+                {busy ? <LoaderCircle className="h-5 w-5 animate-spin" aria-hidden="true" /> : <Send className="h-6 w-6 -translate-x-[1px] translate-y-[1px]" fill="currentColor" aria-hidden="true" />}
               </button>
             </div>
           </form>

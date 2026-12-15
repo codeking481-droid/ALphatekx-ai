@@ -47,6 +47,13 @@ export default function History() {
   const [error, setError] = useState("");
 
   useEffect(() => {
+    // Sidebar "Search" deep-links here: put the cursor in the search field.
+    if (window.location.hash === "#search") {
+      document.getElementById("search")?.focus({ preventScroll: true });
+    }
+  }, []);
+
+  useEffect(() => {
     const timer = setTimeout(() => setQuery(search.trim()), 300);
     return () => clearTimeout(timer);
   }, [search]);
@@ -130,6 +137,7 @@ export default function History() {
           value={search}
           onChange={(event) => setSearch(event.target.value)}
           placeholder="Search conversations"
+          aria-label="Search conversations"
           className="h-10 w-full rounded-xl border border-border/80 bg-transparent pl-10 pr-10 text-[14px] text-foreground placeholder:text-muted-foreground/70 focus:border-border focus:outline-none focus:ring-2 focus:ring-ring/15"
         />
         {search && (

@@ -60,14 +60,14 @@ const DRAFT_ANGLES = [
   },
 ]
 
-export function isCompleteLinkedInDraft(text, topic) {
+export function isCompleteLinkedInDraft(text, topic, { minWords = 110, maxWords = 280 } = {}) {
   if (typeof text !== 'string') return false
   const trimmed = text.trim()
   const paragraphs = trimmed.split(/\n\s*\n/)
   const body = paragraphs.slice(1).join(' ').replace(/#[\p{L}\p{N}_]+/gu, ' ')
   const words = trimmed.replace(/#[\p{L}\p{N}_]+/gu, ' ').match(/\b[\w'-]+\b/g) || []
-  return words.length >= 110 &&
-    words.length <= 280 &&
+  return words.length >= minWords &&
+    words.length <= maxWords &&
     trimmed.toLowerCase() !== String(topic || '').trim().toLowerCase() &&
     !hasInternalLinkedInDraftLeak(trimmed) &&
     !/\bthis(?:\s+broad)?\s+subject\b/i.test(body) &&
@@ -170,4 +170,74 @@ function toHashtag(value) {
   const word = String(value).match(/[a-z0-9]{3,}/i)?.[0] || 'Ideas'
   if (word.toLowerCase() === 'current') return 'Ideas'
   return `${word[0].toUpperCase()}${word.slice(1)}`
+}
+
+// ---------------------------------------------------------------------------
+// Pre-approval quality gate (smart-conversation fountain).
+//
+// Nothing reaches Approvals unless it is publishable copy: a clarification
+// question echoed back, a bare topic phrase, a planner placeholder, or
+// short nonsense is rejected here regardless of which flow produced it
+// (writer, planner, skill, or fallback). Explicit exact text supplied by
+// the user is preserved, but even exact text may not be a question echo or
+// internal leakage.
+// ---------------------------------------------------------------------------
+
+const QUESTION_ECHO = /^(?:\d{1,2}[.)]\s*)?(?:what|which)\s+(?:text|topic|subject)\b[^?\n]*\?\s*:|^(?:what|which)\s+(?:text|topic|subject)\s+should\b|^\d{1,2}[.)]\s*[^?\n]+\?\s*:\s*\S/i
+const PLACEHOLDER_DRAFT = /^(?:draft(?:\s+\d+)?\s+about\b|post\s+about\b|topic\s*:|user clarification\s*:)/i
+
+export function hasLinkedInDraftEcho(text) {
+  if (typeof text !== 'string') return true
+  const trimmed = text.trim()
+  if (!trimmed) return true
+  if (hasInternalLinkedInDraftLeak(trimmed)) return true
+  if (QUESTION_ECHO.test(trimmed)) return true
+  if (PLACEHOLDER_DRAFT.test(trimmed) && wordCount(trimmed) <= 12) return true
+  return false
+}
+
+function wordCount(text) {
+  return String(text || '').match(/\b[\w'-]+\b/g)?.length || 0
+}
+
+function normalizeForEcho(value) {
+  return String(value || '')
+    .toLowerCase()
+    .replace(/^(?:about|on|the topic of)\s+/, '')
+    .replace(/[^a-z0-9 ]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
+export function assessLinkedInDraftQuality(text, {
+  topic = null,
+  exact = false,
+  revision = null,
+  sourceText = null,
+} = {}) {
+  const reasons = []
+  const trimmed = typeof text === 'string' ? text.trim() : ''
+  if (!trimmed) reasons.push('empty')
+  if (trimmed && hasLinkedInDraftEcho(trimmed)) reasons.push('question_or_placeholder_echo')
+  const words = wordCount(trimmed)
+  const normalized = normalizeForEcho(trimmed)
+  const normalizedTopic = normalizeForEcho(topic)
+  if (normalizedTopic && normalized === normalizedTopic) reasons.push('topic_echo')
+  if (/^about\s+\S+(?:\s+\S+){0,3}$/i.test(trimmed)) reasons.push('topic_echo')
+  if (exact) {
+    // User-supplied exact copy may be short ("Hello world") but may not be
+    // a single word, a topic phrase, or an echo (checked above).
+    if (words < 2) reasons.push('short_nonsense')
+  } else if (revision === 'shorter') {
+    if (words < 50) reasons.push('short_nonsense')
+    const sourceWords = wordCount(sourceText)
+    if (sourceWords > 60 && words >= sourceWords) reasons.push('not_shorter_than_source')
+    if (topic && !isCompleteLinkedInDraft(trimmed, topic, { minWords: 50, maxWords: 280 })) {
+      reasons.push('incomplete_draft')
+    }
+  } else {
+    if (words < 110) reasons.push('short_nonsense')
+    if (topic && !isCompleteLinkedInDraft(trimmed, topic)) reasons.push('incomplete_draft')
+  }
+  return { ok: reasons.length === 0, reasons: [...new Set(reasons)] }
 }

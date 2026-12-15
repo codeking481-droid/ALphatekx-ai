@@ -1,95 +1,124 @@
 import React from "react";
 import { Link, NavLink, useLocation } from "react-router-dom";
-import { History, Plus, Search, Settings2, Plug, ShieldCheck, Sparkles, Brain, FolderKanban, Clock3 } from "lucide-react";
-import Brand from "@/components/Brand";
-import useCurrentUser from "@/hooks/useCurrentUser";
+import {
+  Brain,
+  CheckCircle2,
+  Clock,
+  Folder,
+  Link2,
+  PlusCircle,
+  Search,
+  Settings,
+  Sparkles,
+  X,
+  Zap,
+} from "lucide-react";
+import Brand, { accountInitials } from "@/components/Brand";
+import { useAuth } from "@/lib/AuthContext";
 import { cn } from "@/lib/utils";
 
+// Exact order and labels from the approved sidebar mockup. Every item is
+// wired to an existing route; Search deep-links to History's search field.
 const ITEMS = [
+  { label: "New chat", to: "/", icon: PlusCircle },
   { label: "Search", to: "/history#search", icon: Search },
-  { label: "Projects", to: "/projects", icon: FolderKanban },
-  { label: "Automations", to: "/automations", icon: Clock3 },
-  { label: "History", to: "/history", icon: History },
-  { label: "Connections", to: "/connections", icon: Plug },
-  { label: "Approvals", to: "/approvals", icon: ShieldCheck },
+  { label: "Projects", to: "/projects", icon: Folder },
+  { label: "Automations", to: "/automations", icon: Zap },
+  { label: "History", to: "/history", icon: Clock },
+  { label: "Connections", to: "/connections", icon: Link2 },
+  { label: "Approvals", to: "/approvals", icon: CheckCircle2 },
   { label: "Skills", to: "/skills", icon: Sparkles },
   { label: "Memory", to: "/memory", icon: Brain },
-  { label: "Settings", to: "/settings", icon: Settings2 },
+  { label: "Settings", to: "/settings", icon: Settings },
 ];
 
-function initials(name) {
-  if (!name) return "A";
-  return name
-    .split(" ")
-    .filter(Boolean)
-    .slice(0, 2)
-    .map((part) => part[0])
-    .join("")
-    .toUpperCase();
+function isActive(item, location) {
+  if (item.label === "New chat") return location.pathname === "/";
+  if (item.to === "/history#search") {
+    return location.pathname === "/history" && location.hash === "#search";
+  }
+  if (item.to === "/history") {
+    return location.pathname === "/history" && location.hash !== "#search";
+  }
+  return location.pathname === item.to;
 }
 
-export default function SidebarNav({ onNavigate }) {
-  const user = useCurrentUser();
+export default function SidebarNav({ onNavigate, onClose, pendingApprovals = 0 }) {
+  const { user } = useAuth();
   const location = useLocation();
+  const name = user?.full_name || user?.name || "Your account";
+  const email = user?.email || "Signed in";
 
   return (
-    <div className="flex h-full flex-col bg-sidebar px-3 py-4">
-      <div className="px-2.5 pb-1">
+    <div className="flex h-full min-h-0 flex-col bg-sidebar text-sidebar-foreground">
+      <div className="flex shrink-0 items-center justify-between gap-3 border-b border-border/60 px-5 pb-4 pt-5">
         <Brand />
+        {onClose && (
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close navigation"
+            className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-border/70 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          >
+            <X className="h-5 w-5" strokeWidth={1.7} />
+          </button>
+        )}
       </div>
 
-      <Link
-        to="/"
-        onClick={onNavigate}
-        className="mt-7 flex items-center gap-3 rounded-[10px] px-3 py-3 text-[15px] font-medium text-foreground/85 transition-colors hover:bg-accent hover:text-foreground"
-      >
-        <Plus className="h-4 w-4 text-muted-foreground" strokeWidth={1.8} />
-        New chat
-      </Link>
-
-      <nav className="mt-5 space-y-1 border-t border-border/60 pt-4">
-        {ITEMS.map(({ label, to, icon: Icon }) => {
-          const active = to === "/history#search"
-            ? location.pathname === "/history" && location.hash === "#search"
-            : to === "/history"
-              ? location.pathname === "/history" && location.hash !== "#search"
-              : location.pathname === to;
-          return (
-            <NavLink
-              key={to}
-              to={to}
-              onClick={onNavigate}
-              className={cn(
-                "flex items-center gap-3 rounded-[10px] px-3 py-3 text-[15px] transition-colors",
-                active
-                  ? "relative bg-primary/[0.15] text-primary before:absolute before:inset-y-2 before:left-0 before:w-1 before:rounded-full before:bg-primary"
-                  : "text-muted-foreground hover:bg-accent/60 hover:text-foreground"
-              )}
-            >
-              <Icon
-                className={cn("h-4 w-4", active ? "text-primary" : "text-muted-foreground")}
-                strokeWidth={1.7}
-              />
-              {label}
-            </NavLink>
-          );
-        })}
+      <nav aria-label="Biz" className="min-h-0 flex-1 overflow-y-auto px-3 py-3">
+        <ul className="space-y-0.5">
+          {ITEMS.map((item) => {
+            const Icon = item.icon;
+            const active = isActive(item, location);
+            const badge = item.label === "Approvals" && pendingApprovals > 0 ? pendingApprovals : null;
+            return (
+              <li key={item.label}>
+                <NavLink
+                  to={item.to}
+                  onClick={onNavigate}
+                  aria-current={active ? "page" : undefined}
+                  className={cn(
+                    "flex min-h-[52px] items-center gap-4 rounded-2xl px-3.5 py-2.5 text-[17px] font-medium tracking-[-0.01em] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                    active
+                      ? "bg-primary/[0.13] text-foreground"
+                      : "text-foreground/90 hover:bg-accent/70 hover:text-foreground"
+                  )}
+                >
+                  <Icon className="h-[26px] w-[26px] shrink-0 text-primary" strokeWidth={1.65} aria-hidden="true" />
+                  <span className="min-w-0 flex-1 truncate">{item.label}</span>
+                  {badge !== null && (
+                    <span
+                      aria-label={`${badge} pending approval${badge === 1 ? "" : "s"}`}
+                      className="flex h-6 min-w-6 shrink-0 items-center justify-center rounded-full bg-primary px-1.5 text-[11px] font-bold text-[#04120b]"
+                    >
+                      {badge > 99 ? "99+" : badge}
+                    </span>
+                  )}
+                </NavLink>
+              </li>
+            );
+          })}
+        </ul>
       </nav>
 
-      <div className="mt-auto border-t border-border/60 px-1 pt-3.5">
-        <div className="flex items-center gap-2.5 rounded-lg px-1.5 py-1">
-          <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-primary/[0.15] text-[10.5px] font-semibold text-primary ring-1 ring-inset ring-primary/15">
-            {initials(user?.full_name)}
+      <div className="shrink-0 px-3 pb-4 pt-2">
+        <Link
+          to="/settings"
+          onClick={onNavigate}
+          aria-label={`Account settings for ${name}`}
+          className="flex items-center gap-3 rounded-[20px] border border-border/60 bg-card/80 px-3.5 py-3.5 shadow-[0_12px_32px_-20px_rgb(0_0_0/0.9)] transition-colors hover:border-primary/35 hover:bg-accent/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        >
+          <span
+            aria-hidden="true"
+            className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-[#0b3d2a] text-[15px] font-bold tracking-wide text-white ring-1 ring-inset ring-primary/35"
+          >
+            {accountInitials(name === "Your account" ? "" : name, email === "Signed in" ? "" : email)}
           </span>
           <span className="min-w-0">
-            <span className="block truncate text-[12.5px] font-medium text-foreground/90">
-              {user?.full_name || "Your account"}
-            </span>
-            <span className="block truncate text-[11px] text-muted-foreground">
-              {user?.email || "Signed in"}
-            </span>
+            <span className="block truncate text-[15px] font-semibold text-foreground">{name}</span>
+            <span className="block truncate text-[12.5px] text-muted-foreground">{email}</span>
           </span>
-        </div>
+        </Link>
       </div>
     </div>
   );

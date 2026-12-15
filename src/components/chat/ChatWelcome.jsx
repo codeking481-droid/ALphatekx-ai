@@ -1,30 +1,24 @@
 import React from "react";
-import { CalendarDays, Clapperboard, Music, Search } from "lucide-react";
+import { CalendarDays, Play, Search } from "lucide-react";
 
+// Exact three starter cards from the approved home mockup. Each one loads a
+// real prompt into the composer (the user can edit it, then send) — no dead
+// buttons and no invented destinations.
 const SUGGESTIONS = [
   {
     label: "Research an app",
-    description: "Deep research with verified sources",
-    prompt: "Research Notion vs Linear and give me a concise, sourced comparison.",
+    prompt: "Research an app for me: compare the best options with verified sources, pricing, strengths, and weaknesses. Which app should I research?",
     icon: Search,
   },
   {
     label: "Plan my week",
-    description: "Prioritize tasks, blocks, and milestones",
-    prompt: "Plan my work week end-to-end with deep work blocks, priorities, and review checkpoints.",
+    prompt: "Plan my work week end-to-end with priorities, deep-work blocks, and review checkpoints.",
     icon: CalendarDays,
   },
   {
-    label: "Create music",
-    description: "Generate a real track via Music MCP",
-    prompt: "Create a calm, inspiring lo-fi focus track for me.",
-    icon: Music,
-  },
-  {
-    label: "Create an animation",
-    description: "Make a downloadable motion graphic",
-    prompt: "Make a motion graphics intro for Biz.",
-    icon: Clapperboard,
+    label: "Create a video",
+    prompt: "Create a video for me. If you need the topic, style, or length, ask me first — then make the real video file.",
+    icon: Play,
   },
 ];
 
@@ -60,31 +54,53 @@ export function greetingForTimezone(date = new Date(), timeZone = DEFAULT_GREETI
   return "Good evening";
 }
 
-export default function ChatWelcome({ onPick }) {
+export function firstNameOf(name) {
+  const first = String(name || "").trim().split(/\s+/).filter(Boolean)[0] || "";
+  // Never greet with an email handle or a placeholder account label.
+  if (!first || first.includes("@") || /^(your|ui)$/i.test(first)) return "";
+  return first;
+}
+
+export default function ChatWelcome({ onPick, userName = "" }) {
+  const firstName = firstNameOf(userName);
+  const greeting = greetingForTimezone();
+
   return (
-    <div className="flex flex-col items-center text-center">
-      <h1 className="font-heading text-[32px] font-bold leading-[1.05] tracking-[-0.035em] text-foreground sm:text-[42px]">
-        {greetingForTimezone()}
+    <div className="flex w-full flex-col items-center text-center">
+      <div className="biz-hero" aria-hidden="true">
+        <img
+          src="/images/biz-avatar.png"
+          alt=""
+          width="1152"
+          height="768"
+          fetchPriority="high"
+          className="biz-hero__img"
+        />
+        <span className="biz-hero__glow" />
+      </div>
+
+      <h1 className="mt-1 max-w-full text-balance font-heading text-[32px] font-semibold leading-[1.12] tracking-[-0.03em] text-foreground sm:text-[44px]">
+        {greeting}
+        {firstName ? `, ${firstName}.` : "."}
       </h1>
-      <p className="mt-3 max-w-sm text-[15px] leading-relaxed text-muted-foreground sm:mt-3.5 sm:text-[18px]">
-        What should Biz do for you today?
-      </p>
-      <p className="mt-2 text-xs font-semibold tracking-[0.12em] text-primary sm:text-sm">
-        Chat. Connect. Automate.
+      <p className="mt-2.5 text-[17px] leading-relaxed text-muted-foreground sm:text-[20px]">
+        What should we build today?
       </p>
 
-      <div className="-mx-5 mt-7 flex w-[calc(100%+2.5rem)] snap-x snap-mandatory gap-2.5 overflow-x-auto px-5 pb-2 text-left [scrollbar-width:none] [&::-webkit-scrollbar]:hidden sm:mx-0 sm:mt-8 sm:grid sm:w-full sm:grid-cols-2 sm:snap-none sm:justify-center sm:gap-2.5 sm:overflow-visible sm:px-0 sm:pb-0 lg:grid-cols-4">
-        {SUGGESTIONS.map(({ label, description, prompt, icon: Icon }) => (
+      <div className="mt-7 grid w-full grid-cols-3 gap-2.5 sm:mt-9 sm:gap-4">
+        {SUGGESTIONS.map(({ label, prompt, icon: Icon }) => (
           <button
             key={label}
             type="button"
             onClick={() => onPick(prompt)}
-            className="flex min-h-[88px] min-w-[72%] snap-start items-start gap-3 rounded-[20px] border border-border/70 bg-card/60 p-4 text-left leading-relaxed shadow-lg shadow-black/15 transition-colors hover:border-primary/45 hover:bg-primary/5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring sm:min-w-0"
+            aria-label={`${label} — load this prompt into the message box`}
+            className="biz-glass group flex min-h-[168px] flex-col items-center rounded-[22px] px-2.5 pb-5 pt-7 text-center transition-all hover:-translate-y-0.5 hover:border-primary/45 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring sm:min-h-[210px] sm:rounded-[26px] sm:px-4 sm:pb-6 sm:pt-9"
           >
-            <Icon className="mt-0.5 h-5 w-5 shrink-0 text-primary" strokeWidth={1.8} />
-            <span className="min-w-0">
-              <span className="block text-sm font-semibold text-foreground">{label}</span>
-              <span className="mt-1 block text-xs text-muted-foreground">{description}</span>
+            <span className="flex h-14 w-14 items-center justify-center rounded-[18px] border border-primary/45 bg-primary/[0.07] text-primary shadow-[inset_0_0_24px_hsl(var(--primary)/0.10)] transition-colors group-hover:bg-primary/[0.13] sm:h-[72px] sm:w-[72px] sm:rounded-[22px]">
+              <Icon className="h-7 w-7 sm:h-9 sm:w-9" strokeWidth={1.9} aria-hidden="true" />
+            </span>
+            <span className="mt-auto whitespace-nowrap pt-8 text-[12px] font-medium leading-snug text-foreground min-[420px]:text-[13px] sm:text-[16px]">
+              {label}
             </span>
           </button>
         ))}

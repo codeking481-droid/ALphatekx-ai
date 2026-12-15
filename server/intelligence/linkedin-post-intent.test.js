@@ -66,7 +66,7 @@ test('beneficiary and duration wording is never parsed as the topic (live error 
   // Owner playtest: Biz drafted a post about "me one week".
   assert.deepEqual(
     resolveLinkedInPostIntent('Draft a linkedin post for me one week'),
-    { kind: 'compose' },
+    { kind: 'missing_topic', alreadyAsked: false },
   )
   assert.deepEqual(
     resolveLinkedInPostIntent('Draft a LinkedIn post for one week about Python'),
@@ -75,5 +75,111 @@ test('beneficiary and duration wording is never parsed as the topic (live error 
   assert.deepEqual(
     resolveLinkedInPostIntent('Draft a linkedin post for me about building Biz'),
     { kind: 'compose', topic: 'building Biz' },
+  )
+})
+
+test('draft request asks for a topic, and the QuestionCard answer is a topic slot, never copy', () => {
+  assert.deepEqual(
+    resolveLinkedInPostIntent('Draft a linkedin post for me'),
+    { kind: 'missing_topic', alreadyAsked: false },
+  )
+  const pendingQuestion = {
+    question: 'What text should I post?',
+    previousUserMessage: 'Draft a linkedin post for me',
+  }
+  assert.deepEqual(
+    resolveLinkedInPostIntent('1. What text should I post?: About python', { pendingQuestion }),
+    { kind: 'compose', topic: 'python' },
+  )
+  assert.deepEqual(
+    resolveLinkedInPostIntent('About python', { pendingQuestion }),
+    { kind: 'compose', topic: 'python' },
+  )
+  assert.deepEqual(
+    resolveLinkedInPostIntent('1. What topic should the LinkedIn post be about?: Something else: Python for beginners', {
+      pendingQuestion: {
+        question: 'What topic should the LinkedIn post be about?',
+        previousUserMessage: 'Draft a linkedin post for me',
+      },
+      clarificationAnswers: [{
+        question_id: 'q1',
+        question_text: 'What topic should the LinkedIn post be about?',
+        option_clicked: 'Something else',
+        answer_text: 'Python for beginners',
+      }],
+    }),
+    { kind: 'compose', topic: 'Python for beginners' },
+  )
+})
+
+test('informal Nigerian English drafting variants resolve to generation', () => {
+  assert.deepEqual(
+    resolveLinkedInPostIntent('Abeg draft linkedin post for me'),
+    { kind: 'missing_topic', alreadyAsked: false },
+  )
+  assert.deepEqual(
+    resolveLinkedInPostIntent('Oya write linkedin post about python for me abeg'),
+    { kind: 'compose', topic: 'python' },
+  )
+  assert.deepEqual(
+    resolveLinkedInPostIntent('Na about python abeg', {
+      pendingQuestion: {
+        question: 'What topic should the LinkedIn post be about?',
+        previousUserMessage: 'Abeg draft linkedin post for me',
+      },
+    }),
+    { kind: 'compose', topic: 'python' },
+  )
+  assert.deepEqual(
+    resolveLinkedInPostIntent('Make am about building Biz', {
+      pendingQuestion: {
+        question: 'What text should I post?',
+        previousUserMessage: 'Draft a linkedin post for me',
+      },
+    }),
+    { kind: 'compose', topic: 'building Biz' },
+  )
+})
+
+test('exact text is preserved only on explicit exact wording', () => {
+  assert.deepEqual(
+    resolveLinkedInPostIntent('Post this exact text to LinkedIn: Python changed how I work.'),
+    { kind: 'post', text: 'Python changed how I work.' },
+  )
+  assert.deepEqual(
+    resolveLinkedInPostIntent('Draft a LinkedIn post about Python changed how I work'),
+    { kind: 'compose', topic: 'Python changed how I work' },
+  )
+})
+
+test('shorter, one-week, yes, and pronoun follow-ups resolve from conversation state', () => {
+  const history = [
+    { role: 'user', content: 'Draft a LinkedIn post about Python' },
+    { role: 'assistant', content: 'Draft ready in Approvals. [Go to Approvals](/approvals) to approve it.\n\nExact draft text:\n\nPython makes automation approachable for busy teams.' },
+  ]
+  const shorter = resolveLinkedInPostIntent('make it shorter', { history })
+  assert.equal(shorter.kind, 'compose')
+  assert.equal(shorter.topic, 'Python')
+  assert.equal(shorter.revision, 'shorter')
+  assert.match(shorter.sourceText, /Python makes automation/)
+  assert.deepEqual(
+    resolveLinkedInPostIntent('make it one week', { history }),
+    { kind: 'compose', topic: 'Python', durationDays: 7 },
+  )
+  assert.deepEqual(resolveLinkedInPostIntent('yes', { history }), { kind: 'awaiting_approval' })
+  assert.deepEqual(
+    resolveLinkedInPostIntent('Draft a LinkedIn post about it', {
+      history: [{ role: 'user', content: 'I am building Biz for business owners' }],
+    }),
+    { kind: 'compose', topic: 'Biz' },
+  )
+  assert.deepEqual(
+    resolveLinkedInPostIntent('yes', {
+      pendingQuestion: {
+        question: 'Should I draft a LinkedIn post about Python?',
+        previousUserMessage: 'Help me with LinkedIn',
+      },
+    }),
+    { kind: 'compose', topic: 'Python' },
   )
 })

@@ -3,10 +3,12 @@ import { Outlet, useLocation } from "react-router-dom";
 import SidebarNav from "@/components/layout/SidebarNav";
 import MobileDrawer from "@/components/layout/MobileDrawer";
 import TopBar from "@/components/layout/TopBar";
+import { api } from "@/api/client";
 import { isUiPreview } from "@/lib/ui-preview";
 
 export default function AppShell() {
   const [menuOpen, setMenuOpen] = useState(false);
+  const [pendingApprovals, setPendingApprovals] = useState(0);
   const location = useLocation();
   const uiPreview = isUiPreview();
 
@@ -14,14 +16,42 @@ export default function AppShell() {
     setMenuOpen(false);
   }, [location.pathname]);
 
+  // Real pending-approval count for the bell/sidebar badges. Failures stay
+  // silent (badge simply hides) rather than inventing a number.
+  useEffect(() => {
+    if (uiPreview) return undefined;
+    let active = true;
+    const load = () => {
+      api.approvals.list()
+        .then(({ items = [] }) => {
+          if (!active) return;
+          const now = Date.now();
+          setPendingApprovals(
+            items.filter(
+              (item) => item.status === "pending" && new Date(item.expires_at).getTime() > now
+            ).length
+          );
+        })
+        .catch(() => {
+          if (active) setPendingApprovals(0);
+        });
+    };
+    load();
+    const timer = window.setInterval(load, 30_000);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, [uiPreview, location.pathname]);
+
   return (
-    <div className="flex h-[100dvh] w-full overflow-hidden bg-background text-foreground">
-      <aside className="hidden w-[264px] shrink-0 border-r border-border/70 bg-sidebar lg:block">
-        <SidebarNav />
+    <div className="biz-shell flex h-[100dvh] w-full overflow-hidden bg-background text-foreground">
+      <aside className="hidden w-[300px] shrink-0 border-r border-border/60 bg-sidebar xl:w-[320px] lg:block">
+        <SidebarNav pendingApprovals={pendingApprovals} />
       </aside>
 
       <div className="flex min-w-0 flex-1 flex-col">
-        <TopBar onMenu={() => setMenuOpen(true)} />
+        <TopBar onMenu={() => setMenuOpen(true)} pendingApprovals={pendingApprovals} />
         {uiPreview && (
           <div
             role="status"
@@ -30,12 +60,16 @@ export default function AppShell() {
             UI preview only. Connect the local API to use chat and account features.
           </div>
         )}
-        <main className="min-h-0 flex-1 overflow-y-auto">
+        <main className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden">
           <Outlet />
         </main>
       </div>
 
-      <MobileDrawer open={menuOpen} onOpenChange={setMenuOpen} />
+      <MobileDrawer
+        open={menuOpen}
+        onOpenChange={setMenuOpen}
+        pendingApprovals={pendingApprovals}
+      />
     </div>
   );
 }

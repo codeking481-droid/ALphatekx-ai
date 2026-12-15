@@ -1,6 +1,6 @@
 import { getLinkedInComments, publishLinkedInPost, publishLinkedInReply, searchLinkedInPeople, validatePostSchedule } from './service.js'
 import { registerTool } from '../tools/registry.js'
-import { hasInternalLinkedInDraftLeak } from '../intelligence/linkedin-draft.js'
+import { assessLinkedInDraftQuality, hasInternalLinkedInDraftLeak, hasLinkedInDraftEcho } from '../intelligence/linkedin-draft.js'
 import { createScheduleOccurrences } from '../intelligence/scheduling.js'
 
 function describeLinkedInPlan(input) {
@@ -104,12 +104,19 @@ export function registerLinkedInTools() {
       },
       validate: (input) => {
         if (typeof input?.text !== 'string' || input.text.trim().length === 0 || input.text.length > 3000) return false
-        if (hasInternalLinkedInDraftLeak(input.text)) return false
+        // Last fountain gate before any approval exists: question echoes,
+        // planner placeholders, topic phrases, and short nonsense are not
+        // publishable copy, whichever flow produced them. Short meaningful
+        // exact copy ("Hello world") still passes.
+        if (hasLinkedInDraftEcho(input.text)) return false
+        if (!assessLinkedInDraftQuality(input.text, { exact: true }).ok) return false
         if (input.schedule === undefined) return true
         try {
           validatePostSchedule(input.schedule)
           if (Array.isArray(input.schedule.texts) &&
-            input.schedule.texts.some((text) => hasInternalLinkedInDraftLeak(text))) {
+            input.schedule.texts.some((text) =>
+              hasInternalLinkedInDraftLeak(text) ||
+              !assessLinkedInDraftQuality(text, { exact: true }).ok)) {
             return false
           }
           return true

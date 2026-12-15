@@ -501,8 +501,10 @@ export function normalizeToolTask(task, {
   }
   fillMessageInput(tool, toolInput, message)
   const validSchema = validateJsonSchema(tool.inputSchema, toolInput).length === 0
-  let validCustomInput = outputReferences.length > 0
-  if (validSchema && !outputReferences.length) {
+  let validCustomInput = outputReferences.length > 0 ||
+    (tool.id === 'linkedin_post' && typeof toolContext.linkedinPostTopic === 'string' &&
+      toolContext.linkedinPostTopic.trim().length > 0)
+  if (validSchema && !outputReferences.length && !validCustomInput) {
     try {
       validCustomInput = tool.validate(toolInput) === true
     } catch {
@@ -768,7 +770,7 @@ function normalizeAttempts(value, fallback) {
   return Number.isFinite(attempts) ? Math.min(5, Math.max(1, Math.trunc(attempts))) : fallback
 }
 
-export function validatePlanGraph(graph, { toolExists = (id) => Boolean(getTool(id)), allowedToolIds = null } = {}) {
+export function validatePlanGraph(graph, { toolExists = (id) => Boolean(getTool(id)), allowedToolIds = null, toolContext = {} } = {}) {
   const allowed = allowedToolIds ? new Set(allowedToolIds) : null
   const canUseTool = (id) => Boolean(getTool(id)) && (!allowed || allowed.has(id)) && toolExists(id)
   assertObject(graph, 'PlanGraph')
@@ -856,7 +858,15 @@ export function validatePlanGraph(graph, { toolExists = (id) => Boolean(getTool(
           throw new Error(`PlanGraph task "${task.id}" can only bind task outputs to a non-enum string input.`)
         }
       }
-      const validCustomInput = outputReferences.length ? true : tool.validate(task.toolInput)
+      // A LinkedIn topic placeholder is valid at plan stage only: the
+      // writer replaces it and the quality gate re-checks before execution,
+      // and tool validation at execution still rejects the placeholder.
+      const pendingLinkedInDraft = tool.id === 'linkedin_post' &&
+        typeof toolContext.linkedinPostTopic === 'string' &&
+        toolContext.linkedinPostTopic.trim().length > 0
+      const validCustomInput = outputReferences.length || pendingLinkedInDraft
+        ? true
+        : tool.validate(task.toolInput)
       if (typeof validCustomInput !== 'boolean' || schemaErrors.length || !validCustomInput) {
         throw new Error(`PlanGraph tool task "${task.id}" has invalid tool input.`)
       }

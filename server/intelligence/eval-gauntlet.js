@@ -4,7 +4,9 @@
 import { classifyIntent, routingDecision } from './intent-router.js'
 import { parseScheduleIntent } from './scheduling.js'
 import { evaluateSpecialistResult } from './result-evaluator.js'
-import { isUsableDraftTopic } from './linkedin-draft.js'
+import { assessLinkedInDraftQuality, createLinkedInDraft, isUsableDraftTopic } from './linkedin-draft.js'
+import { resolveLinkedInPostIntent } from './linkedin-post-intent.js'
+import { generateLinkedInDrafts } from './linkedin-draft-generation.js'
 import { hasPidginMarkers } from './linkedin-draft-generation.js'
 import { detectMediaIntent } from './tool-matcher.js'
 import { isMotionGraphicsRequest } from './motion-graphics-intent.js'
@@ -158,6 +160,91 @@ export const GAUNTLET_CASES = [
     name: 'planning/chat/writing are never approval actions', klass: 'routing',
     run: () => ['Plan my work week', 'Draft a LinkedIn post about AI', 'What is marketing?']
       .every((m) => classifyIntent(m).requiresApproval === false),
+  },
+  {
+    name: 'multi-turn: draft request then QuestionCard topic answer generates, never echoes', klass: 'conversation',
+    run: async () => {
+      const first = resolveLinkedInPostIntent('Draft a linkedin post for me')
+      if (first?.kind !== 'missing_topic') return false
+      const second = resolveLinkedInPostIntent('1. What text should I post?: About python', {
+        pendingQuestion: { question: 'What text should I post?', previousUserMessage: 'Draft a linkedin post for me' },
+        clarificationAnswers: [{
+          question_id: 'q1', question_text: 'What text should I post?',
+          option_clicked: 'Something else', answer_text: 'About python',
+        }],
+      })
+      if (second?.kind !== 'compose' || !/python/i.test(second.topic || '')) return false
+      const provider = {
+        id: 'gauntlet-mock', model: 'gauntlet-mock',
+        capabilities: { textGeneration: true, structuredOutput: true },
+        async generate({ messages }) {
+          const prompt = messages.map(({ content }) => content).join('\n')
+          const topic = JSON.parse(/Topic: ("[^"]+")/.exec(prompt)?.[1] || '"Python"')
+          return { text: JSON.stringify({ drafts: [{ text: createLinkedInDraft(topic) }] }), model: this.model }
+        },
+      }
+      const registry = { list: () => [{ ...provider, available: true }], get: () => provider }
+      const [draft] = await generateLinkedInDrafts({
+        registry, provider, topic: second.topic, userId: 'gauntlet',
+        database: { query: async () => ({ rows: [] }) },
+      })
+      return /python/i.test(draft) &&
+        draft.split(/\s+/).length > 100 &&
+        !/What text should I post/i.test(draft) &&
+        assessLinkedInDraftQuality(draft, { topic: second.topic }).ok
+    },
+  },
+  {
+    name: 'multi-turn: informal Nigerian English drafting resolves to a topic', klass: 'conversation',
+    run: () => {
+      const pendingQuestion = {
+        question: 'What topic should the LinkedIn post be about?',
+        previousUserMessage: 'Abeg draft linkedin post for me',
+      }
+      return ['Na about python abeg', 'Make am about python', 'python abeg'].every((answer) => {
+        const intent = resolveLinkedInPostIntent(answer, { pendingQuestion })
+        return intent?.kind === 'compose' && /python/i.test(intent.topic || '')
+      }) && resolveLinkedInPostIntent('Oya write linkedin post about python for me')?.kind === 'compose'
+    },
+  },
+  {
+    name: 'multi-turn: exact text preserved, draft wording never exact', klass: 'conversation',
+    run: () => {
+      const exact = resolveLinkedInPostIntent('Post this exact text to LinkedIn: Python changed how I work.')
+      const draft = resolveLinkedInPostIntent('Draft a LinkedIn post about Python')
+      return exact?.kind === 'post' && exact.text === 'Python changed how I work.' &&
+        draft?.kind === 'compose' && draft.topic === 'Python'
+    },
+  },
+  {
+    name: 'multi-turn: shorter, one-week, yes, and pronoun follow-ups use state', klass: 'conversation',
+    run: () => {
+      const history = [
+        { role: 'user', content: 'Draft a LinkedIn post about Python' },
+        { role: 'assistant', content: 'Draft ready in Approvals.\n\nExact draft text:\n\nPython makes automation approachable for busy teams.' },
+      ]
+      const shorter = resolveLinkedInPostIntent('make it shorter', { history })
+      const week = resolveLinkedInPostIntent('make it one week', { history })
+      const yes = resolveLinkedInPostIntent('yes', { history })
+      const pronoun = resolveLinkedInPostIntent('Draft a LinkedIn post about it', {
+        history: [{ role: 'user', content: 'I am building Biz for business owners' }],
+      })
+      return shorter?.kind === 'compose' && shorter.revision === 'shorter' &&
+        week?.kind === 'compose' && week.durationDays === 7 &&
+        yes?.kind === 'awaiting_approval' &&
+        pronoun?.kind === 'compose' && pronoun.topic === 'Biz'
+    },
+  },
+  {
+    name: 'quality gate rejects question-as-draft and topic echo before approval', klass: 'conversation',
+    run: () => [
+      '1. What text should I post?: About python',
+      'About python',
+      'Draft about Python.',
+      'python',
+    ].every((bad) => !assessLinkedInDraftQuality(bad, { topic: 'python' }).ok &&
+      !assessLinkedInDraftQuality(bad, { exact: true }).ok) &&
+      assessLinkedInDraftQuality('Hello world', { exact: true }).ok,
   },
   {
     name: 'routing decision always carries a reason', klass: 'observability',

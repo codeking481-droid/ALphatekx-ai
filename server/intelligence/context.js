@@ -104,10 +104,17 @@ export async function retrieveContext({ userId, conversationId, projectId = null
     ? persistedTask.task
     : activeTaskFromApproval(pendingApprovalResult.rows[0], messages)
   const recallingMemories = isMemoryRecallRequest(message)
+  // Planning/writing/direct-synthesis requests are personalized from the
+  // account's real projects and commitments, which rarely share keywords
+  // with "plan my week". For those, recall broadly (still scoped: global
+  // plus the selected project only) and let relevance ranking + the
+  // context budget trim; generic answers only happen when no account
+  // context exists.
+  const broadRecall = recallingMemories || isPersonalizationRequest(message)
   const memories = selectRelevantMemories(
     memoryResult.rows,
-    recallingMemories ? '' : message,
-    recallingMemories ? '' : projectName,
+    broadRecall ? '' : message,
+    broadRecall ? '' : projectName,
     limit,
   )
   const profileName = normalizeProfileName(profileResult.rows?.[0]?.name)
@@ -134,6 +141,11 @@ export async function retrieveContext({ userId, conversationId, projectId = null
       : [],
     projectId: contextProjectId,
   }
+}
+
+function isPersonalizationRequest(message) {
+  return typeof message === 'string' &&
+    /\b(?:plan|planning|roadmap|strategy|organize|organise|prioritize|prioritise|work week|weekly plan|help me|what should i|focus on)\b/i.test(message)
 }
 
 function isMemoryRecallRequest(message) {

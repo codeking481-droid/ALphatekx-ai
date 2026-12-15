@@ -1,29 +1,74 @@
 import React from "react";
-import { Link } from "react-router-dom";
-import { Plus } from "lucide-react";
-import { BrandMark } from "@/components/Brand";
+import { Link, useLocation } from "react-router-dom";
+import { Bell, Plus } from "lucide-react";
+import Brand, { accountInitials } from "@/components/Brand";
+import { useAuth } from "@/lib/AuthContext";
 
-export default function TopBar({ onMenu }) {
+/**
+ * Approved home/chat header: green B + Biz on the left (opens navigation on
+ * mobile), bell + profile on the right. The bell is the real approvals /
+ * task-notification inbox; the profile opens account settings. On an open
+ * conversation the green "+ New chat" action from the chat mockup appears.
+ */
+export default function TopBar({ onMenu, pendingApprovals = 0 }) {
+  const { user } = useAuth();
+  const location = useLocation();
+  const inConversation = location.pathname.startsWith("/c/");
+  const name = user?.full_name || user?.name || "";
+  const email = user?.email || "";
+
   return (
-    <header className="flex h-[calc(3.5rem+env(safe-area-inset-top))] shrink-0 items-center justify-between border-b border-border/60 px-3 pt-[env(safe-area-inset-top)] sm:px-4 lg:hidden">
+    <header className="flex h-[calc(4.25rem+env(safe-area-inset-top))] shrink-0 items-center justify-between gap-3 px-4 pt-[env(safe-area-inset-top)] sm:px-6 lg:h-[4.5rem] lg:border-b lg:border-border/50">
       <button
         type="button"
         onClick={onMenu}
         aria-label="Open navigation"
-        className="flex min-w-0 items-center gap-2 rounded-xl py-1 text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        aria-haspopup="dialog"
+        className="min-w-0 rounded-2xl py-1 pr-2 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring lg:hidden"
       >
-        <BrandMark className="h-6 w-6 shrink-0" />
-        <span className="truncate text-[15px] font-semibold tracking-[-0.02em]">Biz</span>
+        <Brand />
       </button>
+      <span className="hidden min-w-0 lg:block" aria-hidden="true" />
 
-      <Link
-        to="/"
-        aria-label="Start a new chat"
-        className="flex h-10 shrink-0 items-center gap-2 rounded-xl px-3 text-sm font-medium text-foreground transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-      >
-        <Plus className="h-5 w-5" strokeWidth={1.8} />
-        <span>New chat</span>
-      </Link>
+      <div className="flex shrink-0 items-center gap-2 sm:gap-3">
+        {inConversation && (
+          <Link
+            to="/"
+            className="flex h-11 items-center gap-1.5 rounded-full px-2 text-[15px] font-semibold text-primary transition-colors hover:bg-primary/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring sm:px-3 sm:text-base"
+          >
+            <Plus className="h-5 w-5" strokeWidth={2.2} aria-hidden="true" />
+            New chat
+          </Link>
+        )}
+        <Link
+          to="/approvals"
+          aria-label={
+            pendingApprovals > 0
+              ? `Notifications and approvals, ${pendingApprovals} pending`
+              : "Notifications and approvals"
+          }
+          title="Notifications and approvals"
+          className="relative flex h-11 w-11 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        >
+          <Bell className="h-6 w-6" strokeWidth={1.8} aria-hidden="true" />
+          {pendingApprovals > 0 && (
+            <span
+              aria-hidden="true"
+              className="absolute right-0.5 top-0.5 flex h-5 min-w-5 items-center justify-center rounded-full bg-primary px-1 text-[10px] font-bold text-[#04120b] ring-2 ring-background"
+            >
+              {pendingApprovals > 99 ? "99+" : pendingApprovals}
+            </span>
+          )}
+        </Link>
+        <Link
+          to="/settings"
+          aria-label={name ? `Profile and settings for ${name}` : "Profile and settings"}
+          title="Profile and settings"
+          className="flex h-11 w-11 items-center justify-center rounded-full bg-[#9fb3c8] text-[13px] font-bold tracking-wide text-[#10202f] ring-1 ring-white/20 transition-transform hover:scale-[1.03] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        >
+          <span aria-hidden="true">{accountInitials(name, email)}</span>
+        </Link>
+      </div>
     </header>
   );
 }

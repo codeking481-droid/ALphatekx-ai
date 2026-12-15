@@ -246,7 +246,7 @@ async function handleMcpRequest({ request, userId, database, runToolCall, withUs
         return jsonRpcResult(request.id, {
           content: [{
             type: 'text',
-            text: `Approval required in Biz Approvals - approvalId: ${execution.approvalId}`,
+            text: 'Approval required in Biz Approvals. Open Approvals to approve it; nothing has been executed yet.',
           }],
           isError: false,
         })

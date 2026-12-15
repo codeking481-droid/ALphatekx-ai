@@ -1,10 +1,11 @@
 import React, { useState } from "react";
 import { X } from "lucide-react";
 import MessageItem from "@/components/chat/MessageItem";
+import { TypingIndicator } from "@/components/chat/JobProgress";
 
 function Promotion({ onDismiss }) {
   return (
-    <aside className="rounded-xl border border-border/70 bg-card/60 px-3.5 py-3 text-xs">
+    <aside className="biz-glass rounded-[20px] px-3.5 py-3 text-xs">
       <div className="flex items-start justify-between gap-3">
         <div>
           <p className="font-medium text-foreground">Ad · Biz Pro</p>
@@ -19,21 +20,6 @@ function Promotion({ onDismiss }) {
   );
 }
 
-function Thinking() {
-  return (
-    <div className="flex gap-3.5">
-      <div className="flex items-center gap-1.5 pt-2">
-        {[0, 1, 2].map((dot) => (
-          <span
-            key={dot}
-            className="h-1.5 w-1.5 animate-pulse rounded-full bg-muted-foreground/60"
-            style={{ animationDelay: `${dot * 160}ms`, animationDuration: "1.1s" }}
-          />
-        ))}
-      </div>
-    </div>
-  );
-}
 
 export default function MessageList({
   messages,
@@ -47,7 +33,7 @@ export default function MessageList({
 }) {
   const [adsDismissed, setAdsDismissed] = useState(false);
   return (
-    <div className="space-y-7">
+    <div className="space-y-6 sm:space-y-7">
       {messages.map((message, index) => (
         <React.Fragment key={message.id || `${message.role}-${index}`}>
           {message.id !== hiddenMessageId && (
@@ -65,7 +51,7 @@ export default function MessageList({
           )}
         </React.Fragment>
       ))}
-      {thinking && <Thinking />}
+      {thinking && <TypingIndicator />}
     </div>
   );
 }
