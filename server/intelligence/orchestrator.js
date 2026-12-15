@@ -3194,7 +3194,7 @@ function renderFileWriteResult(artifact) {
   if (typeof artifact.previewUrl === 'string') links.push(`[Preview in Biz](${artifact.previewUrl})`)
   const action = artifact.action === 'updated' ? 'Updated' : 'Created'
   return [
-    `${action} and verified \`${artifact.path}\` (${artifact.bytes} bytes; SHA-256 \`${artifact.sha256}\`).`,
+    `${action} and verified \`${artifact.path}\` (${artifact.bytes} bytes).`,
     links.join(' · '),
   ].join('\n\n')
 }
@@ -3250,9 +3250,9 @@ function renderVerifiedToolProof(planGraph, executionReport) {
     const evidence = (task.evidence || []).find((item) =>
       item.kind === 'tool_execution' && item.verified === true && typeof item.executionId === 'string')
     if (!evidence) return []
-    return [`- ${getTool(toolId)?.name || toolId} verified (execution ID: ${evidence.executionId}).`]
+    return [`- ${getTool(toolId)?.name || toolId} verified.`]
   }) || []
-  return proofs.length ? `Verified tool execution:\n${proofs.join('\n')}` : null
+  return proofs.length ? `Verified:\n${proofs.join('\n')}` : null
 }
 
 function isImageGenerationMcpTool(tool) {
@@ -3407,7 +3407,7 @@ async function renderImageMcpResult({ tool, planGraph, executionReport }) {
     artifact.previewUrl !== `${artifact.downloadUrl}/preview`) {
     return `The connected image tool "${tool.name}" completed, but its result did not include a verified saved image.`
   }
-  return `Image created.\n\nFile ID: \`${artifact.fileId}\`\n\n![Generated image](${artifact.previewUrl})\n\n[Preview](${artifact.previewUrl}) · [Download ${artifact.name}](${artifact.downloadUrl})`
+  return `Image created.\n\n![Generated image](${artifact.previewUrl})\n\n[Preview](${artifact.previewUrl}) · [Download ${artifact.name}](${artifact.downloadUrl})`
 }
 
 function createAutomationApprovalPlan(intent, projectId = null, conversationId = null) {

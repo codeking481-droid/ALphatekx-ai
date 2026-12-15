@@ -3,19 +3,8 @@ import { CalendarDays, Check, Copy, Download, FileText, RotateCw, Sparkles } fro
 import Markdown from "@/components/chat/Markdown";
 import InlineApprovalCard from "@/components/chat/InlineApprovalCard";
 import { BizBrowserScreenshot } from "./LiveVideo.js";
-import { getMotionGraphicId, getVerifiedMediaArtifacts } from "./media-artifact.js";
+import { displayContent, getImageArtifacts, getMotionGraphicId, getVerifiedMediaArtifacts, stripArtifactLines } from "./media-artifact.js";
 import { parseWeekPlan } from "@/lib/week-plan";
-
-function displayContent(content) {
-  return String(content || "")
-    .replace(/^\s*(?:Used skill:.*|No skill - built-in only|Task task[_-]\d+.*|tool-task-\d+.*)\s*$/gim, "")
-    .replace(/\btool-task-\d+\b/gi, "Task")
-    .replace(/\bTask\s+task_\d+\b/gi, "Task")
-    .replace(/\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi, "")
-    .replace(/[ \t]{2,}/g, " ")
-    .replace(/\n{3,}/g, "\n\n")
-    .trim();
-}
 
 function AttachmentChip({ file }) {
   return (
@@ -69,10 +58,12 @@ export default function MessageItem({ message, onApprovalDecision, onApprovalEdi
   const [copied, setCopied] = useState(false);
   const isUser = message.role === "user";
   const attachments = message.attachments || [];
-  const content = isUser ? message.content || "" : displayContent(message.content);
+  const rawContent = message.content || "";
+  const imageArtifacts = !isUser ? getImageArtifacts(rawContent) : [];
+  const mediaArtifact = !isUser ? getVerifiedMediaArtifacts(rawContent) : [];
+  const content = isUser ? rawContent : stripArtifactLines(displayContent(rawContent), [...imageArtifacts, ...mediaArtifact]);
   const usedSkill = !isUser && typeof message.skill?.name === "string" ? message.skill.name : null;
-  const motionGraphicId = !isUser ? getMotionGraphicId(content) : null;
-  const mediaArtifact = !isUser ? getVerifiedMediaArtifacts(content) : [];
+  const motionGraphicId = !isUser ? getMotionGraphicId(rawContent) : null;
   const weekPlan = !isUser && !message.isTyping ? parseWeekPlan(content) : null;
 
   const copy = async () => {
@@ -120,6 +111,19 @@ export default function MessageItem({ message, onApprovalDecision, onApprovalEdi
         ) : content ? (
           <Markdown content={content} enableCodePreview />
         ) : null}
+        {imageArtifacts.map((file) => (
+          <figure key={file.fileId} className="biz-glass mt-3 max-w-xl overflow-hidden rounded-[22px]">
+            <a href={file.previewUrl} target="_blank" rel="noreferrer" aria-label={`Open ${file.name} full screen`}>
+              <img src={file.previewUrl} alt={file.name} loading="lazy" className="max-h-[70dvh] w-full object-contain bg-black/40" />
+            </a>
+            <figcaption className="flex items-center justify-between gap-2 border-t border-border/60 bg-muted/30 px-3.5 py-2">
+              <span className="truncate text-xs font-medium text-foreground">{file.name}</span>
+              <a href={file.downloadUrl} className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-primary/25 bg-primary/10 px-3 py-1.5 text-xs font-medium text-primary transition-colors hover:bg-primary/15">
+                <Download className="h-3.5 w-3.5" strokeWidth={1.8} /> Download
+              </a>
+            </figcaption>
+          </figure>
+        ))}
         {mediaArtifact.map((file) => (
           <div key={file.fileId} className="biz-glass mt-3 max-w-xl overflow-hidden rounded-[22px]">
             <div className="flex items-center justify-between gap-2 border-b border-border/60 bg-muted/30 px-3.5 py-2 text-xs">

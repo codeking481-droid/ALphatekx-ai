@@ -1318,7 +1318,8 @@ test('connected image MCP requests execute without an AI planner and return a re
     assert.equal(executions, 1)
     assert.equal(calls.length, 0)
     assert.match(result.reply, /^Image created\./)
-    assert.match(result.reply, /File ID: `[a-f0-9-]{36}`/)
+    assert.doesNotMatch(result.reply, /File ID|execution ID/)
+    assert.match(result.reply, /!\[Generated image\]\(\/api\/files\/[a-f0-9-]{36}\/preview\)/)
     assert.match(result.reply, /!\[Generated image\]\(\/api\/files\/[a-f0-9-]{36}\/preview\)/)
     assert.match(result.reply, /\[Preview\]\(\/api\/files\/[a-f0-9-]{36}\/preview\) · \[Download generated-a-red-car\.png\]\(\/api\/files\/[a-f0-9-]{36}\)/)
     assert.match(result.reply, /\/api\/files\/[a-f0-9-]{36}\/preview/)
@@ -3589,7 +3590,8 @@ test('Google Drive requests execute a matching connected Drive MCP tool', async 
       name: 'Launch brief',
       query: 'launch brief',
     }])
-    assert.match(result.reply, /Google Drive: Search files verified \(execution ID: tool-execution-1\)/)
+    assert.match(result.reply, /Google Drive: Search files verified\./)
+    assert.doesNotMatch(result.reply, /execution ID/)
     assert.ok(calls.some(({ stage }) => stage === 'planning'))
   } finally {
     unregisterDriveTool()
