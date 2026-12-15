@@ -765,3 +765,33 @@ test('localFallbackProvider.generate returns honest local text', async () => {
   assert.match(unavailable.text, /No action was completed/i)
   assert.doesNotMatch(unavailable.text, /quantum networking/)
 })
+
+test('Requesty lane is serialized under parallel draft bursts', async () => {
+  let active = 0
+  let maxActive = 0
+  const requesty = mockProvider('requesty', 'Requesty (Gemma 4 free)', async () => {
+    active += 1; maxActive = Math.max(maxActive, active)
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    active -= 1
+    return { text: 'ok', toolCalls: [], usage: null, model: 'google/gemma-4-31b-it' }
+  })
+  const registry = mockRegistry([requesty])
+  const results = await Promise.all(Array.from({ length: 4 }, () =>
+    invokeFallbackChain(registry, requesty, [{ role: 'user', content: 'Draft a LinkedIn post about Python' }], { deadlineMs: 10_000 })))
+  assert.equal(maxActive, 1)
+  assert.ok(results.every((result) => result.provider.id === 'requesty'))
+})
+
+test('free-lane 429 backs off and retries instead of circuit poisoning', async () => {
+  let call = 0
+  const requesty = mockProvider('requesty', 'Requesty (Gemma 4 free)', async () => {
+    call += 1
+    if (call === 1) throw new ProviderError('Rate limited', { provider: 'requesty', retryable: true, upstreamStatus: 429, status: 429 })
+    return { text: 'recovered', toolCalls: [], usage: null, model: 'google/gemma-4-31b-it' }
+  })
+  const result = await invokeFallbackChain(mockRegistry([requesty]), requesty,
+    [{ role: 'user', content: 'Hello Biz, plan my week' }], { deadlineMs: 15_000 })
+  assert.equal(result.provider.id, 'requesty')
+  assert.equal(result.result.text, 'recovered')
+  assert.equal(call, 2)
+})

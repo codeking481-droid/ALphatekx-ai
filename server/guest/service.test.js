@@ -237,3 +237,32 @@ test('guest attempts to use private tools are blocked for every category without
   assert.equal(providerCalls, 0)
   assert.equal(browserCalls, 0)
 })
+
+test('guest multi-intent plan + 3 LinkedIn posts produces both', async () => {
+  const provider = {
+    id: 'guest-multi-provider', model: 'm', qualityScore: 5, latencyScore: 1, costScore: 1,
+    capabilities: { textGeneration: true, structuredOutput: true },
+    async generate({ messages }) {
+      const system = messages[0]?.content || ''
+      if (system.includes('Write original LinkedIn post drafts')) {
+        const count = Number(/Number of distinct drafts: (\d+)/.exec(messages[1].content)?.[1]) || 1
+        assert.match(messages[1].content, /growing website business/i)
+        return { text: JSON.stringify({ drafts: Array.from({ length: count }, (_, i) => ({ text: createLinkedInDraft('growing website business', i + 1) })) }), model: 'm' }
+      }
+      return { text: 'Monday: outreach. Tuesday: follow-ups. Wednesday: demos. Thursday: content. Friday: review.', model: 'm' }
+    },
+  }
+  const guest = createGuestService({
+    registry: { list: () => [{ ...provider, available: true }], get: (id) => id === provider.id ? provider : null },
+  })
+  const result = await guest.processMessage({
+    message: 'Biz, I wan grow my website business this week, plan am for me and draft 3 LinkedIn posts about it, professional English.',
+    timezone: 'Africa/Lagos',
+  })
+  assert.equal(result.results.plan.status, 'ready')
+  assert.match(result.results.plan.text, /Monday/)
+  assert.equal(result.results.linkedin.drafts.length, 3)
+  assert.match(result.reply, /Your plan/)
+  assert.match(result.reply, /LinkedIn drafts \(3\)/)
+  assert.match(result.reply, /Draft 3/)
+})

@@ -120,8 +120,8 @@ test('slow provider: 7 drafts generate with real progress, no sync timeout class
   })
   assert.equal(drafts.length, 7)
   assert.equal(new Set(drafts).size, 7)
-  // 4-wide parallelism: well under 7 serial slow calls.
-  assert.ok(Date.now() - started < 700, `took ${Date.now() - started}ms`)
+  // Serialized batches protect free-lane rate limits; still bounded.
+  assert.ok(Date.now() - started < 2_000, `took ${Date.now() - started}ms`)
   assert.ok(progress.some((item) => item.stage === 'drafting' && item.draftsTotal === 7))
   assert.ok(progress.some((item) => item.draftsCompleted >= 1))
 })
@@ -159,4 +159,44 @@ test('short draft retry tells the model the rejected word count', async () => {
   assert.equal(drafts.length, 1)
   assert.match(prompts[1], /too short \(\d+ words\)/)
   assert.match(prompts[1], /at least 170 words/)
+})
+
+test('partial valid drafts are preserved instead of discarded (5/7 class)', async () => {
+  let call = 0
+  const { provider, registry } = draftProvider(async () => {
+    call += 1
+    if (call === 1) {
+      return { text: JSON.stringify({ drafts: [createLinkedInDraft('Python', 1), createLinkedInDraft('Python', 2)] }), model: 'm' }
+    }
+    return { text: JSON.stringify({ drafts: ['Too short. #Python #Code'] }), model: 'm' }
+  })
+  const drafts = await generateLinkedInDrafts({
+    registry, provider, topic: 'Python', count: 7, userId: null,
+    database: { query: async () => ({ rows: [] }) },
+    budgetMs: 6_000, allowPartial: true,
+  })
+  assert.equal(drafts.length, 2)
+  assert.equal(drafts.partial, true)
+  assert.equal(drafts.requestedCount, 7)
+})
+
+test('draft batches request up to 3 per call, serialized', async () => {
+  const counts = []
+  let active = 0
+  let maxActive = 0
+  const { provider, registry } = draftProvider(async (request) => {
+    active += 1; maxActive = Math.max(maxActive, active)
+    const count = Number(/Number of distinct drafts: (\d+)/.exec(request.messages[1].content)?.[1]) || 1
+    counts.push(count)
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    active -= 1
+    return { text: JSON.stringify({ drafts: Array.from({ length: count }, (_, i) => createLinkedInDraft('Python', counts.length * 10 + i)) }), model: 'm' }
+  })
+  const drafts = await generateLinkedInDrafts({
+    registry, provider, topic: 'Python', count: 7, userId: null,
+    database: { query: async () => ({ rows: [] }) },
+  })
+  assert.equal(drafts.length, 7)
+  assert.deepEqual(counts, [3, 3, 1])
+  assert.equal(maxActive, 1)
 })

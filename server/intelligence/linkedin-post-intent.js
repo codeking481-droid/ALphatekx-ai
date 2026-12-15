@@ -411,7 +411,7 @@ export function extractLinkedInTopic(value) {
     .replace(/^(?:about|on)\s+/i, '')
     .replace(/\b(?:for\s+)?(?:one|a|the|next|\d+)\s+(?:week|weeks|day|days|month|months)\s*$/i, '')
     .trim()
-  if (/^(?:it|that|this|them)$/i.test(withoutBeneficiary)) {
+  if (/^(?:it|that|this|them)(?:\s*,.*)?$/i.test(withoutBeneficiary)) {
     const antecedent = /\b(?:intro|video|animation|post|drafts?)\s+for\s+([A-Za-z][\w ]*?)(?:,| then\b| and\b|$)/i.exec(text)?.[1]?.trim()
     return antecedent || null
   }

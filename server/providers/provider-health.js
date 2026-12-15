@@ -37,7 +37,11 @@ export function createProviderHealth({ now = () => Date.now() } = {}) {
       // consecutive failure, capped, and honors Retry-After when larger.
       const immediate = upstreamStatus === 429 || upstreamStatus === 403 || upstreamStatus === 402
       if (immediate || item.failures >= 3) {
-        const backoff = Math.min(MAX_COOLDOWN_MS, DEFAULT_COOLDOWN_MS * 2 ** Math.min(item.failures - 1, 4))
+        // A single free-lane 429 is a burst limit: cool briefly (or for
+        // Retry-After), not a full minute. Repeated failures escalate.
+        const backoff = upstreamStatus === 429 && item.failures < 3
+          ? Math.max(retryAfterMs || 0, 10_000)
+          : Math.min(MAX_COOLDOWN_MS, DEFAULT_COOLDOWN_MS * 2 ** Math.min(item.failures - 1, 4))
         item.openUntil = now() + Math.max(backoff, retryAfterMs || 0)
       }
       return item

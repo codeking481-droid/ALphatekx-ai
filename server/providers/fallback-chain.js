@@ -17,6 +17,55 @@ export { FALLBACK_PROVIDER_IDS, PRIMARY_PROVIDER_IDS }
 const MAX_RATE_LIMIT_RETRY_WAIT_MS = 15_000
 const DEFAULT_DEADLINE_MS = 60_000
 const MAX_ATTEMPT_TIMEOUT_MS = 20_000
+// Gemma reasoning lanes need a longer slice than speed lanes; a flat 20s
+// cap killed healthy Requesty draft calls under load (2026-12-15).
+const LANE_ATTEMPT_TIMEOUT_MS = {
+  gemini: 35_000, requesty: 40_000, openrouter_gemma: 30_000,
+  openrouter: 30_000, groq: 20_000, worker1: 15_000, worker2: 15_000,
+  workers_ai: 15_000, ollama: 35_000,
+}
+// Free lanes rate-limit on concurrency, not just volume: four parallel
+// draft chains all hitting Requesty at once produced timeouts + 429s and
+// poisoned the circuit. Serialize each free lane; other lanes still run.
+const LANE_CONCURRENCY = {
+  gemini: 1, requesty: 1, openrouter_gemma: 1, openrouter: 1,
+  groq: 2, worker1: 1, worker2: 1, workers_ai: 1, ollama: 1,
+}
+const laneGates = new Map()
+function acquireLane(id, timeoutMs, signal) {
+  const limit = LANE_CONCURRENCY[id] ?? 2
+  if (!laneGates.has(id)) laneGates.set(id, { active: 0, queue: [] })
+  const gate = laneGates.get(id)
+  return new Promise((resolve) => {
+    let settled = false
+    const grant = () => {
+      if (settled) return
+      settled = true
+      gate.active += 1
+      resolve(() => {
+        gate.active -= 1
+        const next = gate.queue.shift()
+        if (next) next()
+      })
+    }
+    if (gate.active < limit && gate.queue.length === 0) return grant()
+    const timer = setTimeout(() => {
+      if (settled) return
+      settled = true
+      gate.queue = gate.queue.filter((item) => item !== grant)
+      resolve(null)
+    }, Math.max(0, timeoutMs))
+    const queuedGrant = () => { clearTimeout(timer); grant() }
+    gate.queue.push(queuedGrant)
+    signal?.addEventListener?.('abort', () => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      gate.queue = gate.queue.filter((item) => item !== queuedGrant)
+      resolve(null)
+    }, { once: true })
+  })
+}
 // A lane needs at least this much of the chain deadline left to be worth
 // starting; the self-hosted Ollama lane is slower to first token, so it
 // needs a larger slice or it just burns the remaining budget.
@@ -246,9 +295,15 @@ export async function invokeFallbackChain(registry, preferredProvider, messages,
         }
         break
       }
+      const releaseLane = await acquireLane(provider.id, Math.max(0, remaining - minRemaining), options.signal)
+      if (!releaseLane) {
+        trace.push({ name: provider.name, provider: provider.id, status: 'skipped', reason: 'lane_queue_deadline' })
+        log('warn', 'ai.provider.lane_queue_skip', { provider: provider.id, remainingMs: Math.max(0, Math.round(remainingMs())) })
+        break
+      }
       const startedAt = Date.now()
       try {
-        const attemptTimeoutMs = Math.min(provider.id === 'ollama' ? 35_000 : MAX_ATTEMPT_TIMEOUT_MS, Math.max(1, remaining))
+        const attemptTimeoutMs = Math.min(LANE_ATTEMPT_TIMEOUT_MS[provider.id] ?? MAX_ATTEMPT_TIMEOUT_MS, Math.max(1, remainingMs()))
         const signal = shorterRequestSignal(options.signal, attemptTimeoutMs)
         const requiresJson = options.jsonSchema || (hasPrimaryChain && expectsJson(messages))
         const attemptMessages = attempt === 1
@@ -285,6 +340,7 @@ export async function invokeFallbackChain(registry, preferredProvider, messages,
         health.recordSuccess(provider.id)
         trace.push({ name: provider.name, provider: provider.id, model: result?.model || provider.model || null, routeClass, status: 'used', latencyMs: Date.now() - startedAt })
         log('info', 'ai.provider.used', { provider: provider.id, attempt, latencyMs: Date.now() - startedAt })
+        releaseLane()
         return {
           provider,
           result,
@@ -294,6 +350,7 @@ export async function invokeFallbackChain(registry, preferredProvider, messages,
           routeClass,
         }
       } catch (error) {
+        releaseLane()
         if (options.signal?.aborted) throw options.signal.reason || error
         const upstreamStatus = error.upstreamStatus || (error.status >= 400 ? error.status : null)
         const freeQuotaFailure = isFreeQuotaFailure(provider.id, upstreamStatus)
@@ -349,7 +406,10 @@ export async function invokeFallbackChain(registry, preferredProvider, messages,
             break
           }
           if (upstreamStatus === 429) {
-            const retryDelayMs = parseRetryAfter(error.retryAfter)
+            // Free-lane 429 is usually a burst limit, not a dead lane:
+            // back off briefly and retry once instead of opening the
+            // circuit for a minute and starving every later request.
+            const retryDelayMs = parseRetryAfter(error.retryAfter) ?? (['requesty', 'gemini', 'openrouter_gemma'].includes(provider.id) ? 3_000 : null)
             if (retryDelayMs === null || retryDelayMs > remainingMs() - MIN_LANE_REMAINING_MS) {
               health.recordFailure(provider.id, {
                 code: error.code,

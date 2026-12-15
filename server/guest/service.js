@@ -103,7 +103,32 @@ export function createGuestService({
       /\b(?:draft|write|create|post|schedule|publish)\b/i.test(cleanMessage)
     const wantsBrowser = /\b(?:browse|open|visit|go to)\b/i.test(cleanMessage)
     const requestedUrl = wantsBrowser ? extractGuestUrl(cleanMessage) : null
+    // Multi-intent: "plan am for me and draft 3 LinkedIn posts about it"
+    // must produce BOTH the plan and the drafts, not LinkedIn only.
+    const wantsPlan = /\bplan\b/i.test(cleanMessage) &&
+      /\b(?:week|business|grow|growth|work|day|month|strategy|am for me|for me)\b/i.test(cleanMessage)
     const results = {}
+
+    if (wantsPlan && wantsLinkedIn) {
+      try {
+        const provider = selectProvider(registry)
+        const completion = await generateBizCoreResponse({
+          registry,
+          provider,
+          messages: [
+            { role: 'system', content: `${BIZ_CORE_SYSTEM_PROMPT}\nGuest runtime limitations: no account data or tools. Produce ONLY the planning part of this multi-part request as a clear structured plan. Do not write the LinkedIn drafts; they are generated separately. Professional English.` },
+            { role: 'user', content: cleanMessage },
+          ],
+          userId: null,
+          requestId,
+          database,
+        })
+        if (completion.provider?.id === 'local-fallback') throw new Error('No configured AI provider is available for the plan.')
+        results.plan = { status: 'ready', text: completion.reply }
+      } catch (error) {
+        results.plan = { status: 'failed', error: safeErrorMessage(error) }
+      }
+    }
 
     if (wantsMotion) {
       try {
@@ -268,7 +293,7 @@ async function createGuestDrafts({ registry, message, timezone, requestId, datab
   if (schedule?.clarificationQuestion) {
     throw new Error(schedule.clarificationQuestion)
   }
-  const explicitCount = Number(/\b(\d{1,2})\s+(?:different\s+)?(?:linkedin\s+)?drafts?\b/i.exec(message)?.[1]) || 1
+  const explicitCount = Number(/\b(\d{1,2})\s+(?:different\s+)?(?:linkedin\s+)?(?:drafts?|posts?)\b/i.exec(message)?.[1]) || 1
   const count = schedule?.mode === 'recurring' ? schedule.count : explicitCount
   if (!Number.isInteger(count) || count < 1 || count > MAX_GUEST_DRAFTS) {
     throw new Error(`Guest mode can generate 1–${MAX_GUEST_DRAFTS} LinkedIn drafts per request.`)
@@ -277,14 +302,15 @@ async function createGuestDrafts({ registry, message, timezone, requestId, datab
   const drafts = await generateLinkedInDrafts({
     registry,
     provider,
-    topic: topic || extractLinkedInTopic(message) || (() => { throw new Error('What topic should the LinkedIn post be about? Tell me the topic and I will draft it — nothing will be posted.') })(),
+    topic: topic || extractLinkedInTopic(message) || guestTopicFromPlan(message) || (() => { throw new Error('What topic should the LinkedIn post be about? Tell me the topic and I will draft it — nothing will be posted.') })(),
     count,
     userId: null,
     requestId,
     database,
     // Guest chat is synchronous: bound generation well under the
     // gateway timeout so it answers or fails honestly, never 504s.
-    budgetMs: 70_000,
+    budgetMs: 88_000,
+    allowPartial: true,
   })
   let schedulePreview = null
   if (schedule?.mode === 'recurring') {
@@ -300,8 +326,9 @@ async function createGuestDrafts({ registry, message, timezone, requestId, datab
     }
   }
   return {
-    status: 'ready',
-    drafts,
+    status: drafts.partial ? 'partial' : 'ready',
+    ...(drafts.partial ? { partial: true, requestedCount: drafts.requestedCount, partialReason: drafts.partialReason } : {}),
+    drafts: [...drafts],
     schedule: schedulePreview,
     note: 'Temporary guest drafts only. They were not saved to Approvals, scheduled, or posted.',
   }
@@ -332,8 +359,9 @@ const GUEST_PRIVATE_TOOL_PATTERNS = [
 function guestPrivateToolCategory(message) {
   // LinkedIn draft previews are an intended guest feature; only actual
   // publishing/scheduling to the account is fenced.
-  const linkedinDraftOnly = /\blinkedin\b/i.test(message) && /\bdrafts?\b/i.test(message) &&
-    !/\b(?:publish|post it|post this|schedule it)\b/i.test(message)
+  const linkedinDraftOnly = /\blinkedin\b/i.test(message) &&
+    /\b(?:draft|write|compose|create)\b/i.test(message) &&
+    !/\b(?:publish|post it|post this|schedule it|schedule my|publish my)\b/i.test(message)
   for (const [category, pattern] of GUEST_PRIVATE_TOOL_PATTERNS) {
     if (category === 'LinkedIn publishing' && linkedinDraftOnly) continue
     if (pattern.test(message)) return category
@@ -347,14 +375,22 @@ function extractGuestUrl(message) {
   return normalizeBizBrowserUrl(match[1])
 }
 
+function guestTopicFromPlan(message) {
+  const match = /\b(?:grow|build|promote|scale|improve)\s+(?:my\s+|the\s+)?([a-z][a-z ]{2,40}?)(?:\s+this\s+week|\s+and\b|,|$)/i.exec(message)
+  if (match) return `growing ${match[1].trim()}`
+  if (/\bwebsite business\b/i.test(message)) return 'growing a website business'
+  return null
+}
+
 function summarizeResults(results) {
   const labels = {
     motion: 'Motion graphic',
     linkedin: 'LinkedIn drafts',
     browser: 'Public browser',
+    plan: 'Plan',
   }
   const completed = Object.entries(results)
-    .filter(([, result]) => result.status === 'ready')
+    .filter(([, result]) => result.status === 'ready' || result.status === 'partial')
     .map(([key]) => labels[key])
   const failed = Object.entries(results)
     .filter(([, result]) => result.status === 'failed')
@@ -363,8 +399,19 @@ function summarizeResults(results) {
   const browserSummaryError = results.browser?.summaryError
     ? `Page summary unavailable: ${results.browser.summaryError}`
     : ''
+  const planText = results.plan?.status === 'ready' ? `## Your plan\n\n${results.plan.text}` : ''
+  const draftText = results.linkedin?.drafts?.length
+    ? [
+        results.linkedin.partial
+          ? `## LinkedIn drafts (${results.linkedin.drafts.length} of ${results.linkedin.requestedCount} ready — provider lanes were rate-limited, retry for the rest)`
+          : `## LinkedIn drafts (${results.linkedin.drafts.length})`,
+        ...results.linkedin.drafts.map((draft, index) => `### Draft ${index + 1}\n\n${draft}`),
+      ].join('\n\n')
+    : ''
   return [
     completed.length ? `Guest test completed: ${completed.join(', ')}.` : '',
+    planText,
+    draftText,
     browserSummary,
     browserSummaryError,
     ...failed,
