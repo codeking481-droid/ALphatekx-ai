@@ -489,8 +489,13 @@ async function storeNewMcpServer({ userId, credentials, database }) {
 // re-classify on every load: a stale requiresApproval:false can never make a
 // consequential MCP tool approval-free.
 function effectiveMcpRequiresApproval(tool) {
-  return tool.requiresApproval !== false ||
-    mcpToolRequiresApproval(tool.name, tool.description, tool.annotations)
+  const heuristic = mcpToolRequiresApproval(tool.name, tool.description, tool.annotations)
+  // Stale stored flags marked media generation consequential; generating an
+  // image/audio/video for the user needs no approval (heuristic already
+  // excludes send/post/pay/delete variants).
+  if (!heuristic && isImageGenerationTool(tool)) return false
+  if (!heuristic && getGeneratedMediaKind({ name: '' }, tool)) return false
+  return tool.requiresApproval !== false || heuristic
 }
 
 function createMcpTool(
