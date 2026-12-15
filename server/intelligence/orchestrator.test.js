@@ -1281,7 +1281,7 @@ test('connected image MCP requests execute without an AI planner and return a re
     validate: (input) => typeof input?.prompt === 'string' && input.prompt.trim().length > 0,
     execute: async ({ input, userId, database: fileDatabase }) => {
       executions += 1
-      assert.equal(input.prompt, 'a red car')
+      assert.equal(input.prompt, 'a car')
       const file = await saveUpload({
         userId,
         database: fileDatabase,
@@ -1311,7 +1311,7 @@ test('connected image MCP requests execute without an AI planner and return a re
     const result = await request({
       database,
       registry,
-      message: 'Using Gemini API key, use generateImage, make image of a red car',
+      message: 'Use https://gen.pollinations.ai/mcp/pollinations to Generate an image of a car',
       skillResolver: async () => [],
     })
 

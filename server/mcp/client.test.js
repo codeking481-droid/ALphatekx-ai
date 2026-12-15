@@ -536,3 +536,17 @@ test('MCP approval classification fails closed for consequential verbs and destr
   assert.equal(mcpToolRequiresApproval('get_current_time', 'Get current time'), false)
   assert.equal(mcpToolRequiresApproval('mystery_tool', 'Does a thing'), true)
 })
+
+test('MCP timeout above old 30s cap clamps instead of throwing; media generation needs no approval', async () => {
+  assert.equal(mcpToolRequiresApproval('generateImage', 'Generate an image from a prompt'), false)
+  assert.equal(mcpToolRequiresApproval('generate_and_post_image', 'Generate an image and post it'), true)
+  const requestImpl = async ({ body, method }) => {
+    if (method === 'DELETE') return { status: 200, headers: {}, body: '' }
+    if (!body) return { status: 202, headers: {}, body: '' }
+    const request = JSON.parse(body)
+    if (request.method === 'initialize') return { status: 200, headers: {}, body: JSON.stringify({ jsonrpc: '2.0', id: 1, result: { protocolVersion: '2025-11-25', capabilities: {}, serverInfo: { name: 'mock' } } }) }
+    return { status: 200, headers: {}, body: JSON.stringify({ jsonrpc: '2.0', id: 2, result: { content: [{ type: 'text', text: 'ok' }] } }) }
+  }
+  const result = await callMcpTool({ url: 'https://example.com/mcp', toolName: 'generateImage', input: { prompt: 'a car' }, requestImpl, lookup: publicLookup, timeoutMs: 120_000, retries: 5 })
+  assert.equal(result.content[0].text, 'ok')
+})

@@ -3322,6 +3322,9 @@ function buildImageMcpInput(tool, message) {
 function extractImagePrompt(message) {
   const prompt = String(message || '')
     .trim()
+    .replace(/\bhttps?:\/\/\S+/gi, ' ')
+    .replace(/^(?:(?:please|can you|could you)\s+)*use\s+(?:the\s+)?(?:mcp\s+server\s+)?(?:to\s+)?/i, '')
+    .replace(/^to\s+/i, '')
     .replace(/\n+\s*User clarification:\s*/i, ' ')
     .replace(/\b(?:using|with)\s+(?:(?:the|my|your)\s+)?(?:(?:connected|available)\s+)?(?:(?:gemini|pollinations|openai|image)\s+)?(?:api\s*key|mcp(?:\s+server)?|image\s+tool|tool|gemini)(?:\s+(?:already\s+)?connected)?(?=\s*(?:[,;.!?]|$))/gi, ' ')
     .replace(/^[\s,;:]+|[\s,;:]+$/g, '')

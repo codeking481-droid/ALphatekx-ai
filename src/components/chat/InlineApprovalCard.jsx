@@ -32,7 +32,9 @@ export default function InlineApprovalCard({ approval, onDecide, onEdit }) {
   const isComputerAction = approval.tool_id?.startsWith("computer_") && approval.tool_id !== "computer_screenshot";
   const isCoderPreview = ["coder_build_project", "github_push", "cloudflare_deploy"].includes(approval.tool_id);
   const canEdit = EDITABLE_TOOL_IDS.has(approval.tool_id) && approval.input;
-  const decided = approval.status && approval.status !== "pending";
+  const effectiveStatus = ["failed", "completed", "cancelled"].includes(approval.execution_status)
+    ? approval.execution_status : approval.status;
+  const decided = effectiveStatus && effectiveStatus !== "pending";
 
   useEffect(() => {
     setEditedInput(JSON.stringify(approval.input || {}, null, 2));
@@ -109,7 +111,7 @@ export default function InlineApprovalCard({ approval, onDecide, onEdit }) {
         <div className="flex items-center justify-between gap-2">
           <p className="min-w-0 break-words text-[15px] font-semibold text-foreground">{cleanLabel(approval.tool_name) || "Biz action"}</p>
           <span className="shrink-0 rounded-full border border-primary/30 bg-primary/[0.13] px-2.5 py-1 text-[11px] font-semibold text-primary">
-            {decided ? humanStatus(approval.status) : "Approval required"}
+            {decided ? humanStatus(effectiveStatus) : "Approval required"}
           </span>
         </div>
         {cleanLabel(approval.description) && (
@@ -203,12 +205,12 @@ export default function InlineApprovalCard({ approval, onDecide, onEdit }) {
         </div>
       ) : (
         <p role="status" className="px-3.5 py-3 text-xs text-muted-foreground">
-          {approval.status === "approved" ? "Approved. Biz is continuing the action." :
-            approval.status === "denied" ? "Ok, cancelled. What next?" :
-              approval.status === "completed" ? "Done." :
-              approval.status === "awaiting_local_agent" ? "Approved. Waiting for your computer to run it." :
-              approval.status === "failed" ? "This action failed. Biz has recorded why." :
-              humanStatus(approval.status)}
+          {effectiveStatus === "approved" ? "Approved. Biz is continuing the action." :
+            effectiveStatus === "denied" ? "Ok, cancelled. What next?" :
+              effectiveStatus === "completed" ? "Done." :
+              effectiveStatus === "awaiting_local_agent" ? "Approved. Waiting for your computer to run it." :
+              effectiveStatus === "failed" ? "This action failed. Biz has recorded why." :
+              humanStatus(effectiveStatus)}
         </p>
       )}
     </section>

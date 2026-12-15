@@ -530,7 +530,13 @@ function createMcpTool(
         return false
       }
     },
-    describeAction: (input) => `${server.name} — ${tool.name}:\n${JSON.stringify(input, null, 2)}`,
+    describeAction: (input) => {
+      const prompt = typeof input?.prompt === 'string' ? input.prompt
+        : typeof input?.description === 'string' ? input.description : ''
+      return prompt
+        ? `${friendlyMcpToolName(tool.name)}: ${prompt}`
+        : `${friendlyMcpToolName(tool.name)} via ${server.name}`
+    },
     execute: async ({ input, userId, database, signal }) => {
       const isGmailSend = /gmail|email/i.test(`${tool.name} ${tool.description || ''}`) &&
         /\b(send|draft|compose|create)\b/i.test(`${tool.name} ${tool.description || ''}`)

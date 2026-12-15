@@ -2,6 +2,7 @@
 // ids, or internal status strings in copy the owner reads.
 export function cleanLabel(value) {
   return String(value || "")
+    .replace(/\{\s*"(?:prompt|description|text)"\s*:\s*"([^"]*)"\s*\}/g, "$1")
     .replace(/\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi, "")
     .replace(/\b(?:tool-task|task)[_-]\d+\b/gi, "this task")
     .replace(/\b[a-z]+(?:_[a-z]+)+\b/g, (word) => word.replace(/_/g, " "))

@@ -9,7 +9,8 @@ const MAX_RESPONSE_BYTES = 1024 * 1024
 const MAX_TOOL_PAGES = 100
 const MAX_TOOLS_PER_SERVER = 5000
 export const MCP_OPERATION_TIMEOUT_MS = 30_000
-const REQUEST_TIMEOUT_MS = MCP_OPERATION_TIMEOUT_MS
+export const MCP_MAX_TIMEOUT_MS = 180_000
+const REQUEST_TIMEOUT_MS = MCP_MAX_TIMEOUT_MS
 const DEFAULT_RETRY_COUNT = 1
 
 export async function validateMcpUrl(value, { lookup = dns.lookup } = {}) {
@@ -295,12 +296,12 @@ async function closeSession(session, requestImpl, lookup, signal) {
 }
 
 async function withMcpRetries({ retries, timeoutMs, signal }, operation) {
-  if (!Number.isInteger(retries) || retries < 0 || retries > 1) {
-    throw new TypeError('MCP requests allow at most one retry.')
-  }
-  if (!Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > MCP_OPERATION_TIMEOUT_MS) {
-    throw new TypeError(`MCP timeout must be between 1 and ${MCP_OPERATION_TIMEOUT_MS} milliseconds.`)
-  }
+  // Clamp, never throw: callers (media tools) legitimately ask for longer
+  // than the old 30s cap, and a config mismatch must not kill the tool call.
+  retries = Number.isFinite(retries) ? Math.min(1, Math.max(0, Math.trunc(retries))) : 0
+  timeoutMs = Number.isFinite(timeoutMs)
+    ? Math.min(MCP_MAX_TIMEOUT_MS, Math.max(1_000, Math.trunc(timeoutMs)))
+    : MCP_OPERATION_TIMEOUT_MS
   const timeoutSignal = AbortSignal.timeout(timeoutMs)
   const requestSignal = signal ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal
   for (let attempt = 0; ; attempt += 1) {
@@ -443,6 +444,11 @@ export function mcpToolRequiresApproval(name, description = '', annotations = nu
     return true
   }
   const text = `${String(name || '').toLowerCase().replace(/[_.:-]+/g, ' ')} ${String(description || '').toLowerCase().replace(/[_.:-]+/g, ' ')}`
+  // Generating media for the user is not consequential: no send/post/pay/
+  // delete. Only require approval if it also does an external action.
+  if (/\b(generate|create|make|draw|render|produce)\b/.test(text) &&
+    /\b(image|picture|photo|illustration|artwork|audio|music|song|video|speech)\b/.test(text) &&
+    !/\b(send|post|publish|share|upload|email|message|delete|pay|charge)\b/.test(text)) return false
   if (CONSEQUENTIAL_MCP_VERBS.test(text)) return true
   if (/\b(?:time|clock|timezone)\b/i.test(text)) return false
   return !READ_ONLY_MCP_VERBS.test(text)
