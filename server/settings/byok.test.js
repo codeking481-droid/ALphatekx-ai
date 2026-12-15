@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { listSupportedApiKeyProviders, listUserApiKeys, saveUserApiKey, withUserProviderRegistry } from './byok.js'
+import { listSupportedApiKeyProviders, listUserApiKeys, removeUserApiKey, saveUserApiKey, withUserProviderRegistry } from './byok.js'
 
 test('BYOK credentials are encrypted and only the last four characters are returned', async () => {
   let stored
@@ -165,4 +165,133 @@ test('saving and listing a BYOK key never logs or returns the plaintext', async 
   assert.doesNotMatch(JSON.stringify({ saved, listed }), new RegExp(plaintext))
   assert.doesNotMatch(logged.join('\n'), new RegExp(plaintext))
   assert.ok(!stored.encrypted_credentials.includes(Buffer.from(plaintext)))
+})
+
+
+test('Requesty key is tested against free Gemma before encrypted save and only masked data returns', async () => {
+  const plaintext = 'requesty-owner-secret-2468'
+  let stored
+  let request
+  const database = {
+    async query(sql, params) {
+      if (sql.includes('INSERT INTO integration_accounts')) {
+        stored = {
+          provider_id: params[1],
+          encrypted_credentials: params[2],
+          credential_key_version: params[3],
+        }
+        return { rowCount: 1 }
+      }
+      return { rows: stored ? [stored] : [] }
+    },
+  }
+  const saved = await saveUserApiKey({
+    userId: 'owner-1',
+    providerId: 'requesty',
+    apiKey: plaintext,
+    database,
+    fetchImpl: async (url, options) => {
+      request = { url, options, body: JSON.parse(options.body) }
+      return new Response(JSON.stringify({ choices: [{ message: { content: 'connected' } }] }), { status: 200 })
+    },
+  })
+  assert.equal(request.url, 'https://router.requesty.ai/v1/chat/completions')
+  assert.equal(request.body.model, 'google/gemma-4-31b-it')
+  assert.equal(request.options.headers.Authorization, `Bearer ${plaintext}`)
+  assert.deepEqual(saved, {
+    provider: 'requesty',
+    configured: true,
+    keySuffix: '2468',
+    test: {
+      status: 'connected',
+      model: 'google/gemma-4-31b-it',
+      message: 'Requesty Gemma test passed. Your key is saved securely.',
+    },
+  })
+  assert.equal(stored.provider_id, 'byok:requesty')
+  assert.ok(!stored.encrypted_credentials.includes(Buffer.from(plaintext)))
+  assert.doesNotMatch(JSON.stringify(saved), new RegExp(plaintext))
+  assert.equal(
+    listSupportedApiKeyProviders()[0].id,
+    'requesty',
+  )
+})
+
+test('rejected Requesty key is not saved and does not overwrite an existing key', async () => {
+  let inserts = 0
+  const database = {
+    async query(sql) {
+      if (sql.includes('INSERT INTO integration_accounts')) inserts += 1
+      return { rowCount: 1, rows: [] }
+    },
+  }
+  await assert.rejects(
+    saveUserApiKey({
+      userId: 'owner-1',
+      providerId: 'requesty',
+      apiKey: 'requesty-invalid-secret-1357',
+      database,
+      fetchImpl: async () => new Response('{"error":"bad key"}', { status: 401 }),
+    }),
+    /rejected this key or Gemma access.*nothing was saved/,
+  )
+  assert.equal(inserts, 0)
+})
+
+test('rate-limited Requesty Gemma test still saves the encrypted key with honest status', async () => {
+  let stored
+  const database = {
+    async query(sql, params) {
+      if (sql.includes('INSERT INTO integration_accounts')) {
+        stored = { provider_id: params[1], encrypted_credentials: params[2], credential_key_version: params[3] }
+      }
+      return { rowCount: 1, rows: stored ? [stored] : [] }
+    },
+  }
+  const saved = await saveUserApiKey({
+    userId: 'owner-1',
+    providerId: 'requesty',
+    apiKey: 'requesty-rate-limited-8642',
+    database,
+    fetchImpl: async () => new Response('rate limited', { status: 429 }),
+  })
+  assert.equal(saved.test.status, 'rate_limited')
+  assert.equal(saved.keySuffix, '8642')
+  assert.ok(stored)
+})
+
+test('saved Requesty key overrides env lane for that user and can be removed', async () => {
+  const { encryptCredential } = await import('../integrations/credential-vault.js')
+  const sealed = encryptCredential(JSON.stringify({ apiKey: 'requesty-user-owned-9753' }))
+  let removedParams
+  const database = {
+    async query(sql, params) {
+      if (sql.startsWith('DELETE')) {
+        removedParams = params
+        return { rowCount: 1 }
+      }
+      return {
+        rows: [{
+          provider_id: 'byok:requesty',
+          encrypted_credentials: sealed.value,
+          credential_key_version: sealed.version,
+        }],
+      }
+    },
+  }
+  const envProvider = { id: 'requesty', name: 'Env Requesty', model: 'env-model', available: true }
+  const baseRegistry = {
+    list: () => [{ ...envProvider, configured: true, keysCount: 1 }],
+    get: (id) => id === 'requesty' ? envProvider : null,
+  }
+  await withUserProviderRegistry({ userId: 'owner-1', database, registry: baseRegistry }, async (registry) => {
+    assert.notEqual(registry.get('requesty'), envProvider)
+    assert.equal(registry.get('requesty').model, 'google/gemma-4-31b-it')
+    const listed = registry.list().find(({ id }) => id === 'requesty')
+    assert.equal(listed.secretSource, 'Saved in your account')
+    assert.equal(listed.lane.role, 'primary-free')
+    assert.doesNotMatch(JSON.stringify(listed), /requesty-user-owned-9753/)
+  })
+  assert.equal(await removeUserApiKey({ userId: 'owner-1', providerId: 'requesty', database }), true)
+  assert.deepEqual(removedParams, ['owner-1', 'byok:requesty'])
 })

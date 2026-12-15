@@ -29,6 +29,7 @@ import { log } from './observability/logger.js'
 import { installProcessGuards, retryWithBackoff } from './observability/process-guards.js'
 import { syncAllUsersMcpToolBooks, withUserMcpTools } from './mcp/registry.js'
 import { publishDueLinkedInPosts } from './linkedin/scheduler.js'
+import { withUserProviderRegistry } from './settings/byok.js'
 
 validateWorkerConfig()
 installProcessGuards({ name: 'job-worker' })
@@ -69,7 +70,10 @@ const worker = createJobWorker({
   registry: providerRegistry,
   withUserContext: ({ userId, database }, operation) => withUserMcpTools(
     { userId, database },
-    () => operation(providerRegistry),
+    () => withUserProviderRegistry(
+      { userId, database, registry: providerRegistry },
+      operation,
+    ),
   ),
 })
 let stopping = false

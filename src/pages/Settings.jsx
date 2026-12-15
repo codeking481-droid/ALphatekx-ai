@@ -38,11 +38,13 @@ const THEMES = [
 ];
 
 const AI_PROVIDER_ORDER = [
-  { id: "groq", label: "Primary" },
-  { id: "gemini", label: "Fallback 1" },
-  { id: "openrouter", label: "Fallback 2" },
-  { id: "workers_ai", label: "Fallback 3" },
-  { id: "worker1", label: "Fallback 4" },
+  { id: "gemini", label: "Primary brain" },
+  { id: "requesty", label: "Gemma free" },
+  { id: "openrouter_gemma", label: "Gemma free" },
+  { id: "groq", label: "Speed" },
+  { id: "openrouter", label: "Heavy" },
+  { id: "workers_ai", label: "Fallback" },
+  { id: "worker1", label: "Fallback" },
 ];
 
 export default function Settings() {
@@ -494,7 +496,7 @@ export default function Settings() {
       setSavedKeys((current) => [...current.filter((item) => item.provider !== provider), saved]);
       setKeyInputs((current) => ({ ...current, [provider]: "" }));
       setPlan((current) => ({ ...current, hasOwnKey: true }));
-      setKeyNotice(`${keyProviders.find((item) => item.id === provider)?.name || provider} key saved securely.`);
+      setKeyNotice(saved?.test?.message || `${keyProviders.find((item) => item.id === provider)?.name || provider} key saved securely.`);
       await refreshProviderAvailability(provider);
     } catch (requestError) {
       setKeyError(requestError.message || "The API key couldn't be saved.");
@@ -916,7 +918,7 @@ export default function Settings() {
         </div>
       </Section>
 
-      <Section title="AI provider" description="Biz Chat uses the same server-managed provider chain as Guest. Personal API keys do not override it.">
+      <Section title="AI provider" description="Signed-in Biz uses your saved Requesty key for the Gemma lane, with the server environment as fallback. Guest uses only the server chain.">
         <div className="max-w-xl space-y-3">
           {AI_PROVIDER_ORDER.map(({ id, label }) => {
             const provider = aiProviders.find((item) => item.id === id);
@@ -1288,7 +1290,7 @@ export default function Settings() {
         </div>
       </Section>
 
-      <Section title="Your API keys (BYOK)" description="Keys remain encrypted and manageable, but do not override Biz Chat's shared server provider chain.">
+      <Section title="Your API keys (BYOK)" description="Paste a key once; it is encrypted, masked, and used only for your account. Paste a new key to rotate it, or Remove to clear it.">
         <div className="max-w-xl space-y-3">
           {keyProviders.filter((provider) => !["groq", "gemini"].includes(provider.id)).map((provider) => {
             const existing = savedKeys.find((item) => item.provider === provider.id);
@@ -1300,6 +1302,9 @@ export default function Settings() {
                     <p className="mt-1 text-[11px] text-muted-foreground">
                       {existing ? `Saved key ending in ${existing.keySuffix}` : "No personal key saved"}
                     </p>
+                    {provider.description && (
+                      <p className="mt-1 text-[11px] text-muted-foreground">{provider.description}</p>
+                    )}
                   </div>
                   {existing && (
                     <button
@@ -1319,7 +1324,7 @@ export default function Settings() {
                     autoComplete="new-password"
                     value={keyInputs[provider.id] || ""}
                     onChange={(event) => setKeyInputs((current) => ({ ...current, [provider.id]: event.target.value }))}
-                    placeholder={`Paste your ${provider.name} API key`}
+                    placeholder={provider.id === "requesty" ? "Paste your Requesty Biz Gemma key" : `Paste your ${provider.name} API key`}
                     className="h-10 min-w-0 flex-1 rounded-xl border border-border/80 bg-background px-3 text-sm text-foreground placeholder:text-muted-foreground/70 focus:outline-none focus:ring-2 focus:ring-ring/20"
                   />
                   <button

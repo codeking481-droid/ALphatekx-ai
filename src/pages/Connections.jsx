@@ -79,7 +79,7 @@ export default function Connections() {
   const [toolsLoading, setToolsLoading] = useState(false);
   const [keyProviders, setKeyProviders] = useState([]);
   const [savedKeys, setSavedKeys] = useState([]);
-  const [keyProvider, setKeyProvider] = useState("tavily");
+  const [keyProvider, setKeyProvider] = useState("requesty");
   const [keyValue, setKeyValue] = useState("");
   const [keyBusy, setKeyBusy] = useState("");
   const [keyError, setKeyError] = useState("");
@@ -189,7 +189,7 @@ export default function Connections() {
         setSavedKeys(keyData.keys || []);
         setKeyProvider((current) => providers.some((provider) => provider.id === current)
           ? current
-          : providers[0]?.id || "tavily");
+          : providers[0]?.id || "requesty");
         setTavilySettings(tavily);
       })
       .catch((requestError) => {
@@ -312,19 +312,20 @@ export default function Connections() {
     setKeyError("");
     setKeyNotice("");
     try {
+      let saved;
       if (keyProvider === "tavily") {
-        const saved = await api.settings.saveTavily(keyValue);
+        saved = await api.settings.saveTavily(keyValue);
         setTavilySettings(saved);
         setTavilyStatus(null);
       } else {
-        const saved = await api.settings.saveKey({ provider: keyProvider, apiKey: keyValue });
+        saved = await api.settings.saveKey({ provider: keyProvider, apiKey: keyValue });
         setSavedKeys((current) => [...current.filter((item) => item.provider !== keyProvider), saved]);
       }
       setKeyValue("");
       const name = keyProvider === "tavily"
         ? "Tavily"
         : keyProviders.find((provider) => provider.id === keyProvider)?.name || keyProvider;
-      setKeyNotice(`${name} key saved securely.`);
+      setKeyNotice(saved?.test?.message || `${name} key saved securely.`);
     } catch (requestError) {
       setKeyError(requestError.message || "The API key couldn't be saved.");
     } finally {
@@ -833,7 +834,7 @@ export default function Connections() {
               autoComplete="new-password"
               value={keyValue}
               onChange={(event) => setKeyValue(event.target.value)}
-              placeholder="Paste API key"
+              placeholder={keyProvider === "requesty" ? "Paste your Requesty Biz Gemma key" : "Paste API key"}
               className="mt-1.5 h-10 w-full rounded-xl border border-border/80 bg-background px-3 text-sm text-foreground placeholder:text-muted-foreground/70"
             />
           </label>
@@ -843,7 +844,7 @@ export default function Connections() {
           </button>
         </form>
         <p className="mt-2 text-[11px] text-muted-foreground">
-          Keys are encrypted and never shown after saving. Pollinations and other server-specific keys are saved with their MCP server above.
+          For Requesty, choose “Requesty (Gemma 4 free)”, paste the key you copied, then Save Key. Biz tests google/gemma-4-31b-it first, encrypts the key, shows only its last 4 characters, and uses it for your signed-in chats. Paste a new key anytime to rotate it, or Delete to remove it.
         </p>
         <div className="mt-4 divide-y divide-border/60">
           {keyProviders.map((provider) => {
@@ -852,7 +853,7 @@ export default function Connections() {
               <div key={provider.id} className="flex items-center justify-between gap-3 py-3">
                 <div>
                   <p className="text-[13px] font-medium">{provider.name}</p>
-                  <p className="mt-0.5 text-xs text-muted-foreground">{saved ? "**** · Saved" : "Not connected"}</p>
+                  <p className="mt-0.5 text-xs text-muted-foreground">{saved ? `Saved · ending in ${saved.keySuffix}` : "Not connected"}</p>
                 </div>
                 {saved && (
                   <button type="button" disabled={Boolean(keyBusy)} onClick={() => deleteConnectionKey(provider.id)} className="rounded-lg border border-border px-3 py-1.5 text-xs text-muted-foreground disabled:opacity-50">
