@@ -3,11 +3,15 @@ import { bizAvatarMotionPreference } from "./biz-avatar-motion";
 
 // Biz's living avatar: the owner-supplied robot-typing loop, muted and
 // cropped for the web (square for the typing badge, wide for the home
-// hero). It only exists while Biz is typing/working (or on the home hero),
-// pauses when the tab is hidden or it scrolls off-screen, and falls back
-// to the still poster for reduced-motion / data-saver / slow connections
-// or if the browser refuses autoplay. Fixed box from the caller's classes,
-// so it can never shift layout or break screen-fit.
+// hero). The typing video exists ONLY while `active` — after the owner
+// sends a question and Biz's job is running. Idle surfaces (home/guest
+// hero on entry, finished work) render the still poster with a subtle
+// CSS breathing motion and never mount or preload the video, so Biz
+// never appears to type before being asked. While active it pauses when
+// the tab is hidden or it scrolls off-screen, and falls back to the
+// still poster for reduced-motion / data-saver / slow connections or if
+// the browser refuses autoplay. Fixed box from the caller's classes, so
+// it can never shift layout or break screen-fit.
 const ASSETS = {
   typing: {
     mp4: "/images/biz-typing.mp4",
@@ -25,7 +29,7 @@ const ASSETS = {
   },
 };
 
-export default function BizAnimatedAvatar({ variant = "typing", className = "" }) {
+export default function BizAnimatedAvatar({ variant = "typing", className = "", active = false }) {
   const asset = ASSETS[variant] || ASSETS.typing;
   const videoRef = useRef(null);
   const [animate, setAnimate] = useState(false);
@@ -37,7 +41,7 @@ export default function BizAnimatedAvatar({ variant = "typing", className = "" }
 
   useEffect(() => {
     const video = videoRef.current;
-    if (!video || !animate || failed) return undefined;
+    if (!video || !active || !animate || failed) return undefined;
 
     const play = () => {
       if (document.visibilityState === "visible") {
@@ -71,16 +75,19 @@ export default function BizAnimatedAvatar({ variant = "typing", className = "" }
       observer?.disconnect();
       video.pause();
     };
-  }, [animate, failed]);
+  }, [active, animate, failed]);
 
-  if (!animate || failed) {
+  // Idle (not asked yet / work finished): still poster only. No <video>
+  // element is mounted, so nothing autoplays and no video bytes preload.
+  // The idle class adds a gentle CSS breathing scale — alive, not typing.
+  if (!active || !animate || failed) {
     return (
       <img
         src={asset.poster}
         alt=""
         width={asset.width}
         height={asset.height}
-        className={className}
+        className={`${className} biz-avatar-idle`.trim()}
         draggable="false"
       />
     );

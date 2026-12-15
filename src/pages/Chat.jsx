@@ -54,7 +54,6 @@ export default function Chat() {
   const [voiceOpen, setVoiceOpen] = useState(false);
   const [activeJobId, setActiveJobId] = useState(null);
   const [replyTyping, setReplyTyping] = useState(false);
-  const [replyThinking, setReplyThinking] = useState(false);
   const [jobProgress, setJobProgress] = useState("");
   const [jobSteps, setJobSteps] = useState([]);
   const [bizBrowserProgress, setBizBrowserProgress] = useState(null);
@@ -121,7 +120,6 @@ export default function Chat() {
       ));
     }
     setReplyTyping(false);
-    setReplyThinking(false);
     return true;
   }, []);
 
@@ -146,7 +144,6 @@ export default function Chat() {
     replyControllerRef.current = controller;
     replyMessageIdRef.current = messageId;
     setReplyTyping(true);
-    setReplyThinking(false);
     replyStartFrameRef.current = window.requestAnimationFrame(() => {
       replyStartFrameRef.current = null;
       if (controller.signal.aborted) return;
@@ -167,9 +164,6 @@ export default function Chat() {
             ));
           });
         },
-        onThinking: (thinking) => {
-          if (replyControllerRef.current === controller) setReplyThinking(thinking);
-        },
       }).then((completed) => {
         if (!completed || replyControllerRef.current !== controller) return;
         if (replyRenderFrameRef.current !== null) {
@@ -180,7 +174,6 @@ export default function Chat() {
         replyControllerRef.current = null;
         replyMessageIdRef.current = null;
         setReplyTyping(false);
-        setReplyThinking(false);
         setMessages((previous) => previous.map((message) =>
           message.id === messageId ? { ...message, content: text, isTyping: false } : message
         ));
@@ -196,7 +189,6 @@ export default function Chat() {
         replyControllerRef.current = null;
         replyMessageIdRef.current = null;
         setReplyTyping(false);
-        setReplyThinking(false);
         setMessages((previous) => previous.map((message) =>
           message.id === messageId
             ? {
@@ -869,13 +861,16 @@ export default function Chat() {
                   retryDisabled={sending}
                 />
               )}
-              {!loading && (activeJobId || replyTyping || sending) && (
+              {/* Typing avatar lifecycle: idle -> ask -> typing -> answer -> idle.
+                  Mounted only while a job/send is actually running; the moment
+                  the answer lands (applyJobResult + sending/activeJob cleared)
+                  it unmounts immediately — it must not linger through the
+                  reply typewriter reveal (replyTyping). */}
+              {!loading && (activeJobId || sending) && (
                 <div className="mt-6">
                   <JobProgress
                     message={jobProgress}
-                    steps={replyTyping ? [] : jobSteps}
-                    typing={replyTyping}
-                    thinking={replyThinking}
+                    steps={jobSteps}
                     canStop={Boolean(activeJobId)}
                     onStop={cancelActiveJob}
                     showAvatar={bizBuddyEnabled}

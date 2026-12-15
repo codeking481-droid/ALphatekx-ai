@@ -281,8 +281,21 @@ button, a, summary { -webkit-tap-highlight-color: transparent; }
   30% { opacity: 1; transform: translateY(-2px) scale(1.12); }
 }
 
+/* Idle Biz: still poster, gentle breathing only — never typing before
+   the owner asks. The typing video mounts only while a job is active. */
+.biz-avatar-idle {
+  animation: biz-avatar-breathe 4.8s ease-in-out infinite;
+  transform-origin: 50% 62%;
+  will-change: transform;
+}
+@keyframes biz-avatar-breathe {
+  0%, 100% { transform: scale(1) translateY(0); }
+  50% { transform: scale(1.018) translateY(-0.6%); }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .biz-typing-dots i { animation: none; }
+  .biz-avatar-idle { animation: none; }
 }
 
 /* ---- Screen-fit foundation: fluid dvh scaling so home fits one screen ---- */

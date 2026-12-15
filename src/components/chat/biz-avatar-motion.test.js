@@ -47,11 +47,47 @@ test("typing + hero avatar assets exist, muted-sized for the web", () => {
 
 test("typing badge and heroes use the animated avatar, not the old still", () => {
   const read = (path) => readFileSync(new URL(path, import.meta.url), "utf8");
-  assert.match(read("./JobProgress.jsx"), /BizAnimatedAvatar variant="typing"/);
+  assert.match(read("./JobProgress.jsx"), /BizAnimatedAvatar variant="typing" active/);
   assert.match(read("./ChatWelcome.jsx"), /BizAnimatedAvatar variant="hero"/);
   assert.match(read("../../pages/GuestChat.jsx"), /BizAnimatedAvatar variant="hero"/);
   const component = read("./BizAnimatedAvatar.jsx");
   for (const token of ["muted", "loop", "playsInline", "visibilitychange", "IntersectionObserver"]) {
     assert.ok(component.includes(token), `avatar must handle ${token}`);
   }
+});
+
+test("idle correction: hero never types before the owner asks", () => {
+  const read = (path) => readFileSync(new URL(path, import.meta.url), "utf8");
+  const component = read("./BizAnimatedAvatar.jsx");
+  // Active is opt-in and defaults off; idle renders the poster img and
+  // mounts no <video>, so nothing autoplays or preloads on entry.
+  assert.match(component, /active = false/);
+  assert.match(component, /if \(!active \|\| !animate \|\| failed\)/);
+  assert.ok(component.includes("biz-avatar-idle"), "idle poster gets breathing class");
+  // Home + guest heroes must not pass active (idle on entry).
+  for (const hero of [read("./ChatWelcome.jsx"), read("../../pages/GuestChat.jsx")]) {
+    assert.doesNotMatch(hero, /BizAnimatedAvatar[^>]*\bactive\b/);
+  }
+  // Typing animation is gated to the active job progress badge only.
+  assert.match(read("./JobProgress.jsx"), /variant="typing" active/);
+  // Idle breathing is CSS-only and respects reduced motion.
+  const css = read("../../index.css");
+  assert.match(css, /\.biz-avatar-idle\s*\{[^}]*animation: biz-avatar-breathe/);
+  assert.match(css, /\.biz-typing-dots i \{ animation: none; \}\s*\.biz-avatar-idle \{ animation: none; \}/);
+});
+
+test("lifecycle: idle -> ask -> typing -> answer -> stop immediately", () => {
+  const read = (path) => readFileSync(new URL(path, import.meta.url), "utf8");
+  const chat = read("../../pages/Chat.jsx");
+  // Typing/progress mounts only while a job/send is running...
+  assert.match(chat, /\{!loading && \(activeJobId \|\| sending\) && \(/);
+  // ...and never lingers through the reply typewriter reveal.
+  assert.doesNotMatch(chat, /activeJobId \|\| replyTyping/);
+  // Answer application clears the running flags in the same flow.
+  assert.match(chat, /applyJobResult\(assistantId, job\);\s*setActiveJobId\(null\);/);
+  assert.match(chat, /setJobProgress\(""\);\s*setJobSteps\(\[\]\);\s*activePollRef\.current = null;\s*setSending\(false\);/);
+  // Guest: loading typing row is replaced by the answer (loading:false).
+  const guest = read("../../pages/GuestChat.jsx");
+  assert.match(guest, /content: response\.reply, results: response\.results, loading: false/);
+  assert.match(guest, /message\.loading \? \(\s*<TypingIndicator/);
 });

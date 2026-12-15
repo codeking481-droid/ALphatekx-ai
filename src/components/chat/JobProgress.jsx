@@ -15,7 +15,7 @@ export function BizTypingAvatar({ className = "h-12 w-12 sm:h-14 sm:w-14" }) {
         className
       )}
     >
-      <BizAnimatedAvatar variant="typing" className="h-full w-full object-cover" />
+      <BizAnimatedAvatar variant="typing" active className="h-full w-full object-cover" />
     </span>
   );
 }
