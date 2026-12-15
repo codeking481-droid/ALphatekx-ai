@@ -72,6 +72,7 @@ export async function generateLinkedInDrafts({
         content: `Return exactly this JSON shape: {"drafts":[{"text":"..."}]}. Platform: LinkedIn\nTopic: ${JSON.stringify(cleanTopic)}\nNumber of distinct drafts: ${batchCount}`,
       },
     ]
+    const collected = []
     for (let attempt = 0; attempt < 3; attempt += 1) {
       const messages = attempt === 0 ? baseMessages : [
         baseMessages[0],
@@ -86,10 +87,12 @@ export async function generateLinkedInDrafts({
       }
       const drafts = parseDrafts(completion.result?.text)
       log('info', 'linkedin.draft.batch_checked', { requestId, batchIndex, attempt, provider: completion.provider.id, draftCount: drafts?.length ?? 0, textChars: completion.result?.text?.length ?? 0, wordCounts: (drafts || []).map((d) => typeof d === 'string' ? (d.match(/\b[\w'-]+\b/g) || []).length : 0), checks: (drafts || []).map((d) => typeof d === 'string' ? { pidgin: hasPidginMarkers(d), leak: hasInternalLinkedInDraftLeak(d), complete: isCompleteLinkedInDraft(d, cleanTopic), hashtags: hasRelevantHashtags(d) } : null) })
-      if (drafts && drafts.length === batchCount &&
-        drafts.every((d) => typeof d === 'string' && !hasPidginMarkers(d) &&
+      for (const d of drafts || []) {
+        if (typeof d === 'string' && !hasPidginMarkers(d) &&
           !hasInternalLinkedInDraftLeak(d) && isCompleteLinkedInDraft(d, cleanTopic) &&
-          hasRelevantHashtags(d))) return drafts
+          hasRelevantHashtags(d) && !collected.includes(d)) collected.push(d)
+      }
+      if (collected.length >= batchCount) return collected.slice(0, batchCount)
     }
     throw new Error('A clean, complete LinkedIn draft could not be generated; no approval was created. Please retry.')
   }
