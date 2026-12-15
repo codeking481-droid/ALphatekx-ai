@@ -1,5 +1,4 @@
 import { pool } from '../db/pool.js'
-import { mailConfiguration } from './mail.js'
 
 export function adminEmails(env = process.env) {
   return new Set(String(env.ADMIN_EMAILS || '').split(',').map((item) => item.trim().toLowerCase()).filter(Boolean))
@@ -41,7 +40,6 @@ export function accountAccess(user) {
 
 export function publicAccountStatus(user) {
   const access = accountAccess(user)
-  const mail = mailConfiguration()
   return {
     user: user ? {
       id: user.id,
@@ -53,7 +51,7 @@ export function publicAccountStatus(user) {
       ageConfirmed18At: user.ageConfirmed18At || null,
     } : null,
     ...access,
-    mailConfigured: mail.configured,
-    mailProvider: mail.provider,
+    authMethod: 'google',
+    googleOnly: true,
   }
 }

@@ -150,19 +150,11 @@ export const api = {
       if (!session?.user) throw Object.assign(new Error('Authentication required'), { status: 401 })
       return { ...session.user, full_name: session.user.name }
     },
-    signIn: ({ email, password }) => request('/api/auth/sign-in/email', { method: 'POST', body: { email, password } }),
-    signUp: ({ name, email, password }) => request('/api/auth/sign-up/email', { method: 'POST', body: { name, email, password } }),
     signOut: () => request('/api/auth/sign-out', { method: 'POST', body: {} }),
-    requestPasswordReset: ({ email, redirectTo }) => request('/api/auth/request-password-reset', { method: 'POST', body: { email, redirectTo } }),
-    resetPassword: ({ newPassword, token }) => request('/api/auth/reset-password', { method: 'POST', body: { newPassword, token } }),
     updateProfile: (fullName) => request('/api/profile', { method: 'PATCH', body: { full_name: fullName } }),
     signInSocial: ({ provider, callbackURL }) => request('/api/auth/sign-in/social', { method: 'POST', body: { provider, callbackURL } }),
-    verifyTotp: (code) => request('/api/auth/two-factor/verify-totp', { method: 'POST', body: { code } }),
-    sendVerificationOtp: ({ email }) => request('/api/auth/email-otp/send-verification-otp', { method: 'POST', body: { email, type: 'email-verification' } }),
-    verifyEmailOtp: ({ email, otp }) => request('/api/auth/email-otp/verify-email', { method: 'POST', body: { email, otp } }),
     accountStatus: () => request('/api/account/status'),
     confirmAge18: () => request('/api/account/age-confirmation', { method: 'POST', body: { confirmed18: true } }),
-    enableTotp: (password) => request('/api/auth/two-factor/enable', { method: 'POST', body: { password } }),
   },
   ads: {
     serve: ({ answerKey, contextHint, sensitive }) => request('/api/ads/serve', { method: 'POST', body: { answerKey, contextHint, sensitive } }),

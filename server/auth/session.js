@@ -23,7 +23,7 @@ export function createRequireUser(
       req.accountAccess = access
       if (!allowUnverified && access.verificationRequired) {
         return res.status(403).json({
-          error: 'Verify your email before entering Biz. Enter the 6-digit code sent to your inbox.',
+          error: 'Continue with the same verified Google email to link and enter Biz.',
           code: 'email_verification_required',
           emailVerified: false,
           grandfathered: false,
@@ -43,7 +43,7 @@ export function requireVerifiedUser(req, res, next) {
   if (!req.user?.id) return res.status(401).json({ error: 'Authentication required', code: 'authentication_required' })
   if (!req.user.emailVerified) {
     return res.status(403).json({
-      error: 'Verify your email first. Advertiser and admin actions need a proven inbox.',
+      error: 'Link a verified Google account first. Advertiser and admin actions need proven identity.',
       code: 'email_verification_required',
     })
   }

@@ -57,54 +57,64 @@ function mockRes() {
   }
 }
 
-test('auth guard blocks disposable sign-up before Better Auth handler', async () => {
+test('Google-only guard blocks every email, password, OTP, reset, and MFA route', async () => {
   let handled = false
   const guard = createAuthGuard({
-    handler: async () => { handled = true; return new Response('{}', { status: 200 }) },
-    validateReal: (email) => validateRealEmail(email, { lookupMx: mxOk }),
-    mailStatus: () => ({ configured: true, provider: 'resend' }),
+    handler: async () => { handled = true; return Response.json({ ok: true }) },
+    trustedOrigins: ['https://biz.example'],
   })
-  const res = mockRes()
-  await guard(mockReq({ path: '/api/auth/sign-up/email', body: { email: 'x@mailinator.com', password: 'long-password' } }), res, (e) => { throw e })
-  assert.equal(res.statusCode, 400)
-  assert.equal(res.body.code, 'disposable_email')
+  for (const path of [
+    '/api/auth/sign-up/email',
+    '/api/auth/sign-in/email',
+    '/api/auth/sign-in/email-otp',
+    '/api/auth/email-otp/send-verification-otp',
+    '/api/auth/email-otp/verify-email',
+    '/api/auth/request-password-reset',
+    '/api/auth/reset-password',
+    '/api/auth/verify-email',
+    '/api/auth/send-verification-email',
+    '/api/auth/change-email',
+    '/api/auth/change-password',
+    '/api/auth/set-password',
+    '/api/auth/two-factor/enable',
+    '/api/auth/callback/github',
+  ]) {
+    const res = mockRes()
+    await guard(mockReq({ path, body: { email: 'person@gmail.com', password: 'long-password', otp: '123456' } }), res, (e) => { throw e })
+    assert.equal(res.statusCode, 404, path)
+    assert.equal(res.body.code, 'google_only_auth', path)
+  }
   assert.equal(handled, false)
 })
 
-test('auth guard normalizes email and proxies verified request', async () => {
-  let seen
+test('Google-only guard allows only Google social sign-in with a trusted callback', async () => {
+  const seen = []
   const guard = createAuthGuard({
-    handler: async (request) => { seen = await request.json(); return Response.json({ ok: true }) },
-    validateReal: (email) => validateRealEmail(email, { lookupMx: mxOk }),
-    mailStatus: () => ({ configured: true, provider: 'resend' }),
+    handler: async (request) => { seen.push(await request.json()); return Response.json({ url: 'https://accounts.google.com/o/oauth2/v2/auth' }) },
+    trustedOrigins: ['https://biz.example'],
   })
-  const res = mockRes()
-  await guard(mockReq({ path: '/api/auth/sign-up/email', body: { email: ' Person@Gmail.com ', password: 'long-password' } }), res, (e) => { throw e })
-  assert.equal(res.statusCode, 200)
-  assert.equal(seen.email, 'person@gmail.com')
+  const ok = mockRes()
+  await guard(mockReq({
+    path: '/api/auth/sign-in/social',
+    body: { provider: 'google', callbackURL: 'https://biz.example/projects' },
+  }), ok, (e) => { throw e })
+  assert.equal(ok.statusCode, 200)
+  assert.equal(seen[0].provider, 'google')
+
+  for (const body of [
+    { provider: 'github', callbackURL: 'https://biz.example/' },
+    { provider: 'google', callbackURL: 'https://evil.example/' },
+  ]) {
+    const res = mockRes()
+    await guard(mockReq({ path: '/api/auth/sign-in/social', body, ip: JSON.stringify(body) }), res, (e) => { throw e })
+    assert.ok([400, 404].includes(res.statusCode))
+  }
+  assert.equal(seen.length, 1)
 })
 
-test('OTP resend is enumeration-safe when mail is missing and rate limited', async () => {
-  const guard = createAuthGuard({
-    handler: async () => Response.json({ success: true }),
-    validateReal: (email) => validateRealEmail(email, { lookupMx: mxOk }),
-    mailStatus: () => ({ configured: false, provider: null }),
-  })
-  for (const email of ['exists@gmail.com', 'missing@gmail.com']) {
-    const res = mockRes()
-    await guard(mockReq({ path: '/api/auth/email-otp/send-verification-otp', body: { email, type: 'email-verification' }, ip: email }), res, (e) => { throw e })
-    assert.equal(res.statusCode, 503)
-    assert.equal(res.body.code, 'email_sending_not_configured')
-  }
+test('Google sign-in guard is rate limited', async () => {
   const check = createAuthRateLimiter({ now: () => 1000 })
   assert.equal(check('k', 2, 1000).allowed, true)
   assert.equal(check('k', 2, 1000).allowed, true)
   assert.equal(check('k', 2, 1000).allowed, false)
-})
-
-test('unused OTP sign-in surface is blocked', async () => {
-  const guard = createAuthGuard({ handler: async () => Response.json({ ok: true }) })
-  const res = mockRes()
-  await guard(mockReq({ path: '/api/auth/sign-in/email-otp', body: { email: 'a@gmail.com', otp: '123456' } }), res, (e) => { throw e })
-  assert.equal(res.statusCode, 404)
 })

@@ -1,25 +1,21 @@
 import { createHash } from 'node:crypto'
-import { normalizeEmail, validateEmailSyntax, validateRealEmail } from './email-validation.js'
-import { mailConfiguration } from './mail.js'
+import { config } from '../config.js'
 
-const BLOCKED_PATHS = new Set([
+const BLOCKED_PREFIXES = [
+  '/api/auth/sign-in/email',
+  '/api/auth/sign-up/email',
   '/api/auth/sign-in/email-otp',
-  '/api/auth/email-otp/request-password-reset',
-  '/api/auth/forget-password/email-otp',
-  '/api/auth/email-otp/reset-password',
-  '/api/auth/email-otp/request-email-change',
-  '/api/auth/email-otp/change-email',
-  '/api/auth/email-otp/check-verification-otp',
-])
-
-const POLICIES = new Map([
-  ['/api/auth/sign-up/email', { limit: 8, windowMs: 60 * 60_000, validate: 'real' }],
-  ['/api/auth/sign-in/email', { limit: 20, windowMs: 15 * 60_000, validate: 'syntax-generic' }],
-  ['/api/auth/email-otp/send-verification-otp', { limit: 6, windowMs: 15 * 60_000, validate: 'real', needsMail: true }],
-  ['/api/auth/email-otp/verify-email', { limit: 15, windowMs: 15 * 60_000, validate: 'syntax' }],
-  ['/api/auth/request-password-reset', { limit: 6, windowMs: 60 * 60_000, validate: 'syntax', needsMail: true }],
-  ['/api/auth/reset-password', { limit: 10, windowMs: 15 * 60_000, validate: 'none' }],
-])
+  '/api/auth/email-otp/',
+  '/api/auth/forget-password',
+  '/api/auth/request-password-reset',
+  '/api/auth/reset-password',
+  '/api/auth/verify-email',
+  '/api/auth/send-verification-email',
+  '/api/auth/change-email',
+  '/api/auth/change-password',
+  '/api/auth/set-password',
+  '/api/auth/two-factor/',
+]
 
 export function hashIdentifier(value) {
   return createHash('sha256').update(String(value || '')).digest('hex')
@@ -69,68 +65,49 @@ function sendJson(res, status, body, headers = {}) {
 
 export function createAuthGuard({
   handler,
-  validateReal = validateRealEmail,
-  mailStatus = mailConfiguration,
   rateCheck = createAuthRateLimiter(),
+  trustedOrigins = config.trustedOrigins,
 } = {}) {
   if (typeof handler !== 'function') throw new TypeError('Auth guard requires a handler.')
   return async function authGuard(req, res, next) {
     try {
       const path = String(req.path || req.url || '').split('?')[0]
-      if (BLOCKED_PATHS.has(path)) {
-        return sendJson(res, 404, { error: 'Not found.', code: 'not_found' })
+      if (BLOCKED_PREFIXES.some((prefix) => path === prefix || path.startsWith(prefix))) {
+        return sendJson(res, 404, {
+          error: 'Biz accounts use Continue with Google only.',
+          code: 'google_only_auth',
+        })
       }
       const rawBody = await readBody(req)
-      let body = null
-      let outboundBody = rawBody
-      const policy = req.method === 'POST' ? POLICIES.get(path) : null
-      if (policy) {
+      if (req.method === 'POST' && path === '/api/auth/sign-in/social') {
+        let body
         try { body = rawBody?.length ? JSON.parse(rawBody.toString('utf8')) : {} } catch {
           return sendJson(res, 400, { error: 'Invalid request.', code: 'invalid_request' })
         }
-        const email = normalizeEmail(body?.email)
+        if (body.provider !== 'google') {
+          return sendJson(res, 404, { error: 'Biz accounts use Continue with Google only.', code: 'google_only_auth' })
+        }
+        if (body.callbackURL) {
+          let callback
+          try { callback = new URL(body.callbackURL) } catch {
+            return sendJson(res, 400, { error: 'Invalid callback URL.', code: 'invalid_callback_url' })
+          }
+          if (!trustedOrigins.includes(callback.origin)) {
+            return sendJson(res, 400, { error: 'Invalid callback URL.', code: 'invalid_callback_url' })
+          }
+        }
         const ip = req.ip || req.socket?.remoteAddress || 'unknown'
-        const keys = [
-          `${path}:ip:${hashIdentifier(ip)}`,
-          ...(email ? [`${path}:email:${hashIdentifier(email)}`] : []),
-        ]
-        for (const key of keys) {
-          const result = rateCheck(key, policy.limit, policy.windowMs)
-          if (!result.allowed) {
-            return sendJson(res, 429, {
-              error: 'Too many attempts. Wait a moment, then try again.',
-              code: 'auth_rate_limited',
-              retryAfterSeconds: result.retryAfterSeconds,
-            }, { 'Retry-After': String(result.retryAfterSeconds) })
-          }
+        const result = rateCheck(`google-sign-in:ip:${hashIdentifier(ip)}`, 30, 15 * 60_000)
+        if (!result.allowed) {
+          return sendJson(res, 429, {
+            error: 'Too many attempts. Wait a moment, then try again.',
+            code: 'auth_rate_limited',
+            retryAfterSeconds: result.retryAfterSeconds,
+          }, { 'Retry-After': String(result.retryAfterSeconds) })
         }
-        if (policy.needsMail && !mailStatus().configured) {
-          return sendJson(res, 503, {
-            error: 'Email sending is not configured on this Biz server yet. No code was sent and no email was verified.',
-            code: 'email_sending_not_configured',
-          })
-        }
-        if (policy.validate === 'real') {
-          const checked = await validateReal(email)
-          if (!checked.ok) return sendJson(res, 400, { error: checked.message, code: checked.code })
-          body.email = checked.email
-        } else if (policy.validate === 'syntax' || policy.validate === 'syntax-generic') {
-          const checked = validateEmailSyntax(email)
-          if (!checked.ok) {
-            if (policy.validate === 'syntax-generic') {
-              return sendJson(res, 401, { error: 'Invalid email or password.', code: 'invalid_credentials' })
-            }
-            return sendJson(res, 400, { error: checked.message, code: checked.code })
-          }
-          body.email = checked.email
-        }
-        if (path === '/api/auth/email-otp/send-verification-otp' && body.type !== 'email-verification') {
-          return sendJson(res, 400, { error: 'Invalid verification request.', code: 'invalid_request' })
-        }
-        if (path === '/api/auth/email-otp/verify-email' && !/^\d{6}$/.test(String(body.otp || ''))) {
-          return sendJson(res, 400, { error: 'Enter the 6-digit code from your email.', code: 'invalid_otp' })
-        }
-        outboundBody = Buffer.from(JSON.stringify(body))
+      }
+      if (path.startsWith('/api/auth/callback/') && path !== '/api/auth/callback/google') {
+        return sendJson(res, 404, { error: 'Biz accounts use Continue with Google only.', code: 'google_only_auth' })
       }
 
       const protocol = req.protocol || 'http'
@@ -142,11 +119,11 @@ export function createAuthGuard({
         if (Array.isArray(value)) value.forEach((item) => headers.append(key, item))
         else headers.set(key, value)
       }
-      if (outboundBody?.length && !headers.has('content-type')) headers.set('content-type', 'application/json')
+      if (rawBody?.length && !headers.has('content-type')) headers.set('content-type', 'application/json')
       const response = await handler(new Request(url, {
         method: req.method,
         headers,
-        body: outboundBody?.length ? outboundBody : undefined,
+        body: rawBody?.length ? rawBody : undefined,
         redirect: 'manual',
       }))
       res.status(response.status)

@@ -327,7 +327,7 @@ export const GAUNTLET_CASES = [
     },
   },
   {
-    name: 'real-email gate blocks nonsense and new unverified, grandfather stays in', klass: 'auth',
+    name: 'Google-only gate: unverified blocked, grandfather stays in, verified Google opens', klass: 'auth',
     run: () => !validateEmailSyntax('x@mailinator.com').ok &&
       accountAccess({ emailVerified: false }).verificationRequired === true &&
       accountAccess({ emailVerified: false, authGrandfatheredAt: new Date() }).verificationRequired === false &&

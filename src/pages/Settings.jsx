@@ -1495,10 +1495,8 @@ export default function Settings() {
         </Link>
       </Section>
 
-      <Section title="Security" description="Add a time-based authenticator for sign-in verification.">
-        <Link to="/mfa" className="text-[13px] font-medium text-primary hover:underline">
-          Manage two-factor authentication
-        </Link>
+      <Section title="Security" description="Biz full accounts use a Google-verified email only.">
+        <p className="text-[13px] text-muted-foreground">Signed in securely with Google. No Biz password to remember or leak.</p>
       </Section>
 
       <Section title="Account" description="Sign out of Biz on this device.">

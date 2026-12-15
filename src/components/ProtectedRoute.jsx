@@ -9,7 +9,7 @@ const DefaultFallback = () => (
 );
 
 export default function ProtectedRoute({ fallback = <DefaultFallback />, unauthenticatedElement }) {
-  const { isAuthenticated, isLoadingAuth, authChecked, checkUserAuth, verificationRequired, user } = useAuth();
+  const { isAuthenticated, isLoadingAuth, authChecked, checkUserAuth, verificationRequired } = useAuth();
   const location = useLocation();
 
   useEffect(() => {
@@ -26,8 +26,7 @@ export default function ProtectedRoute({ fallback = <DefaultFallback />, unauthe
     return unauthenticatedElement;
   }
   if (verificationRequired) {
-    const email = user?.email ? `?email=${encodeURIComponent(user.email)}` : '';
-    return <Navigate to={`/verify-email${email}`} replace state={{ from: location.pathname }} />;
+    return <Navigate to="/login?verify=google" replace state={{ from: location.pathname }} />;
   }
 
   return <Outlet />;

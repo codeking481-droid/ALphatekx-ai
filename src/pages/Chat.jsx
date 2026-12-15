@@ -856,12 +856,12 @@ export default function Chat() {
                   <p className="text-[15px] font-semibold leading-tight text-foreground">Biz</p>
                   <p className="truncate text-[13px] leading-tight text-muted-foreground">
                     {bizWorking ? "Typing…" : accountStatus?.verificationPrompt && accountStatus?.grandfathered
-                      ? "Here with you · please verify your email when you can"
+                      ? "Here with you · link Google to verify this account"
                       : "Here with you"}
                   </p>
                 </div>
                 {accountStatus?.verificationPrompt && accountStatus?.grandfathered && (
-                  <a href={`/verify-email?email=${encodeURIComponent(user?.email || "")}`} className="ml-auto shrink-0 rounded-full border border-primary/35 px-3 py-1.5 text-xs font-semibold text-primary hover:bg-primary/10">Verify email</a>
+                  <a href="/login?verify=google" className="ml-auto shrink-0 rounded-full border border-primary/35 px-3 py-1.5 text-xs font-semibold text-primary hover:bg-primary/10">Link Google</a>
                 )}
               </div>
               {loading ? (
