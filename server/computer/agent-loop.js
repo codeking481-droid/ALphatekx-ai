@@ -160,10 +160,17 @@ export async function extractObservation(page) {
           node.getAttribute('aria-label') || node.getAttribute('placeholder') ||
           node.getAttribute('title') || (kind === 'dropdown' || kind === 'textbox' || kind === 'searchbox' ? '' : node.innerText || ''),
         ) || clean(node.getAttribute('name')) || clean(node.id) || kind
+        // Stable selector so typing can focus the field directly: banners
+        // and overlays cover coordinate clicks (Wikipedia donation banner
+        // covered its search box, gauntlet 2026-12-16) but focus still lands.
+        const selector = node.id ? `#${CSS.escape(node.id)}`
+          : node.getAttribute('name') ? `${tag}[name="${CSS.escape(node.getAttribute('name'))}"]`
+          : ''
         elements.push({
           index: elements.length,
           tag,
           kind,
+          selector,
           role: node.getAttribute('role') || kind,
           name,
           sensitive,
@@ -412,11 +419,14 @@ export async function runAgentLoop({
       const approved = await control.requestApproval(action, element, approvalTimeoutMs)
       if (interrupted()) return finish('stopped', 'Stopped by the owner. The pending action was not taken.')
       if (!approved) {
+        // Owner said no: stop honestly. Replanning let the planner propose
+        // the same consequential outcome another way (Submit rejected ->
+        // press Enter -> another 120s approval wait, gauntlet 2026-12-16).
         rejectedKeys.add(`${action.action}:${label}`)
-        history.push({ action: action.action, label, verified: false, note: 'owner rejected or approval timed out; do not propose this again' })
+        history.push({ action: action.action, label, verified: false, note: 'owner rejected; task ended needs_user' })
         steps.push(`Not taken (rejected): ${action.action} "${label}"`)
-        await emit(`Skipped "${label}" — not approved. Biz is replanning.`)
-        continue
+        await emit(`Skipped "${label}" — not approved.`)
+        return finish('needs_user', `You rejected ${action.action} "${label}", so Biz stopped there and did not try another way around it. Tell Biz what to do instead.`)
       }
       steps.push(`Approved: ${action.action} "${label}"`)
     }
@@ -500,7 +510,13 @@ async function executeAction(page, action, element, { showCursor, navigate }) {
       await page.mouse.move(element.x, element.y, { steps: 10 }).catch(() => {})
     }
     await sleep(180)
-    await page.mouse.click(element.x, element.y)
+    if (action.action === 'type' && element.selector && typeof page.focus === 'function') {
+      // Focus beats coordinate click when an overlay covers the field.
+      const focused = await page.focus(element.selector).then(() => true).catch(() => false)
+      if (!focused) await page.mouse.click(element.x, element.y)
+    } else {
+      await page.mouse.click(element.x, element.y)
+    }
     if (action.action === 'type') {
       await sleep(150)
       if (typeof page.keyboard?.press === 'function') {
