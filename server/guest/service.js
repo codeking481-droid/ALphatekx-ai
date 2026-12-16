@@ -260,7 +260,7 @@ export function createGuestService({
           requestId,
           database,
         })
-        if (completion.provider?.id === 'local-fallback') {
+        if (completion.provider?.id === 'local-fallback' && !completion.deterministic) {
           throw new Error('No configured AI provider is available for guest chat.')
         }
         return { reply: completion.reply, results: {} }

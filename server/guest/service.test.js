@@ -54,6 +54,12 @@ test('guest Biz answers its name directly without calling a provider', async () 
   assert.deepEqual(result.results, {})
 })
 
+test('guest greeting answers deterministically without a provider', async () => {
+  const guest = createGuestService({ registry: { list: () => [], get: () => null } })
+  const result = await guest.processMessage({ message: 'hi' })
+  assert.match(result.reply, /how can I help/i)
+})
+
 test('guest general chat uses the shared Biz response core with guest-only limitations', async () => {
   const requests = []
   const provider = {

@@ -214,6 +214,7 @@ export async function invokeFallbackChain(registry, preferredProvider, messages,
       provider: localFallbackProvider,
       result: { text: localConversation, toolCalls: [], usage: null, model: null },
       fallbackUsed: true,
+      deterministic: true,
       fallbackTrace: [{ name: 'Local fallback', provider: 'local-fallback', status: 'local', upstreamStatus: null }],
     }
   }
