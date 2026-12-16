@@ -158,7 +158,7 @@ test('short draft retry tells the model the rejected word count', async () => {
   })
   assert.equal(drafts.length, 1)
   assert.match(prompts[1], /too short \(\d+ words\)/)
-  assert.match(prompts[1], /at least 170 words/)
+  assert.match(prompts[1], /at least 130 words/)
 })
 
 test('partial valid drafts are preserved instead of discarded (5/7 class)', async () => {
