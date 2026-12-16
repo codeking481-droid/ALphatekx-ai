@@ -756,12 +756,10 @@ test('Biz Computer browser requests route directly to the approval-gated browser
     assert.equal(database.state.toolExecutions[0].toolId, 'biz_browser_browse')
     assert.equal(database.state.toolExecutions[0].input.topic, 'Dreamina AI')
     assert.doesNotMatch(result.reply, /My Laptop|does not support desktop-type browsing/i)
-    const bizComputerInstruction = mockRegistry.calls
-      .flatMap(({ messages }) => messages)
-      .find(({ role, content }) => role === 'system' && content.includes('Computer mode is Biz Computer'))
-    assert.match(bizComputerInstruction.content, /You CAN browse the public web using biz_browser_browse/)
-    assert.match(bizComputerInstruction.content, /never refuse browsing/i)
-    assert.doesNotMatch(bizComputerInstruction.content, /should switch to My Laptop|requires the My Laptop mode/i)
+    // Deterministic browser intent bypasses the LLM objective call
+    // entirely (38s live, gauntlet 2026-12-16): no provider call at all
+    // before the approval-gated tool.
+    assert.equal(mockRegistry.calls.length, 0)
     assert.equal(executions, 0)
   } finally {
     unregisterBrowser()
@@ -912,6 +910,36 @@ test('Biz Computer sends bare domains directly to the browser and routes follow-
     assert.equal(followUp.execution.status, 'awaiting_approval')
     assert.equal(actionDatabase.state.toolExecutions[0].input.action, 'click')
     assert.equal(actionDatabase.state.toolExecutions[0].input.target, 'login')
+  } finally {
+    unregisterBrowser()
+  }
+})
+
+test('multi-step browser goal routes to live agent task, pricing stays plain open', async () => {
+  const unregisterBrowser = registerTool({
+    id: 'biz_browser_browse',
+    name: 'Browse with Biz Computer',
+    description: 'Browse and interact with public websites in Biz Computer.',
+    inputSchema: { type: 'object', properties: { topic: { type: 'string' }, url: { type: 'string' }, action: { type: 'string' }, goal: { type: 'string' }, search_text: { type: 'string' } }, additionalProperties: false },
+    permissions: ['tool:approved'],
+    requiresApproval: true,
+    validate: (input) => typeof input?.topic === 'string' && (!input.action || ['open', 'task'].includes(input.action)),
+    execute: async () => ({ accepted: true }),
+  })
+  try {
+    for (const [message, action, goalPart] of [
+      ['Open wikipedia.org and search for Python, then open the Python programming language article and tell me the first sentence.', 'task', 'search for Python'],
+      ['Open wikipedia.org, type Ada Lovelace into the search box but do NOT submit or press enter. Report exactly what is typed in the box.', 'task', 'type Ada Lovelace'],
+      ['Open httpbin.org/forms/post, type Gauntlet Tester into the customer name field, then click the Submit button.', 'task', 'click the Submit'],
+      ['Open muse.ai and tell me pricing.', undefined, null],
+    ]) {
+      const database = createDatabase()
+      const { registry } = createRegistry()
+      const result = await request({ database, registry, computerMode: 'biz', message })
+      assert.equal(result.execution.status, 'awaiting_approval', message)
+      assert.equal(database.state.toolExecutions[0].input.action, action, message)
+      if (goalPart) assert.match(database.state.toolExecutions[0].input.goal, new RegExp(goalPart), message)
+    }
   } finally {
     unregisterBrowser()
   }

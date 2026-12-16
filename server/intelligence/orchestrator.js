@@ -794,6 +794,17 @@ export async function processChatRequest({
         fallbackUsed: false,
         objectiveFallback: false,
       }
+    : bizBrowserIntent?.topic
+    ? {
+        // Deterministic browser intent: no LLM objective call (it cost
+        // ~38s live before the browser even opened, gauntlet 2026-12-16).
+        objective: createDirectResponseObjective(intentMessage),
+        provider,
+        model: provider.model,
+        usage: null,
+        fallbackUsed: false,
+        objectiveFallback: false,
+      }
     : linkedinPostIntent
     ? {
         objective: createLinkedInPostObjective({
@@ -2696,6 +2707,29 @@ function matchRequestedMcpTools(message, tools) {
   return matchToolsByIntent(message, tools).matches
 }
 
+// Multi-step goal after the domain ("open wikipedia.org and search for
+// Python, then open the article") routes to the live agent task loop.
+// Fountain fix (gauntlet 2026-12-16): planner.js had this extraction but
+// the chat path uses these parsers, which dropped the goal and plain-
+// opened the homepage — owner would have tested nonsense.
+function extractBrowserAgentGoal(message) {
+  if (typeof message !== 'string') return null
+  const domain = /\b(?:https?:\/\/)?(?:[a-z0-9-]+\.)+[a-z]{2,}(?:\/[^\s,;!?]*)?/i.exec(message)
+  if (!domain) return null
+  const rest = message.slice(domain.index + domain[0].length).trim()
+  const goalMatch = rest.match(/^(?:and\s+then\s+|and\s+|then\s+|,\s*)(.+)$/is)
+  if (!goalMatch) return null
+  const goal = goalMatch[1].trim()
+  if (!/\b(search|find|look|click|fill|type|scroll|open|submit|select|choose|navigate|go to|read|report|summari[sz]e)\b/i.test(goal)) return null
+  if (/^(?:tell|show)\s+me\b/i.test(goal)) return null
+  return goal.replace(/[.!]+$/, '').slice(0, 500)
+}
+function withBrowserAgentGoal(intent, message) {
+  if (!intent || intent.action !== 'open' || !intent.topic) return intent
+  const goal = extractBrowserAgentGoal(message)
+  return goal ? { ...intent, action: 'task', goal } : intent
+}
+
 function parseBizBrowserRequest(message) {
   if (typeof message !== 'string') return null
   const cleaned = message.trim()
@@ -2736,12 +2770,13 @@ function parseBizBrowserRequest(message) {
     .replace(/[.!?;,\s]+$/g, '')
     .trim()
   if (!topic) return { action: 'open', topic: null, url: null }
-  return {
+  const domainTopic = topic.match(/^(?:https?:\/\/)?(?:[a-z0-9-]+\.)+[a-z]{2,}(?:\/[^\s,;!?]*)?/i)?.[0] || topic
+  return withBrowserAgentGoal({
     action: 'open',
-    topic: topic.slice(0, 400),
-    ...(normalizeBizBrowserUrl(topic) ? { url: normalizeBizBrowserUrl(topic) } : {}),
+    topic: domainTopic.slice(0, 400),
+    ...(normalizeBizBrowserUrl(domainTopic) ? { url: normalizeBizBrowserUrl(domainTopic) } : {}),
     ...(getBrowserSearchText(cleaned) ? { searchText: getBrowserSearchText(cleaned) } : {}),
-  }
+  }, cleaned)
 }
 
 function isPublicWebsiteRequest(message) {
@@ -2758,12 +2793,12 @@ function parsePublicWebsiteDomainRequest(message) {
   if (!match) return null
   const topic = match[1].replace(/[).]+$/g, '')
   const url = normalizeBizBrowserUrl(topic)
-  return url ? {
+  return url ? withBrowserAgentGoal({
     action: 'open',
     topic,
     url,
     ...(getBrowserSearchText(message) ? { searchText: getBrowserSearchText(message) } : {}),
-  } : null
+  }, message) : null
 }
 
 function getBrowserSearchText(message) {
@@ -2831,9 +2866,9 @@ function parseEmbeddedBizBrowserRequest(message) {
   const match = /\b(?:browse|open|visit)\s+((?:https?:\/\/)?(?:[a-z0-9-]+\.)+[a-z]{2,}(?:\/[^\s,;!?]*)?)/i.exec(message)
   if (!match) return null
   const topic = match[1].replace(/[).]+$/g, '')
-  const intent = parseBizBrowserRequest(`Open ${topic}`)
+  const intent = withBrowserAgentGoal(parseBizBrowserRequest(`Open ${topic}`), message)
   const searchText = getBrowserSearchText(message)
-  return intent && searchText ? { ...intent, searchText } : intent
+  return intent && searchText && intent.action === 'open' ? { ...intent, searchText } : intent
 }
 
 function cleanBrowserTarget(value) {
@@ -2878,7 +2913,9 @@ function createWebSearchPlan(intent) {
 
 function createBizBrowserPlan(intent) {
   const action = intent.action || 'open'
-  const actionDescription = action === 'open'
+  const actionDescription = action === 'task'
+    ? `Work live in Biz Computer on ${intent.url || intent.topic} toward: ${intent.goal}. Owner can watch, interrupt, redirect, or take over; consequential actions pause for approval.`
+    : action === 'open'
     ? `Open ${intent.url || intent.topic} directly if it is a URL; otherwise search for the site, then verify the actual page URL and title.`
     : action === 'click'
       ? `Click the exact visible control named "${intent.target}" on the last-opened Biz Browser page.`
@@ -2907,6 +2944,7 @@ function createBizBrowserPlan(intent) {
       completionConditions: ['The requested public page was opened and its evidence was returned.'],
       toolInput: {
         ...(action !== 'open' ? { action } : {}),
+        ...(action === 'task' && intent.goal ? { goal: intent.goal } : {}),
         ...(intent.topic ? { topic: intent.topic } : {}),
         ...(intent.url ? { url: intent.url } : {}),
         ...(intent.searchText ? { search_text: intent.searchText } : {}),
@@ -3228,6 +3266,12 @@ function renderBizBrowserResult(result, request = '') {
   const screenshotProof = getBizBrowserScreenshot(result)
     ? 'A real page screenshot is attached in chat.'
     : 'The browser did not return a screenshot.'
+  if (result.agent && typeof result.agent.answer === 'string' && result.agent.answer.trim()) {
+    const stateLine = result.agent.state === 'done'
+      ? 'Task complete and verified on the page.'
+      : `Task ended (${String(result.agent.state).replaceAll('_', ' ')}).`
+    return `${result.agent.answer.trim()}\n\n${stateLine} Final page: [${result.title || result.url}](${result.url}).\n\n${screenshotProof}`
+  }
   const opener = result.lane === 'playwright'
     ? `The Playwright browser opened [${result.title || result.url}](${result.url}).`
     : `Biz Computer opened [${result.title || result.url}](${result.url}).`
