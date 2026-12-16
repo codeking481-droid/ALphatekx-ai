@@ -25,6 +25,11 @@ export function bizBrowserLaunchArgs(env = process.env) {
     '--disable-background-networking',
     '--disable-sync',
     '--no-first-run',
+    // DNS-level deny for local names (defense in depth behind the
+    // per-request public-HTTPS guard; rebinding TOCTOU residual is
+    // documented in the Duet report — full egress firewall needs a
+    // dedicated browser user/container).
+    '--host-resolver-rules=MAP localhost ~NOTFOUND, MAP *.localhost ~NOTFOUND, MAP *.local ~NOTFOUND, MAP *.internal ~NOTFOUND',
     '--renderer-process-limit=1',
     `--js-flags=--max-old-space-size=${heapMb}`,
   ]

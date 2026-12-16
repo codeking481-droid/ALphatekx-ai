@@ -225,7 +225,7 @@ async function browsePublicPageInternal({
     try {
       const page = await context.newPage()
       let requestCount = 0
-      await page.route('**/*', async (route) => {
+      await (context.route ? context : page).route('**/*', async (route) => {
         requestCount += 1
         if (requestCount > MAX_PAGE_REQUESTS || getRedirectCount(route.request()) > MAX_REDIRECTS) {
           return route.abort('blockedbyclient')
@@ -239,6 +239,7 @@ async function browsePublicPageInternal({
           await route.abort('blockedbyclient')
         }
       })
+      await guardWebSockets(context, resolveHost)
       page.setDefaultNavigationTimeout(PAGE_TIMEOUT_MS)
       abortPage = () => { void page.close().catch(() => {}) }
       signal?.addEventListener('abort', abortPage, { once: true })
@@ -650,7 +651,7 @@ export async function openBizBrowserAgentSession({
   // Native dialogs (alert/confirm/beforeunload) must never hang the loop.
   page.on?.('dialog', (dialog) => { void dialog.dismiss().catch(() => {}) })
   let requestCount = 0
-  await page.route('**/*', async (route) => {
+  await (context.route ? context : page).route('**/*', async (route) => {
     requestCount += 1
     if (requestCount > 600 || getRedirectCount(route.request()) > MAX_REDIRECTS) {
       return route.abort('blockedbyclient')
@@ -664,6 +665,7 @@ export async function openBizBrowserAgentSession({
       await route.abort('blockedbyclient')
     }
   })
+  await guardWebSockets(context, resolveHost)
   page.setDefaultNavigationTimeout(PAGE_TIMEOUT_MS)
   let screencast = null
   if (framePublisher) {
@@ -1014,6 +1016,26 @@ export async function startBizBrowserScreencast(page, framePublisher, onFailure 
   }
 }
 
+// WebSocket egress guard: page.route does not cover WebSockets, so a
+// hostile page could otherwise open ws://127.0.0.1:11434 (Ollama) or
+// the metadata service. Only public wss:// endpoints that pass the
+// same public-HTTPS check are connected through; everything else is
+// closed before any bytes flow.
+export async function guardWebSockets(context, resolveHost = lookup) {
+  if (!context || typeof context.routeWebSocket !== 'function') return false
+  await context.routeWebSocket('**/*', async (ws) => {
+    try {
+      const url = new URL(ws.url())
+      if (url.protocol !== 'wss:') throw new Error('only wss')
+      await assertPublicHttpsUrl(`https://${url.host}${url.pathname}`, resolveHost)
+      ws.connectToServer()
+    } catch {
+      await ws.close({ code: 1008, reason: 'Blocked by Biz Browser network isolation.' }).catch(() => {})
+    }
+  })
+  return true
+}
+
 export async function assertPublicHttpsUrl(value, resolveHost = lookup) {
   let url
   try {
@@ -1021,10 +1043,10 @@ export async function assertPublicHttpsUrl(value, resolveHost = lookup) {
   } catch {
     throw new Error('Biz Browser received an invalid URL.')
   }
-  if (url.protocol !== 'https:' || url.username || url.password || isIP(url.hostname)) {
+  const hostname = url.hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '')
+  if (url.protocol !== 'https:' || url.username || url.password || isIP(hostname)) {
     throw new Error('Biz Browser only opens public HTTPS websites.')
   }
-  const hostname = url.hostname.toLowerCase().replace(/\.$/, '')
   if (!hostname || hostname === 'localhost' || hostname.endsWith('.localhost') ||
     hostname.endsWith('.local') || hostname.endsWith('.internal')) {
     throw new Error('Biz Browser cannot open local or private network addresses.')
