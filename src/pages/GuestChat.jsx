@@ -15,6 +15,7 @@ import Brand from '@/components/Brand'
 import { TypingIndicator } from '@/components/chat/JobProgress'
 import BizAnimatedAvatar from '@/components/chat/BizAnimatedAvatar'
 import SponsoredCard from '@/components/chat/SponsoredCard'
+import { isScrollUpGesture, nextPinnedState, shouldShowJump } from '@/lib/chat-scroll'
 
 const examplePrompt = 'Make a motion graphics intro for Biz, create 7 different LinkedIn drafts for one week at 9am daily, and browse muse.ai and tell me what it does.'
 
@@ -160,7 +161,7 @@ function BrowserResult({ result }) {
             : result.summaryError
               ? <p className="rounded-xl bg-amber-50 p-3 text-sm leading-6 text-amber-900">{result.summaryError}</p>
               : null}
-          <img src={result.screenshot} alt={`Screenshot of ${result.title}`} className="max-h-[28rem] w-full rounded-xl border border-border object-contain object-top" />
+          <div className="biz-live-frame overflow-hidden rounded-xl border border-border bg-black"><img src={result.screenshot} alt={`Screenshot of ${result.title}`} className="absolute inset-0 h-full w-full object-contain object-top" /></div>
           {result.text && (
             <details className="rounded-lg bg-muted p-3">
               <summary className="cursor-pointer text-sm font-medium text-foreground">Read page text</summary>
@@ -202,12 +203,57 @@ export default function GuestChat() {
   const sessionRef = useRef(loadGuestSession() || {})
   const pollRef = useRef(null)
   const [ageConfirmed18, setAgeConfirmed18] = useState(() => { try { return localStorage.getItem('biz-age-18') === 'yes' } catch { return false } })
-  const endRef = useRef(null)
+  const scrollRef = useRef(null)
   const inputRef = useRef(null)
+  // Scroll-stability: follow only while pinned to the bottom; scrolling
+  // up unpins and progress/replies never yank the position back.
+  const pinnedRef = useRef(true)
+  const lastScrollTopRef = useRef(0)
+  const touchStartYRef = useRef(null)
+  const [showJump, setShowJump] = useState(false)
+
+  function pinToBottom(behavior = 'auto') {
+    pinnedRef.current = true
+    setShowJump(false)
+    const el = scrollRef.current
+    if (el) requestAnimationFrame(() => {
+      if (!pinnedRef.current) return
+      el.scrollTo({ top: el.scrollHeight, behavior })
+      lastScrollTopRef.current = el.scrollTop
+    })
+  }
+
+  function handleScroll() {
+    const el = scrollRef.current
+    if (!el) return
+    const metrics = { scrollTop: el.scrollTop, scrollHeight: el.scrollHeight, clientHeight: el.clientHeight }
+    pinnedRef.current = nextPinnedState({ pinned: pinnedRef.current, metrics, lastScrollTop: lastScrollTopRef.current })
+    lastScrollTopRef.current = el.scrollTop
+    setShowJump(shouldShowJump({ pinned: pinnedRef.current, metrics }))
+  }
+
+  function cancelFollow(gesture) {
+    if (!isScrollUpGesture(gesture)) return
+    pinnedRef.current = false
+    const el = scrollRef.current
+    if (el) {
+      el.scrollTo({ top: el.scrollTop, behavior: 'instant' })
+      const metrics = { scrollTop: el.scrollTop, scrollHeight: el.scrollHeight, clientHeight: el.clientHeight }
+      setShowJump(shouldShowJump({ pinned: false, metrics }))
+    }
+  }
 
   useEffect(() => {
-    endRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' })
-  }, [messages])
+    const el = scrollRef.current
+    if (!el) return
+    if (!pinnedRef.current) {
+      const metrics = { scrollTop: el.scrollTop, scrollHeight: el.scrollHeight, clientHeight: el.clientHeight }
+      setShowJump(shouldShowJump({ pinned: false, metrics }))
+      return
+    }
+    pinToBottom('auto')
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [messages, progress])
 
   function saveSession(patch) {
     sessionRef.current = { ...sessionRef.current, ...patch }
@@ -290,6 +336,7 @@ export default function GuestChat() {
     const id = globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random()}`
     const assistantId = `${id}-assistant`
     setDraft('')
+    pinToBottom('auto')
     setBusy(true)
     setProgress('Biz is working in the background — you can leave this page.')
     setMessages((current) => [
@@ -334,7 +381,18 @@ export default function GuestChat() {
         </div>
       </header>
 
-      <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 sm:px-6">
+      <div className="relative flex min-h-0 flex-1 flex-col">
+      <div
+        ref={scrollRef}
+        onScroll={handleScroll}
+        onWheel={(event) => cancelFollow({ deltaY: event.deltaY })}
+        onTouchStart={(event) => { touchStartYRef.current = event.touches[0]?.clientY ?? null }}
+        onTouchMove={(event) => {
+          if (touchStartYRef.current === null) return
+          cancelFollow({ touchDeltaY: (event.touches[0]?.clientY ?? touchStartYRef.current) - touchStartYRef.current })
+        }}
+        className="biz-chat-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 sm:px-6"
+      >
         <section className={`mx-auto flex min-h-full w-full max-w-3xl flex-col ${messages.length ? 'py-6' : 'py-4'}`}>
           {messages.length === 0 ? (
             <div className="my-auto text-center">
@@ -393,11 +451,20 @@ export default function GuestChat() {
                   />
                 )
               })()}
-              <div ref={endRef} />
             </div>
           )}
 
         </section>
+      </div>
+      {showJump && (
+        <button
+          type="button"
+          onClick={() => pinToBottom('smooth')}
+          className="absolute bottom-4 left-1/2 z-20 -translate-x-1/2 rounded-full border border-primary/40 bg-background/95 px-3.5 py-2 text-[12px] font-semibold text-primary shadow-lg backdrop-blur transition-transform active:scale-95"
+        >
+          {busy ? 'Jump to live' : 'Jump to latest'}
+        </button>
+      )}
       </div>
       <div className="shrink-0 px-4 pb-[var(--biz-composer-bottom)] pt-3 sm:px-6">
         <div className="mx-auto w-full max-w-3xl">

@@ -116,7 +116,7 @@ export default function JobProgress({
             return (
               <li
                 key={step.id || `${index}-${step.label}`}
-                className="flex min-w-0 items-center gap-3.5"
+                className="flex min-h-8 min-w-0 items-center gap-3.5"
                 aria-current={state === "running" ? "step" : undefined}
               >
                 <StepIcon state={state} />
@@ -154,9 +154,9 @@ export default function JobProgress({
       ) : (
         !typing && (
           <ol className="mt-5" aria-live="polite">
-            <li className="flex min-w-0 items-center gap-3.5" aria-current="step">
+            <li className="flex min-h-8 min-w-0 items-center gap-3.5" aria-current="step">
               <StepIcon state="running" />
-              <span className="min-w-0 flex-1 break-words text-[16px] font-medium leading-snug text-foreground sm:text-[17px]">
+              <span className="line-clamp-2 min-h-8 min-w-0 flex-1 break-words text-[16px] font-medium leading-snug text-foreground sm:text-[17px]">
                 {message || "Working on your task…"}
               </span>
             </li>

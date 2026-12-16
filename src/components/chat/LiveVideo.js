@@ -44,11 +44,12 @@ export function mergeBizBrowserProgress(current, update) {
 
 export function BizBrowserScreenshot({ screenshot }) {
   if (!screenshot) return null;
-  return h("img", {
-    src: screenshot,
-    alt: "Screenshot of Biz Computer",
-    className: "mt-4 max-h-96 w-full rounded-xl border border-primary/25 bg-black object-contain",
-  });
+  return h("div", { className: "biz-live-frame mt-4 overflow-hidden rounded-xl border border-primary/25 bg-black" },
+    h("img", {
+      src: screenshot,
+      alt: "Screenshot of Biz Computer",
+      className: "absolute inset-0 h-full w-full object-contain",
+    }));
 }
 
 export default function LiveVideo({
@@ -135,8 +136,8 @@ export default function LiveVideo({
         const canvas = canvasRef.current;
         const context = canvas?.getContext("2d");
         if (canvas && context) {
-          canvas.width = bitmap.width;
-          canvas.height = bitmap.height;
+          if (canvas.width !== bitmap.width) canvas.width = bitmap.width;
+          if (canvas.height !== bitmap.height) canvas.height = bitmap.height;
           context.drawImage(bitmap, 0, 0);
           setConnectionState("live");
           setConnectionError("");
@@ -255,7 +256,7 @@ export default function LiveVideo({
     fallbackScreenshot && h("img", {
       src: fallbackScreenshot,
       alt: "Fallback screenshot of Biz Computer",
-      className: "max-h-64 w-full object-contain",
+      className: "absolute inset-0 h-full w-full object-contain opacity-60",
     }),
     h("p", null, "Live video unavailable, showing screenshot."),
     connectionError && h("p", { role: "status", className: "max-w-full break-words opacity-80" }, connectionError),
@@ -270,7 +271,7 @@ export default function LiveVideo({
     "section",
     { "aria-label": "Biz Computer Live Video", className: "mt-4 overflow-hidden rounded-xl border border-primary/25 bg-card/80" },
     h("div", { className: "bg-[#202124] px-2.5 pt-2" },
-      h("div", { className: "flex items-end gap-2" },
+      h("div", { className: "flex h-8 items-end gap-2 overflow-hidden" },
         h("div", { className: "flex min-w-0 max-w-[70%] items-center gap-2 rounded-t-lg bg-[#35363a] px-3 py-1.5 text-[11px] text-white" },
           h("span", { className: "h-2 w-2 shrink-0 rounded-full bg-primary" }),
           h("span", { className: "truncate" }, (() => { try { return new URL(currentUrl).hostname } catch { return "Biz Computer" } })()),
@@ -279,7 +280,7 @@ export default function LiveVideo({
         h("span", { className: "ml-auto pb-1.5 text-[10px] font-semibold uppercase tracking-wide text-primary" },
           isLive ? "LIVE 🔴" : connectionState === "ended" ? "Ended" : "Connecting"),
       ),
-      h("div", { className: "flex items-center gap-2 bg-[#35363a] px-2.5 py-1.5" },
+      h("div", { className: "flex h-9 items-center gap-2 overflow-hidden bg-[#35363a] px-2.5" },
         h("span", { className: "text-white/60 text-xs" }, "‹ › ⟳"),
         h("div", { className: "min-w-0 flex-1 truncate rounded-full bg-[#202124] px-3 py-1 text-[11px] text-white/90" },
           currentUrl ? `🔒 ${currentUrl}` : "Biz is opening your page…"),
@@ -287,11 +288,13 @@ export default function LiveVideo({
     ),
     h(
       "div",
-      { className: "relative min-h-40 bg-black" },
+      { className: "biz-live-frame bg-black" },
       h("canvas", {
         ref: canvasRef,
+        width: 800,
+        height: 600,
         "aria-label": mode === "takeover" ? "Biz Computer live video — tap to click" : "Biz Computer live video",
-        className: `block max-h-96 min-h-40 w-full object-contain ${mode === "takeover" ? "cursor-pointer" : ""}`,
+        className: `absolute inset-0 block h-full w-full object-contain ${mode === "takeover" ? "cursor-pointer" : ""}`,
         onClick: mode === "takeover" ? (event) => {
           const rect = event.currentTarget.getBoundingClientRect();
           sendControl("takeover_click", {
@@ -301,10 +304,16 @@ export default function LiveVideo({
         } : undefined,
       }),
       fallback,
-      (currentAction || steps?.length > 0) && connectionState !== "ended" && h(
+      // Caption space is always reserved; text swaps via opacity so
+      // step changes never reflow the frame or the chat around it.
+      h(
         "p",
-        { className: "absolute bottom-2 left-2 max-w-[92%] truncate rounded-full bg-black/75 px-3 py-1.5 text-[11px] font-medium text-white", role: "status" },
-        currentAction || steps[steps.length - 1],
+        {
+          className: `biz-live-caption absolute bottom-2 left-2 max-w-[92%] truncate rounded-full bg-black/75 px-3 text-[11px] font-medium leading-7 text-white transition-opacity duration-150 ${(currentAction || steps?.length > 0) && connectionState !== "ended" ? "opacity-100" : "opacity-0"}`,
+          role: "status",
+          "aria-hidden": !((currentAction || steps?.length > 0) && connectionState !== "ended"),
+        },
+        currentAction || (steps?.length > 0 ? steps[steps.length - 1] : "\u00a0"),
       ),
       connectionState === "ended" && h(
         "p",
@@ -315,7 +324,7 @@ export default function LiveVideo({
     agentState && connectionState !== "ended" && h(
       "div",
       { className: "space-y-2 border-t border-border/70 px-3 py-2" },
-      currentAction && h("p", { className: "text-[11px] font-medium", role: "status" }, currentAction),
+      h("p", { className: "h-4 truncate text-[11px] font-medium leading-4", role: "status" }, currentAction || "\u00a0"),
       mode === "paused_approval" && pendingAction && h(
         "div",
         { className: "rounded-lg border border-amber-400/40 bg-amber-400/10 px-3 py-2 text-[11px]" },
@@ -350,8 +359,9 @@ export default function LiveVideo({
           className: "rounded-md border border-destructive/50 px-3 py-1.5 text-[11px] font-medium text-destructive",
           onClick: () => { sendControl("stop"); setLocalMode("stopped"); },
         }, "Stop"),
-        mode === "takeover" && h("span", { className: "text-[11px] text-muted-foreground" }, "You have control — tap the screen to click."),
       ),
+      h("p", { className: "h-4 truncate text-[11px] leading-4 text-muted-foreground" },
+        mode === "takeover" ? "You have control — tap the screen to click." : "\u00a0"),
       h("div", { className: "flex gap-2" },
         h("input", {
           value: redirectText,
@@ -430,11 +440,12 @@ export function BizBrowserPreview({
     "section",
     { "aria-label": "Biz Computer screenshot", className: "mt-4 overflow-hidden rounded-xl border border-primary/25 bg-card/80" },
     h("div", { className: "bg-[#35363a] px-3 py-2 text-[11px] text-white/90 truncate" }, currentUrl ? `🔒 ${currentUrl}` : "Biz Computer"),
-    fallbackScreenshot && h("img", {
-      src: fallbackScreenshot,
-      alt: "Screenshot of Biz Computer",
-      className: "max-h-96 w-full bg-black object-contain",
-    }),
+    fallbackScreenshot && h("div", { className: "biz-live-frame bg-black" },
+      h("img", {
+        src: fallbackScreenshot,
+        alt: "Screenshot of Biz Computer",
+        className: "absolute inset-0 h-full w-full object-contain",
+      })),
     fallbackError && h("p", { role: "status", className: "px-3 py-2 text-xs text-muted-foreground" },
       `Live video unavailable: ${fallbackError}`),
     Array.isArray(steps) && steps.length > 0 && h(

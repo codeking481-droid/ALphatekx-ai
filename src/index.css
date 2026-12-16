@@ -422,3 +422,21 @@ button, a, summary { -webkit-tap-highlight-color: transparent; }
 @media (max-height: 640px) {
   .biz-hero--guest { height: clamp(56px, 12dvh, 90px); width: min(300px, 88vw, calc(clamp(56px, 12dvh, 90px) * 1.5)); }
 }
+
+/* ---- Scroll-stability foundation: live Chrome never shakes chat ---- */
+/* Browser scroll anchoring must not fight our pinned-follow logic. */
+.biz-chat-scroll { overflow-anchor: none; scroll-behavior: auto; }
+/* Biz browser viewport is 800x600: reserve exactly that shape before
+   the first frame/image decodes, cap height on tall screens. Frames
+   swap inside via canvas/opacity — layout height never changes. */
+.biz-live-frame {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 4 / 3;
+  max-height: min(62dvh, 480px);
+  overflow: hidden;
+  contain: layout paint;
+}
+.biz-live-frame > canvas,
+.biz-live-frame > img { will-change: opacity; }
+.biz-live-caption { height: 28px; }

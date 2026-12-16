@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
-import { Loader2 } from "lucide-react";
+import { ArrowDown, Loader2 } from "lucide-react";
 
 import ChatWelcome from "@/components/chat/ChatWelcome";
 import JobProgress, { BizTypingAvatar } from "@/components/chat/JobProgress";
@@ -15,6 +15,7 @@ import { api } from "@/api/client";
 import { useAuth } from "@/lib/AuthContext";
 import { isUiPreview } from "@/lib/ui-preview";
 import { typeReply } from "@/lib/reply-typewriter";
+import { isScrollUpGesture, nextPinnedState, shouldShowJump } from "@/lib/chat-scroll";
 
 const PENDING_JOB_KEY = "biz-pending-job-v1";
 
@@ -47,6 +48,13 @@ export default function Chat() {
   const navigate = useNavigate();
   const scrollRef = useRef(null);
   const scrollFrameRef = useRef(null);
+  // Scroll-stability: auto-follow only while pinned to the bottom.
+  // Scrolling up to watch Biz browse unpins; progress polls and live
+  // frames must never yank the user's position (the shaking bug).
+  const pinnedRef = useRef(true);
+  const lastScrollTopRef = useRef(0);
+  const touchStartYRef = useRef(null);
+  const prevMessageCountRef = useRef(0);
   const replyRenderFrameRef = useRef(null);
   const pendingReplyContentRef = useRef(null);
   const loadedIdRef = useRef(null);
@@ -79,6 +87,7 @@ export default function Chat() {
   const [, setBuddyJobStage] = useState("");
   const [, setBuddyDone] = useState(false);
   const [showAds, setShowAds] = useState(false);
+  const [showJump, setShowJump] = useState(false);
   const [projects, setProjects] = useState([]);
   const [selectedProjectId, setSelectedProjectId] = useState("");
   const markBuddyDone = useCallback(() => {
@@ -234,7 +243,11 @@ export default function Chat() {
   }, []);
 
   useEffect(() => {
-    if (loadedIdRef.current !== (conversationId || null)) stopReplyTyping();
+    if (loadedIdRef.current !== (conversationId || null)) {
+      stopReplyTyping();
+      pinnedRef.current = true;
+      setShowJump(false);
+    }
   }, [conversationId, stopReplyTyping]);
   const handleBizBrowserStreamEnded = useCallback(() => {
     setBizBrowserProgress((current) => current
@@ -343,24 +356,67 @@ export default function Chat() {
     return () => { active = false; };
   }, [conversationId, loading]);
 
-  useEffect(() => {
+  const pinToBottom = useCallback((behavior = "auto") => {
     const el = scrollRef.current;
+    pinnedRef.current = true;
+    setShowJump(false);
     if (!el) return;
     if (scrollFrameRef.current !== null) window.cancelAnimationFrame(scrollFrameRef.current);
     scrollFrameRef.current = window.requestAnimationFrame(() => {
-      el.scrollTo({
-        top: el.scrollHeight,
-        behavior: replyTyping ? "auto" : messages.length > 1 ? "smooth" : "auto",
-      });
       scrollFrameRef.current = null;
+      if (!pinnedRef.current) return;
+      el.scrollTo({ top: el.scrollHeight, behavior });
+      lastScrollTopRef.current = el.scrollTop;
     });
-    return () => {
-      if (scrollFrameRef.current !== null) {
-        window.cancelAnimationFrame(scrollFrameRef.current);
-        scrollFrameRef.current = null;
-      }
-    };
-  }, [messages, replyTyping, sending, loading, jobSteps, jobProgress]);
+  }, []);
+
+  const handleChatScroll = useCallback(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const metrics = { scrollTop: el.scrollTop, scrollHeight: el.scrollHeight, clientHeight: el.clientHeight };
+    pinnedRef.current = nextPinnedState({
+      pinned: pinnedRef.current,
+      metrics,
+      lastScrollTop: lastScrollTopRef.current,
+    });
+    lastScrollTopRef.current = el.scrollTop;
+    setShowJump(shouldShowJump({ pinned: pinnedRef.current, metrics }));
+  }, []);
+
+  // A scroll-up gesture cancels any in-flight programmatic scroll at
+  // once, before it can fight the user's finger.
+  const cancelFollowForGesture = useCallback((gesture) => {
+    if (!isScrollUpGesture(gesture)) return;
+    const el = scrollRef.current;
+    pinnedRef.current = false;
+    if (scrollFrameRef.current !== null) {
+      window.cancelAnimationFrame(scrollFrameRef.current);
+      scrollFrameRef.current = null;
+    }
+    if (el) {
+      el.scrollTo({ top: el.scrollTop, behavior: "instant" });
+      const metrics = { scrollTop: el.scrollTop, scrollHeight: el.scrollHeight, clientHeight: el.clientHeight };
+      setShowJump(shouldShowJump({ pinned: false, metrics }));
+    }
+  }, []);
+
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el) return undefined;
+    const grew = messages.length > prevMessageCountRef.current;
+    prevMessageCountRef.current = messages.length;
+    if (!pinnedRef.current) {
+      // User scrolled up to watch: never yank. Offer jump-to-live.
+      const metrics = { scrollTop: el.scrollTop, scrollHeight: el.scrollHeight, clientHeight: el.clientHeight };
+      setShowJump(shouldShowJump({ pinned: false, metrics }));
+      return undefined;
+    }
+    // Pinned: follow instantly during work/typing (no smooth-scroll
+    // animation for progress polls to fight over); smooth only for a
+    // fresh message landing while idle.
+    pinToBottom(grew && !sending && !replyTyping && messages.length > 1 ? "smooth" : "auto");
+    return undefined;
+  }, [messages, replyTyping, sending, loading, jobSteps, jobProgress, bizBrowserProgress, pinToBottom]);
 
   const trackConversation = useCallback((id) => {
     if (!conversationId && id) {
@@ -471,6 +527,7 @@ export default function Chat() {
         return false;
       }
 
+      pinToBottom("auto");
       const clientMessageId = options.clientMessageId ||
         (globalThis.crypto?.randomUUID ? globalThis.crypto.randomUUID() : `msg-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`);
       const tempId = `pending-${Date.now()}`;
@@ -591,7 +648,7 @@ export default function Chat() {
         return true;
       }
     },
-    [applyJobResult, computerMode, conversationId, navigate, sending, selectedProjectId, stopReplyTyping]
+    [applyJobResult, computerMode, conversationId, navigate, pinToBottom, sending, selectedProjectId, stopReplyTyping]
   );
 
 
@@ -957,7 +1014,18 @@ export default function Chat() {
         </div>
       ) : (
         <>
-          <div ref={scrollRef} className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
+          <div className="relative flex min-h-0 flex-1 flex-col">
+          <div
+            ref={scrollRef}
+            onScroll={handleChatScroll}
+            onWheel={(event) => cancelFollowForGesture({ deltaY: event.deltaY })}
+            onTouchStart={(event) => { touchStartYRef.current = event.touches[0]?.clientY ?? null; }}
+            onTouchMove={(event) => {
+              if (touchStartYRef.current === null) return;
+              cancelFollowForGesture({ touchDeltaY: (event.touches[0]?.clientY ?? touchStartYRef.current) - touchStartYRef.current });
+            }}
+            className="biz-chat-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain"
+          >
             <div className="mx-auto w-full biz-scroll-room max-w-3xl px-4 pt-5 sm:px-8 sm:pt-9">
               <div className="biz-presence-row sticky top-0 z-10 -mt-2 mb-7 bg-background/85 py-3 backdrop-blur" role="status" aria-label={bizWorking ? "Biz is typing" : "Biz is here"}>
                 <BizTypingAvatar active={bizWorking} className="biz-presence-avatar" />
@@ -1052,6 +1120,17 @@ export default function Chat() {
                 </section>
               )}
             </div>
+          </div>
+          {showJump && (
+            <button
+              type="button"
+              onClick={() => pinToBottom("smooth")}
+              className="absolute bottom-4 left-1/2 z-20 flex -translate-x-1/2 items-center gap-1.5 rounded-full border border-primary/40 bg-background/95 px-3.5 py-2 text-[12px] font-semibold text-primary shadow-lg backdrop-blur transition-transform active:scale-95"
+            >
+              <ArrowDown className="h-3.5 w-3.5" strokeWidth={2.2} />
+              {bizWorking ? "Jump to live" : "Jump to latest"}
+            </button>
+          )}
           </div>
 
           <div className="shrink-0 bg-gradient-to-t from-background via-background to-background/0">

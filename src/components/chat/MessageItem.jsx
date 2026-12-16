@@ -114,7 +114,9 @@ export default function MessageItem({ message, onApprovalDecision, onApprovalEdi
         {imageArtifacts.map((file) => (
           <figure key={file.fileId} className="biz-glass mt-3 max-w-xl overflow-hidden rounded-[22px]">
             <a href={file.previewUrl} target="_blank" rel="noreferrer" aria-label={`Open ${file.name} full screen`}>
-              <img src={file.previewUrl} alt={file.name} loading="lazy" className="max-h-[70dvh] w-full object-contain bg-black/40" />
+              <span className="biz-live-frame block bg-black/40">
+                <img src={file.previewUrl} alt={file.name} loading="lazy" className="absolute inset-0 h-full w-full object-contain" />
+              </span>
             </a>
             <figcaption className="flex items-center justify-between gap-2 border-t border-border/60 bg-muted/30 px-3.5 py-2">
               <span className="truncate text-xs font-medium text-foreground">{file.name}</span>
@@ -132,7 +134,7 @@ export default function MessageItem({ message, onApprovalDecision, onApprovalEdi
             </div>
             <div className="p-3">
               {file.kind === "video" ? (
-                <video controls preload="metadata" src={file.previewUrl} className="max-h-80 w-full rounded-xl bg-black" aria-label={file.name} />
+                <video controls preload="metadata" src={file.previewUrl} className="aspect-video max-h-80 w-full rounded-xl bg-black object-contain" aria-label={file.name} />
               ) : (
                 <audio controls preload="metadata" src={file.previewUrl} className="w-full" aria-label={file.name} />
               )}
