@@ -233,3 +233,27 @@ test('agent loop bans an element after two unverified failures', async () => {
   assert.ok(result.history.some((entry) => /banned/.test(entry.note || '')))
   assert.equal(page.calls.filter(([kind]) => kind === 'click').length, 2)
 })
+
+test('fast reject before approval arms is not lost; repeat proposal ends needs_user', async () => {
+  const buyPage = {
+    url: 'https://shop.example.com/', title: 'Shop', text: 'Checkout now',
+    elements: [{ index: 0, tag: 'button', role: 'button', name: 'Submit order', sensitive: false, x: 100, y: 50, width: 100, height: 30 }],
+  }
+  const page = fakePage([buyPage, buyPage, buyPage])
+  const control = createAgentControl()
+  const replies = [
+    '{"action":"click","index":0,"reason":"submit the order"}',
+    '{"action":"click","index":0,"reason":"submit the order"}',
+  ]
+  const started = Date.now()
+  const result = await runAgentLoop({
+    page, goal: 'Submit', control,
+    planner: async () => replies.shift(),
+    onProgress: async (entry) => {
+      if (entry.agent_state === 'paused_approval') control.handle({ type: 'control', action: 'reject' })
+    },
+  })
+  assert.equal(result.state, 'needs_user')
+  assert.ok(Date.now() - started < 10_000, 'reject must settle immediately, not after 120s')
+  assert.equal(page.calls.filter(([kind]) => kind === 'click').length, 0)
+})

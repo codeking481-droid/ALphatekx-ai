@@ -2816,6 +2816,9 @@ function renderBizBrowserFailure(executionReport, intent) {
     : executionReport?.status === 'awaiting_approval'
       ? 'navigation is waiting for your approval'
       : 'the browser did not return a verified page result'
+  if (intent?.action === 'task') {
+    return `Biz Computer could not finish that task on ${intent.topic} because ${reason}. Nothing was faked as done — try again, or give me a simpler goal.`
+  }
   return `The browser tool failed because ${reason}. I did not receive verified page content, so I cannot confirm its pricing. Try again, or I can use web search now. I can also help find the exact pricing page for ${intent.topic}.`
 }
 
@@ -2832,6 +2835,9 @@ async function tryBizBrowserWebSearchFallback({
     executionReport?.tasks?.some((task) => task.status === 'awaiting_approval')) {
     return null
   }
+  // An agent task goal (search/type/click on a site) is not done by web
+  // search results — never mask a failed task as verified results.
+  if (intent?.action === 'task') return null
   const webSearchTool = getTool('web_search')
   if (!webSearchTool || typeof webSearchTool.execute !== 'function') return null
   const topic = String(intent?.topic || '').trim()

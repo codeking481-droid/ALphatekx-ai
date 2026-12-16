@@ -55,6 +55,13 @@ test('Biz Browser tool includes stream metadata in progress and retains the fina
     assert.equal(tool.requiresApproval, true)
     const preview = await tool.prepareApproval({})
     assert.match(preview.screenshot, /^data:image\/jpeg;base64,/)
+    // Agent task has no session yet: approval preview must not demand one
+    // (gauntlet 2026-12-16: task died before approval with no-session).
+    const taskPreview = await tool.prepareApproval({
+      input: { action: 'task', topic: 'wikipedia.org', goal: 'search for Python' },
+      userId: 'biz-browser-test',
+    })
+    assert.match(taskPreview.screenshot, /^data:image\/jpeg;base64,/)
     const progress = []
     const result = await tool.execute({
       input: { topic: 'Example pricing' },

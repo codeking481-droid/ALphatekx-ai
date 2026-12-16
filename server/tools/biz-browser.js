@@ -70,7 +70,7 @@ export function registerBizBrowserTool(options = {}) {
         }
       }
       return {
-        screenshot: (input?.action && input.action !== 'open')
+        screenshot: (input?.action && !['open', 'task'].includes(input.action))
           ? await getBizBrowserSessionPreview(userId)
           : await captureBizBrowserPreview(options.launchBrowser),
       }
