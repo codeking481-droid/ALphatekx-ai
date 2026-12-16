@@ -1,0 +1,188 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import {
+  createAgentControl,
+  isConsequentialAction,
+  parsePlannerAction,
+  runAgentLoop,
+} from './agent-loop.js'
+import { sanitizeControlMessage } from './biz-browser-stream.js'
+
+function fakePage(snapshots) {
+  let index = 0
+  const calls = []
+  return {
+    calls,
+    url: () => snapshots[Math.min(index, snapshots.length - 1)].url,
+    title: async () => snapshots[Math.min(index, snapshots.length - 1)].title,
+    viewportSize: () => ({ width: 800, height: 600 }),
+    evaluate: async () => {
+      const snapshot = snapshots[Math.min(index, snapshots.length - 1)]
+      index += 1
+      return { elements: snapshot.elements, text: snapshot.text }
+    },
+    mouse: {
+      move: async (x, y) => calls.push(['move', x, y]),
+      click: async (x, y) => calls.push(['click', x, y]),
+      wheel: async (x, y) => calls.push(['wheel', x, y]),
+    },
+    keyboard: {
+      type: async (text) => calls.push(['type', text]),
+      press: async (key) => calls.push(['press', key]),
+    },
+  }
+}
+
+const searchPage = {
+  url: 'https://example.com/',
+  title: 'Example',
+  text: 'Search the site',
+  elements: [
+    { index: 0, tag: 'input', role: 'searchbox', name: 'Search', sensitive: false, x: 100, y: 50, width: 200, height: 30 },
+    { index: 1, tag: 'button', role: 'button', name: 'Go', sensitive: false, x: 300, y: 50, width: 60, height: 30 },
+  ],
+}
+const resultsPage = {
+  url: 'https://example.com/results',
+  title: 'Results',
+  text: 'Python programming language result',
+  elements: [
+    { index: 0, tag: 'a', role: 'link', name: 'Python', sensitive: false, x: 100, y: 80, width: 120, height: 24 },
+  ],
+}
+
+test('agent loop observes, acts, verifies, and finishes done', async () => {
+  const page = fakePage([searchPage, resultsPage, resultsPage])
+  const replies = [
+    '{"action":"type","index":0,"text":"Python","submit":true,"reason":"search","expected_text":"Python programming"}',
+    '{"action":"done","text":"Found the Python result.","expected_text":"Python programming"}',
+  ]
+  const result = await runAgentLoop({
+    page,
+    goal: 'Search for Python',
+    planner: async () => replies.shift(),
+  })
+  assert.equal(result.state, 'done')
+  assert.equal(result.verified, true)
+  assert.ok(page.calls.some(([kind, text]) => kind === 'type' && text === 'Python'))
+  assert.ok(page.calls.some(([kind, key]) => kind === 'press' && key === 'Enter'))
+})
+
+test('consequential click pauses for approval and rejection skips it', async () => {
+  const buyPage = {
+    url: 'https://shop.example.com/',
+    title: 'Shop',
+    text: 'Checkout now',
+    elements: [
+      { index: 0, tag: 'button', role: 'button', name: 'Buy now', sensitive: false, x: 100, y: 50, width: 100, height: 30 },
+    ],
+  }
+  const page = fakePage([buyPage, buyPage, buyPage])
+  const control = createAgentControl()
+  const replies = [
+    '{"action":"click","index":0,"reason":"buy the item"}',
+    '{"action":"ask_user","text":"You rejected the purchase. What next?"}',
+  ]
+  const progress = []
+  const run = runAgentLoop({
+    page,
+    goal: 'Buy the item',
+    control,
+    planner: async () => replies.shift(),
+    onProgress: async (entry) => {
+      progress.push(entry)
+      if (entry.agent_state === 'paused_approval') {
+        setTimeout(() => control.handle({ type: 'control', action: 'reject' }), 10)
+      }
+    },
+  })
+  const result = await run
+  assert.equal(result.state, 'needs_user')
+  assert.equal(page.calls.filter(([kind]) => kind === 'click').length, 0)
+  assert.ok(progress.some((entry) => entry.agent_state === 'paused_approval'))
+})
+
+test('owner stop interrupts before the next action', async () => {
+  const page = fakePage([searchPage, searchPage])
+  const control = createAgentControl()
+  const result = await runAgentLoop({
+    page,
+    goal: 'Search',
+    control,
+    planner: async () => {
+      control.handle({ type: 'control', action: 'stop' })
+      return '{"action":"click","index":1,"reason":"go"}'
+    },
+  })
+  assert.equal(result.state, 'stopped')
+  assert.equal(page.calls.filter(([kind]) => kind === 'click').length, 0)
+})
+
+test('takeover pauses the agent, owner click executes, handback resumes', async () => {
+  const page = fakePage([resultsPage, resultsPage])
+  const control = createAgentControl()
+  control.handle({ type: 'control', action: 'takeover' })
+  setTimeout(() => {
+    control.handle({ type: 'control', action: 'takeover_click', x: 0.5, y: 0.5 })
+    setTimeout(() => control.handle({ type: 'control', action: 'handback' }), 250)
+  }, 50)
+  const result = await runAgentLoop({
+    page,
+    goal: 'Search for Python',
+    control,
+    planner: async () => '{"action":"done","text":"Done after handback.","expected_text":"Python programming"}',
+  })
+  assert.equal(result.state, 'done')
+  assert.ok(page.calls.some(([kind, x, y]) => kind === 'click' && x === 400 && y === 300))
+})
+
+test('redirect replaces the goal mid-task', async () => {
+  const page = fakePage([searchPage, searchPage, searchPage])
+  const control = createAgentControl()
+  const goals = []
+  const replies = [
+    '{"action":"scroll","direction":"down","reason":"look"}',
+    '{"action":"done","text":"Pricing found.","expected_text":"Search the site"}',
+  ]
+  const result = await runAgentLoop({
+    page,
+    goal: 'Search for Python',
+    control,
+    planner: async (messages) => {
+      goals.push(messages[1].content)
+      if (goals.length === 1) {
+        control.handle({ type: 'control', action: 'redirect', text: 'Open pricing instead' })
+      }
+      return replies.shift()
+    },
+  })
+  assert.equal(result.state, 'done')
+  assert.ok(goals[1].includes('Open pricing instead'))
+})
+
+test('planner parsing and safety classification are strict', () => {
+  assert.equal(parsePlannerAction('no json'), null)
+  assert.equal(parsePlannerAction('{"action":"click"}'), null)
+  assert.equal(parsePlannerAction('{"action":"navigate","url":"http://x.com"}'), null)
+  assert.equal(parsePlannerAction('{"action":"press","key":"F12"}'), null)
+  assert.deepEqual(
+    parsePlannerAction('{"action":"click","index":2,"reason":"open"}').index,
+    2,
+  )
+  assert.equal(isConsequentialAction({ action: 'click' }, { name: 'Place order' }), true)
+  assert.equal(isConsequentialAction({ action: 'click' }, { name: 'Read more' }), false)
+  assert.equal(isConsequentialAction({ action: 'type' }, { name: 'Password', sensitive: true }), true)
+})
+
+test('control messages are sanitized before reaching the worker', () => {
+  assert.equal(sanitizeControlMessage({ type: 'control', action: 'rm -rf' }), null)
+  assert.equal(sanitizeControlMessage({ type: 'frame', action: 'stop' }), null)
+  assert.deepEqual(
+    sanitizeControlMessage({ type: 'control', action: 'takeover_click', x: 2, y: -1 }),
+    { type: 'control', action: 'takeover_click', x: 1, y: 0 },
+  )
+  assert.equal(
+    sanitizeControlMessage({ type: 'control', action: 'redirect', text: 'x'.repeat(900) }).text.length,
+    500,
+  )
+})

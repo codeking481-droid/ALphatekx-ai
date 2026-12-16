@@ -6,10 +6,16 @@ import {
   captureBizBrowserPreview,
   getBizBrowserSessionPreview,
   normalizeBizBrowserUrl,
+  openBizBrowserAgentSession,
   performBizBrowserAction,
   searchDuckDuckGo,
   selectBizBrowserSearchResult,
+  showBizCursor,
 } from '../computer/biz-browser.js'
+import { createAgentControl, extractObservation, runAgentLoop } from '../computer/agent-loop.js'
+import { invokeWithProviderFallback } from '../intelligence/error-recovery.js'
+import { selectProvider } from '../intelligence/provider-selector.js'
+import { providerRegistry } from '../providers/registry.js'
 import { createBizBrowserFramePublisher, getBizBrowserLiveFrameUrl } from '../computer/biz-browser-stream.js'
 import { log } from '../observability/logger.js'
 import { bizComputer } from '../biz-computer.js'
@@ -27,13 +33,14 @@ export function registerBizBrowserTool(options = {}) {
   return registerTool({
     id: 'biz_browser_browse',
     name: 'Browse with Biz Computer',
-    description: 'Use for requests to open, visit, browse, or inspect a public website, including current prices, pricing plans, features, news, or other live page details. Open a supplied public HTTPS URL directly, search for a site by name, or click, type, scroll, and capture a screenshot on the last-opened page. Return only the actual visited URL, page title, extracted page text, pricing evidence, and screenshot from the browser. Never answer live site facts from memory. Exact URLs are never searched or replaced by similar-name sites. Browser actions are approval-gated and limited to public HTTPS.',
+    description: 'Use for requests to open, visit, browse, or inspect a public website, including current prices, pricing plans, features, news, or other live page details. Open a supplied public HTTPS URL directly, search for a site by name, or click, type, scroll, and capture a screenshot on the last-opened page. For multi-step goals on a site (search for X and open the result, find Y on this site, fill the search box and read results), use action "task" with the goal: Biz Computer runs a live observe-act-verify loop the owner can watch, interrupt, redirect, or take over, pausing for approval before consequential actions. Return only the actual visited URL, page title, extracted page text, pricing evidence, and screenshot from the browser. Never answer live site facts from memory. Exact URLs are never searched or replaced by similar-name sites. Browser actions are approval-gated and limited to public HTTPS.',
     inputSchema: {
       type: 'object',
       properties: {
         topic: { type: 'string', minLength: 1, maxLength: 400 },
         url: { type: 'string', minLength: 1, maxLength: 2_000 },
-        action: { type: 'string', enum: ['open', 'click', 'type', 'scroll', 'screenshot'], default: 'open' },
+        goal: { type: 'string', minLength: 1, maxLength: 500 },
+        action: { type: 'string', enum: ['open', 'click', 'type', 'scroll', 'screenshot', 'task'], default: 'open' },
         target: { type: 'string', minLength: 1, maxLength: 200 },
         text: { type: 'string', minLength: 1, maxLength: 2_000 },
         direction: { type: 'string', enum: ['up', 'down'] },
@@ -44,9 +51,10 @@ export function registerBizBrowserTool(options = {}) {
     permissions: ['tool:approved'],
     requiresApproval: true,
     retrySafe: false,
-    timeoutMs: 60_000,
+    timeoutMs: 300_000,
     describeAction: (input) => {
       const action = input.action || 'open'
+      if (action === 'task') return `Biz Computer will work live on ${input.url || input.topic} toward: ${input.goal}. You can watch, interrupt, redirect, or take over; consequential actions pause for your approval.`
       if (action === 'open') return `Biz Computer will open ${input.url || input.topic} on the Oracle desktop${input.search_text ? ` and scroll until it finds ${input.search_text}` : ''}.`
       if (action === 'click') return `Biz Computer will click the visible control named "${input.target}" on the last-opened page.`
       if (action === 'type') return `Biz Computer will type ${JSON.stringify(input.text)} into the visible field "${input.target}" on the last-opened page.`
@@ -70,7 +78,12 @@ export function registerBizBrowserTool(options = {}) {
     auditDetails: ({ action = 'open', topic, url, target }) => ({ action, topic, url, target }),
     validate: (input) => {
       const action = input?.action || 'open'
-      if (!['open', 'click', 'type', 'scroll', 'screenshot'].includes(action)) return false
+      if (!['open', 'click', 'type', 'scroll', 'screenshot', 'task'].includes(action)) return false
+      if (action === 'task') {
+        return typeof input.goal === 'string' && input.goal.trim().length > 0 && input.goal.length <= 500 &&
+          ((typeof input.topic === 'string' && input.topic.trim().length > 0 && input.topic.length <= 400) ||
+            (typeof input.url === 'string' && normalizeBizBrowserUrl(input.url) && input.url.length <= 2_000))
+      }
       if (input.search_text !== undefined && (typeof input.search_text !== 'string' || !input.search_text.trim() || input.search_text.length > 120)) return false
       if (action === 'open') {
         return (typeof input.topic === 'string' && input.topic.trim().length > 0 && input.topic.length <= 400) ||
@@ -84,6 +97,9 @@ export function registerBizBrowserTool(options = {}) {
     },
     execute: async ({ input, userId, database, signal, onProgress, jobId }) => {
       const action = input.action || 'open'
+      if (action === 'task') {
+        return executeAgentTask({ input, userId, database, signal, onProgress, jobId, options })
+      }
       let daemonOffline = false
       if (desktopToolMode(options)) {
         if (signal?.aborted) throw signal.reason || new Error('Biz Computer request was cancelled.')
@@ -288,6 +304,112 @@ export function registerBizBrowserTool(options = {}) {
           ['yes', 'no', 'unclear'].includes(result.free) &&
       Array.isArray(result.free_evidence)))),
   })
+}
+
+// Skydive-class agent task: live observe-act-verify loop on a real page,
+// streamed to the owner, who can stop/redirect/take over/approve over the
+// live-view control channel. Consequential actions pause in the loop.
+async function executeAgentTask({ input, userId, database, signal, onProgress, jobId, options }) {
+  const sendProgress = typeof onProgress === 'function' ? onProgress : async () => {}
+  const startUrl = await resolveTargetUrl(input, userId, database, signal)
+  const streamId = randomUUID()
+  const streamUrl = `/api/computer/live/${encodeURIComponent(streamId)}`
+  const liveFrameUrl = getBizBrowserLiveFrameUrl(streamId, jobId)
+  const streamMeta = {
+    stream_id: streamId, streamId, stream_url: streamUrl, streamUrl,
+    live_frame_url: liveFrameUrl, liveFrameUrl,
+  }
+  await sendProgress({
+    stage: 'biz_browser',
+    message: `Biz Computer is starting your task live: ${input.goal}`,
+    ...streamMeta,
+    agent_state: 'agent',
+    steps: [`Opening ${new URL(startUrl).hostname}`, `Goal: ${input.goal}`],
+  })
+  let framePublisher = null
+  const control = createAgentControl()
+  try {
+    framePublisher = await (options.createFramePublisher || createBizBrowserFramePublisher)({
+      userId,
+      jobId,
+      streamId,
+      secret: config.authSecret,
+      apiUrl: config.bizBrowserStreamApiUrl,
+      signal,
+    })
+    framePublisher.onControl?.((message) => control.handle(message))
+  } catch (error) {
+    log('warn', 'computer.agent_task.publisher_unavailable', { userId, jobId, error: error.message })
+    await sendProgress({
+      stage: 'biz_browser',
+      message: 'Live view unavailable; Biz Computer is still working and reporting each step.',
+      live_stream_unavailable: true,
+      live_video_error: error.message,
+      ...streamMeta,
+    })
+  }
+  const session = await (options.openAgentSession || openBizBrowserAgentSession)({
+    userId,
+    startUrl,
+    framePublisher,
+    signal,
+    launchBrowser: options.launchBrowser,
+    resolveHost: options.resolveHost,
+  })
+  try {
+    const registry = options.registry || providerRegistry
+    const planner = options.planner || (async (messages, { signal: plannerSignal } = {}) => {
+      const provider = selectProvider(registry, { routeClass: 'speed' })
+      const completion = await invokeWithProviderFallback(
+        registry, provider, { messages }, { userId, database, signal: plannerSignal || signal },
+      )
+      return completion.result.text
+    })
+    const result = await runAgentLoop({
+      page: session.page,
+      goal: input.goal,
+      planner,
+      control,
+      signal,
+      navigate: session.navigate,
+      showCursor: showBizCursor,
+      onProgress: (progress) => sendProgress({ ...streamMeta, ...progress }),
+    })
+    const observation = await extractObservation(session.page)
+    const screenshot = await session.screenshot()
+    const evidence = getFreeEvidence(observation.text)
+    await sendProgress({
+      stage: 'biz_browser',
+      message: result.state === 'done'
+        ? 'Task complete and verified on the page.'
+        : `Task ended (${result.state.replaceAll('_', ' ')}): ${result.answer}`,
+      ...streamMeta,
+      agent_state: result.state,
+      screenshot: `data:image/jpeg;base64,${screenshot.toString('base64')}`,
+      current_url: observation.url,
+      steps: result.steps,
+    })
+    return {
+      lane: 'playwright',
+      title: observation.title || new URL(observation.url).hostname,
+      url: observation.url,
+      screenshot: `data:image/jpeg;base64,${screenshot.toString('base64')}`,
+      text: [result.answer, '', observation.text].join('\n').slice(0, 12_000),
+      free: evidence.status,
+      free_evidence: evidence.evidence,
+      steps: result.steps,
+      agent: {
+        state: result.state,
+        verified: result.verified,
+        steps_taken: result.stepsTaken,
+        elapsed_ms: result.elapsedMs,
+        answer: result.answer,
+      },
+    }
+  } finally {
+    await session.close().catch(() => {})
+    framePublisher?.close()
+  }
 }
 
 async function resolveTargetUrl(input, userId, database, signal) {

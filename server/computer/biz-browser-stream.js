@@ -112,6 +112,24 @@ export function attachBizBrowserStreamServer(server, {
 
     webSocketServer.handleUpgrade(request, socket, head, (connection) => {
       stream.viewers.add(connection)
+      // Owner control channel (interrupt/redirect/takeover/approve): the
+      // authenticated viewer sends small JSON control messages; they are
+      // validated and forwarded to the producer in the worker, where the
+      // agent loop consumes them. Frames never flow this direction.
+      connection.on('message', (data, isBinary) => {
+        if (isBinary || data.length > 4096) return
+        let message
+        try {
+          message = JSON.parse(data.toString())
+        } catch {
+          return
+        }
+        const control = sanitizeControlMessage(message)
+        if (!control) return
+        if (stream.producer.readyState === WebSocket.OPEN) {
+          stream.producer.send(JSON.stringify(control))
+        }
+      })
       connection.on('close', () => {
         stream.viewers.delete(connection)
         publishViewerCount(stream)
@@ -200,6 +218,7 @@ export async function createBizBrowserFramePublisher({
   let connecting = false
   const statusListeners = new Set()
   const errorListeners = new Set()
+  const controlListeners = new Set()
   let connected = false
   let lastConnectionError = null
   const notifyStatus = (nextConnected) => {
@@ -250,6 +269,19 @@ export async function createBizBrowserFramePublisher({
       lastConnectionError = null
       notifyStatus(true)
     })
+    candidate.on('message', (data, isBinary) => {
+      if (isBinary || data.length > 4096) return
+      let message
+      try {
+        message = JSON.parse(data.toString())
+      } catch {
+        return
+      }
+      if (message?.type !== 'control') return
+      for (const listener of controlListeners) {
+        try { listener(message) } catch { /* control listener errors never kill the stream */ }
+      }
+    })
     candidate.once('error', (error) => {
       notifyError(error)
       if (candidate.readyState !== WebSocket.OPEN) candidate.terminate()
@@ -275,6 +307,10 @@ export async function createBizBrowserFramePublisher({
       if (lastConnectionError) listener(lastConnectionError)
       return () => errorListeners.delete(listener)
     },
+    onControl(listener) {
+      controlListeners.add(listener)
+      return () => controlListeners.delete(listener)
+    },
     sendFrame(frame) {
       if (closed || !socket || socket.readyState !== WebSocket.OPEN || !Buffer.isBuffer(frame) ||
         frame.length === 0 || frame.length > MAX_BIZ_BROWSER_FRAME_BYTES) {
@@ -296,6 +332,7 @@ export async function createBizBrowserFramePublisher({
       notifyStatus(false)
       statusListeners.clear()
       errorListeners.clear()
+      controlListeners.clear()
       socket?.close(1000, 'Biz Browser finished')
     },
   }
@@ -303,6 +340,33 @@ export async function createBizBrowserFramePublisher({
   if (signal?.aborted) abort()
   else connect()
   return publisher
+}
+
+const CONTROL_ACTIONS = new Set([
+  'stop', 'redirect', 'takeover', 'handback', 'approve', 'reject',
+  'takeover_click', 'takeover_type', 'takeover_key',
+])
+const CONTROL_KEYS = new Set(['Enter', 'Tab', 'Escape', 'Backspace', 'ArrowDown', 'ArrowUp', 'PageDown', 'PageUp', 'Home', 'End'])
+
+export function sanitizeControlMessage(message) {
+  if (!message || message.type !== 'control' || !CONTROL_ACTIONS.has(message.action)) return null
+  const control = { type: 'control', action: message.action }
+  if (message.action === 'redirect' || message.action === 'takeover_type') {
+    if (typeof message.text !== 'string' || !message.text.trim()) return null
+    control.text = message.text.slice(0, 500)
+  }
+  if (message.action === 'takeover_click') {
+    const x = Number(message.x)
+    const y = Number(message.y)
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return null
+    control.x = Math.min(1, Math.max(0, x))
+    control.y = Math.min(1, Math.max(0, y))
+  }
+  if (message.action === 'takeover_key') {
+    if (!CONTROL_KEYS.has(message.key)) return null
+    control.key = message.key
+  }
+  return control
 }
 
 function signPublisherToken(payload, secret) {

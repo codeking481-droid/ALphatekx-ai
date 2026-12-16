@@ -594,6 +594,115 @@ async function performBizBrowserActionInternal({
   }
 }
 
+// Agent-task session (Skydive-class slice): unlike the read-only browse
+// lane (JS disabled, GET only), an owner-approved agent task needs real
+// pages to work — JS enabled and same-flow POSTs allowed — while every
+// request still passes the public-HTTPS guard, downloads stay blocked,
+// and consequential actions pause in the agent loop for owner approval.
+export async function openBizBrowserAgentSession({
+  userId = null,
+  startUrl,
+  framePublisher = null,
+  signal,
+  launchBrowser,
+  launchPersistentContext,
+  profileRoot,
+  resolveHost = lookup,
+} = {}) {
+  if (!startUrl) throw new Error('Biz Computer agent session needs a start URL.')
+  await assertPublicHttpsUrl(startUrl, resolveHost)
+  const limits = getBizBrowserLimits()
+  if (userId) await closeBizBrowserSession(userId).catch(() => {})
+  const profileDir = resolveBizBrowserProfileDir(userId, { profileRoot })
+  const contextOptions = {
+    viewport: { width: 800, height: 600 },
+    javaScriptEnabled: true,
+    acceptDownloads: false,
+    serviceWorkers: 'block',
+  }
+  let browser
+  let context
+  if (profileDir && (launchPersistentContext || !launchBrowser)) {
+    context = await (launchPersistentContext || launchBizPersistentContext)(profileDir, contextOptions)
+    browser = context.browser?.() || { close: async () => {} }
+  } else {
+    browser = await (launchBrowser || launchBizChromium)()
+    context = await browser.newContext(contextOptions)
+  }
+  context.on?.('page', (extraPage) => {
+    if ((context.pages?.().length || 0) > limits.maxPages) {
+      void extraPage.close().catch(() => {})
+    }
+  })
+  const page = await context.newPage()
+  let requestCount = 0
+  await page.route('**/*', async (route) => {
+    requestCount += 1
+    if (requestCount > 600 || getRedirectCount(route.request()) > MAX_REDIRECTS) {
+      return route.abort('blockedbyclient')
+    }
+    const request = route.request()
+    if (!['GET', 'HEAD', 'POST'].includes(request.method())) return route.abort('blockedbyclient')
+    try {
+      await assertPublicHttpsUrl(request.url(), resolveHost)
+      await route.continue()
+    } catch {
+      await route.abort('blockedbyclient')
+    }
+  })
+  page.setDefaultNavigationTimeout(PAGE_TIMEOUT_MS)
+  let screencast = null
+  if (framePublisher) {
+    screencast = await startBizBrowserScreencast(page, framePublisher, () => {}).catch(() => null)
+  }
+  const navigate = async (url) => {
+    await assertPublicHttpsUrl(url, resolveHost)
+    await page.goto(url, { waitUntil: 'domcontentloaded', timeout: PAGE_TIMEOUT_MS })
+    await assertPublicHttpsUrl(page.url(), resolveHost)
+  }
+  try {
+    await navigate(startUrl)
+    if (typeof page.waitForLoadState === 'function') {
+      await page.waitForLoadState('networkidle', { timeout: 5_000 }).catch(() => {})
+    }
+  } catch (error) {
+    await screencast?.stop().catch(() => {})
+    await context.close().catch(() => {})
+    await browser?.close().catch(() => {})
+    throw error
+  }
+  let closed = false
+  return {
+    page,
+    navigate,
+    async screenshot() {
+      return captureSmallScreenshot(page)
+    },
+    async close() {
+      if (closed) return
+      closed = true
+      await screencast?.stop().catch(() => {})
+      await context.close().catch(() => {})
+      await browser?.close().catch(() => {})
+    },
+  }
+}
+
+export async function showBizCursor(page, x, y) {
+  if (typeof page?.evaluate !== 'function') return
+  await page.evaluate(({ x: cursorX, y: cursorY }) => {
+    let cursor = document.getElementById('__biz_live_cursor')
+    if (!cursor) {
+      cursor = document.createElement('div')
+      cursor.id = '__biz_live_cursor'
+      cursor.style.cssText = 'position:fixed;z-index:2147483647;width:16px;height:16px;border-radius:9999px;background:#10b981;border:2px solid #fff;box-shadow:0 0 14px rgba(16,185,129,0.9);pointer-events:none;transform:translate(-50%,-50%);transition:left 140ms ease,top 140ms ease;'
+      document.body?.appendChild(cursor)
+    }
+    cursor.style.left = `${cursorX}px`
+    cursor.style.top = `${cursorY}px`
+  }, { x, y })
+}
+
 export async function getBizBrowserSessionPreview(userId) {
   const session = sessionsByUser.get(userId)
   if (!session) {

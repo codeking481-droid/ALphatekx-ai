@@ -1016,6 +1016,9 @@ export default function Chat() {
                   connectionError={bizBrowserProgress.live_video_error}
                   steps={bizBrowserProgress.steps}
                   onStreamEnded={handleBizBrowserStreamEnded}
+                  agentState={bizBrowserProgress.agent_state}
+                  pendingAction={bizBrowserProgress.pending_action}
+                  currentAction={bizBrowserProgress.current_action}
                 />
               )}
               {coderBuildProgress && (

@@ -58,8 +58,23 @@ export default function LiveVideo({
   fallbackScreenshot,
   steps = [],
   onStreamEnded,
+  agentState = null,
+  pendingAction = null,
+  currentAction = null,
 }) {
   const canvasRef = useRef(null);
+  const socketRef = useRef(null);
+  const [redirectText, setRedirectText] = useState("");
+  const [localMode, setLocalMode] = useState(null);
+  const mode = localMode || agentState;
+  const sendControl = useCallback((action, extra = {}) => {
+    const socket = socketRef.current;
+    if (socket && socket.readyState === WebSocket.OPEN) {
+      socket.send(JSON.stringify({ type: "control", action, ...extra }));
+      return true;
+    }
+    return false;
+  }, []);
   const [connectionState, setConnectionState] = useState(streamId && jobId ? "connecting" : "failed");
   const [connectionError, setConnectionError] = useState(
     !jobId ? "Missing jobId; the viewer cannot be authenticated to this chat job." : "",
@@ -165,6 +180,7 @@ export default function LiveVideo({
         retryTimer = setTimeout(connect, 1_000);
         return;
       }
+      socketRef.current = socket;
       socket.binaryType = "blob";
       socket.onmessage = async (event) => {
         if (typeof event.data === "string") {
@@ -265,14 +281,106 @@ export default function LiveVideo({
       { className: "relative min-h-40 bg-black" },
       h("canvas", {
         ref: canvasRef,
-        "aria-label": "Biz Computer live video",
-        className: "block max-h-96 min-h-40 w-full object-contain",
+        "aria-label": mode === "takeover" ? "Biz Computer live video — tap to click" : "Biz Computer live video",
+        className: `block max-h-96 min-h-40 w-full object-contain ${mode === "takeover" ? "cursor-pointer" : ""}`,
+        onClick: mode === "takeover" ? (event) => {
+          const rect = event.currentTarget.getBoundingClientRect();
+          sendControl("takeover_click", {
+            x: (event.clientX - rect.left) / rect.width,
+            y: (event.clientY - rect.top) / rect.height,
+          });
+        } : undefined,
       }),
       fallback,
       connectionState === "ended" && h(
         "p",
         { className: "absolute bottom-2 right-2 rounded bg-black/70 px-2 py-1 text-[10px] text-white" },
         "Live session ended",
+      ),
+    ),
+    agentState && connectionState !== "ended" && h(
+      "div",
+      { className: "space-y-2 border-t border-border/70 px-3 py-2" },
+      currentAction && h("p", { className: "text-[11px] font-medium", role: "status" }, currentAction),
+      mode === "paused_approval" && pendingAction && h(
+        "div",
+        { className: "rounded-lg border border-amber-400/40 bg-amber-400/10 px-3 py-2 text-[11px]" },
+        h("p", null, `Biz paused: approval needed to ${pendingAction.action} "${pendingAction.label}".`),
+        h("div", { className: "mt-2 flex gap-2" },
+          h("button", {
+            type: "button",
+            className: "rounded-md bg-primary px-3 py-1.5 font-semibold text-primary-foreground",
+            onClick: () => { sendControl("approve"); setLocalMode("agent"); },
+          }, "Approve"),
+          h("button", {
+            type: "button",
+            className: "rounded-md border border-border px-3 py-1.5",
+            onClick: () => { sendControl("reject"); setLocalMode("agent"); },
+          }, "Reject"),
+        ),
+      ),
+      h("div", { className: "flex flex-wrap items-center gap-2" },
+        mode !== "takeover"
+          ? h("button", {
+              type: "button",
+              className: "rounded-md border border-border px-3 py-1.5 text-[11px] font-medium",
+              onClick: () => { sendControl("takeover"); setLocalMode("takeover"); },
+            }, "Take over")
+          : h("button", {
+              type: "button",
+              className: "rounded-md bg-primary px-3 py-1.5 text-[11px] font-semibold text-primary-foreground",
+              onClick: () => { sendControl("handback"); setLocalMode("agent"); },
+            }, "Hand back to Biz"),
+        h("button", {
+          type: "button",
+          className: "rounded-md border border-destructive/50 px-3 py-1.5 text-[11px] font-medium text-destructive",
+          onClick: () => { sendControl("stop"); setLocalMode("stopped"); },
+        }, "Stop"),
+        mode === "takeover" && h("span", { className: "text-[11px] text-muted-foreground" }, "You have control — tap the screen to click."),
+      ),
+      h("div", { className: "flex gap-2" },
+        h("input", {
+          value: redirectText,
+          onChange: (event) => setRedirectText(event.target.value),
+          placeholder: mode === "takeover" ? "Type into the page…" : "Redirect Biz… e.g. open the pricing page instead",
+          "aria-label": mode === "takeover" ? "Type into the page" : "Redirect Biz",
+          className: "min-w-0 flex-1 rounded-md border border-border bg-background px-2.5 py-1.5 text-[11px]",
+          onKeyDown: (event) => {
+            if (event.key !== "Enter" || !redirectText.trim()) return;
+            sendControl(mode === "takeover" ? "takeover_type" : "redirect", { text: redirectText.trim() });
+            setRedirectText("");
+            if (mode !== "takeover") setLocalMode("agent");
+          },
+        }),
+        h("button", {
+          type: "button",
+          "aria-label": "Speak redirect",
+          className: "rounded-md border border-border px-2.5 py-1.5 text-[11px]",
+          onClick: () => {
+            const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+            if (!Recognition) return;
+            const recognition = new Recognition();
+            recognition.lang = "en-NG";
+            recognition.onresult = (event) => {
+              const text = event.results?.[0]?.[0]?.transcript || "";
+              if (text) {
+                sendControl(mode === "takeover" ? "takeover_type" : "redirect", { text });
+                if (mode !== "takeover") setLocalMode("agent");
+              }
+            };
+            recognition.start();
+          },
+        }, "🎤"),
+        h("button", {
+          type: "button",
+          className: "rounded-md border border-border px-3 py-1.5 text-[11px] font-medium",
+          onClick: () => {
+            if (!redirectText.trim()) return;
+            sendControl(mode === "takeover" ? "takeover_type" : "redirect", { text: redirectText.trim() });
+            setRedirectText("");
+            if (mode !== "takeover") setLocalMode("agent");
+          },
+        }, mode === "takeover" ? "Type" : "Redirect"),
       ),
     ),
     Array.isArray(steps) && steps.length > 0 && h(
@@ -293,9 +401,15 @@ export function BizBrowserPreview({
   connectionError,
   steps = [],
   onStreamEnded,
+  agentState = null,
+  pendingAction = null,
+  currentAction = null,
 }) {
   if (streamId && streamOpen && jobId && !liveStreamUnavailable) {
-    return h(LiveVideo, { streamId, jobId, liveFrameUrl, fallbackScreenshot, steps, onStreamEnded });
+    return h(LiveVideo, {
+      streamId, jobId, liveFrameUrl, fallbackScreenshot, steps, onStreamEnded,
+      agentState, pendingAction, currentAction,
+    });
   }
   const fallbackError = connectionError || (streamId && streamOpen && !jobId
     ? "Missing jobId; the live viewer cannot be authenticated to this chat job."

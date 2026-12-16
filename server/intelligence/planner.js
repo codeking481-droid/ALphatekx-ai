@@ -216,19 +216,30 @@ function inferBrowserIntent(message) {
   if (!match) return null
   const topic = match[1].replace(/[).]+$/g, '')
   const searchMatch = isSlashBrowser ? /\b(pricing|plans|features|about|contact|docs|documentation)\b/i.exec(trimmed) : null
+  // Multi-step goal on a site ("open wikipedia.org and search for Python,
+  // then open the first result") -> live agent task loop, not a plain open.
+  const rest = trimmed.slice(match.index + match[0].length).trim()
+  const goalMatch = rest.match(/^(?:and\s+then\s+|and\s+|then\s+|,\s*)(.+)$/i)
+  const goal = goalMatch && /\b(search|find|look|click|fill|type|scroll)\b/i.test(goalMatch[1])
+    ? goalMatch[1].replace(/[.!]+$/, '').slice(0, 500)
+    : null
   return {
     topic,
     url: /^https?:\/\//i.test(topic) ? topic : `https://${topic}`,
-    action: 'open',
-    ...(searchMatch ? { search_text: searchMatch[1].toLowerCase() } : {}),
+    action: goal ? 'task' : 'open',
+    ...(goal ? { goal } : {}),
+    ...(!goal && searchMatch ? { search_text: searchMatch[1].toLowerCase() } : {}),
   }
 }
 
 function createBrowserPlan(intent) {
+  const isTask = intent.action === 'task'
   return {
     tasks: [{
       id: 'browse-public-site',
-      description: `Open ${intent.url} in Biz Browser and return verified page content and screenshot.`,
+      description: isTask
+        ? `Work live in Biz Computer on ${intent.url} toward: ${intent.goal}. Owner can watch, interrupt, redirect, or take over; consequential actions pause for approval.`
+        : `Open ${intent.url} in Biz Browser and return verified page content and screenshot.`,
       type: 'tool',
       requiredInputs: [{
         kind: 'tool_output',
@@ -246,7 +257,8 @@ function createBrowserPlan(intent) {
       toolInput: {
         topic: intent.topic,
         url: intent.url,
-        action: 'open',
+        action: isTask ? 'task' : 'open',
+        ...(isTask ? { goal: intent.goal } : {}),
         ...(intent.search_text ? { search_text: intent.search_text } : {}),
       },
     }],
