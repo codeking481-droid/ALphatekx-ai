@@ -153,8 +153,8 @@ export async function generateLinkedInDrafts({
       let completion
       try {
         completion = await invokeWithProviderFallback(registry, provider, {
-          messages, maxTokens: 1000 * batchCount,
-        }, { userId, requestId, database, signal, deadlineMs: Math.min(45_000, Math.max(5_000, remainingBudgetMs())) })
+          messages, maxTokens: 1600 * batchCount,
+        }, { userId, requestId, database, signal, deadlineMs: Math.min(45_000, Math.max(5_000, remainingBudgetMs())), routeClass: 'speed' })
       } catch (error) {
         if (collected.length > 0) return collected
         error.partialDrafts = collected
