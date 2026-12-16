@@ -46,3 +46,22 @@ test('invalid timezone falls back to the browser timezone instead of throwing', 
   )
   assert.match(greetingForTimezone(date, ''), /^Good (morning|afternoon|evening)$/)
 })
+
+test('evening in Lagos greets evening even if device timezone is wrong', () => {
+  // Owner screenshot 20:47 Lagos (19:47Z) said "Good morning".
+  assert.equal(greetingForTimezone(new Date('2026-12-16T19:47:00Z')), 'Good evening')
+  assert.equal(greetingForTimezone(new Date('2026-12-16T19:47:00Z'), 'Africa/Lagos'), 'Good evening')
+})
+
+test('home cards: LinkedIn post replaces video, generic name never greeted', () => {
+  assert.match(source, /label: "Create a LinkedIn post"/)
+  assert.match(source, /Draft a LinkedIn post for me in professional English/)
+  assert.doesNotMatch(source, /Create a video/)
+  assert.match(source, /GENERIC_PROFILE_WORDS/)
+  const start = source.indexOf('const GENERIC_PROFILE_WORDS')
+  const end = source.indexOf('export default function ChatWelcome')
+  assert.ok(start >= 0 && end > start)
+  const firstNameOf = new Function(`${source.slice(start, end).replace('export function', 'function')}\nreturn firstNameOf`)()
+  assert.equal(firstNameOf('Good Example'), '')
+  assert.equal(firstNameOf('Ada Lovelace'), 'Ada')
+})

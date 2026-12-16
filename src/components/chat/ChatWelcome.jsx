@@ -1,5 +1,5 @@
 import React from "react";
-import { CalendarDays, Play, Search } from "lucide-react";
+import { CalendarDays, Linkedin, Search } from "lucide-react";
 import BizAnimatedAvatar from "./BizAnimatedAvatar";
 
 // Exact three starter cards from the approved home mockup. Each one loads a
@@ -17,9 +17,9 @@ const SUGGESTIONS = [
     icon: CalendarDays,
   },
   {
-    label: "Create a video",
-    prompt: "Create a video for me. If you need the topic, style, or length, ask me first — then make the real video file.",
-    icon: Play,
+    label: "Create a LinkedIn post",
+    prompt: "Draft a LinkedIn post for me in professional English. Ask me the topic first, then write the post — draft only, do not post it without my approval.",
+    icon: Linkedin,
   },
 ];
 
@@ -41,8 +41,14 @@ export function greetingForTimezone(date = new Date(), timeZone = DEFAULT_GREETI
     return hour % 24;
   };
   let hour;
+  if (!timeZone || timeZone === DEFAULT_GREETING_TIME_ZONE) {
+    hour = (date.getUTCHours() + 1) % 24;
+    if (hour < 12) return "Good morning";
+    if (hour < 18) return "Good afternoon";
+    return "Good evening";
+  }
   try {
-    hour = hourIn(timeZone || DEFAULT_GREETING_TIME_ZONE);
+    hour = hourIn(timeZone);
   } catch {
     try {
       hour = hourIn(Intl.DateTimeFormat().resolvedOptions().timeZone);
@@ -55,10 +61,16 @@ export function greetingForTimezone(date = new Date(), timeZone = DEFAULT_GREETI
   return "Good evening";
 }
 
+const GENERIC_PROFILE_WORDS = new Set([
+  "good", "great", "hello", "hi", "hey", "user", "guest", "admin",
+  "test", "biz", "google", "unknown", "your", "ui",
+]);
+
 export function firstNameOf(name) {
   const first = String(name || "").trim().split(/\s+/).filter(Boolean)[0] || "";
-  // Never greet with an email handle or a placeholder account label.
-  if (!first || first.includes("@") || /^(your|ui)$/i.test(first)) return "";
+  // Never greet with an email handle or a generic placeholder word —
+  // owner home said "Good morning, Good." from a "Good …" profile name.
+  if (!first || first.includes("@") || GENERIC_PROFILE_WORDS.has(first.toLowerCase())) return "";
   return first;
 }
 
