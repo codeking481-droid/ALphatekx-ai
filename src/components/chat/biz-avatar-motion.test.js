@@ -87,7 +87,7 @@ test("lifecycle: idle -> ask -> typing -> answer -> idle in same place", () => {
   const chat = read("../../pages/Chat.jsx");
   // Persistent presence row is always in conversation; progress text only while running.
   assert.match(chat, /biz-presence-row sticky/);
-  assert.match(chat, /\{!loading && \(activeJobId \|\| sending\) && \(/);
+  assert.match(chat, /\{!loading && \(activeJobId \|\| sending\) && !bizBrowserProgress && \(/);
   assert.match(chat, /showAvatar=\{false\}/);
   // ...and never lingers through the reply typewriter reveal.
   assert.doesNotMatch(chat, /activeJobId \|\| replyTyping/);
