@@ -257,3 +257,53 @@ test('fast reject before approval arms is not lost; repeat proposal ends needs_u
   assert.ok(Date.now() - started < 10_000, 'reject must settle immediately, not after 120s')
   assert.equal(page.calls.filter(([kind]) => kind === 'click').length, 0)
 })
+
+test('agent loop selects dropdown options and clicks checkbox/radio', async () => {
+  const formPage = {
+    url: 'https://example.com/form',
+    title: 'Form',
+    text: 'Choose size and extras',
+    elements: [
+      { index: 0, tag: 'select', kind: 'dropdown', role: 'dropdown', name: 'Size', selector: '#size', options: ['Small', 'Large'], value: 'Small', sensitive: false, x: 100, y: 50, width: 160, height: 30 },
+      { index: 1, tag: 'input', kind: 'checkbox', role: 'checkbox', name: 'Gift wrap', checked: false, sensitive: false, x: 60, y: 110, width: 18, height: 18 },
+    ],
+  }
+  const afterSelect = { ...formPage, text: 'Choose size and extras Large', elements: [{ ...formPage.elements[0], value: 'Large' }, formPage.elements[1]] }
+  const afterCheck = { ...afterSelect, text: 'Choose size and extras Large Gift wrap selected', elements: [afterSelect.elements[0], { ...formPage.elements[1], checked: true }] }
+  const page = fakePage([formPage, afterSelect, afterSelect, afterCheck, afterCheck])
+  const selected = []
+  page.selectOption = async (selector, option) => { selected.push([selector, option]); page.calls.push(['select', selector]) }
+  const replies = [
+    '{"action":"select","index":0,"text":"Large","reason":"choose size","expected_text":"Large"}',
+    '{"action":"click","index":1,"reason":"tick gift wrap","expected_text":"Gift wrap selected"}',
+    '{"action":"done","text":"Size Large chosen and gift wrap ticked.","expected_text":"Gift wrap selected"}',
+  ]
+  const result = await runAgentLoop({ page, goal: 'Choose Large and tick gift wrap, do not submit', planner: async () => replies.shift() })
+  assert.equal(result.state, 'done')
+  assert.deepEqual(selected, [['#size', { label: 'Large' }]])
+})
+
+test('agent loop stops honestly on file upload instead of clicking it', async () => {
+  const uploadPage = {
+    url: 'https://example.com/upload',
+    title: 'Upload',
+    text: 'Attach your CV',
+    elements: [
+      { index: 0, tag: 'input', kind: 'file', role: 'file', name: 'CV', sensitive: false, x: 100, y: 50, width: 200, height: 30 },
+    ],
+  }
+  const page = fakePage([uploadPage])
+  const result = await runAgentLoop({
+    page,
+    goal: 'Upload my CV',
+    planner: async () => '{"action":"click","index":0,"reason":"open file picker"}',
+  })
+  assert.equal(result.state, 'needs_user')
+  assert.match(result.answer, /file upload/)
+  assert.equal(page.calls.some(([kind]) => kind === 'click'), false)
+})
+
+test('planner action parser accepts select and rejects bad select', () => {
+  assert.equal(parsePlannerAction('{"action":"select","index":2,"text":"Large"}').action, 'select')
+  assert.equal(parsePlannerAction('{"action":"select","index":2}'), null)
+})

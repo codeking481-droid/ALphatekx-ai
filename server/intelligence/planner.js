@@ -7,6 +7,7 @@ import {
   validatePlanGraph,
 } from './plan-graph.js'
 import { getTool } from '../tools/registry.js'
+import { parseNaturalBrowserRequest } from './browser-intent.js'
 import {
   getMotionHtmlSafetyIssue,
   isAnimatedMotionHtml,
@@ -210,6 +211,15 @@ export async function recoverPlanGraph(registry, provider, {
 
 function inferBrowserIntent(message) {
   if (typeof message !== 'string') return null
+  const natural = parseNaturalBrowserRequest(message)
+  if (natural) {
+    return {
+      topic: natural.topic,
+      url: natural.url || null,
+      action: natural.action,
+      ...(natural.goal ? { goal: natural.goal } : {}),
+    }
+  }
   const trimmed = message.trim()
   const isSlashBrowser = /^\/browser\b/i.test(trimmed)
   const match = /(?:^\/browser\s+(?:(?:open|browse|visit|go\s+to|check(?:\s+out)?)\s+)?|\b(?:open|browse|visit|go\s+to|check(?:\s+out)?)\s+)(?:(?:the\s+)?(?:website|site)\s+)?((?:https?:\/\/)?(?:[a-z0-9-]+\.)+[a-z]{2,}(?:\/[^\s,;!?]*)?)/i.exec(trimmed)
@@ -238,8 +248,8 @@ function createBrowserPlan(intent) {
     tasks: [{
       id: 'browse-public-site',
       description: isTask
-        ? `Work live in Biz Computer on ${intent.url} toward: ${intent.goal}. Owner can watch, interrupt, redirect, or take over; consequential actions pause for approval.`
-        : `Open ${intent.url} in Biz Browser and return verified page content and screenshot.`,
+        ? `Work live in Biz Computer on ${intent.url || intent.topic} toward: ${intent.goal}. Owner can watch, interrupt, redirect, or take over; consequential actions pause for approval.`
+        : `Open ${intent.url || intent.topic} in Biz Browser and return verified page content and screenshot.`,
       type: 'tool',
       requiredInputs: [{
         kind: 'tool_output',
@@ -256,7 +266,7 @@ function createBrowserPlan(intent) {
       completionConditions: ['Biz Browser returns a verified result.'],
       toolInput: {
         topic: intent.topic,
-        url: intent.url,
+        ...(intent.url ? { url: intent.url } : {}),
         action: isTask ? 'task' : 'open',
         ...(isTask ? { goal: intent.goal } : {}),
         ...(intent.search_text ? { search_text: intent.search_text } : {}),

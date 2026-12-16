@@ -1,0 +1,252 @@
+// Natural browser-task intent — train Biz like Muse.
+//
+// Owner bug (2026-12-16 screenshot): "open youtube search mr beast"
+// got "I can't open a browser on your behalf… here's the direct link".
+// Routing required a domain or Biz-computer mode, so a site NAME fell
+// through to the chat model, which refused and link-dumped. A signed-in
+// user asking Biz to open/search/click on a public site is ALWAYS a
+// browser task: known site names resolve directly, unknown site names
+// resolve through site search, and the live agent loop does the work.
+// Nigerian phrasing ("abeg", "make you", "I wan see… for youtube") is
+// first-class. Local/laptop actions are the only exclusion.
+
+export const KNOWN_SITES = new Map(Object.entries({
+  youtube: 'https://www.youtube.com/',
+  'you tube': 'https://www.youtube.com/',
+  google: 'https://www.google.com/',
+  wikipedia: 'https://en.wikipedia.org/',
+  wiki: 'https://en.wikipedia.org/',
+  github: 'https://github.com/',
+  amazon: 'https://www.amazon.com/',
+  ebay: 'https://www.ebay.com/',
+  jumia: 'https://www.jumia.com.ng/',
+  konga: 'https://www.konga.com/',
+  twitter: 'https://x.com/',
+  x: 'https://x.com/',
+  instagram: 'https://www.instagram.com/',
+  facebook: 'https://www.facebook.com/',
+  tiktok: 'https://www.tiktok.com/',
+  linkedin: 'https://www.linkedin.com/',
+  reddit: 'https://www.reddit.com/',
+  stackoverflow: 'https://stackoverflow.com/',
+  'stack overflow': 'https://stackoverflow.com/',
+  mdn: 'https://developer.mozilla.org/',
+  npm: 'https://www.npmjs.com/',
+  pypi: 'https://pypi.org/',
+  booking: 'https://www.booking.com/',
+  airbnb: 'https://www.airbnb.com/',
+  netflix: 'https://www.netflix.com/',
+  spotify: 'https://www.spotify.com/',
+  twitch: 'https://www.twitch.tv/',
+  pinterest: 'https://www.pinterest.com/',
+  quora: 'https://www.quora.com/',
+  medium: 'https://medium.com/',
+  bbc: 'https://www.bbc.com/',
+  cnn: 'https://www.cnn.com/',
+  aljazeera: 'https://www.aljazeera.com/',
+  'al jazeera': 'https://www.aljazeera.com/',
+  punch: 'https://punchng.com/',
+  vanguard: 'https://www.vanguardngr.com/',
+  chatgpt: 'https://chatgpt.com/',
+  openai: 'https://openai.com/',
+  claude: 'https://claude.ai/',
+  anthropic: 'https://www.anthropic.com/',
+  gemini: 'https://gemini.google.com/',
+  duckduckgo: 'https://duckduckgo.com/',
+  bing: 'https://www.bing.com/',
+  yahoo: 'https://www.yahoo.com/',
+  gmail: 'https://mail.google.com/',
+  'whatsapp web': 'https://web.whatsapp.com/',
+  whatsapp: 'https://web.whatsapp.com/',
+  producthunt: 'https://www.producthunt.com/',
+  'product hunt': 'https://www.producthunt.com/',
+  hackernews: 'https://news.ycombinator.com/',
+  'hacker news': 'https://news.ycombinator.com/',
+  coursera: 'https://www.coursera.org/',
+  udemy: 'https://www.udemy.com/',
+  khanacademy: 'https://www.khanacademy.org/',
+  'khan academy': 'https://www.khanacademy.org/',
+  canva: 'https://www.canva.com/',
+  figma: 'https://www.figma.com/',
+  notion: 'https://www.notion.so/',
+  vercel: 'https://vercel.com/',
+  netlify: 'https://www.netlify.com/',
+  cloudflare: 'https://www.cloudflare.com/',
+  oracle: 'https://www.oracle.com/',
+  microsoft: 'https://www.microsoft.com/',
+  apple: 'https://www.apple.com/',
+  samsung: 'https://www.samsung.com/',
+  aliexpress: 'https://www.aliexpress.com/',
+  temu: 'https://www.temu.com/',
+  shein: 'https://www.shein.com/',
+  hotels: 'https://www.hotels.com/',
+  expedia: 'https://www.expedia.com/',
+  tripadvisor: 'https://www.tripadvisor.com/',
+  indeed: 'https://www.indeed.com/',
+  glassdoor: 'https://www.glassdoor.com/',
+  fiverr: 'https://www.fiverr.com/',
+  upwork: 'https://www.upwork.com/',
+  paystack: 'https://paystack.com/',
+  flutterwave: 'https://flutterwave.com/',
+  testdriller: 'https://www.testdriller.com/',
+  myschool: 'https://myschool.ng/',
+}))
+
+const SITE_NAMES = [...KNOWN_SITES.keys()].sort((a, b) => b.length - a.length)
+const SITE_PATTERN = SITE_NAMES.map((name) => name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')
+
+// Fillers that carry no intent: Nigerian + polite wrappers.
+function stripFillers(message) {
+  return String(message || '')
+    .trim()
+    .replace(/^(?:bro[,.]?\s+|abeg[,.]?\s+|please[,.]?\s+|pls[,.]?\s+|kindly\s+|hey\s+biz[,.]?\s+|biz[,.]?\s+)+/i, '')
+    .replace(/\s+(?:abeg|please|pls|bro)\s*[.!?]*$/i, '')
+    .replace(/^(?:can|could|would)\s+you\s+/i, '')
+    .replace(/^(?:i\s+wan\s+see\s+|i\s+want\s+to\s+see\s+|help\s+me\s+(?:to\s+)?|make\s+you\s+|i\s+(?:wan|want|need)\s+(?:make\s+you\s+)?(?:to\s+)?)/i, '')
+    .trim()
+}
+
+function cleanQuery(value) {
+  return String(value || '')
+    .replace(/\s+(?:abeg|please|pls|bro)\s*[.!?]*$/i, '')
+    .replace(/[.!?;,]+$/g, '')
+    .replace(/^(?:for|about)\s+/i, '')
+    .trim()
+    .slice(0, 300)
+}
+
+function siteIntent(siteName, goal) {
+  const url = KNOWN_SITES.get(siteName.toLowerCase())
+  if (!url) return null
+  const cleanGoal = goal ? cleanQuery(goal) : ''
+  return cleanGoal
+    ? { action: 'task', topic: siteName.toLowerCase(), url, goal: cleanGoal.slice(0, 500) }
+    : { action: 'open', topic: siteName.toLowerCase(), url }
+}
+
+const LOCAL_ONLY = /\b(?:my\s+(?:laptop|computer|pc|desktop|phone|files?|documents?|downloads?|vs\s*code)|on\s+my\s+(?:laptop|computer|pc|desktop)|local\s+(?:file|folder|app))\b/i
+const NOT_BROWSER = /^(?:open|search|find|check)\s+(?:my|the|this|that)\s+(?:memory|chat|conversation|message|email\s+inbox\s+in\s+biz|settings|profile|account\s+settings)\b/i
+
+/**
+ * Parse a natural public-web browser request. Returns
+ * { action: 'open'|'task', topic, url?, goal? } or null.
+ * Domain requests are handled by the caller's existing parsers too;
+ * this covers site names and vague/Nigerian phrasing.
+ */
+export function parseNaturalBrowserRequest(message) {
+  if (typeof message !== 'string') return null
+  const raw = message.trim()
+  if (!raw || LOCAL_ONLY.test(raw) || NOT_BROWSER.test(raw)) return null
+  const text = stripFillers(raw)
+  const lower = text.toLowerCase()
+
+  // 1. "<verb> <site> (and) search/find/look for <query>" — the owner bug.
+  let match = new RegExp(
+    `^(?:open|go\\s+to|visit|browse|check(?:\\s+out)?|enter|load)?\\s*(?:the\\s+)?(${SITE_PATTERN})\\b[\\s,]+(?:and\\s+then\\s+|and\\s+|then\\s+|make\\s+you\\s+)?(?:search|find|look\\s+up|look\\s+for|check\\s+for)\\s+(?:for\\s+)?(.+)$`, 'i',
+  ).exec(text)
+  if (match) {
+    const query = cleanQuery(match[2])
+    if (query) return siteIntent(match[1], `search for ${query}, open the most relevant result, and report what you find`)
+  }
+
+  // 1b. "check <site> for <query>".
+  match = new RegExp(
+    `^(?:check|look\\s+at)\\s+(?:the\\s+)?(${SITE_PATTERN})\\b\\s+(?:for|about)\\s+(.+)$`, 'i',
+  ).exec(text)
+  if (match) {
+    const query = cleanQuery(match[2])
+    if (query) return siteIntent(match[1], `search for ${query}, open the most relevant result, and report what you find`)
+  }
+
+  // 2. "search/find <query> on|in|for <site>" (+ Nigerian "for youtube").
+  match = new RegExp(
+    `^(?:search|find|look\\s+up|look\\s+for|check)\\s+(.+?)\\s+(?:on|in|for|inside)\\s+(?:the\\s+)?(${SITE_PATTERN})\\b(.*)$`, 'i',
+  ).exec(text)
+  if (match) {
+    const query = cleanQuery(match[1])
+    const extra = cleanQuery(match[3])
+    if (query) return siteIntent(match[2], `search for ${query}${extra ? ` ${extra}` : ''}, open the most relevant result, and report what you find`)
+  }
+
+  // 2b. "<query> for/on <site>" after want-see stripping ("mr beast for youtube").
+  match = new RegExp(
+    `^(.+?)\\s+(?:for|on|inside)\\s+(?:the\\s+)?(${SITE_PATTERN})\\b[.!?]*$`, 'i',
+  ).exec(text)
+  if (match && text.split(/\s+/).length <= 7 && !/\b(?:is|was|are|were|has|have|did|does|write|draft|post|plan|compare|cheapest)\b/i.test(match[1])) {
+    const query = cleanQuery(match[1])
+    if (query) return siteIntent(match[2], `search for ${query}, open the most relevant result, and report what you find`)
+  }
+
+  // 3. "<site> search <query>" / bare "<site> <query>" short imperative.
+  match = new RegExp(`^(${SITE_PATTERN})\\s+(?:search\\s+(?:for\\s+)?)?(.+)$`, 'i').exec(text)
+  if (match && text.split(/\s+/).length <= 8 && !/\b(?:is|was|are|were|has|have|did|does|the|a|an)\b/i.test(match[2])) {
+    const query = cleanQuery(match[2])
+    if (query) return siteIntent(match[1], `search for ${query}, open the most relevant result, and report what you find`)
+  }
+
+  // 4. Compare / cheapest / best on a shopping site.
+  match = new RegExp(
+    `^(?:compare|check\\s+the\\s+price\\s+of|find\\s+the\\s+cheapest|how\\s+much\\s+is)\\s+(.+?)\\s+(?:on|in|for)\\s+(?:the\\s+)?(${SITE_PATTERN})\\b(.*)$`, 'i',
+  ).exec(text)
+  if (match) {
+    return siteIntent(match[2], `search for ${cleanQuery(match[1])}, compare the top results with prices, and report the best options — do not buy anything`)
+  }
+
+  // 5. "<verb> <site> and <goal…>" multi-step on a known site.
+  match = new RegExp(
+    `^(?:open|go\\s+to|visit|browse|check(?:\\s+out)?|enter|load)\\s+(?:the\\s+)?(${SITE_PATTERN})\\b[\\s,]+(?:and\\s+then\\s+|and\\s+|then\\s+)(.+)$`, 'i',
+  ).exec(text)
+  if (match) {
+    const goal = cleanQuery(match[2])
+    if (goal && /\b(search|find|look|click|fill|type|scroll|open|select|choose|navigate|read|report|compare|check|show|tell)\b/i.test(goal)) {
+      return siteIntent(match[1], goal)
+    }
+    if (goal) return siteIntent(match[1], goal)
+  }
+
+  // 6. Plain open of a known site: "open youtube", "go to github abeg".
+  match = new RegExp(
+    `^(?:open|go\\s+to|visit|browse|check(?:\\s+out)?|enter|load|show\\s+me)\\s+(?:the\\s+)?(${SITE_PATTERN})\\b[.!?]*$`, 'i',
+  ).exec(text)
+  if (match) return siteIntent(match[1], null)
+
+  // 7. Generic unknown site: "open <site words> search <query>".
+  match = /^(?:open|go\s+to|visit|browse|check(?:\s+out)?)\s+(?:the\s+)?([a-z0-9][a-z0-9 &'-]{1,40}?)\s+(?:and\s+)?(?:search|find|look\s+for)\s+(?:for\s+)?(.+)$/i.exec(text)
+  if (match && !/\b(?:browser|page|website|site|link|file|app)\b/i.test(match[1])) {
+    const query = cleanQuery(match[2])
+    if (query) {
+      return {
+        action: 'task',
+        topic: match[1].trim().slice(0, 120),
+        goal: `search for ${query}, open the most relevant result, and report what you find`,
+      }
+    }
+  }
+
+  // 8. Generic multi-step: "open <site words> and fill/click/find …".
+  match = /^(?:open|go\s+to|visit|browse)\s+(?:the\s+)?([a-z0-9][a-z0-9 &'-]{1,40}?)\s+(?:and\s+then\s+|and\s+|then\s+)(.+)$/i.exec(text)
+  if (match && !/\b(?:browser|page|website|site|link|file|app)\b/i.test(match[1]) &&
+      /\b(search|find|look|click|fill|type|scroll|select|choose|navigate|compare|check)\b/i.test(match[2])) {
+    return { action: 'task', topic: match[1].trim().slice(0, 120), goal: cleanQuery(match[2]).slice(0, 500) }
+  }
+
+  // 9. Docs lookup: "check mdn for array map" handled by (2); "read the
+  // react docs on hooks" -> task on the docs site by name.
+  match = /^(?:read|check|open)\s+(?:the\s+)?([a-z0-9][a-z0-9 .'-]{1,40}?)\s+docs?\s+(?:on|for|about)\s+(.+)$/i.exec(text)
+  if (match) {
+    return {
+      action: 'task',
+      topic: `${match[1].trim()} documentation`.slice(0, 120),
+      goal: `find the documentation on ${cleanQuery(match[2])}, open it, and summarise the key points`,
+    }
+  }
+
+  void lower
+  return null
+}
+
+/** True when a chat reply is the refusal/link-dump failure mode. */
+export function isBrowserRefusalReply(text) {
+  return /\b(?:can'?t|cannot|unable to|not able to)\s+(?:open|browse|access|visit)\b[^.]*\bbrowser\b/i.test(String(text || '')) ||
+    /\bhere'?s the (?:direct )?link\b[^.]*\bjust click\b/i.test(String(text || ''))
+}

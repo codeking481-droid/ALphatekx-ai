@@ -359,6 +359,7 @@ async function executeAgentTask({ input, userId, database, signal, onProgress, j
     })
     const result = await runAgentLoop({
       page: session.page,
+      maxSteps: 24,
       goal: input.goal,
       planner,
       control,

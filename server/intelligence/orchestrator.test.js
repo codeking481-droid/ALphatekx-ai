@@ -945,6 +945,44 @@ test('multi-step browser goal routes to live agent task, pricing stays plain ope
   }
 })
 
+test('natural site-name browser requests route in laptop mode, never refuse/link-dump', async () => {
+  const unregisterBrowser = registerTool({
+    id: 'biz_browser_browse',
+    name: 'Browse with Biz Computer',
+    description: 'Browse and interact with public websites in Biz Computer.',
+    inputSchema: { type: 'object', properties: { topic: { type: 'string' }, url: { type: 'string' }, action: { type: 'string' }, goal: { type: 'string' }, search_text: { type: 'string' } }, additionalProperties: false },
+    permissions: ['tool:approved'],
+    requiresApproval: true,
+    validate: (input) => typeof input?.topic === 'string',
+    execute: async () => ({ accepted: true }),
+  })
+  try {
+    for (const [message, topic, goalPart] of [
+      ['open youtube search mr beast', 'youtube', 'search for mr beast'],
+      ['abeg open youtube make you search mr beast', 'youtube', 'mr beast'],
+      ['search mr beast on youtube', 'youtube', 'search for mr beast'],
+      ['I wan see mr beast for youtube', 'youtube', 'mr beast'],
+      ['find the cheapest phone on jumia', 'jumia', 'phone'],
+      ['check mdn for array map', 'mdn', 'array map'],
+      ['open github and search for react', 'github', 'search for react'],
+    ]) {
+      const database = createDatabase()
+      const { registry, calls } = createRegistry()
+      // Default owner mode is laptop — public browsing must still route.
+      const result = await request({ database, registry, computerMode: 'laptop', message })
+      assert.equal(result.execution.status, 'awaiting_approval', message)
+      assert.equal(database.state.toolExecutions[0].toolId, 'biz_browser_browse', message)
+      assert.equal(database.state.toolExecutions[0].input.topic, topic, message)
+      assert.equal(database.state.toolExecutions[0].input.action, 'task', message)
+      assert.match(database.state.toolExecutions[0].input.goal, new RegExp(goalPart), message)
+      assert.doesNotMatch(result.reply, /can't open a browser|just click/i, message)
+      assert.equal(calls.length, 0, message)
+    }
+  } finally {
+    unregisterBrowser()
+  }
+})
+
 test('completed Biz Browser result persists its screenshot in the assistant message', async () => {
   const screenshot = 'data:image/jpeg;base64,/9j/2Q=='
   const unregisterBrowser = registerTool({

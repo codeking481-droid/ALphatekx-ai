@@ -629,12 +629,26 @@ export async function openBizBrowserAgentSession({
     browser = await (launchBrowser || launchBizChromium)()
     context = await browser.newContext(contextOptions)
   }
-  context.on?.('page', (extraPage) => {
-    if ((context.pages?.().length || 0) > limits.maxPages) {
-      void extraPage.close().catch(() => {})
-    }
-  })
   const page = await context.newPage()
+  // One Chrome, one tab (owner direction): a link that opens a new tab
+  // is folded back into the live page so the agent and the owner keep
+  // watching the same screen instead of losing the task in a popup.
+  context.on?.('page', (extraPage) => {
+    if (extraPage === page) return
+    void (async () => {
+      try {
+        await extraPage.waitForLoadState?.('domcontentloaded', { timeout: 5_000 }).catch(() => {})
+        const target = extraPage.url?.() || ''
+        await extraPage.close().catch(() => {})
+        if (/^https:\/\//i.test(target)) {
+          await assertPublicHttpsUrl(target, resolveHost)
+          await page.goto(target, { waitUntil: 'domcontentloaded', timeout: PAGE_TIMEOUT_MS }).catch(() => {})
+        }
+      } catch { /* popup recovery is best-effort; loop re-observes */ }
+    })()
+  })
+  // Native dialogs (alert/confirm/beforeunload) must never hang the loop.
+  page.on?.('dialog', (dialog) => { void dialog.dismiss().catch(() => {}) })
   let requestCount = 0
   await page.route('**/*', async (route) => {
     requestCount += 1
