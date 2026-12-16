@@ -1467,7 +1467,8 @@ export async function processChatRequest({
           },
         )
       } catch (error) {
-        const reply = 'Provider failed while preparing your LinkedIn post. The LinkedIn post was NOT posted, and no approval was created. Please retry.'
+        const reason = String(error?.message || '').replace(/\s+/g, ' ').replace(/;?\s*no approval was created\.?\s*Please retry\.?/i, '').replace(/\.?\s*Please retry\.?$/i, '').slice(0, 220)
+        const reply = `I could not finish a clean LinkedIn draft this time${reason ? ` (${reason})` : ''}. Nothing was posted and no approval was created. Please tap Retry and I will write it again.`
         return persistRecentHistoryReply({
           userId, requestId, conversationId, projectId: context.projectId || projectId,
           message, reply, count: 0, attachments, activeTask: context.activeTask,

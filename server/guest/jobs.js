@@ -1,0 +1,164 @@
+import { createHash, randomBytes } from 'node:crypto'
+import { pool } from '../db/pool.js'
+
+export const GUEST_JOB_TTL_HOURS = 24
+
+export function createGuestToken() {
+  return randomBytes(32).toString('base64url')
+}
+
+export function hashGuestToken(token) {
+  return createHash('sha256').update(String(token)).digest('hex')
+}
+
+export function isValidGuestToken(token) {
+  return typeof token === 'string' && /^[A-Za-z0-9_-]{32,128}$/.test(token)
+}
+
+export async function submitGuestJob({ token, message, timezone = 'UTC', requestId = null, idempotencyKey = null, database = pool }) {
+  const tokenHash = hashGuestToken(token)
+  const input = { message, timezone, request_id: requestId }
+  const { rows } = await database.query(
+    `INSERT INTO guest_jobs (token_hash, status, input, idempotency_key, expires_at)
+     VALUES ($1, 'queued', $2::jsonb, $3, now() + interval '24 hours')
+     ON CONFLICT (token_hash, idempotency_key) WHERE idempotency_key IS NOT NULL
+     DO NOTHING
+     RETURNING id, status, progress, expires_at, created_at`,
+    [tokenHash, JSON.stringify(input), idempotencyKey || null],
+  )
+  if (rows[0]) return rows[0]
+  const existing = await database.query(
+    `SELECT id, status, progress, result, error, expires_at, created_at
+     FROM guest_jobs WHERE token_hash = $1 AND idempotency_key = $2 AND expires_at > now()`,
+    [tokenHash, idempotencyKey],
+  )
+  if (!existing.rows[0]) throw new Error('The guest job could not be submitted.')
+  return { ...existing.rows[0], deduplicated: true }
+}
+
+export async function getGuestJob({ token, jobId, database = pool }) {
+  const { rows } = await database.query(
+    `SELECT id, status, result, progress, error, attempts, expires_at,
+            created_at, updated_at, started_at, completed_at
+     FROM guest_jobs
+     WHERE id = $1 AND token_hash = $2 AND expires_at > now()`,
+    [jobId, hashGuestToken(token)],
+  )
+  return rows[0] || null
+}
+
+export async function claimNextGuestJob({ workerId, leaseMs = 30_000, database = pool }) {
+  const { rows } = await database.query(
+    `WITH candidate AS (
+       SELECT id FROM guest_jobs
+       WHERE expires_at > now()
+         AND (status = 'queued'
+           OR (status = 'running' AND attempts < 3
+               AND (lease_expires_at IS NULL OR lease_expires_at <= now())))
+       ORDER BY CASE WHEN status = 'queued' THEN 0 ELSE 1 END, created_at
+       LIMIT 1
+       FOR UPDATE SKIP LOCKED
+     )
+     UPDATE guest_jobs AS job
+     SET status = 'running', lease_owner = $1,
+         lease_expires_at = now() + ($2 * interval '1 millisecond'),
+         heartbeat_at = now(), started_at = COALESCE(job.started_at, now()),
+         attempts = job.attempts + 1,
+         progress = '{"stage":"starting","message":"Biz is working in the background."}'::jsonb,
+         updated_at = now()
+     FROM candidate WHERE job.id = candidate.id
+     RETURNING job.*`,
+    [workerId, leaseMs],
+  )
+  return rows[0] || null
+}
+
+export async function heartbeatGuestJob({ jobId, workerId, leaseMs = 30_000, progress, database = pool }) {
+  const params = [jobId, workerId, leaseMs]
+  let progressUpdate = ''
+  if (progress) {
+    params.push(JSON.stringify(progress))
+    progressUpdate = ', progress = $4::jsonb'
+  }
+  const { rowCount } = await database.query(
+    `UPDATE guest_jobs
+     SET heartbeat_at = now(),
+         lease_expires_at = now() + ($3 * interval '1 millisecond'),
+         updated_at = now() ${progressUpdate}
+     WHERE id = $1 AND lease_owner = $2 AND status = 'running'`,
+    params,
+  )
+  return rowCount > 0
+}
+
+export async function completeGuestJob({ jobId, workerId, result, database = pool }) {
+  const { rowCount } = await database.query(
+    `UPDATE guest_jobs
+     SET status = 'completed', result = $3::jsonb,
+         progress = '{"stage":"completed","message":"Biz finished."}'::jsonb,
+         lease_owner = NULL, lease_expires_at = NULL, heartbeat_at = NULL,
+         completed_at = now(), updated_at = now()
+     WHERE id = $1 AND lease_owner = $2 AND status = 'running'`,
+    [jobId, workerId, JSON.stringify(result)],
+  )
+  return rowCount > 0
+}
+
+export async function failGuestJob({ jobId, workerId, error, database = pool }) {
+  const message = String(error?.message || 'The guest task could not be completed.').slice(0, 500)
+  const { rowCount } = await database.query(
+    `UPDATE guest_jobs
+     SET status = 'failed', error = $3::jsonb,
+         progress = $4::jsonb,
+         lease_owner = NULL, lease_expires_at = NULL, heartbeat_at = NULL,
+         completed_at = now(), updated_at = now()
+     WHERE id = $1 AND lease_owner = $2 AND status = 'running'`,
+    [jobId, workerId, JSON.stringify({ message }),
+      JSON.stringify({ stage: 'failed', message })],
+  )
+  return rowCount > 0
+}
+
+export async function recoverStaleGuestJobs({ database = pool } = {}) {
+  const { rows } = await database.query(
+    `UPDATE guest_jobs
+     SET status = CASE WHEN attempts >= 3 THEN 'failed' ELSE 'queued' END,
+         error = CASE WHEN attempts >= 3
+           THEN '{"message":"The worker stopped repeatedly before completing this task."}'::jsonb
+           ELSE NULL END,
+         progress = CASE WHEN attempts >= 3
+           THEN '{"stage":"failed","message":"The worker stopped repeatedly before completing this task."}'::jsonb
+           ELSE '{"stage":"queued","message":"Recovered after a worker restart."}'::jsonb END,
+         lease_owner = NULL, lease_expires_at = NULL, heartbeat_at = NULL,
+         completed_at = CASE WHEN attempts >= 3 THEN now() ELSE NULL END,
+         updated_at = now()
+     WHERE status = 'running'
+       AND (lease_expires_at IS NULL OR lease_expires_at <= now())
+     RETURNING id, status`,
+  )
+  await database.query(`DELETE FROM guest_jobs WHERE expires_at <= now()`)
+  await database.query(`DELETE FROM guest_artifacts WHERE expires_at <= now()`)
+  return {
+    requeued: rows.filter((row) => row.status === 'queued').length,
+    failed: rows.filter((row) => row.status === 'failed').length,
+  }
+}
+
+export async function storeGuestArtifactDb({ id, filename, content, size, expiresAt, database = pool }) {
+  await database.query(
+    `INSERT INTO guest_artifacts (id, filename, content, size, expires_at)
+     VALUES ($1, $2, $3, $4, $5)
+     ON CONFLICT (id) DO UPDATE SET filename = EXCLUDED.filename,
+       content = EXCLUDED.content, size = EXCLUDED.size, expires_at = EXCLUDED.expires_at`,
+    [id, filename, content, size, new Date(expiresAt).toISOString()],
+  )
+}
+
+export async function getGuestArtifactDb({ id, database = pool }) {
+  const { rows } = await database.query(
+    `SELECT id, filename, content, size, expires_at
+     FROM guest_artifacts WHERE id = $1 AND expires_at > now()`,
+    [id],
+  )
+  return rows[0] || null
+}

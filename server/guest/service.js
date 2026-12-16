@@ -34,6 +34,7 @@ export function createGuestService({
   now = Date.now,
   createId = randomUUID,
   database = GUEST_USAGE_DATABASE,
+  artifactStore = null,
 } = {}) {
   const artifacts = new Map()
 
@@ -50,7 +51,7 @@ export function createGuestService({
     }
   }
 
-  function storeArtifact(filename, html) {
+  async function storeArtifact(filename, html) {
     if (!isSafeMotionHtml(html) || !isAnimatedMotionHtml(html) ||
       Buffer.byteLength(html, 'utf8') > MAX_MOTION_HTML_BYTES) {
       throw new Error('Generated motion graphic failed the safety or animation checks.')
@@ -68,6 +69,7 @@ export function createGuestService({
       expiresAt: createdAt + GUEST_ARTIFACT_TTL_MS,
     }
     artifacts.set(id, artifact)
+    if (artifactStore) await artifactStore(artifact)
     return {
       name: filename,
       size: artifact.size,
@@ -82,7 +84,8 @@ export function createGuestService({
     return artifacts.get(id) || null
   }
 
-  async function processMessage({ message, timezone = 'UTC', requestId = null } = {}) {
+  async function processMessage({ message, timezone = 'UTC', requestId = null, onProgress = null } = {}) {
+    const progress = (stage, message) => { try { onProgress?.({ stage, message }) } catch {} }
     if (typeof message !== 'string' || !message.trim() || message.length > MAX_GUEST_MESSAGE_CHARS) {
       throw Object.assign(new Error(`Enter a message of 1–${MAX_GUEST_MESSAGE_CHARS} characters.`), { status: 400 })
     }
@@ -110,6 +113,7 @@ export function createGuestService({
     const results = {}
 
     if (wantsPlan && wantsLinkedIn) {
+      progress('planning', 'Biz is making your plan…')
       try {
         const provider = selectProvider(registry)
         const completion = await generateBizCoreResponse({
@@ -132,6 +136,7 @@ export function createGuestService({
     }
 
     if (wantsMotion) {
+      progress('creating', 'Biz is creating your motion graphic…')
       try {
         const provider = selectProvider(registry)
         const plan = await createMotionGraphicsPlan(registry, provider, {
@@ -157,7 +162,7 @@ export function createGuestService({
         motionTask.toolInput.filename = 'biz-intro.html'
         results.motion = {
           status: 'ready',
-          ...storeArtifact('biz-intro.html', motionTask.toolInput.html),
+          ...await storeArtifact('biz-intro.html', motionTask.toolInput.html),
         }
       } catch (error) {
         results.motion = { status: 'failed', error: safeErrorMessage(error) }
@@ -165,6 +170,7 @@ export function createGuestService({
     }
 
     if (wantsLinkedIn) {
+      progress('drafting', 'Biz is drafting your LinkedIn posts…')
       try {
         results.linkedin = await createGuestDrafts({
           registry,
@@ -180,6 +186,7 @@ export function createGuestService({
     }
 
     if (wantsBrowser) {
+      progress('browsing', 'Biz is opening the public page…')
       if (!requestedUrl) {
         results.browser = {
           status: 'failed',
@@ -236,6 +243,7 @@ export function createGuestService({
     }
 
     if (!Object.keys(results).length) {
+      progress('thinking', 'Biz is thinking…')
       try {
         const provider = selectProvider(registry)
         const completion = await generateBizCoreResponse({
@@ -308,9 +316,8 @@ async function createGuestDrafts({ registry, message, timezone, requestId, datab
     userId: null,
     requestId,
     database,
-    // Guest chat is synchronous: bound generation well under the
-    // gateway timeout so it answers or fails honestly, never 504s.
-    budgetMs: 75_000,
+    // Guest work runs as a durable background job; budget generously.
+    budgetMs: 240_000,
     allowPartial: true,
   })
   let schedulePreview = null

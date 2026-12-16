@@ -19,3 +19,10 @@ test('chat result is delivered by job polling with progress updates', () => {
   assert.match(source, /pollJob\(submittedJobId/)
   assert.match(source, /setJobProgress\(progress\)/)
 })
+
+test('leaving chat restores the active job without duplicating the reply', () => {
+  assert.match(source, /savePendingJob\(\{\s*jobId: submittedJobId/)
+  assert.match(source, /api\.jobs\.active\(\)/)
+  assert.match(source, /assistant-resumed-/)
+  assert.match(source, /savedId && previous\.some/)
+})

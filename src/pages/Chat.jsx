@@ -16,6 +16,24 @@ import { useAuth } from "@/lib/AuthContext";
 import { isUiPreview } from "@/lib/ui-preview";
 import { typeReply } from "@/lib/reply-typewriter";
 
+const PENDING_JOB_KEY = "biz-pending-job-v1";
+
+function savePendingJob(pending) {
+  try {
+    if (pending) localStorage.setItem(PENDING_JOB_KEY, JSON.stringify(pending));
+    else localStorage.removeItem(PENDING_JOB_KEY);
+  } catch {}
+}
+
+function loadPendingJob() {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(PENDING_JOB_KEY) || "null");
+    return parsed && typeof parsed.jobId === "string" ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
 function userTimezone() {
   try {
     return Intl.DateTimeFormat().resolvedOptions().timeZone || null;
@@ -500,6 +518,14 @@ export default function Chat() {
           return true;
         }
         submittedJobId = data.job_id;
+        // Leave-chat foundation: persist the active job so leaving,
+        // closing, or reloading restores progress/result on return.
+        savePendingJob({
+          jobId: submittedJobId,
+          conversationId: conversationId || null,
+          message: text,
+          clientMessageId,
+        });
         setActiveJobId(submittedJobId);
         const controller = new AbortController();
         activePollRef.current = controller;
@@ -527,6 +553,7 @@ export default function Chat() {
           }
         });
         applyJobResult(assistantId, job);
+        savePendingJob(null);
         setActiveJobId(null);
         setBuddyJobStage("");
         setJobProgress("");
@@ -565,6 +592,87 @@ export default function Chat() {
     },
     [applyJobResult, computerMode, conversationId, navigate, sending, selectedProjectId, stopReplyTyping]
   );
+
+
+  const resumedJobRef = useRef(null);
+  useEffect(() => {
+    if (isUiPreview() || loading || sending) return undefined;
+    let alive = true;
+    (async () => {
+      let pending = loadPendingJob();
+      if (!pending) {
+        try {
+          const { items = [] } = await api.jobs.active();
+          const active = items.find((job) =>
+            !conversationId || !job.conversation_id || job.conversation_id === conversationId);
+          if (active) {
+            pending = {
+              jobId: active.id,
+              conversationId: active.conversation_id || null,
+              message: active.message || "",
+            };
+          }
+        } catch {}
+      }
+      if (!alive || !pending || resumedJobRef.current === pending.jobId) return;
+      if (pending.conversationId && conversationId && pending.conversationId !== conversationId) return;
+      resumedJobRef.current = pending.jobId;
+      const assistantId = `assistant-resumed-${pending.jobId}`;
+      setMessages((previous) => {
+        if (previous.some((message) => message.id === assistantId)) return previous;
+        const hasUser = pending.message &&
+          previous.some((message) => message.role === "user" && message.content === pending.message);
+        return [
+          ...previous,
+          ...(hasUser || !pending.message
+            ? []
+            : [{ id: `user-resumed-${pending.jobId}`, role: "user", content: pending.message }]),
+          { id: assistantId, role: "assistant", content: "" },
+        ];
+      });
+      setSending(true);
+      setActiveJobId(pending.jobId);
+      setJobProgress("Biz kept working while you were away…");
+      const controller = new AbortController();
+      activePollRef.current = controller;
+      try {
+        const job = await pollJob(pending.jobId, controller.signal, (update) => {
+          setBuddyJobStage(update.progress?.stage || "");
+          setJobProgress(update.progress?.message || "Biz is working…");
+          if (Array.isArray(update.progress?.planSteps)) setJobSteps(update.progress.planSteps);
+        });
+        if (!alive) return;
+        // If the saved conversation already contains the assistant
+        // reply, drop the placeholder instead of duplicating it.
+        const savedId = job.result?.assistant_message_id;
+        setMessages((previous) =>
+          savedId && previous.some((message) => message.id === savedId)
+            ? previous.filter((message) => message.id !== assistantId)
+            : previous);
+        if (!savedId || !messages.some((message) => message.id === savedId)) {
+          applyJobResult(assistantId, job);
+        } else {
+          trackConversation(job.result?.conversation_id || job.conversation_id);
+        }
+        savePendingJob(null);
+      } catch (requestError) {
+        if (alive && requestError.name !== "AbortError") {
+          setJobProgress("Biz is still working — reopen this chat to check again.");
+        }
+      } finally {
+        if (alive) {
+          setActiveJobId(null);
+          setBuddyJobStage("");
+          setJobProgress("");
+          setJobSteps([]);
+          activePollRef.current = null;
+          setSending(false);
+        }
+      }
+    })();
+    return () => { alive = false; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [conversationId, loading]);
 
   const handleVoiceAsk = useCallback(
     async (text) => {

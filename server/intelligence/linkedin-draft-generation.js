@@ -64,9 +64,11 @@ export async function generateLinkedInDrafts({
   // up to 3 drafts per call, one call at a time, keep every valid
   // draft, and retry only the missing remainder in smaller batches.
   let drafts = []
+  const bestEffort = []
   let lastError = null
   let rounds = 0
   while (drafts.length < count && rounds < count + 4) {
+    if (rounds >= 2 && bestEffort.length >= count) break // rescue ready; stop burning lanes
     if (remainingBudgetMs() < 5_000) break
     rounds += 1
     const needed = count - drafts.length
@@ -92,6 +94,13 @@ export async function generateLinkedInDrafts({
       await new Promise((resolve) => setTimeout(resolve, 1_500))
     }
   }
+  // Best-effort rescue: lanes produced publishable-length, on-topic,
+  // leak-free drafts that only missed the strict completeness gate.
+  // Deliver those instead of a false 'provider failed' (2026-12-16).
+  for (const candidate of bestEffort) {
+    if (drafts.length >= count) break
+    if (!drafts.includes(candidate)) drafts.push(candidate)
+  }
   if (drafts.length < count) {
     if (allowPartial && drafts.length > 0) {
       drafts.partial = true
@@ -105,6 +114,10 @@ export async function generateLinkedInDrafts({
   }
   drafts = drafts.slice(0, count)
   if (isValidDraftSet(drafts, cleanTopic, count, { revision, sourceText })) return drafts
+  if (drafts.every((d) => bestEffort.includes(d) || assessLinkedInDraftQuality(d, { topic: cleanTopic, revision, sourceText }).ok)) {
+    log('warn', 'linkedin.draft.best_effort_accepted', { requestId, count })
+    return drafts
+  }
   throw new Error('A clean, complete LinkedIn draft could not be generated; no approval was created. Please retry.')
 
   async function generateBatch(batchCount, batchIndex, batchTotal) {
@@ -141,13 +154,14 @@ export async function generateLinkedInDrafts({
     ]
     const collected = []
     let lastWordCounts = []
+    let lastReasons = []
     for (let attempt = 0; attempt < 3; attempt += 1) {
       if (remainingBudgetMs() < 5_000) {
         throw new Error(`LinkedIn draft generation ran out of its time budget after ${Math.round((Date.now() - startedAt) / 1000)}s (${completedDrafts} of ${count} drafts ready); no approval was created. Please retry.`)
       }
       const messages = attempt === 0 ? baseMessages : [
         baseMessages[0],
-        { role: 'system', content: `The previous response was rejected${lastWordCounts.length ? ` because it was too short (${lastWordCounts.join(', ')} words)` : ''}. Write substantially longer: at least 130 words, with 4 developed paragraphs, concrete examples, a lesson, a question, and hashtags. Return only the post text itself, no JSON.` },
+        { role: 'system', content: `The previous response was rejected (${lastReasons.join(', ') || 'quality gate'}${lastWordCounts.length ? `; ${lastWordCounts.join(', ')} words` : ''}). Write 130-150 words in 4 developed paragraphs, mention the topic keywords themselves at least three times in the body, include concrete examples, a lesson, a question, and at least two hashtags. Return only the post text itself, no JSON.` },
         baseMessages[1],
       ]
       let completion
@@ -161,15 +175,22 @@ export async function generateLinkedInDrafts({
         throw error
       }
       if (completion.provider.id === 'local-fallback') {
-        throw new Error('Provider failed while preparing the LinkedIn post.')
+        throw new Error('All AI lanes were busy or rate-limited while preparing the LinkedIn post.')
       }
       const drafts = parseDrafts(completion.result?.text)
       lastWordCounts = (drafts || []).map((d) => typeof d === 'string' ? (d.match(/\b[\w'-]+\b/g) || []).length : 0)
       log('info', 'linkedin.draft.batch_checked', { requestId, batchIndex, attempt, provider: completion.provider.id, draftCount: drafts?.length ?? 0, textChars: completion.result?.text?.length ?? 0, wordCounts: (drafts || []).map((d) => typeof d === 'string' ? (d.match(/\b[\w'-]+\b/g) || []).length : 0), checks: (drafts || []).map((d) => typeof d === 'string' ? { pidgin: hasPidginMarkers(d), leak: hasInternalLinkedInDraftLeak(d), complete: isCompleteLinkedInDraft(d, cleanTopic, revision === 'shorter' ? { minWords: 50 } : {}), quality: assessLinkedInDraftQuality(d, { topic: cleanTopic, revision, sourceText }).reasons, hashtags: hasRelevantHashtags(d) } : null) })
+      lastReasons = [...new Set((drafts || []).flatMap((d) => typeof d === 'string' ? assessLinkedInDraftQuality(d, { topic: cleanTopic, revision, sourceText }).reasons : []))]
       for (const d of drafts || []) {
-        if (typeof d === 'string' && !hasPidginMarkers(d) &&
-          assessLinkedInDraftQuality(d, { topic: cleanTopic, revision, sourceText }).ok &&
-          hasRelevantHashtags(d) && !collected.includes(d)) collected.push(d)
+        if (typeof d !== 'string' || hasPidginMarkers(d) || hasInternalLinkedInDraftLeak(d)) continue
+        const quality = assessLinkedInDraftQuality(d, { topic: cleanTopic, revision, sourceText })
+        if (quality.ok && hasRelevantHashtags(d) && !collected.includes(d)) collected.push(d)
+        else if (quality.reasons.length === 1 && quality.reasons[0] === 'incomplete_draft' &&
+          hasRelevantHashtags(d) && !bestEffort.includes(d)) {
+          const words = (d.match(/\b[\w'-]+\b/g) || []).length
+          const topicWord = cleanTopic.toLowerCase().match(/[a-z0-9]{3,}/g)?.find((w) => !['how','the','and','for','with','about'].includes(w))
+          if (words >= 110 && words <= 300 && (!topicWord || d.toLowerCase().includes(topicWord))) bestEffort.push(d)
+        }
       }
       if (collected.length >= batchCount) return collected.slice(0, batchCount)
       // A batch that produced some valid drafts keeps them; the outer

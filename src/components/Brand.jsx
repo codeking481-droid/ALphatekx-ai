@@ -18,6 +18,23 @@ export function BrandMark({ className = "h-9 w-9" }) {
   );
 }
 
+/**
+ * Owner-approved colourful hamburger (option 3): three rounded glowing
+ * lines — lime green top, yellow middle, magenta/pink bottom — inside a
+ * dark rounded-square button. Replaces the B mark where it opens the
+ * sidebar.
+ */
+export function ColourfulHamburger({ className = "h-11 w-11" }) {
+  return (
+    <svg viewBox="0 0 48 48" fill="none" aria-hidden="true" className={cn("biz-hamburger shrink-0", className)}>
+      <rect x="2" y="2" width="44" height="44" rx="13" fill="#0b100d" stroke="rgb(255 255 255 / 0.14)" />
+      <rect className="biz-hamburger__line biz-hamburger__line--top" x="12" y="14" width="24" height="4.6" rx="2.3" fill="#a3e635" />
+      <rect className="biz-hamburger__line biz-hamburger__line--mid" x="12" y="21.7" width="24" height="4.6" rx="2.3" fill="#facc15" />
+      <rect className="biz-hamburger__line biz-hamburger__line--bot" x="12" y="29.4" width="24" height="4.6" rx="2.3" fill="#ec4899" />
+    </svg>
+  );
+}
+
 export function accountInitials(name, email) {
   const source = String(name || "").trim() || String(email || "").trim();
   if (!source) return "B";

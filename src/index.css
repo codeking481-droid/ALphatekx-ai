@@ -386,3 +386,17 @@ button, a, summary { -webkit-tap-highlight-color: transparent; }
   box-shadow: 0 24px 48px -34px rgb(0 0 0 / 0.9), inset 0 1px 0 rgb(255 255 255 / 0.07);
   backdrop-filter: blur(14px);
 }
+
+/* Owner-approved colourful hamburger: glowing lines, gentle stagger. */
+.biz-hamburger__line--top { filter: drop-shadow(0 0 4px rgb(163 230 53 / 0.85)); }
+.biz-hamburger__line--mid { filter: drop-shadow(0 0 4px rgb(250 204 21 / 0.85)); }
+.biz-hamburger__line--bot { filter: drop-shadow(0 0 4px rgb(236 72 153 / 0.85)); }
+@media (prefers-reduced-motion: no-preference) {
+  .biz-hamburger__line { transform-origin: center; animation: biz-hamburger-pulse 2.6s ease-in-out infinite; }
+  .biz-hamburger__line--mid { animation-delay: 0.18s; }
+  .biz-hamburger__line--bot { animation-delay: 0.36s; }
+  @keyframes biz-hamburger-pulse {
+    0%, 100% { transform: scaleX(1); }
+    50% { transform: scaleX(0.88); }
+  }
+}

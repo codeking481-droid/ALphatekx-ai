@@ -184,10 +184,23 @@ function ResultCards({ results }) {
   )
 }
 
+const GUEST_SESSION_KEY = 'biz-guest-session-v1'
+
+function loadGuestSession() {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(GUEST_SESSION_KEY) || 'null')
+    if (parsed && typeof parsed === 'object') return parsed
+  } catch {}
+  return null
+}
+
 export default function GuestChat() {
-  const [messages, setMessages] = useState([])
+  const [messages, setMessages] = useState(() => loadGuestSession()?.messages || [])
   const [draft, setDraft] = useState('')
   const [busy, setBusy] = useState(false)
+  const [progress, setProgress] = useState('')
+  const sessionRef = useRef(loadGuestSession() || {})
+  const pollRef = useRef(null)
   const [ageConfirmed18, setAgeConfirmed18] = useState(() => { try { return localStorage.getItem('biz-age-18') === 'yes' } catch { return false } })
   const endRef = useRef(null)
   const inputRef = useRef(null)
@@ -196,31 +209,114 @@ export default function GuestChat() {
     endRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' })
   }, [messages])
 
+  function saveSession(patch) {
+    sessionRef.current = { ...sessionRef.current, ...patch }
+    try { localStorage.setItem(GUEST_SESSION_KEY, JSON.stringify(sessionRef.current)) } catch {}
+  }
+
+  useEffect(() => {
+    // Persist text only: strip bulky screenshot data URLs so the
+    // saved session never blows the localStorage quota.
+    const slim = messages.slice(-30).map((m) => ({
+      ...m,
+      results: Array.isArray(m.results) ? m.results.map((r) => {
+        if (!r || typeof r !== 'object') return r
+        const copy = { ...r }
+        for (const key of ['screenshot', 'screenshotDataUrl', 'image', 'text']) {
+          if (typeof copy[key] === 'string' && copy[key].length > 4000) delete copy[key]
+        }
+        return copy
+      }) : m.results,
+    }))
+    saveSession({ messages: slim })
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [messages])
+
+  async function pollGuestJob(jobId, assistantId) {
+    const controller = new AbortController()
+    pollRef.current = controller
+    setBusy(true)
+    try {
+      for (;;) {
+        const job = await api.guest.job(jobId, sessionRef.current.token, controller.signal)
+        if (job.progress?.message) setProgress(job.progress.message)
+        if (job.status === 'completed') {
+          setMessages((current) => current.map((item) =>
+            item.id === assistantId
+              ? { ...item, content: job.result?.reply || '', results: job.result?.results, loading: false }
+              : item))
+          saveSession({ pending: null })
+          if (document.visibilityState === 'hidden' && globalThis.Notification?.permission === 'granted') {
+            try { new Notification('Biz finished', { body: 'Your guest task is ready.' }) } catch {}
+          }
+          return
+        }
+        if (job.status === 'failed' || job.status === 'cancelled') {
+          setMessages((current) => current.map((item) =>
+            item.id === assistantId
+              ? { ...item, content: job.error?.message || 'Guest task failed.', loading: false, failed: true }
+              : item))
+          saveSession({ pending: null })
+          return
+        }
+        await new Promise((resolve) => setTimeout(resolve, 2000))
+        if (controller.signal.aborted) return
+      }
+    } catch (error) {
+      if (error.name === 'AbortError') return
+      // Keep pending saved: returning to the page resumes polling.
+      setProgress('Connection lost — Biz is still working. Reopen this page to see the result.')
+    } finally {
+      if (pollRef.current === controller) pollRef.current = null
+      setBusy(false)
+      setProgress('')
+    }
+  }
+
+  // Restore: work continued server-side while away; resume polling.
+  useEffect(() => {
+    const pending = sessionRef.current.pending
+    if (pending?.jobId && pending?.assistantId && sessionRef.current.token) {
+      void pollGuestJob(pending.jobId, pending.assistantId)
+    }
+    return () => pollRef.current?.abort()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
   async function submitMessage(event) {
     event.preventDefault()
     const message = draft.trim()
     if (!message || busy) return
     const id = globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random()}`
+    const assistantId = `${id}-assistant`
     setDraft('')
     setBusy(true)
+    setProgress('Biz is working in the background — you can leave this page.')
     setMessages((current) => [
       ...current,
       { id: `${id}-user`, role: 'user', content: message },
-      { id: `${id}-assistant`, role: 'assistant', content: '', loading: true },
+      { id: assistantId, role: 'assistant', content: '', loading: true },
     ])
     try {
-      const response = await api.guest.chat({ message, timezone: getTimezone() })
-      setMessages((current) => current.map((item) =>
-        item.id === `${id}-assistant`
-          ? { ...item, content: response.reply, results: response.results, loading: false }
-          : item))
+      const submitted = await api.guest.chat({
+        message,
+        timezone: getTimezone(),
+        guestToken: sessionRef.current.token || undefined,
+        clientMessageId: id,
+      })
+      saveSession({
+        token: submitted.guest_token || sessionRef.current.token,
+        pending: { jobId: submitted.job_id, assistantId },
+      })
+      await pollGuestJob(submitted.job_id, assistantId)
     } catch (error) {
       setMessages((current) => current.map((item) =>
-        item.id === `${id}-assistant`
+        item.id === assistantId
           ? { ...item, content: error.message || 'Guest chat failed.', loading: false, failed: true }
           : item))
-    } finally {
       setBusy(false)
+      setProgress('')
+    } finally {
       inputRef.current?.focus()
     }
   }
@@ -263,7 +359,10 @@ export default function GuestChat() {
                   ) : (
                     <div className="min-w-0">
                       {message.loading ? (
-                        <TypingIndicator label="Biz is working on your guest test" showAvatar={false} />
+                        <>
+                          <TypingIndicator label="Biz is working on your guest test" showAvatar={false} />
+                          {progress && <p className="mt-1 text-xs text-muted-foreground" role="status">{progress}</p>}
+                        </>
                       ) : (
                         <>
                           <div className={`prose prose-sm max-w-none break-words leading-6 ${message.failed ? 'text-rose-700' : 'text-foreground'}`}>

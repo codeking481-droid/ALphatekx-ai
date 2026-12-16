@@ -10,6 +10,14 @@ import {
 } from './service.js'
 import { log } from '../observability/logger.js'
 import { notifyJobPush } from '../notifications/web-push.js'
+import {
+  claimNextGuestJob,
+  completeGuestJob,
+  failGuestJob,
+  heartbeatGuestJob,
+  storeGuestArtifactDb,
+} from '../guest/jobs.js'
+import { createGuestService } from '../guest/service.js'
 
 const LEASE_MS = 30_000
 const HEARTBEAT_MS = 5_000
@@ -34,8 +42,52 @@ export function createJobWorker({
   withUserContext = async (_context, operation) => operation(registry),
   notifyPush = notifyJobPush,
   concurrency = 3,
+  claimGuest = claimNextGuestJob,
+  heartbeatGuest = heartbeatGuestJob,
+  completeGuest = completeGuestJob,
+  failGuest = failGuestJob,
+  processGuest = null,
 }) {
   let stopped = false
+
+
+  async function runNextGuest(laneId = workerId) {
+    const job = await claimGuest({ workerId: laneId, leaseMs, database })
+    if (!job) return false
+    const input = typeof job.input === 'string' ? JSON.parse(job.input) : job.input
+    let leaseLost = false
+    const timer = setInterval(async () => {
+      const ok = await heartbeatGuest({ jobId: job.id, workerId: laneId, leaseMs, database }).catch(() => false)
+      if (!ok) leaseLost = true
+    }, heartbeatMs)
+    timer.unref?.()
+    try {
+      const run = processGuest || (({ message, timezone, requestId, onProgress }) =>
+        createGuestService({
+          registry,
+          artifactStore: (artifact) => storeGuestArtifactDb({ ...artifact, database }),
+        }).processMessage({ message, timezone, requestId, onProgress }))
+      const result = await run({
+        message: input.message,
+        timezone: input.timezone || 'UTC',
+        requestId: input.request_id || job.id,
+        onProgress: (progress) => {
+          void heartbeatGuest({ jobId: job.id, workerId: laneId, leaseMs, progress, database }).catch(() => {})
+        },
+      })
+      if (!leaseLost) await completeGuest({ jobId: job.id, workerId: laneId, result, database })
+    } catch (error) {
+      if (!leaseLost) {
+        await failGuest({ jobId: job.id, workerId: laneId, error, database }).catch(() => {})
+      }
+      log('error', 'guest.job.execution.failed', {
+        jobId: job.id, error: { name: error.name || 'Error', message: error.message || 'Guest task failed.' },
+      })
+    } finally {
+      clearInterval(timer)
+    }
+    return true
+  }
 
   async function runNext(laneId = workerId) {
     const job = await claim({ workerId: laneId, leaseMs, database })
@@ -242,7 +294,7 @@ export function createJobWorker({
     let consecutiveFailures = 0
     while (!stopped) {
       try {
-        const ran = await runNext(laneId)
+        const ran = await runNext(laneId) || await runNextGuest(laneId)
         consecutiveFailures = 0
         if (!ran && !stopped) await delay(pollIntervalMs)
       } catch (error) {
@@ -263,7 +315,7 @@ export function createJobWorker({
     stopped = true
   }
 
-  return { runNext, start, stop, workerId }
+  return { runNext, runNextGuest, start, stop, workerId }
 }
 
 function parseJobInput(input) {

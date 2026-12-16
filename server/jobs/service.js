@@ -44,6 +44,21 @@ export async function getOwnedJob({ userId, jobId, database = pool }) {
   return rows[0] || null
 }
 
+export async function getActiveJobs({ userId, database = pool }) {
+  const { rows } = await database.query(
+    `SELECT id, conversation_id, status, progress, result, error,
+            input->>'message' AS message, created_at, updated_at
+     FROM jobs
+     WHERE user_id = $1
+       AND status IN ('queued', 'running', 'waiting_approval')
+       AND created_at >= now() - interval '24 hours'
+     ORDER BY created_at DESC
+     LIMIT 10`,
+    [userId],
+  )
+  return rows
+}
+
 export async function getRecentJobNotifications({ userId, database = pool }) {
   const { rows } = await database.query(
     `SELECT id, status,

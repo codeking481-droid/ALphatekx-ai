@@ -157,8 +157,8 @@ test('short draft retry tells the model the rejected word count', async () => {
     database: { query: async () => ({ rows: [] }) },
   })
   assert.equal(drafts.length, 1)
-  assert.match(prompts[1], /too short \(\d+ words\)/)
-  assert.match(prompts[1], /at least 130 words/)
+  assert.match(prompts[1], /rejected \(short_nonsense, incomplete_draft; \d+ words\)/)
+  assert.match(prompts[1], /130-150 words/)
 })
 
 test('partial valid drafts are preserved instead of discarded (5/7 class)', async () => {
@@ -213,4 +213,37 @@ test('plain-text draft replies parse as one draft (Gemma speed path)', async () 
   })
   assert.equal(drafts.length, 3)
   assert.equal(call, 3)
+})
+
+test('exact owner prompt topic: mastering coding faster draft passes semantic gate', async () => {
+  const draft = [
+    'Want to learn code faster? Stop collecting tutorials and start shipping small projects every single day.',
+    'Mastering programming is not about watching more videos. It is about writing code, breaking it, fixing it, and understanding why it failed. Each small project teaches your brain patterns that passive learning never will.',
+    'Pick one concept, build something tiny with it, then explain it in your own words. Repeat that loop daily and your developer skills compound faster than any weekend marathon ever could.',
+    'Consistency beats intensity. Thirty focused minutes of real practice will move you further than five hours of copying code you do not understand. What small project will you build this week to grow faster?',
+    '#Coding #Programming #Developer #Learning',
+  ].join('\n\n')
+  const { provider, registry } = draftProvider(async () => ({ text: draft, model: 'm' }))
+  const drafts = await generateLinkedInDrafts({
+    registry, provider, topic: 'how to master coding faster', count: 1, userId: 'user-1',
+    database: { query: async () => ({ rows: [] }) },
+  })
+  assert.equal(drafts.length, 1)
+  assert.match(drafts[0], /learn code faster/i)
+})
+
+test('single draft near-miss is delivered, never false provider failure', async () => {
+  const nearMiss = [
+    'Mastering coding faster starts with one honest decision: practise deliberately every day instead of waiting for motivation.',
+    'Choose a small problem, solve it without copying a tutorial, then review your solution and write down what you learned. That reflection turns coding practice into real progress you can measure week after week.',
+    'Share what you build, ask for feedback, and improve one detail at a time. Public progress creates accountability and shows employers how you think, not just what you claim to know.',
+    'You do not need ten hours a day. You need a clear plan, daily repetition, and the patience to keep going when progress feels slow. What will you practise today?',
+    '#Coding #CareerGrowth #Learning',
+  ].join('\n\n')
+  const { provider, registry } = draftProvider(async () => ({ text: nearMiss, model: 'm' }))
+  const drafts = await generateLinkedInDrafts({
+    registry, provider, topic: 'how to master coding faster', count: 1, userId: 'user-1',
+    database: { query: async () => ({ rows: [] }) }, budgetMs: 20_000,
+  })
+  assert.equal(drafts.length, 1)
 })

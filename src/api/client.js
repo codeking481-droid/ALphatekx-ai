@@ -245,10 +245,20 @@ export const api = {
   },
   chat: (body) => request('/api/chat', { method: 'POST', body }),
   guest: {
-    chat: ({ message, timezone }) => request('/api/guest/chat', {
+    chat: ({ message, timezone, guestToken, clientMessageId }) => request('/api/guest/chat', {
       method: 'POST',
       credentials: 'omit',
-      body: { message, timezone },
+      body: {
+        message,
+        timezone,
+        ...(guestToken ? { guest_token: guestToken } : {}),
+        ...(clientMessageId ? { client_message_id: clientMessageId } : {}),
+      },
+    }),
+    job: (id, guestToken, signal) => request(`/api/guest/jobs/${encodeURIComponent(id)}`, {
+      credentials: 'omit',
+      signal,
+      headers: { 'x-guest-token': guestToken },
     }),
     file: async (path) => {
       if (typeof path !== 'string' || !/^\/api\/guest\/files\/[a-f0-9-]{36}(?:\?preview=1)?$/i.test(path)) {
@@ -272,6 +282,7 @@ export const api = {
     get: (id, signal) => request(`/api/jobs/${encodeURIComponent(id)}`, { signal }),
     cancel: (id) => request(`/api/jobs/${encodeURIComponent(id)}/cancel`, { method: 'POST', body: {} }),
     recentNotifications: () => request('/api/jobs/recent-notifications'),
+    active: () => request('/api/jobs/active'),
   },
   push: {
     status: () => request('/api/push/config'),

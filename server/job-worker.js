@@ -24,6 +24,7 @@ import { expireComputerCommands } from './computer/commands.js'
 import { registerLinkedInTools } from './linkedin/tools.js'
 import { initializeSkills } from './skills/service.js'
 import { recoverStaleJobs } from './jobs/service.js'
+import { recoverStaleGuestJobs } from './guest/jobs.js'
 import { createJobWorker } from './jobs/worker.js'
 import { log } from './observability/logger.js'
 import { installProcessGuards, retryWithBackoff } from './observability/process-guards.js'
@@ -59,6 +60,7 @@ await retryWithBackoff(async () => {
   await syncToolDefinitions()
   await syncAllUsersMcpToolBooks(pool)
   log('info', 'job.recovery.completed', await recoverStaleJobs({ database: pool }))
+  log('info', 'guest.job.recovery.completed', await recoverStaleGuestJobs({ database: pool }))
   log('info', 'execution.recovery.completed', await recoverStaleExecutions({ database: pool }))
 }, { name: 'job-worker.boot' })
 if (!process.env.TAVILY_API_KEY) {

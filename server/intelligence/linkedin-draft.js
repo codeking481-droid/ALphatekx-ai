@@ -148,11 +148,14 @@ function isOnTopic(body, topic) {
     return (normalizedBody.match(/\banime\b/g) || []).length >= 3 &&
       /\b(?:storytelling|characters|lessons?)\b/i.test(body)
   }
-  if (/\bcoding\b/i.test(normalizedTopic)) {
-    return (normalizedBody.match(/\bcoding\b/g) || []).length >= 3 &&
-      /\bcode\b/i.test(body) &&
-      /\bbuilding\b/i.test(body) &&
-      /\bdebugging\b/i.test(body)
+  if (/\b(?:coding|programming|software|developer)\b/i.test(normalizedTopic)) {
+    // Semantic, not exact-word: a good post about mastering coding
+    // faster says code/programming/projects/practice, not necessarily
+    // coding x3 + building + debugging (owner live failure 2026-12-16:
+    // 8 usable drafts rejected, mislabelled provider failure).
+    const mentions = (normalizedBody.match(/\b(?:coding|code|programming|programmer|developer|software)\b/g) || []).length
+    return mentions >= 3 &&
+      /\b(?:building|build|projects?|debugging|debug|practice|practising|practicing|learning|master(?:y|ing)?|faster|skills?)\b/i.test(body)
   }
   const topicWords = normalizedTopic.toLowerCase().match(/[a-z0-9]+/g) || []
   const ignored = new Set(['about', 'and', 'for', 'from', 'into', 'that', 'the', 'this', 'with'])

@@ -1,12 +1,12 @@
 import React from "react";
 import { Link, useLocation } from "react-router-dom";
 import { Bell, Plus } from "lucide-react";
-import Brand, { accountInitials } from "@/components/Brand";
+import { ColourfulHamburger, accountInitials } from "@/components/Brand";
 import { useAuth } from "@/lib/AuthContext";
 import BizAnimatedAvatar from "@/components/chat/BizAnimatedAvatar";
 
 /**
- * Approved home/chat header: green B + Biz on the left (opens navigation on
+ * Approved home/chat header: colourful hamburger + Biz on the left (opens menu on
  * mobile), bell + profile on the right. The bell is the real approvals /
  * task-notification inbox; the profile opens account settings. On an open
  * conversation the green "+ New chat" action from the chat mockup appears.
@@ -23,11 +23,12 @@ export default function TopBar({ onMenu, pendingApprovals = 0 }) {
       <button
         type="button"
         onClick={onMenu}
-        aria-label="Open navigation"
+        aria-label="Open menu"
         aria-haspopup="dialog"
-        className="min-w-0 rounded-2xl py-1 pr-2 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring lg:hidden"
+        className="flex min-w-0 items-center gap-2.5 rounded-2xl py-1 pr-2 text-left transition-transform active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring lg:hidden"
       >
-        <Brand />
+        <ColourfulHamburger className="h-11 w-11" />
+        <span className="font-heading text-[30px] font-bold leading-none tracking-[-0.03em] text-foreground">Biz</span>
       </button>
       <span className="hidden min-w-0 items-center gap-2.5 lg:flex" aria-hidden="true">
         <BizAnimatedAvatar variant="typing" className="h-10 w-10 rounded-full ring-1 ring-primary/50" />

@@ -92,11 +92,11 @@ test("lifecycle: idle -> ask -> typing -> answer -> idle in same place", () => {
   // ...and never lingers through the reply typewriter reveal.
   assert.doesNotMatch(chat, /activeJobId \|\| replyTyping/);
   // Answer application clears the running flags in the same flow.
-  assert.match(chat, /applyJobResult\(assistantId, job\);\s*setActiveJobId\(null\);/);
+  assert.match(chat, /applyJobResult\(assistantId, job\);[\s\S]{0,80}?setActiveJobId\(null\);/);
   assert.match(chat, /setJobProgress\(""\);\s*setJobSteps\(\[\]\);\s*activePollRef\.current = null;\s*setSending\(false\);/);
   // Guest: header avatar persists; loading text is replaced by the answer.
   const guest = read("../../pages/GuestChat.jsx");
-  assert.match(guest, /content: response\.reply, results: response\.results, loading: false/);
+  assert.match(guest, /content: job\.result\?\.reply \|\| '', results: job\.result\?\.results, loading: false/);
   assert.match(guest, /BizAnimatedAvatar variant="typing" active=\{busy\}/);
   assert.match(guest, /showAvatar=\{false\}/);
 });

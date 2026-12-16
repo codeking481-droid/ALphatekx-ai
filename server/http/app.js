@@ -15,7 +15,7 @@ import { config } from '../config.js'
 import { providerRegistry } from '../providers/registry.js'
 import { deleteConversation, getConversation, getMessages, listConversations } from '../conversations/repository.js'
 import { getOwnedFile, MAX_FILE_BYTES, saveUpload } from '../files/service.js'
-import { cancelOwnedJob, getOwnedJob, getRecentJobNotifications, submitChatJob } from '../jobs/service.js'
+import { cancelOwnedJob, getActiveJobs, getOwnedJob, getRecentJobNotifications, submitChatJob } from '../jobs/service.js'
 import { createMemory, deleteAllMemories, deleteMemory, listMemories, updateMemory } from '../memory/service.js'
 import {
   createProject,
@@ -155,6 +155,13 @@ import {
   runAutomationNow,
 } from '../automations/service.js'
 import { guestFileCsp, guestService } from '../guest/service.js'
+import {
+  createGuestToken,
+  getGuestArtifactDb,
+  getGuestJob,
+  isValidGuestToken,
+  submitGuestJob,
+} from '../guest/jobs.js'
 
 const app = express()
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: MAX_FILE_BYTES, files: 1 } })
@@ -450,6 +457,9 @@ app.post('/api/ads/admin/campaigns/:campaignId/decision', requireUser, requireVe
 
 app.post('/api/guest/chat', guestChatRateLimit, requireObjectBody, async (req, res, next) => {
   const { message, timezone = 'UTC' } = req.body
+  if (typeof message !== 'string' || !message.trim() || message.length > 4000) {
+    return res.status(400).json({ error: 'Enter a message of 1–4000 characters.', requestId: req.requestId })
+  }
   if (typeof timezone !== 'string' || timezone.length > 100) {
     return res.status(400).json({ error: 'The timezone is invalid.', requestId: req.requestId })
   }
@@ -459,25 +469,74 @@ app.post('/api/guest/chat', guestChatRateLimit, requireObjectBody, async (req, r
   } catch {
     return res.status(400).json({ error: 'The timezone is invalid.', requestId: req.requestId })
   }
+  const suppliedToken = req.body.guest_token ?? req.get('x-guest-token') ?? null
+  if (suppliedToken !== null && !isValidGuestToken(suppliedToken)) {
+    return res.status(400).json({ error: 'The guest session is invalid.', requestId: req.requestId })
+  }
+  const clientMessageId = req.body.client_message_id ?? null
+  if (clientMessageId !== null &&
+    (typeof clientMessageId !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9_-]{7,127}$/.test(clientMessageId))) {
+    return res.status(400).json({ error: 'The client message ID is invalid.', requestId: req.requestId })
+  }
   try {
-    res.json(await guestService.processMessage({
-      message,
+    // Durable guest job: the request only enqueues. Work continues in
+    // the worker after the guest leaves/closes the chat; the result is
+    // fetched later with the guest token (only its hash is stored).
+    const guestToken = suppliedToken || createGuestToken()
+    const job = await submitGuestJob({
+      token: guestToken,
+      message: message.trim(),
       timezone: resolvedTimezone,
       requestId: req.requestId,
-    }))
+      idempotencyKey: clientMessageId,
+      database: pool,
+    })
+    return res.status(202).json({
+      job_id: job.id,
+      status: job.status,
+      progress: job.progress,
+      guest_token: guestToken,
+      expires_at: job.expires_at,
+      deduplicated: job.deduplicated === true,
+      ...(job.result ? { result: job.result } : {}),
+      ...(job.error ? { error: job.error } : {}),
+    })
   } catch (error) {
-    if (error.status === 400 || error.status === 503) {
-      return res.status(error.status).json({ error: error.message, requestId: req.requestId })
-    }
     next(error)
   }
 })
 
-app.get('/api/guest/files/:artifactId', (req, res) => {
+app.get('/api/guest/jobs/:jobId', async (req, res, next) => {
+  try {
+    if (!isUuid(req.params.jobId)) {
+      return res.status(404).json({ error: 'Guest job not found or expired.', requestId: req.requestId })
+    }
+    const token = req.get('x-guest-token') || ''
+    if (!isValidGuestToken(token)) {
+      return res.status(401).json({ error: 'The guest session is missing.', requestId: req.requestId })
+    }
+    const job = await getGuestJob({ token, jobId: req.params.jobId, database: pool })
+    if (!job) {
+      return res.status(404).json({ error: 'Guest job not found or expired.', requestId: req.requestId })
+    }
+    res.json(job)
+  } catch (error) {
+    next(error)
+  }
+})
+
+app.get('/api/guest/files/:artifactId', async (req, res, next) => {
   if (!isUuid(req.params.artifactId)) {
     return res.status(404).json({ error: 'Guest file not found or expired.', requestId: req.requestId })
   }
-  const artifact = guestService.getArtifact(req.params.artifactId)
+  let artifact = guestService.getArtifact(req.params.artifactId)
+  if (!artifact) {
+    try {
+      artifact = await getGuestArtifactDb({ id: req.params.artifactId, database: pool })
+    } catch {
+      artifact = null
+    }
+  }
   if (!artifact) {
     return res.status(404).json({ error: 'Guest file not found or expired.', requestId: req.requestId })
   }
@@ -1607,6 +1666,14 @@ app.delete('/api/push/subscriptions', requireUser, requireObjectBody, async (req
       endpoint: req.body.endpoint,
       database: pool,
     }))
+  } catch (error) {
+    next(error)
+  }
+})
+
+app.get('/api/jobs/active', requireUser, async (req, res, next) => {
+  try {
+    res.json({ items: await getActiveJobs({ userId: req.user.id, database: pool }) })
   } catch (error) {
     next(error)
   }

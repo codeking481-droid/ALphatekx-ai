@@ -4061,8 +4061,8 @@ test('LinkedIn provider failure creates no draft approval and says the post was 
     message: 'Make me a LinkedIn post about launching Biz.',
     skillResolver: async () => [],
   })
-  assert.match(result.reply, /Provider failed while preparing your LinkedIn post/)
-  assert.match(result.reply, /LinkedIn post was NOT posted/)
+  assert.match(result.reply, /could not finish a clean LinkedIn draft/)
+  assert.match(result.reply, /Nothing was posted and no approval was created/)
   assert.match(result.reply, /no approval was created/i)
   assert.equal(database.state.approvals.length, 0)
   assert.equal(database.state.toolExecutions.length, 0)
