@@ -324,7 +324,7 @@ export default function GuestChat() {
   return (
     <main className="biz-shell flex h-[100dvh] flex-col overflow-hidden bg-background text-foreground">
       <header className="z-10 shrink-0 border-b border-border bg-background/95 pt-[env(safe-area-inset-top)] backdrop-blur">
-        <div className="mx-auto flex max-w-5xl items-center justify-between gap-3 px-4 py-2.5 sm:px-6">
+        <div className="mx-auto flex max-w-5xl items-center justify-between gap-3 px-4 py-3 sm:px-6">
           <a href="/" aria-label="Biz home" className="flex items-center gap-2.5">
             <BizAnimatedAvatar variant="typing" active={busy} className="h-10 w-10 rounded-full ring-1 ring-primary/50" />
             <Brand compact />
@@ -335,23 +335,23 @@ export default function GuestChat() {
       </header>
 
       <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 sm:px-6">
-        <section className={`mx-auto flex min-h-full w-full max-w-3xl flex-col justify-center ${messages.length ? 'py-5' : 'py-2'}`}>
+        <section className={`mx-auto flex min-h-full w-full max-w-3xl flex-col ${messages.length ? 'py-6' : 'py-4'}`}>
           {messages.length === 0 ? (
-            <div className="text-center">
+            <div className="my-auto text-center">
               <div className="biz-hero biz-hero--guest" aria-hidden="true">
                 <BizAnimatedAvatar variant="hero" active={busy} className="biz-hero__img" />
                 <span className="biz-hero__glow" />
               </div>
               <h1 className="font-heading text-[clamp(24px,min(7.4vw,4.4dvh),48px)] font-semibold leading-[1.12] tracking-[-0.03em] text-foreground">Try Biz without signing in</h1>
-              <p className="mx-auto mt-2 max-w-xl text-sm leading-6 text-muted-foreground sm:text-base">
+              <p className="mx-auto mt-3 max-w-xl text-sm leading-6 text-muted-foreground sm:text-base">
                 Test chat, motion graphics, LinkedIn draft generation, and public browsing in an isolated guest session.
               </p>
-              <div className="mx-auto mt-3 max-w-2xl biz-glass rounded-[20px] px-4 py-2.5 text-left text-xs leading-5 text-muted-foreground sm:text-sm">
+              <div className="mx-auto mt-4 max-w-2xl biz-glass rounded-[20px] px-4 py-3.5 text-left text-xs leading-5 text-muted-foreground sm:text-sm">
                 Guest activity is temporary: no account data is read or saved. LinkedIn drafts are not sent, scheduled, or added to Approvals. Generated HTML previews run in a sandbox.
               </div>
             </div>
           ) : (
-            <div className="space-y-6">
+            <div className="biz-scroll-room space-y-7">
               {messages.map((message) => (
                 <article key={message.id} className={message.role === 'user' ? 'ml-auto w-fit max-w-[86%] rounded-[26px] bg-[#262a31] px-5 py-3.5 text-white sm:max-w-[78%]' : 'max-w-full'}>
                   {message.role === 'user' ? (
@@ -399,38 +399,38 @@ export default function GuestChat() {
 
         </section>
       </div>
-      <div className="shrink-0 px-3 pb-[calc(0.5rem+env(safe-area-inset-bottom))] pt-2 sm:px-6">
+      <div className="shrink-0 px-4 pb-[var(--biz-composer-bottom)] pt-3 sm:px-6">
         <div className="mx-auto w-full max-w-3xl">
+          {!messages.length && (
+            <button type="button" onClick={() => setDraft(examplePrompt)} className="mb-2.5 ml-1 max-w-full rounded-full bg-primary/5 px-3 py-2 text-left text-[11px] leading-4 text-primary hover:bg-primary/10 sm:ml-2 sm:px-3.5 sm:text-sm sm:leading-5">
+              Try the full motion + LinkedIn + muse.ai task
+            </button>
+          )}
           <form onSubmit={submitMessage} className="biz-composer rounded-[34px] p-2.5">
-            {!messages.length && (
-              <button type="button" onClick={() => setDraft(examplePrompt)} className="mb-1.5 ml-1 max-w-full rounded-lg bg-primary/5 px-2.5 py-1.5 text-left text-[11px] leading-4 text-primary hover:bg-primary/10 sm:ml-2 sm:px-3 sm:py-2 sm:text-sm sm:leading-5">
-                Try the full motion + LinkedIn + muse.ai task
-              </button>
-            )}
-            <textarea
-              ref={inputRef}
-              rows={1}
-              maxLength={4_000}
-              value={draft}
-              onChange={(event) => setDraft(event.target.value)}
-              onKeyDown={(event) => {
-                if (event.key === 'Enter' && !event.shiftKey) {
-                  event.preventDefault()
-                  void submitMessage(event)
-                }
-              }}
-              placeholder="Ask Biz anything..."
-              aria-label="Message Biz"
-              disabled={busy}
-              className="max-h-32 min-h-11 w-full resize-none overflow-y-auto border-0 bg-transparent px-3 py-2 text-[16px] leading-6 text-foreground outline-none placeholder:text-muted-foreground disabled:opacity-70"
-            />
-            <div className="flex items-center justify-between gap-3 px-2 pb-1">
-              <span className="text-xs text-muted-foreground">{draft.length}/4000 · Enter to send</span>
+            <div className="flex min-w-0 items-end gap-2">
+              <textarea
+                ref={inputRef}
+                rows={1}
+                maxLength={4_000}
+                value={draft}
+                onChange={(event) => setDraft(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === 'Enter' && !event.shiftKey) {
+                    event.preventDefault()
+                    void submitMessage(event)
+                  }
+                }}
+                placeholder="Ask Biz anything..."
+                aria-label="Message Biz"
+                disabled={busy}
+                className="max-h-32 min-h-12 min-w-0 flex-1 resize-none overflow-y-auto border-0 bg-transparent px-3 py-2.5 text-[16px] leading-6 text-foreground outline-none placeholder:text-muted-foreground disabled:opacity-70"
+              />
               <button type="submit" disabled={!draft.trim() || busy} aria-label="Send message" className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-primary text-[#04120b] shadow-[0_10px_28px_-10px_hsl(var(--primary)/0.9)] transition hover:brightness-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-45">
                 {busy ? <LoaderCircle className="h-5 w-5 animate-spin" aria-hidden="true" /> : <Send className="h-6 w-6 -translate-x-[1px] translate-y-[1px]" fill="currentColor" aria-hidden="true" />}
               </button>
             </div>
           </form>
+          <p className="mt-2 px-2 text-xs text-muted-foreground">{draft.length}/4000 · Enter to send</p>
           <p className="biz-footnote text-center text-[11px] leading-5 text-muted-foreground">
             Guest requests are rate-limited. No posting, scheduling, account changes, or deployments are available here.
           </p>

@@ -27,7 +27,7 @@ export default function MessageList({
     ? [...messages.slice(0, latestAssistantIndex)].reverse().find((message) => message.role === "user")
     : null;
   return (
-    <div className="space-y-6 sm:space-y-7">
+    <div className="space-y-7 sm:space-y-9">
       {messages.map((message, index) => (
         <React.Fragment key={message.id || `${message.role}-${index}`}>
           {message.id !== hiddenMessageId && (

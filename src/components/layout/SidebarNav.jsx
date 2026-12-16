@@ -51,7 +51,7 @@ export default function SidebarNav({ onNavigate, onClose, pendingApprovals = 0 }
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-sidebar text-sidebar-foreground">
-      <div className="flex shrink-0 items-center justify-between gap-3 border-b border-border/60 px-5 pb-[clamp(0.5rem,1.8dvh,1rem)] pt-[clamp(0.75rem,2.4dvh,1.25rem)]">
+      <div className="biz-sidebar-head flex shrink-0 items-center justify-between gap-3 border-b border-border/60 px-5 pb-[clamp(0.5rem,1.8dvh,1rem)] pt-[clamp(0.75rem,2.4dvh,1.25rem)]">
         <Brand />
         {onClose && (
           <button
@@ -65,7 +65,7 @@ export default function SidebarNav({ onNavigate, onClose, pendingApprovals = 0 }
         )}
       </div>
 
-      <nav aria-label="Biz" className="min-h-0 flex-1 overflow-y-auto px-3 py-3">
+      <nav aria-label="Biz" className="biz-sidebar-nav min-h-0 flex-1 overflow-y-auto px-3.5 py-3.5">
         <ul className="space-y-0.5">
           {ITEMS.map((item) => {
             const Icon = item.icon;
@@ -78,7 +78,7 @@ export default function SidebarNav({ onNavigate, onClose, pendingApprovals = 0 }
                   onClick={onNavigate}
                   aria-current={active ? "page" : undefined}
                   className={cn(
-                    "flex min-h-[clamp(44px,6.4dvh,52px)] items-center gap-3.5 rounded-2xl px-3.5 py-2 text-[clamp(15px,2.3dvh,17px)] font-medium tracking-[-0.01em] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                    "biz-sidebar-item flex min-h-[clamp(44px,6.4dvh,52px)] items-center gap-3.5 rounded-2xl px-3.5 py-2 text-[clamp(15px,2.3dvh,17px)] font-medium tracking-[-0.01em] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
                     active
                       ? "bg-primary/[0.13] text-foreground"
                       : "text-foreground/90 hover:bg-accent/70 hover:text-foreground"
@@ -101,16 +101,16 @@ export default function SidebarNav({ onNavigate, onClose, pendingApprovals = 0 }
         </ul>
       </nav>
 
-      <div className="shrink-0 px-3 pb-[clamp(0.5rem,1.8dvh,1rem)] pt-2">
+      <div className="biz-sidebar-foot shrink-0 px-3.5 pb-[clamp(0.65rem,1.8dvh,1.1rem)] pt-2.5">
         <Link
           to="/settings"
           onClick={onNavigate}
           aria-label={`Account settings for ${name}`}
-          className="flex items-center gap-3 rounded-[20px] border border-border/60 bg-card/80 px-3.5 py-3.5 shadow-[0_12px_32px_-20px_rgb(0_0_0/0.9)] transition-colors hover:border-primary/35 hover:bg-accent/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          className="biz-sidebar-account flex items-center gap-3.5 rounded-[20px] border border-border/60 bg-card/80 px-4 py-4 shadow-[0_12px_32px_-20px_rgb(0_0_0/0.9)] transition-colors hover:border-primary/35 hover:bg-accent/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
         >
           <span
             aria-hidden="true"
-            className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-[#0b3d2a] text-[15px] font-bold tracking-wide text-white ring-1 ring-inset ring-primary/35"
+            className="biz-sidebar-avatar flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-[#0b3d2a] text-[15px] font-bold tracking-wide text-white ring-1 ring-inset ring-primary/35"
           >
             {accountInitials(name === "Your account" ? "" : name, email === "Signed in" ? "" : email)}
           </span>

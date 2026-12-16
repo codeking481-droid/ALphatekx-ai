@@ -928,7 +928,7 @@ export default function Chat() {
       {isEmpty ? (
         <div className="flex min-h-0 flex-1 flex-col">
           <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
-            <div className="mx-auto flex h-full min-h-0 w-full max-w-3xl flex-col px-4 pb-1 pt-0 sm:px-8">
+            <div className="mx-auto flex h-full min-h-0 w-full max-w-3xl flex-col px-4 pb-3 pt-1 sm:px-8">
               <div className="flex min-h-0 flex-1 flex-col">
                 <ChatWelcome
                   active={bizWorking}
@@ -947,7 +947,7 @@ export default function Chat() {
           </div>
 
           <div className="shrink-0 bg-gradient-to-t from-background via-background to-background/0">
-            <div className="mx-auto w-full max-w-3xl px-3 pb-[calc(0.5rem+env(safe-area-inset-bottom))] pt-2 sm:px-8 sm:pb-[calc(1rem+env(safe-area-inset-bottom))]">
+            <div className="mx-auto w-full max-w-3xl px-4 pb-[var(--biz-composer-bottom)] pt-3 sm:px-8">
               {errorBanner}
               {composer}
               {footnote}
@@ -957,8 +957,8 @@ export default function Chat() {
       ) : (
         <>
           <div ref={scrollRef} className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
-            <div className="mx-auto w-full max-w-3xl px-3.5 pb-6 pt-4 sm:px-8 sm:pb-10 sm:pt-8">
-              <div className="biz-presence-row sticky top-0 z-10 -mt-2 mb-5 bg-background/85 py-2 backdrop-blur" role="status" aria-label={bizWorking ? "Biz is typing" : "Biz is here"}>
+            <div className="mx-auto w-full biz-scroll-room max-w-3xl px-4 pt-5 sm:px-8 sm:pt-9">
+              <div className="biz-presence-row sticky top-0 z-10 -mt-2 mb-7 bg-background/85 py-3 backdrop-blur" role="status" aria-label={bizWorking ? "Biz is typing" : "Biz is here"}>
                 <BizTypingAvatar active={bizWorking} className="biz-presence-avatar" />
                 <div className="min-w-0">
                   <p className="text-[15px] font-semibold leading-tight text-foreground">Biz</p>
@@ -1050,7 +1050,7 @@ export default function Chat() {
           </div>
 
           <div className="shrink-0 bg-gradient-to-t from-background via-background to-background/0">
-            <div className="mx-auto w-full max-w-3xl px-3 pb-[calc(0.5rem+env(safe-area-inset-bottom))] pt-1 sm:px-8 sm:pb-[calc(1rem+env(safe-area-inset-bottom))]">
+            <div className="mx-auto w-full max-w-3xl px-4 pb-[var(--biz-composer-bottom)] pt-2.5 sm:px-8">
               {clarificationQuestions.length > 0 && !sending && (
                 <QuestionCard
                   key={latestAssistant.id}
