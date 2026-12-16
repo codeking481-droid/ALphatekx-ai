@@ -653,6 +653,7 @@ test('ollama lane uses native /api/chat with think:false so the floor lane answe
     assert.equal(result.text, 'Hello from the local lane.')
     assert.match(seenUrl, /\/api\/chat$/)
     assert.equal(seenBody.think, false)
+    assert.equal(seenBody.keep_alive, '30m')
     assert.equal(seenBody.stream, false)
   } finally {
     globalThis.fetch = originalFetch

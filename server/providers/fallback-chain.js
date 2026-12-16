@@ -22,7 +22,7 @@ const MAX_ATTEMPT_TIMEOUT_MS = 20_000
 const LANE_ATTEMPT_TIMEOUT_MS = {
   gemini: 35_000, requesty: 40_000, openrouter_gemma: 30_000,
   openrouter: 20_000, groq: 20_000, worker1: 8_000, worker2: 8_000,
-  workers_ai: 8_000, ollama: 15_000,
+  workers_ai: 8_000, ollama: 45_000, // cold model load alone measured 15.6s (2026-12-16)
 }
 // Free lanes rate-limit on concurrency, not just volume: four parallel
 // draft chains all hitting Requesty at once produced timeouts + 429s and

@@ -52,6 +52,7 @@ export function createOpenAICompatibleProvider({
                 messages: attachImages(messages, images),
                 stream: false,
                 think: false,
+                keep_alive: '30m',
                 ...(jsonSchema ? { format: 'json' } : {}),
                 ...(tools?.length ? { tools } : {}),
                 options: { num_predict: 1400, num_ctx: 8192, temperature: 0.3 },
