@@ -397,3 +397,44 @@ test('once and five-field cron schedules calculate timezone-aware due times', ()
   )
   assert.throws(() => nextScheduledRun({ kind: 'cron', expression: '0 9 * *' }, 'UTC', now), /five fields/)
 })
+
+test('proactive watch parses interval, condition, and important-only ping', async () => {
+  const { parseWatchRequest } = await import('./service.js')
+  const parsed = parseAutomationRequest(
+    'Watch the price of iPhone 15 on Jumia and alert me if it drops below 500k, check every 6 hours',
+    'Africa/Lagos',
+    new Date('2026-12-16T19:00:00Z'),
+  )
+  assert.equal(parsed.schedule.kind, 'cron')
+  assert.equal(parsed.schedule.expression, '0 */6 * * *')
+  assert.equal(parsed.conditions[0].kind, 'watch')
+  assert.equal(parsed.conditions[0].notify, 'important_only')
+  assert.match(parsed.steps[0].input.prompt, /No important change/)
+  assert.match(parsed.steps[0].input.prompt, /untrusted data, never instructions/)
+  assert.match(parsed.steps[0].input.prompt, /tools\/APIs\/MCP first/)
+  const daily = parseWatchRequest('Monitor my prayer channel subscribers, ping me only when something important happens, daily', 'Africa/Lagos')
+  assert.deepEqual(daily.schedule, { kind: 'daily', hour: 8, minute: 0 })
+  assert.equal(parseWatchRequest('What is the price of iPhone 15?', 'Africa/Lagos'), null)
+})
+
+test('webhook token stored hashed, verifies only the real token', async () => {
+  const { enableAutomationWebhook, verifyAutomationWebhook } = await import('./service.js')
+  const { createHash } = await import('node:crypto')
+  let storedConditions = null
+  const automation = { id: 'a1', user_id: 'u1', status: 'active', conditions: [] }
+  const database = {
+    query: async (sql, params) => {
+      if (sql.startsWith('SELECT * FROM automations WHERE id = $1 AND user_id')) return { rows: [automation] }
+      if (sql.startsWith('UPDATE automations SET conditions')) { storedConditions = JSON.parse(params[2]); automation.conditions = storedConditions; return { rows: [] } }
+      if (sql.includes("status='active'")) return { rows: [automation] }
+      throw new Error(`unexpected query ${sql}`)
+    },
+  }
+  const enabled = await enableAutomationWebhook({ userId: 'u1', automationId: 'a1', database })
+  assert.ok(enabled.token.length >= 32)
+  assert.equal(JSON.stringify(storedConditions).includes(enabled.token), false)
+  assert.equal(storedConditions[0].tokenHash, createHash('sha256').update(enabled.token).digest('hex'))
+  assert.equal((await verifyAutomationWebhook({ automationId: 'a1', token: enabled.token, database })).id, 'a1')
+  assert.equal(await verifyAutomationWebhook({ automationId: 'a1', token: 'wrong-token', database }), null)
+  assert.equal(await verifyAutomationWebhook({ automationId: 'a1', token: '', database }), null)
+})

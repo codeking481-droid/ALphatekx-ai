@@ -307,3 +307,10 @@ test('planner action parser accepts select and rejects bad select', () => {
   assert.equal(parsePlannerAction('{"action":"select","index":2,"text":"Large"}').action, 'select')
   assert.equal(parsePlannerAction('{"action":"select","index":2}'), null)
 })
+
+test('long descriptive label containing subscribe is not consequential', async () => {
+  const { isConsequentialAction } = await import('./agent-loop.js')
+  assert.equal(isConsequentialAction({ action: 'click' }, { name: 'Description. SUBSCRIBE FOR A COOKIE! New videos every week, tap for more details about this channel and its uploads.' }), false)
+  assert.equal(isConsequentialAction({ action: 'click' }, { name: 'Subscribe' }), true)
+  assert.equal(isConsequentialAction({ action: 'click' }, { name: 'Submit order and pay now with your saved card details on file' }), true)
+})
