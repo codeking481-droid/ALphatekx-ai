@@ -3,7 +3,6 @@ import { getTool, registerTool } from './registry.js'
 import { config } from '../config.js'
 import {
   browsePublicPage,
-  captureBizBrowserPreview,
   getBizBrowserSessionPreview,
   normalizeBizBrowserUrl,
   openBizBrowserAgentSession,
@@ -54,7 +53,7 @@ export function registerBizBrowserTool(options = {}) {
     timeoutMs: 300_000,
     describeAction: (input) => {
       const action = input.action || 'open'
-      if (action === 'task') return `Biz Computer will work live on ${input.url || input.topic} toward: ${input.goal}. You can watch, interrupt, redirect, or take over; consequential actions pause for your approval.`
+      if (action === 'task') return `${input.goal} — on ${input.url || input.topic}. Watch live; stop, redirect, or take over anytime.`
       if (action === 'open') return `Biz Computer will open ${input.url || input.topic} on the Oracle desktop${input.search_text ? ` and scroll until it finds ${input.search_text}` : ''}.`
       if (action === 'click') return `Biz Computer will click the visible control named "${input.target}" on the last-opened page.`
       if (action === 'type') return `Biz Computer will type ${JSON.stringify(input.text)} into the visible field "${input.target}" on the last-opened page.`
@@ -62,18 +61,11 @@ export function registerBizBrowserTool(options = {}) {
       return 'Biz Computer will capture a screenshot of the last-opened page.'
     },
     prepareApproval: async ({ input, userId }) => {
-      if (desktopToolMode(options)) {
-        try {
-          return { screenshot: await (options.bizComputer || bizComputer).approvalScreenshot(userId) }
-        } catch (error) {
-          if (!isDaemonOfflineError(error)) throw error
-        }
-      }
-      return {
-        screenshot: (input?.action && !['open', 'task'].includes(input.action))
-          ? await getBizBrowserSessionPreview(userId)
-          : await captureBizBrowserPreview(options.launchBrowser),
-      }
+      // Open/task has no real page yet — a blank preview is clutter, not
+      // evidence. The live agent screen appears once work starts. Only
+      // follow-up actions on an existing session carry a real frame.
+      if (!input?.action || ['open', 'task'].includes(input.action)) return {}
+      return { screenshot: await getBizBrowserSessionPreview(userId) }
     },
     auditDetails: ({ action = 'open', topic, url, target }) => ({ action, topic, url, target }),
     validate: (input) => {
@@ -104,7 +96,7 @@ export function registerBizBrowserTool(options = {}) {
       if (desktopToolMode(options)) {
         if (signal?.aborted) throw signal.reason || new Error('Biz Computer request was cancelled.')
         const sendProgress = typeof onProgress === 'function' ? onProgress : async () => {}
-        await sendProgress({ stage: 'biz_browser', message: action === 'open' ? 'Opening the Oracle Biz Computer desktop.' : 'Using the Oracle Biz Computer desktop.', steps: [...(input.topic ? [`Opening ${input.topic}`] : [])] })
+        await sendProgress({ stage: 'biz_browser', lane: 'desktop', message: action === 'open' ? 'Opening the Oracle Biz Computer desktop.' : 'Using the Oracle Biz Computer desktop.', steps: [...(input.topic ? [`Opening ${input.topic}`] : [])] })
         let result = null
         try {
           result = action === 'open'
@@ -122,7 +114,7 @@ export function registerBizBrowserTool(options = {}) {
           log('warn', 'computer.biz_computer.daemon_offline_fallback', { userId, action, error: error.message })
         }
         if (daemonOffline) {
-          await sendProgress({ stage: 'biz_browser', message: DAEMON_OFFLINE_NOTICE, steps: [DAEMON_OFFLINE_NOTICE] })
+          await sendProgress({ stage: 'biz_browser', lane: 'browser', message: DAEMON_OFFLINE_NOTICE, steps: [DAEMON_OFFLINE_NOTICE] })
         }
         if (!daemonOffline && result) {
           result.lane = 'daemon'
@@ -133,7 +125,7 @@ export function registerBizBrowserTool(options = {}) {
             throw new Error('Biz Computer did not return the page title, URL, and readable page text.')
           }
           await sendProgress({
-            stage: 'biz_browser',
+            stage: 'biz_browser', lane: 'desktop',
             message: `Desktop updated at ${result.url || 'the current page'}.`,
             screenshot: result.screenshot,
             live_stream_unavailable: true,
@@ -175,7 +167,7 @@ export function registerBizBrowserTool(options = {}) {
       let streamUnavailableReason = null
       log('info', 'computer.biz_browser_stream.requested', { userId, jobId, streamId, streamUrl, liveFrameUrl })
       await onProgress({
-        stage: 'biz_browser',
+        stage: 'biz_browser', lane: 'browser',
         message: 'Preparing Biz Computer Live Video.',
         stream_id: streamId,
         streamId,
@@ -205,7 +197,7 @@ export function registerBizBrowserTool(options = {}) {
           error: streamUnavailableReason,
         })
         await onProgress({
-          stage: 'biz_browser',
+          stage: 'biz_browser', lane: 'browser',
           message: 'Live video unavailable, showing screenshot.',
           live_stream_unavailable: true,
           live_video_error: streamUnavailableReason,
@@ -257,7 +249,7 @@ export function registerBizBrowserTool(options = {}) {
         // degraded — search must not launder a blocked or unverified target.
         if (signal?.aborted || !isSearchFallbackEligible(error)) throw error
         log('warn', 'computer.biz_browser.playwright_failed_search_fallback', { userId, error: error.message })
-        await onProgress({ stage: 'biz_browser', message: SEARCH_FALLBACK_NOTICE, steps: [SEARCH_FALLBACK_NOTICE] })
+        await onProgress({ stage: 'biz_browser', lane: 'browser', message: SEARCH_FALLBACK_NOTICE, steps: [SEARCH_FALLBACK_NOTICE] })
         const query = input.topic || input.url
         let searchResult = null
         if (searchTool) {
@@ -320,7 +312,7 @@ async function executeAgentTask({ input, userId, database, signal, onProgress, j
     live_frame_url: liveFrameUrl, liveFrameUrl,
   }
   await sendProgress({
-    stage: 'biz_browser',
+    stage: 'biz_browser', lane: 'browser',
     message: `Biz Computer is starting your task live: ${input.goal}`,
     ...streamMeta,
     agent_state: 'agent',

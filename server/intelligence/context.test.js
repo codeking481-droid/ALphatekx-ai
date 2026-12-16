@@ -402,3 +402,8 @@ test('conversation cannot be reused under a different project context', async ()
     (error) => error.status === 409,
   )
 })
+
+test('generic profile words are not used as a greeting name', async () => {
+  const context = await retrieveContext({ userId:'u', database:{ async query(sql){ return sql.includes('FROM "user"') ? {rows:[{name:'Good Example'}]} : {rows:[]} } } })
+  assert.equal(context.preferredName, null)
+})

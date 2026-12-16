@@ -133,7 +133,7 @@ export async function retrieveContext({ userId, conversationId, projectId = null
     } : null,
     memories,
     profileName,
-    preferredName: profileName?.split(' ')[0] || null,
+    preferredName: cleanPreferredName(profileName),
     languageStyle,
     globalMemories: memories.filter((item) => item.project_id === null),
     projectMemories: contextProjectId
@@ -153,6 +153,11 @@ function isMemoryRecallRequest(message) {
     /\b(?:what do you remember about me|what do you know about me|what have you remembered)\b/i.test(message)
 }
 
+const GENERIC_PROFILE_WORDS = new Set(['good','great','hello','hi','hey','user','guest','admin','test','biz','google','unknown'])
+export function cleanPreferredName(profileName) {
+  const first = String(profileName || '').trim().split(/\s+/)[0]?.replace(/^[^\p{L}]+|[^\p{L}'-]+$/gu, '') || ''
+  return first && !GENERIC_PROFILE_WORDS.has(first.toLowerCase()) ? first : null
+}
 function normalizeProfileName(value) {
   if (typeof value !== 'string') return null
   const name = value.trim().replace(/\s+/g, ' ').slice(0, 160)

@@ -161,7 +161,7 @@ export async function processChatRequest({
   }
   if (isUserNameQuestion(message)) {
     const reply = context.profileName
-      ? `Your name is ${context.profileName}. I'll call you ${context.preferredName}.`
+      ? `Your name is ${context.profileName}.${context.preferredName ? ` I'll call you ${context.preferredName}.` : ''}`
       : 'I do not have your name in your signed-in profile yet.'
     return persistRecentHistoryReply({
       userId,
@@ -2287,7 +2287,7 @@ export async function resumeExecutionAfterApproval({
   const compositeReply = renderCompositeBizProgress(continuation.planGraph, executionReport)
   const browserTaskExists = continuation.planGraph?.tasks.some((task) =>
     task.requiredInputs.some((input) => input.kind === 'tool_output' && input.toolId === 'biz_browser_browse'))
-  const browserIntent = browserTaskExists ? { topic: 'the requested website' } : null
+  const browserIntent = browserTaskExists ? { topic: 'the requested website', searchText: getBrowserSearchText(continuation.request || '') } : null
   const bizBrowserReply = browserTaskExists
     ? executionReport.complete
       ? renderBizBrowserResult(bizBrowserOutput)
@@ -2808,7 +2808,7 @@ function getBrowserSearchText(message) {
 
 function renderBizBrowserFailure(executionReport, intent) {
   if (executionReport?.status === 'awaiting_approval' || executionReport?.tasks?.some((task) => task.status === 'awaiting_approval')) {
-    return `Biz Browser is waiting for your approval to open ${intent.topic}. After approval, I will return the visited URL, extracted page text, and screenshot. I have no verified pricing yet.`
+    return 'Ready when you are — approve below to start.'
   }
   const failure = executionReport?.tasks?.find((task) => task.status === 'failed' || task.error)?.error
   const reason = typeof failure === 'string' && failure.trim()
@@ -2819,7 +2819,10 @@ function renderBizBrowserFailure(executionReport, intent) {
   if (intent?.action === 'task') {
     return `Biz Computer could not finish that task on ${intent.topic} because ${reason}. Nothing was faked as done — try again, or give me a simpler goal.`
   }
-  return `The browser tool failed because ${reason}. I did not receive verified page content, so I cannot confirm its pricing. Try again, or I can use web search now. I can also help find the exact pricing page for ${intent.topic}.`
+  const pricingAsked = /\b(?:pricing|prices?|costs?|plans?)\b/i.test(`${intent?.searchText || ''} ${intent?.goal || ''}`)
+  return pricingAsked
+    ? `The browser tool failed because ${reason}. I did not receive verified page content, so I cannot confirm its pricing. Try again, or I can use web search now.`
+    : `Biz Computer could not finish on ${intent.topic} because ${reason}. Nothing was faked as done — try again, or give me a simpler goal.`
 }
 
 async function tryBizBrowserWebSearchFallback({

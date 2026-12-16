@@ -134,7 +134,7 @@ export default function InlineApprovalCard({ approval, onDecide, onEdit }) {
           )}
         </div>
       )}
-      {approval.preview?.screenshot && (
+      {approval.preview?.screenshot && (isCoderPreview || !(approval.tool_id === "biz_browser_browse" && ["open", "task", undefined].includes(approval.input?.action))) && (
         <div className="border-b border-border/70 px-3.5 py-3">
           <p className="text-xs font-medium">{isCoderPreview ? "Project preview before this action" : "Biz Computer before this action"}</p>
           <img
@@ -203,11 +203,10 @@ export default function InlineApprovalCard({ approval, onDecide, onEdit }) {
             </>
           )}
         </div>
-      ) : (
+      ) : effectiveStatus === "completed" ? null : (
         <p role="status" className="px-3.5 py-3 text-xs text-muted-foreground">
           {effectiveStatus === "approved" ? "Approved. Biz is continuing the action." :
             effectiveStatus === "denied" ? "Ok, cancelled. What next?" :
-              effectiveStatus === "completed" ? "Done." :
               effectiveStatus === "awaiting_local_agent" ? "Approved. Waiting for your computer to run it." :
               effectiveStatus === "failed" ? "This action failed. Biz has recorded why." :
               humanStatus(effectiveStatus)}

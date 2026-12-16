@@ -393,8 +393,8 @@ export default function Chat() {
       response = `The task failed: ${job.error?.message || "The worker could not complete it."}`;
     } else if (job.status === "cancelled" || decision === "denied") {
       response = "Task cancelled. No further action was taken.";
-    } else if (job.status === "completed" && decision === "approved" && job.result?.execution?.complete) {
-      response = `${response}${response ? "\n\n" : ""}Done ✅`;
+    } else if (job.status === "completed" && decision === "approved" && job.result?.execution?.complete && !/\bdone\b/i.test(response)) {
+      response = response ? `${response}\n\nDone ✅` : "Done ✅";
     }
     const assistantMessageId = decision
       ? job.result?.assistant_message_id || `approval-result-${Date.now()}`
@@ -1004,8 +1004,8 @@ export default function Chat() {
                   />
                 </div>
               )}
-              <BizComputerMonitor enabled={computerMode === "biz"} />
-              {bizBrowserProgress && computerMode !== "biz" && (
+              <BizComputerMonitor enabled={Boolean(activeJobId) && bizBrowserProgress?.lane === "desktop"} />
+              {bizBrowserProgress && bizBrowserProgress.lane !== "desktop" && (
                 <BizBrowserPreview
                   streamId={bizBrowserProgress.streamId || bizBrowserProgress.stream_id}
                   jobId={bizBrowserProgress.jobId || bizBrowserProgress.job_id}

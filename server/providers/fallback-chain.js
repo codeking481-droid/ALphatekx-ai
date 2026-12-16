@@ -132,7 +132,8 @@ export function createLocalConversationalResponse(message, { languageStyle = 'pr
     }
   }
   if (/^(?:hi|hello|hey|good morning|good afternoon|good evening)(?: there)?$/i.test(normalized)) {
-    const name = typeof preferredName === 'string' ? preferredName.trim().split(/\s+/)[0] : ''
+    const rawName = typeof preferredName === 'string' ? preferredName.trim().split(/\s+/)[0].replace(/^[^\p{L}]+|[^\p{L}'-]+$/gu, '') : ''
+    const name = ['good','great','hello','hi','hey','user','guest','admin','test','biz','google','unknown'].includes(rawName.toLowerCase()) ? '' : rawName
     return `Hello${name ? ` ${name}` : ''}, how can I help you today?`
   }
   if (/^(?:are you mad|are you angry|you mad)$/i.test(normalized)) {
