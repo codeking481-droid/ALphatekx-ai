@@ -23,7 +23,8 @@ test('LiveVideo renders a canvas stream surface instead of a static image by def
 
   assert.match(markup, /<canvas[^>]*aria-label="Biz Computer live video"/)
   assert.doesNotMatch(markup, /<img\b/)
-  assert.match(markup, /Watching Biz Computer/)
+  assert.match(markup, /Biz Computer/)
+  assert.match(markup, /Biz is opening your page/)
   assert.match(markup, /Opened browser/)
 })
 
