@@ -5237,3 +5237,51 @@ test('smart conversation: planning uses account memory context instead of a gene
   assert.match(synthesisPrompt, /Personalization: account context is assembled/)
   assert.match(synthesisPrompt, /Do not invent facts/)
 })
+
+test('same-chat sequence: praise never cancels, next YouTube query generalises, skill cannot hijack', async () => {
+  const unregisterBrowser = registerTool({
+    id: 'biz_browser_browse',
+    name: 'Browse with Biz Computer',
+    description: 'Browse and interact with public websites in Biz Computer.',
+    inputSchema: { type: 'object', properties: { topic: { type: 'string' }, url: { type: 'string' }, action: { type: 'string' }, goal: { type: 'string' } }, additionalProperties: false },
+    permissions: ['tool:approved'],
+    requiresApproval: true,
+    validate: (input) => typeof input?.topic === 'string',
+    execute: async () => ({ accepted: true }),
+  })
+  try {
+    const history = [
+      { role: 'user', content: 'open youtube search mr beast' },
+      { role: 'assistant', content: 'Done. MrBeast channel open, 531M subscribers.' },
+    ]
+    const createSkill = {
+      name: 'create-skill', description: 'Create skills for youtube search alphatekx browser tasks',
+      keywords: ['youtube', 'search', 'alphatekx', 'browser'], creates: ['skill'], tools: [],
+      version: '1.0.0', body: 'youtube search alphatekx browser open channel videos subscribers', enabled: true,
+    }
+    // Praise: conversational, no cancellation, no tool, no skill.
+    {
+      const database = createDatabase({ history })
+      const { registry, calls } = createRegistry()
+      const result = await request({ database, registry, message: 'You tried', skillResolver: async () => [createSkill] })
+      assert.match(result.reply, /thank you/i)
+      assert.doesNotMatch(result.reply, /cancelled/i)
+      assert.equal(database.state.toolExecutions.length, 0)
+      assert.equal(calls.length, 0)
+    }
+    // Next arbitrary query in same chat: browser task, no skill metadata.
+    for (const message of ['open youtube search alphatekx', 'now search alphatekx', 'show me alphatekx videos on youtube']) {
+      const database = createDatabase({ history })
+      const { registry, calls } = createRegistry()
+      const result = await request({ database, registry, message, skillResolver: async () => [createSkill] })
+      assert.equal(database.state.toolExecutions[0]?.toolId, 'biz_browser_browse', message)
+      assert.equal(database.state.toolExecutions[0]?.input.topic, 'youtube', message)
+      assert.match(database.state.toolExecutions[0]?.input.goal || '', /alphatekx/, message)
+      assert.equal(result.skill, null, message)
+      assert.doesNotMatch(result.reply, /AI service unavailable|create-skill/i, message)
+      assert.equal(calls.length, 0, message)
+    }
+  } finally {
+    unregisterBrowser()
+  }
+})

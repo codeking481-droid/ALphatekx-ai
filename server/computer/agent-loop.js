@@ -326,6 +326,126 @@ export function parsePlannerAction(text) {
   return action
 }
 
+
+// Deterministic planner fallback (provider-outage fountain, owner
+// 2026-12-16: "open youtube search alphatekx" died as AI-service-
+// unavailable even though routing was deterministic). Common browser
+// actions — search/open/click/scroll/form — must not depend on a model
+// lane being up. This state machine reads the goal + observation +
+// history and emits the same atomic actions; consequential controls
+// still pause for approval in the loop. Returns null when it cannot
+// safely decide (then the honest planner_failed path runs).
+export function planDeterministicAction({ goal, observation, history = [] }) {
+  const text = String(goal || '')
+  const lower = text.toLowerCase()
+  const elements = observation?.elements || []
+  const pageText = String(observation?.text || '')
+  const doneActions = history.filter((entry) => entry.verified)
+  const tokens = (value) => String(value || '').toLowerCase().replace(/[^a-z0-9 ]/g, ' ').split(/\s+/).filter((w) => w.length > 2)
+  const score = (label, query) => {
+    const labelTokens = new Set(tokens(label))
+    return tokens(query).filter((token) => labelTokens.has(token)).length
+  }
+  const findElement = (predicate, query = '') => elements
+    .filter((el) => !el.disabled && predicate(el))
+    .sort((a, b) => score(b.name, query) - score(a.name, query))[0] || null
+
+  // Cookie/consent/popup: reject/close first, never accept.
+  const dismiss = findElement((el) => ['button', 'link'].includes(el.kind) &&
+    /^(reject|decline|close|dismiss|no thanks|not now)\b/i.test(el.name || ''))
+  if (dismiss && !doneActions.some((e) => e.action === 'click' && e.label === dismiss.name)) {
+    return { action: 'click', index: dismiss.index, reason: 'dismiss popup/consent' }
+  }
+
+  // Extract a search query from the goal, whatever the site/query is.
+  const searchMatch =
+    /search for (.+?)(?:,| and report| and open| then|$)/i.exec(text) ||
+    /search (.+?)(?:,| and report| and open| then|$)/i.exec(text)
+  const query = searchMatch ? searchMatch[1].trim().replace(/[.!?]+$/, '') : null
+  const wantsOpenResult = /\b(open|channel|profile|video|article|result|subscriber|follower)\b/i.test(text)
+  const typedQuery = doneActions.some((e) => e.action === 'type')
+  const clickedResult = doneActions.some((e) => e.action === 'click' && e.label !== dismiss?.name)
+
+  if (query) {
+    const searchbox = findElement((el) => el.kind === 'searchbox') ||
+      findElement((el) => el.kind === 'textbox' && /search/i.test(el.name || ''))
+    const alreadySearched = typedQuery ||
+      pageText.toLowerCase().includes(query.toLowerCase()) &&
+      /results?|subscribers?|videos?/i.test(pageText)
+    if (searchbox && !alreadySearched) {
+      return { action: 'type', index: searchbox.index, text: query, submit: true, reason: `search for ${query}` }
+    }
+    if (alreadySearched && wantsOpenResult && !clickedResult) {
+      const result = elements
+        .filter((el) => ['link', 'button', 'tab'].includes(el.kind) &&
+          !/subscribe|sign in|log ?in|join|home|shorts|history|settings/i.test(el.name || ''))
+        .map((el) => ({ el, points: score(el.name, query) }))
+        .filter(({ points }) => points > 0)
+        .sort((a, b) => b.points - a.points)[0]?.el
+      // Only click when clearly not already on the result page.
+      const onResult = new RegExp(query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i').test(observation?.title || '') &&
+        /subscribers?|videos?|views?/i.test(pageText)
+      if (result && !onResult) {
+        return { action: 'click', index: result.index, reason: `open most relevant result for ${query}` }
+      }
+    }
+    if (alreadySearched && pageText.toLowerCase().includes(query.toLowerCase())) {
+      const lines = pageText.split('\n').map((line) => line.trim()).filter(Boolean)
+      const relevant = lines.filter((line) =>
+        line.toLowerCase().includes(query.toLowerCase()) ||
+        /subscribers?|followers?|videos?|views?/i.test(line)).slice(0, 6)
+      return {
+        action: 'done',
+        text: relevant.length
+          ? `Found on the page: ${relevant.join(' · ')}`
+          : `Searched for ${query}; the results page is open in the live view.`,
+        expectedText: query,
+      }
+    }
+    if (!searchbox && !alreadySearched) return { action: 'scroll', direction: 'down', reason: 'look for search box' }
+  }
+
+  // Form fills: type X into Y / fill Y with X / select X / check Y.
+  const typeMatch = /(?:type|enter|fill(?: in)?)\s+(.+?)\s+(?:into|in)\s+(?:the\s+)?(.+?)(?:\s+field|\s+box)?(?:,| then| and |$)/i.exec(text)
+  if (typeMatch && !doneActions.some((e) => e.action === 'type')) {
+    const value = typeMatch[1].trim().replace(/^["']|["']$/g, '')
+    const field = findElement((el) => ['textbox', 'searchbox', 'date'].includes(el.kind), typeMatch[2])
+    if (field && value) {
+      return { action: 'type', index: field.index, text: value, submit: /\bsubmit\b/i.test(text) && !/do not submit|don't submit|no submit/i.test(text), reason: `fill ${field.name}` }
+    }
+  }
+  const selectMatch = /select\s+(.+?)\s+(?:in|from)\s+(?:the\s+)?(.+?)(?:,| then| and |$)/i.exec(text)
+  if (selectMatch && !doneActions.some((e) => e.action === 'select')) {
+    const dropdown = findElement((el) => el.kind === 'dropdown', selectMatch[2])
+    const option = dropdown?.options?.find((o) => o.toLowerCase() === selectMatch[1].trim().toLowerCase())
+    if (dropdown && option) return { action: 'select', index: dropdown.index, text: option, reason: 'select option' }
+  }
+  const checkMatch = /(?:check|tick|select)\s+(?:the\s+)?(.+?)\s+(?:checkbox|radio|option)(?:,| then| and |$)/i.exec(text)
+  if (checkMatch && !doneActions.some((e) => e.action === 'click')) {
+    const box = findElement((el) => ['checkbox', 'radio'].includes(el.kind), checkMatch[1])
+    if (box && !box.checked) return { action: 'click', index: box.index, reason: 'check option' }
+    if (box?.checked) return { action: 'done', text: `${box.name} is already selected.` }
+  }
+
+  // Click a named control / scroll / report visible info.
+  const clickMatch = /click\s+(?:on\s+)?(?:the\s+)?(.+?)(?:\s+button|\s+link)?(?:,| then| and |$)/i.exec(text)
+  if (clickMatch && !clickedResult) {
+    const target = findElement((el) => ['button', 'link', 'tab'].includes(el.kind), clickMatch[1])
+    if (target && score(target.name, clickMatch[1]) > 0) {
+      return { action: 'click', index: target.index, reason: `click ${target.name}` }
+    }
+  }
+  if (/\bscroll\s+(down|up)\b/i.test(text) && !doneActions.some((e) => e.action === 'scroll')) {
+    return { action: 'scroll', direction: /scroll\s+up/i.test(text) ? 'up' : 'down', reason: 'scroll as asked' }
+  }
+  if (/\b(subscribers?|followers?|videos?|views?|price|pricing|count)\b/i.test(text) && pageText.trim()) {
+    const lines = pageText.split('\n').map((line) => line.trim()).filter(Boolean)
+    const relevant = lines.filter((line) => /subscribers?|followers?|videos?|views?|price|\$|£|₦/i.test(line)).slice(0, 6)
+    if (relevant.length) return { action: 'done', text: `On the page: ${relevant.join(' · ')}` }
+  }
+  return null
+}
+
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 
 export async function runAgentLoop({
@@ -396,9 +516,18 @@ export async function runAgentLoop({
       action = parsePlannerAction(typeof reply === 'string' ? reply : reply?.text)
     } catch (error) {
       if (interrupted()) return finish('stopped', 'Stopped by the owner. No further action was taken.')
-      return finish('planner_failed', `Biz Computer could not plan the next step: ${error.message}. The page is left as-is; retry or take over.`)
+      // Provider outage must not kill a routable browser task.
+      action = planDeterministicAction({ goal: currentGoal, observation, history })
+      if (!action) {
+        return finish('planner_failed', `Biz Computer could not plan the next step: ${error.message}. The page is left as-is; retry or take over.`)
+      }
+      steps.push('AI planner unavailable — deterministic browser planner took over')
     }
     if (interrupted()) return finish('stopped', 'Stopped by the owner. No further action was taken.')
+    if (!action) {
+      action = planDeterministicAction({ goal: currentGoal, observation, history })
+      if (action) steps.push('AI planner returned no valid action — deterministic browser planner took over')
+    }
     if (!action) {
       history.push({ action: 'plan', verified: false, note: 'planner returned no valid action' })
       if (step >= 3 && history.slice(-3).every((entry) => entry.action === 'plan')) {

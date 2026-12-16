@@ -4,6 +4,7 @@ import {
   createAgentControl,
   isConsequentialAction,
   parsePlannerAction,
+  planDeterministicAction,
   runAgentLoop,
 } from './agent-loop.js'
 import { sanitizeControlMessage } from './biz-browser-stream.js'
@@ -313,4 +314,37 @@ test('long descriptive label containing subscribe is not consequential', async (
   assert.equal(isConsequentialAction({ action: 'click' }, { name: 'Description. SUBSCRIBE FOR A COOKIE! New videos every week, tap for more details about this channel and its uploads.' }), false)
   assert.equal(isConsequentialAction({ action: 'click' }, { name: 'Subscribe' }), true)
   assert.equal(isConsequentialAction({ action: 'click' }, { name: 'Submit order and pay now with your saved card details on file' }), true)
+})
+
+test('provider outage: deterministic planner searches and reports, no AI-unavailable death', async () => {
+  const ytHome = {
+    url: 'https://www.youtube.com/', title: 'YouTube', text: 'YouTube Search',
+    elements: [{ index: 0, tag: 'input', kind: 'searchbox', role: 'searchbox', name: 'Search', sensitive: false, x: 100, y: 50, width: 200, height: 30 }],
+  }
+  const ytResults = {
+    url: 'https://www.youtube.com/results?search_query=alphatekx', title: 'alphatekx - YouTube',
+    text: 'alphatekx channel\n12.3K subscribers\nLatest alphatekx video',
+    elements: [
+      { index: 0, tag: 'input', kind: 'searchbox', role: 'searchbox', name: 'Search', sensitive: false, value: 'alphatekx', x: 100, y: 50, width: 200, height: 30 },
+      { index: 1, tag: 'a', kind: 'link', role: 'link', name: 'alphatekx', sensitive: false, x: 100, y: 120, width: 200, height: 30 },
+    ],
+  }
+  const page = fakePage([ytHome, ytResults, ytResults, ytResults])
+  const result = await runAgentLoop({
+    page,
+    goal: 'search for alphatekx, open the most relevant result, and report what you find',
+    planner: async () => { throw new Error('AI service unavailable: no configured provider') },
+  })
+  assert.equal(result.state, 'done')
+  assert.match(result.answer, /alphatekx/)
+  assert.ok(page.calls.some(([kind, text]) => kind === 'type' && text === 'alphatekx'))
+  // Deterministic planner unit checks: form + scroll + click.
+  assert.equal(planDeterministicAction({
+    goal: 'scroll down and report what is visible',
+    observation: { elements: [], text: 'hello', title: 'x', url: 'https://x.example/' },
+  }).action, 'scroll')
+  assert.equal(planDeterministicAction({
+    goal: 'type Ada into the customer name field',
+    observation: { elements: [{ index: 0, kind: 'textbox', name: 'customer name' }], text: '', title: 'x', url: 'https://x.example/' },
+  }).text, 'Ada')
 })

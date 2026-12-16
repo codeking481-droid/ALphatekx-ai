@@ -305,6 +305,11 @@ export function matchSkill(message, skills, {
   const requestIntent = inferIntent(message)
   for (const skill of skills) {
     if (!skill.enabled) continue
+    // create-skill is a meta skill: only an explicit skill-creation
+    // request may select it. Its body mentions everything, so fuzzy
+    // token scoring otherwise hijacks unrelated tasks.
+    if (skill.name === 'create-skill' &&
+      !/\b(?:create|make|build|write|new)\b[^.]{0,40}\bskill\b/i.test(message)) continue
     const fields = [
       { value: skill.name.replace(/-/g, ' '), weight: 4 },
       { value: Array.isArray(skill.keywords) ? skill.keywords.join(' ') : '', weight: 3 },

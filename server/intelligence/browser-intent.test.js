@@ -56,3 +56,28 @@ test('refusal/link-dump replies are recognised', () => {
   assert.equal(isBrowserRefusalReply("I can't open a browser on your behalf in this context. However, here's the direct link — just click it:"), true)
   assert.equal(isBrowserRefusalReply('Opened YouTube and searched for MrBeast.'), false)
 })
+
+test('generalisation: any query/action on a known site routes, no keyword dependence', () => {
+  for (const message of [
+    'open youtube search alphatekx',
+    'search youtube for zxqwv random term',
+    'show me alphatekx videos on youtube',
+    'open alphatekx channel on youtube',
+    'how many subscribers does alphatekx have on youtube',
+    'youtube alphatekx',
+    'find lofi beats videos on youtube',
+    'open github search some-random-repo-xyz',
+    'check wikipedia for quantum tunnelling',
+  ]) {
+    const intent = parseNaturalBrowserRequest(message)
+    assert.equal(intent?.action, 'task', message)
+    assert.ok(intent.goal.length > 10, message)
+  }
+  assert.match(parseNaturalBrowserRequest('show me alphatekx videos on youtube').goal, /search for alphatekx videos/)
+  // Same-chat follow-up inherits the site from history.
+  const follow = parseNaturalBrowserRequest('now search alphatekx', {
+    history: [{ role: 'user', content: 'open youtube search mr beast' }],
+  })
+  assert.equal(follow.topic, 'youtube')
+  assert.match(follow.goal, /alphatekx/)
+})

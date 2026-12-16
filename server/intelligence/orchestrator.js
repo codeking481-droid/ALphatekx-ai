@@ -620,7 +620,7 @@ export async function processChatRequest({
   // Public-web browsing always routes to Biz Computer, whatever the
   // computer-mode toggle says (owner bug: laptop mode + site name fell
   // through to a chat refusal/link-dump). Laptop is for local actions.
-  const naturalBrowserIntent = parseNaturalBrowserRequest(intentMessage)
+  const naturalBrowserIntent = parseNaturalBrowserRequest(intentMessage, { history: context.messages })
   const followUpBrowserIntent = /^(?:please\s+)?(?:click|type|scroll|take\s+a\s+screenshot|capture\s+a\s+screenshot)\b/i.test(intentMessage.trim())
     ? parseBizBrowserRequest(intentMessage)
     : null
@@ -659,6 +659,9 @@ export async function processChatRequest({
     : null
   const selectedSkill = requestedSkillName
     ? requestedSkill?.enabled ? requestedSkill : null
+    : bizBrowserIntent
+    ? null // deterministic browser task: a fuzzy skill match (history
+      // tokens) must never hijack it (owner: create-skill + AI unavailable)
     : matchSkill(intentMessage, availableSkills, {
         history: context.messages,
         activeSkill: continuingLinkedInTask ? context.activeTask.skill : null,

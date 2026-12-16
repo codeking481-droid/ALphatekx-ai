@@ -148,6 +148,14 @@ export function createLocalConversationalResponse(message, { languageStyle = 'pr
   if (/^(?:help|help me|can you help me)$/i.test(normalized)) {
     return 'I can help with writing, research, files, coding, and your connected tools. What do you need?'
   }
+  // Praise/feedback is conversation, never a cancel/stop command
+  // (owner: "You tried" -> "Task cancelled"). Only an explicit
+  // stop/cancel control stops work.
+  if (/^(?:you tried|nice(?: one| work| job)?|good (?:job|work)|well done|great(?: job| work)?|perfect|excellent|amazing|thank you|thanks|thank you so much|i love it|love it|that'?s (?:good|great|perfect|nice)|e make sense|na so|correct|exactly|wow)$/i.test(normalized)) {
+    return languageStyle === 'pidgin'
+      ? 'Thank you! I dey here — wetin you want make I do next?'
+      : 'Thank you! What would you like me to do next?'
+  }
   return null
 }
 

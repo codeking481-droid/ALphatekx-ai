@@ -111,6 +111,7 @@ function cleanQuery(value) {
     .replace(/\s+(?:abeg|please|pls|bro)\s*[.!?]*$/i, '')
     .replace(/[.!?;,]+$/g, '')
     .replace(/^(?:for|about)\s+/i, '')
+    .replace(/^(?:show\s+me|open|find|look\s+at|check)\s+/i, '')
     .trim()
     .slice(0, 300)
 }
@@ -133,7 +134,7 @@ const NOT_BROWSER = /^(?:open|search|find|check)\s+(?:my|the|this|that)\s+(?:mem
  * Domain requests are handled by the caller's existing parsers too;
  * this covers site names and vague/Nigerian phrasing.
  */
-export function parseNaturalBrowserRequest(message) {
+export function parseNaturalBrowserRequest(message, { history = [] } = {}) {
   if (typeof message !== 'string') return null
   const raw = message.trim()
   if (!raw || LOCAL_ONLY.test(raw) || NOT_BROWSER.test(raw)) return null
@@ -202,6 +203,57 @@ export function parseNaturalBrowserRequest(message) {
       return siteIntent(match[1], goal)
     }
     if (goal) return siteIntent(match[1], goal)
+  }
+
+
+  // 5b. Site-first arbitrary action: "search youtube for X",
+  // "show me X videos on youtube", "open X channel on youtube",
+  // "how many subscribers does X have on youtube". Generalisation
+  // fountain (owner 2026-12-16): fixing YouTube search must make ANY
+  // YouTube query/action work, not only the exact tested keywords.
+  match = new RegExp(
+    `^(?:search|find|look\\s+up|look\\s+for)\\s+(?:the\\s+)?(${SITE_PATTERN})\\b\\s+(?:for|about)\\s+(.+)$`, 'i',
+  ).exec(text)
+  if (match) {
+    const query = cleanQuery(match[2])
+    if (query) return siteIntent(match[1], `search for ${query}, open the most relevant result, and report what you find`)
+  }
+  match = new RegExp(
+    `^(?:show\\s+me|open|find|search(?:\\s+for)?|look\\s+at|check)\\s+(.+?)\\s+(?:on|in|inside|for)\\s+(?:the\\s+)?(${SITE_PATTERN})\\b(.*)$`, 'i',
+  ).exec(text)
+  if (match && !/\b(?:is|was|are|were)\b/i.test(match[1])) {
+    const query = cleanQuery(match[1]).replace(/^(?:show\s+me|open|find|look\s+at|check)\s+/i, '')
+    const extra = cleanQuery(match[3])
+    if (query) return siteIntent(match[2], `search for ${query}${extra ? ` ${extra}` : ''}, open the most relevant result, and report what you find`)
+  }
+  match = new RegExp(
+    `^(?:how\\s+many\\s+(?:subscribers?|followers?|videos?|views?)\\s+(?:does\\s+)?(.+?)\\s+(?:have\\s+)?(?:on|in)\\s+(?:the\\s+)?(${SITE_PATTERN})\\b.*|what\\s+is\\s+(.+?)'?s?\\s+(?:subscriber|follower|video|view)\\s+count\\s+(?:on|in)\\s+(?:the\\s+)?(${SITE_PATTERN})\\b.*)$`, 'i',
+  ).exec(text)
+  if (match) {
+    const query = cleanQuery(match[1] || match[3])
+    const site = match[2] || match[4]
+    if (query && site) return siteIntent(site, `search for ${query}, open the most relevant channel/profile result, and report the count shown on the page`)
+  }
+  // 5c. Same-chat follow-ups: "now search alphatekx", "search X too",
+  // "open his videos", "how many subscribers" — inherit the last site
+  // from conversation history instead of demanding keywords again.
+  const contextSite = [...history].reverse()
+    .map((item) => String(item?.content || '').toLowerCase())
+    .map((content) => SITE_NAMES.find((name) => new RegExp(`\\b${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`).test(content)))
+    .find(Boolean)
+  if (contextSite) {
+    match = /^(?:now\s+|next\s+|also\s+)?(?:search|find|look\s+up|look\s+for)\s+(?:for\s+)?(.+?)(?:\s+too)?[.!?]*$/i.exec(text)
+    if (match) {
+      const query = cleanQuery(match[1])
+      if (query) return siteIntent(contextSite, `search for ${query}, open the most relevant result, and report what you find`)
+    }
+    match = /^(?:now\s+)?(?:open|show\s+me|click)\s+(?:the\s+|his\s+|her\s+|their\s+)?(videos?|channel|profile|results?|first\s+result|latest\s+video)[.!?]*$/i.exec(text)
+    if (match) return siteIntent(contextSite, `open the ${match[1]} from the current results and report what you find`)
+    if (/^(?:how\s+many\s+)?(?:subscribers?|followers?|videos?|views?)(?:\s+does\s+(?:he|she|it|they)\s+have)?[.!?]*$/i.test(text)) {
+      return siteIntent(contextSite, 'report the subscriber/follower/video/view count shown for the current channel or profile')
+    }
+    match = /^(?:now\s+)?(?:scroll|go)\s+(down|up)[.!?]*$/i.exec(text)
+    if (match) return siteIntent(contextSite, `scroll ${match[1]} and report what is now visible`)
   }
 
   // 6. Plain open of a known site: "open youtube", "go to github abeg".
