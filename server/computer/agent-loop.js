@@ -33,7 +33,11 @@ export function isConsequentialAction(action, element) {
   if (!action || typeof action !== 'object') return false
   if (action.action === 'type' && element?.sensitive) return true
   if (action.action === 'press' && action.key === 'Enter' && action.submits) return true
-  const label = [element?.name, action.reason, action.text && action.action === 'click' ? action.text : '']
+  // Element label only, never planner prose: a reason like "pressing Enter
+  // to submit the search" paused a Wikipedia search for approval and the
+  // task died on approval timeout while the owner was away (gauntlet
+  // 2026-12-16). Real consequential controls carry it in their own name.
+  const label = [element?.name, action.text && action.action === 'click' ? action.text : '']
     .filter(Boolean).join(' ')
   return CONSEQUENTIAL_PATTERN.test(label)
 }
