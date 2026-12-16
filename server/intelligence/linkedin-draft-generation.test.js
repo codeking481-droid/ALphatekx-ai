@@ -200,3 +200,17 @@ test('draft calls are single and serialized for free-lane rate limits', async ()
   assert.deepEqual(counts, [1, 1, 1, 1, 1, 1, 1])
   assert.equal(maxActive, 1)
 })
+
+test('plain-text draft replies parse as one draft (Gemma speed path)', async () => {
+  let call = 0
+  const { provider, registry } = draftProvider(async () => {
+    call += 1
+    return { text: createLinkedInDraft('Python', call), model: 'm' }
+  })
+  const drafts = await generateLinkedInDrafts({
+    registry, provider, topic: 'Python', count: 3, userId: null,
+    database: { query: async () => ({ rows: [] }) },
+  })
+  assert.equal(drafts.length, 3)
+  assert.equal(call, 3)
+})

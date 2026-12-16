@@ -93,8 +93,19 @@ export function createOpenAICompatibleProvider({
           if (!response.ok) throw providerError(id, response, await responseErrorDetail(response, apiKey))
           const data = await response.json()
           const choice = data.choices?.[0]
+          const text = normalizeMessageContent(choice?.message?.content)
+          if (!text.trim() && !choice?.message?.tool_calls?.length) {
+            // Reasoning lanes can burn the whole token budget and
+            // return empty content with HTTP 200 (live LinkedIn
+            // 0/7, 2026-12-16). Empty is a provider failure so the
+            // fallback chain moves to the next lane instead of
+            // counting it as a successful empty draft.
+            throw new ProviderError(`${name} returned an empty response.`, {
+              provider: id, status: 503, retryable: true, code: 'empty_response',
+            })
+          }
           return {
-            text: choice?.message?.content || '',
+            text,
             toolCalls: (choice?.message?.tool_calls || []).map((call) => ({
               id: call.id,
               name: call.function.name,
@@ -148,6 +159,14 @@ export function createOpenAICompatibleProvider({
       return Array.isArray(data.data) ? data.data.map((item) => item.id).filter(Boolean) : []
     },
   }
+}
+
+function normalizeMessageContent(content) {
+  if (typeof content === 'string') return content
+  if (Array.isArray(content)) {
+    return content.map((part) => typeof part === 'string' ? part : part?.text || '').join('')
+  }
+  return ''
 }
 
 function attachImages(messages, images) {

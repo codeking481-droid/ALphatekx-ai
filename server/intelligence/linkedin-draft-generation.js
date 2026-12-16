@@ -147,13 +147,13 @@ export async function generateLinkedInDrafts({
       }
       const messages = attempt === 0 ? baseMessages : [
         baseMessages[0],
-        { role: 'system', content: `The previous response was rejected${lastWordCounts.length ? ` because it was too short (${lastWordCounts.join(', ')} words)` : ''}. Write substantially longer: at least 170 words, with 4-6 developed paragraphs, concrete examples, a lesson, a question, and hashtags. Return only the requested JSON shape.` },
+        { role: 'system', content: `The previous response was rejected${lastWordCounts.length ? ` because it was too short (${lastWordCounts.join(', ')} words)` : ''}. Write substantially longer: at least 170 words, with 4-6 developed paragraphs, concrete examples, a lesson, a question, and hashtags. Return only the post text itself, no JSON.` },
         baseMessages[1],
       ]
       let completion
       try {
         completion = await invokeWithProviderFallback(registry, provider, {
-          messages, maxTokens: 700,
+          messages, maxTokens: 1400,
         }, { userId, requestId, database, signal, deadlineMs: Math.min(45_000, Math.max(5_000, remainingBudgetMs())) })
       } catch (error) {
         if (collected.length > 0) return collected
@@ -183,16 +183,19 @@ export async function generateLinkedInDrafts({
 
 function parseDrafts(value) {
   if (typeof value !== 'string' || !value.trim()) return null
+  const plain = value.trim().replace(/^```(?:json|text)?\s*/i, '').replace(/\s*```$/, '').trim()
   try {
-    const parsed = parseModelJson(value)
+    const parsed = parseModelJson(plain)
     const list = Array.isArray(parsed) ? parsed
       : parsed?.drafts || parsed?.posts || parsed?.items || parsed?.results || null
-    if (!Array.isArray(list)) return null
-    return list.map((draft) => typeof draft === 'string' ? draft : draft?.text || draft?.content || draft?.post)
-  } catch {
-    const parts = value.split(/\n\s*-{3,}\s*\n/).map((part) => part.trim()).filter((part) => part.length > 200)
-    return parts.length ? parts : null
-  }
+    if (Array.isArray(list)) {
+      return list.map((draft) => typeof draft === 'string' ? draft : draft?.text || draft?.content || draft?.post)
+    }
+  } catch { /* plain-text draft below */ }
+  // Plain-text generation (Gemma speed): the whole reply is one draft.
+  const parts = plain.split(/\n\s*-{3,}\s*\n/).map((part) => part.trim()).filter((part) => part.length > 200)
+  if (parts.length) return parts
+  return plain.length > 200 ? [plain] : null
 }
 
 const PIDGIN_MARKERS = /\b(?:bro|omo|oya|abi|wahala|wetin|abeg|sabi|pikin|dey|no be|make we|na so)\b/i
