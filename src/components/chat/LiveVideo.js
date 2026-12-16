@@ -61,6 +61,7 @@ export default function LiveVideo({
   agentState = null,
   pendingAction = null,
   currentAction = null,
+  currentUrl = "",
 }) {
   const canvasRef = useRef(null);
   const socketRef = useRef(null);
@@ -268,13 +269,21 @@ export default function LiveVideo({
   return h(
     "section",
     { "aria-label": "Biz Computer Live Video", className: "mt-4 overflow-hidden rounded-xl border border-primary/25 bg-card/80" },
-    h(
-      "div",
-      { className: "flex flex-wrap items-center justify-between gap-2 border-b border-border/70 px-3 py-2" },
-      h("span", { className: "text-xs font-semibold" }, "Watching Biz Computer"),
-      h("span", { className: "text-[10px] font-medium uppercase tracking-wide text-primary" },
-        isLive ? "LIVE 🔴" : connectionState === "ended" ? "Ended" : "Connecting Live Video"),
-      h("span", { className: "text-[10px] text-muted-foreground", "aria-live": "polite" }, `${viewerCount} watching`),
+    h("div", { className: "bg-[#202124] px-2.5 pt-2" },
+      h("div", { className: "flex items-end gap-2" },
+        h("div", { className: "flex min-w-0 max-w-[70%] items-center gap-2 rounded-t-lg bg-[#35363a] px-3 py-1.5 text-[11px] text-white" },
+          h("span", { className: "h-2 w-2 shrink-0 rounded-full bg-primary" }),
+          h("span", { className: "truncate" }, (() => { try { return new URL(currentUrl).hostname } catch { return "Biz Computer" } })()),
+          h("span", { className: "shrink-0 text-white/60" }, "×"),
+        ),
+        h("span", { className: "ml-auto pb-1.5 text-[10px] font-semibold uppercase tracking-wide text-primary" },
+          isLive ? "LIVE 🔴" : connectionState === "ended" ? "Ended" : "Connecting"),
+      ),
+      h("div", { className: "flex items-center gap-2 bg-[#35363a] px-2.5 py-1.5" },
+        h("span", { className: "text-white/60 text-xs" }, "‹ › ⟳"),
+        h("div", { className: "min-w-0 flex-1 truncate rounded-full bg-[#202124] px-3 py-1 text-[11px] text-white/90" },
+          currentUrl ? `🔒 ${currentUrl}` : "Biz is opening your page…"),
+      ),
     ),
     h(
       "div",
@@ -292,6 +301,11 @@ export default function LiveVideo({
         } : undefined,
       }),
       fallback,
+      (currentAction || steps?.length > 0) && connectionState !== "ended" && h(
+        "p",
+        { className: "absolute bottom-2 left-2 max-w-[92%] truncate rounded-full bg-black/75 px-3 py-1.5 text-[11px] font-medium text-white", role: "status" },
+        currentAction || steps[steps.length - 1],
+      ),
       connectionState === "ended" && h(
         "p",
         { className: "absolute bottom-2 right-2 rounded bg-black/70 px-2 py-1 text-[10px] text-white" },
@@ -383,11 +397,6 @@ export default function LiveVideo({
         }, mode === "takeover" ? "Type" : "Redirect"),
       ),
     ),
-    Array.isArray(steps) && steps.length > 0 && h(
-      "ol",
-      { className: "space-y-1 px-3 py-2 text-[11px] text-muted-foreground" },
-      steps.map((step, index) => h("li", { key: `${index}-${step}` }, step)),
-    ),
   );
 }
 
@@ -404,11 +413,12 @@ export function BizBrowserPreview({
   agentState = null,
   pendingAction = null,
   currentAction = null,
+  currentUrl = "",
 }) {
   if (streamId && streamOpen && jobId && !liveStreamUnavailable) {
     return h(LiveVideo, {
       streamId, jobId, liveFrameUrl, fallbackScreenshot, steps, onStreamEnded,
-      agentState, pendingAction, currentAction,
+      agentState, pendingAction, currentAction, currentUrl,
     });
   }
   const fallbackError = connectionError || (streamId && streamOpen && !jobId
@@ -419,7 +429,7 @@ export function BizBrowserPreview({
   return h(
     "section",
     { "aria-label": "Biz Computer screenshot", className: "mt-4 overflow-hidden rounded-xl border border-primary/25 bg-card/80" },
-    h("div", { className: "border-b border-border/70 px-3 py-2 text-xs font-semibold" }, "Biz Computer"),
+    h("div", { className: "bg-[#35363a] px-3 py-2 text-[11px] text-white/90 truncate" }, currentUrl ? `🔒 ${currentUrl}` : "Biz Computer"),
     fallbackScreenshot && h("img", {
       src: fallbackScreenshot,
       alt: "Screenshot of Biz Computer",

@@ -688,19 +688,27 @@ export async function openBizBrowserAgentSession({
   }
 }
 
-export async function showBizCursor(page, x, y) {
+export async function showBizCursor(page, x, y, { pulse = false } = {}) {
   if (typeof page?.evaluate !== 'function') return
-  await page.evaluate(({ x: cursorX, y: cursorY }) => {
+  await page.evaluate(({ x: cursorX, y: cursorY, pulse: doPulse }) => {
     let cursor = document.getElementById('__biz_live_cursor')
     if (!cursor) {
       cursor = document.createElement('div')
       cursor.id = '__biz_live_cursor'
-      cursor.style.cssText = 'position:fixed;z-index:2147483647;width:16px;height:16px;border-radius:9999px;background:#10b981;border:2px solid #fff;box-shadow:0 0 14px rgba(16,185,129,0.9);pointer-events:none;transform:translate(-50%,-50%);transition:left 140ms ease,top 140ms ease;'
+      cursor.innerHTML = '<svg width="26" height="26" viewBox="0 0 24 24"><path d="M4 2 L20 12 L12.5 13.5 L9 21 Z" fill="#10b981" stroke="#fff" stroke-width="1.6"/></svg><span style="position:absolute;left:16px;top:16px;background:#10b981;color:#04120b;font:700 10px system-ui;padding:1px 5px;border-radius:99px">Biz</span>'
+      cursor.style.cssText = 'position:fixed;z-index:2147483647;width:26px;height:26px;pointer-events:none;filter:drop-shadow(0 2px 6px rgba(0,0,0,.55));transition:left 480ms cubic-bezier(.3,.7,.3,1),top 480ms cubic-bezier(.3,.7,.3,1);left:40px;top:40px;'
       document.body?.appendChild(cursor)
     }
     cursor.style.left = `${cursorX}px`
     cursor.style.top = `${cursorY}px`
-  }, { x, y })
+    if (doPulse) {
+      const ring = document.createElement('div')
+      ring.style.cssText = `position:fixed;z-index:2147483646;left:${cursorX}px;top:${cursorY}px;width:14px;height:14px;border:3px solid #10b981;border-radius:9999px;pointer-events:none;transform:translate(-50%,-50%);transition:all 450ms ease-out;opacity:1;`
+      document.body?.appendChild(ring)
+      requestAnimationFrame(() => { ring.style.width = '52px'; ring.style.height = '52px'; ring.style.opacity = '0' })
+      setTimeout(() => ring.remove(), 520)
+    }
+  }, { x, y, pulse })
 }
 
 export async function getBizBrowserSessionPreview(userId) {

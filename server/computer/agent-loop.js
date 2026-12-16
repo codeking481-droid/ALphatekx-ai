@@ -481,7 +481,7 @@ export async function runAgentLoop({
 
 function describeAction(action, element) {
   if (action.action === 'click') return `Clicking "${element?.name || action.index}"`
-  if (action.action === 'type') return `Typing into "${element?.name || action.index}"`
+  if (action.action === 'type') return `Typing "${String(action.text || '').slice(0, 60)}" into ${element?.name || 'the field'}`
   if (action.action === 'press') return `Pressing ${action.key}`
   if (action.action === 'scroll') return `Scrolling ${action.direction}`
   if (action.action === 'navigate') return `Opening ${safeHost(action.url)}`
@@ -513,7 +513,8 @@ async function executeAction(page, action, element, { showCursor, navigate }) {
     if (typeof page.mouse?.move === 'function') {
       await page.mouse.move(element.x, element.y, { steps: 10 }).catch(() => {})
     }
-    await sleep(180)
+    await sleep(520)
+    await showCursor(page, element.x, element.y, { pulse: true }).catch(() => {})
     if (action.action === 'type' && element.selector && typeof page.focus === 'function') {
       // Focus beats coordinate click when an overlay covers the field.
       const focused = await page.focus(element.selector).then(() => true).catch(() => false)
@@ -527,7 +528,7 @@ async function executeAction(page, action, element, { showCursor, navigate }) {
         await page.keyboard.press('Control+A').catch(() => {})
         await page.keyboard.press('Backspace').catch(() => {})
       }
-      await page.keyboard.type(action.text, { delay: 18 })
+      await page.keyboard.type(action.text, { delay: 80 })
       if (action.submit) await page.keyboard.press('Enter')
     }
     return

@@ -387,6 +387,7 @@ export default function Chat() {
   }, []);
 
   const applyJobResult = useCallback((messageId, job, decision = null) => {
+    if (["completed", "failed", "cancelled"].includes(job.status)) setBizBrowserProgress(null);
     let response = job.result?.reply || "";
     if (job.result?.project_id) setSelectedProjectId(job.result.project_id);
     if (job.status === "failed") {
@@ -993,7 +994,7 @@ export default function Chat() {
               {/* Persistent avatar lifecycle: idle -> ask -> typing -> answer -> idle
                   in the same sticky presence row above. Only the progress text
                   appears/disappears here; Biz himself never unmounts. */}
-              {!loading && (activeJobId || sending) && (
+              {!loading && (activeJobId || sending) && !bizBrowserProgress && (
                 <div className="mt-6">
                   <JobProgress
                     message={jobProgress}
@@ -1019,6 +1020,7 @@ export default function Chat() {
                   agentState={bizBrowserProgress.agent_state}
                   pendingAction={bizBrowserProgress.pending_action}
                   currentAction={bizBrowserProgress.current_action}
+                  currentUrl={bizBrowserProgress.current_url || bizBrowserProgress.currentUrl || ""}
                 />
               )}
               {coderBuildProgress && (
