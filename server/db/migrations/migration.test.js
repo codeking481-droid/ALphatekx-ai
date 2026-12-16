@@ -253,3 +253,15 @@ test('biz ads migration seeds house ads and stores no conversation text', async 
   assert.doesNotMatch(migration, /conversation_text|message_text|prompt_text/i)
   assert.doesNotMatch(migration, /\bDROP\s+(?:TABLE|COLUMN)|\bDELETE\s+FROM|\bTRUNCATE\b/i)
 })
+
+test('workflow migration adds versioned DAG tables additively with idempotency index', async () => {
+  const migration = await readFile(new URL('./030_workflows.sql', import.meta.url), 'utf8')
+  for (const table of ['workflows', 'workflow_versions', 'workflow_runs', 'workflow_step_runs']) {
+    assert.match(migration, new RegExp(`CREATE TABLE IF NOT EXISTS ${table}`))
+  }
+  assert.match(migration, /graph_hash TEXT NOT NULL/)
+  assert.match(migration, /CREATE UNIQUE INDEX IF NOT EXISTS workflow_runs_idempotency_idx/)
+  assert.match(migration, /UNIQUE \(workflow_run_id, step_id\)/)
+  assert.match(migration, /REFERENCES approval_requests\(id\)/)
+  assert.doesNotMatch(migration, /\bDROP\s+(?:TABLE|COLUMN)|\bDELETE\s+FROM|\bTRUNCATE\b/i)
+})

@@ -455,6 +455,20 @@ export const api = {
     run: (id) => request(`/api/automations/${encodeURIComponent(id)}/run`, { method: 'POST' }),
     runs: (id) => request(`/api/automations/${encodeURIComponent(id)}/runs`),
   },
+  workflows: {
+    list: () => request('/api/workflows'),
+    compile: (body) => request('/api/workflows/compile', { method: 'POST', body }),
+    create: (body) => request('/api/workflows', { method: 'POST', body }),
+    approve: (id, graphHash) => request(`/api/workflows/${encodeURIComponent(id)}/approve`, { method: 'POST', body: { graphHash } }),
+    update: (id, patch) => request(`/api/workflows/${encodeURIComponent(id)}`, { method: 'PATCH', body: patch }),
+    remove: (id) => request(`/api/workflows/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+    run: (id, body = {}) => request(`/api/workflows/${encodeURIComponent(id)}/run`, { method: 'POST', body }),
+    dryRun: (id, body = {}) => request(`/api/workflows/${encodeURIComponent(id)}/dry-run`, { method: 'POST', body }),
+    runs: (id) => request(`/api/workflows/${encodeURIComponent(id)}/runs`),
+    runDetail: (runId) => request(`/api/workflows/runs/${encodeURIComponent(runId)}`),
+    replay: (runId, fromStep) => request(`/api/workflows/runs/${encodeURIComponent(runId)}/replay`, { method: 'POST', body: { fromStep } }),
+    control: (runId, action) => request(`/api/workflows/runs/${encodeURIComponent(runId)}/control`, { method: 'POST', body: { action } }),
+  },
   conversations: {
     list: ({ search = '', cursor = null } = {}) => {
       const params = new URLSearchParams()

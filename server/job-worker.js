@@ -11,6 +11,7 @@ import { registerGmailTools } from './tools/gmail.js'
 import { registerSheetsTools } from './tools/sheets.js'
 import { registerCalendarTools } from './tools/calendar.js'
 import { processDueAutomations } from './automations/service.js'
+import { registerWorkflowTool, processDueWorkflows, recoverWorkflowRuns } from './workflows/service.js'
 import { registerFileTools } from './tools/file-tools.js'
 import { registerMotionGraphicsTool } from './tools/motion-graphics.js'
 import { registerMorningBriefTool } from './briefing/service.js'
@@ -37,6 +38,7 @@ installProcessGuards({ name: 'job-worker' })
 registerWebSearchTool()
 registerTimeNowTool()
 registerAutomationTool()
+registerWorkflowTool()
 registerGmailTools()
 registerSheetsTools()
 registerCalendarTools()
@@ -82,6 +84,7 @@ let stopping = false
 const AUTOMATION_POLL_INTERVAL_MS = 60_000
 let scheduledPostsBusy = false
 let automationsBusy = false
+let workflowsBusy = false
 let computerCommandsBusy = false
 const processComputerCommands = async () => {
   if (computerCommandsBusy || stopping) return
@@ -113,6 +116,24 @@ const processAutomations = async () => {
     automationsBusy = false
   }
 }
+
+const processWorkflows = async () => {
+  if (workflowsBusy || stopping) return
+  workflowsBusy = true
+  try {
+    const wrapUser = (userId, operation) => withUserMcpTools({ userId, database: pool }, operation)
+    const due = await processDueWorkflows({ database: pool, wrapUser })
+    const recovered = await recoverWorkflowRuns({ database: pool, wrapUser })
+    if (due.length || recovered.length) {
+      log('info', 'workflows.processed', { due: due.length, recovered: recovered.length })
+    }
+  } catch (error) {
+    log('error', 'workflows.failed', { message: error.message })
+  } finally {
+    workflowsBusy = false
+  }
+}
+
 const processScheduledPosts = async () => {
   if (scheduledPostsBusy || stopping) return
   scheduledPostsBusy = true
@@ -127,6 +148,7 @@ const processScheduledPosts = async () => {
 }
 await processScheduledPosts()
 await processAutomations()
+await processWorkflows()
 await processComputerCommands()
 let staleRecoveryBusy = false
 const processStaleRecovery = async () => {
@@ -149,6 +171,8 @@ const scheduledPostsTimer = setInterval(processScheduledPosts, 30_000)
 scheduledPostsTimer.unref()
 const automationsTimer = setInterval(processAutomations, AUTOMATION_POLL_INTERVAL_MS)
 automationsTimer.unref()
+const workflowsTimer = setInterval(processWorkflows, AUTOMATION_POLL_INTERVAL_MS)
+workflowsTimer.unref()
 const computerCommandsTimer = setInterval(processComputerCommands, 5_000)
 computerCommandsTimer.unref()
 const SHUTDOWN_GRACE_MS = Number(process.env.WORKER_SHUTDOWN_GRACE_MS || 25_000)
@@ -157,6 +181,7 @@ const shutdown = () => {
   stopping = true
   clearInterval(scheduledPostsTimer)
   clearInterval(automationsTimer)
+  clearInterval(workflowsTimer)
   clearInterval(computerCommandsTimer)
   clearInterval(staleRecoveryTimer)
   // Stop claiming new jobs; the in-flight job gets a grace window to

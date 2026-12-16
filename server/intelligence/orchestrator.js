@@ -47,6 +47,7 @@ import {
 import { isTimeNowRequest } from '../tools/time-now.js'
 import { isPipedreamTimeRequest } from '../tools/time-now.js'
 import { parseAutomationRequest } from '../automations/service.js'
+import { compileDeterministic } from '../workflows/compiler.js'
 import { parseGmailReadRequest, parseGmailSendRequest, isValidEmail } from '../tools/gmail.js'
 import { parseSheetsRequest } from '../tools/sheets.js'
 import { parseCalendarRequest } from '../tools/calendar.js'
@@ -590,7 +591,15 @@ export async function processChatRequest({
     !explicitAutomationRequest
     ? null
     : parsedAutomationIntent
-  const automationCreateRequest = Boolean(automationIntent)
+  // Explicit workflow requests compile to an exact versioned DAG when a
+  // deterministic shape matches; otherwise the planner may propose a graph
+  // for the approval-gated workflow_create tool (validator-gated there).
+  const explicitWorkflowRequest = /\bworkflow\b/i.test(intentMessage)
+  const compiledWorkflowGraph = explicitWorkflowRequest
+    ? compileDeterministic(intentMessage, timezone || 'UTC')
+    : null
+  const workflowCreateRequest = Boolean(compiledWorkflowGraph)
+  const automationCreateRequest = Boolean(automationIntent) && !workflowCreateRequest
   let scheduleIntent = parseScheduleIntent(scheduleRequest, {
     timezone,
     latestMessage: message,
@@ -781,6 +790,7 @@ export async function processChatRequest({
     !imageGenerationRequest &&
     !isImageConfigurationOnly(intentMessage) &&
     !automationCreateRequest &&
+    !workflowCreateRequest &&
     !generatedAnimationRequest &&
     !htmlArtifactRequest &&
     !bizBrowserIntent &&
@@ -997,7 +1007,7 @@ export async function processChatRequest({
     understanding.objective.requiresExternalAction = true
     understanding.objective.riskClassification = 'medium'
   }
-  if (automationCreateRequest) {
+  if (automationCreateRequest || workflowCreateRequest) {
     understanding.objective.clarificationRequired = false
     understanding.objective.clarificationQuestions = []
     understanding.objective.executionQuestions = []
@@ -1125,7 +1135,7 @@ export async function processChatRequest({
     const intent = classifyIntent(intentMessage)
     const explicitExternal = Boolean(
       gmailIntent || gmailReadIntent || sheetsIntent || calendarIntent ||
-      webSearchIntent || bizBrowserIntent || automationCreateRequest ||
+      webSearchIntent || bizBrowserIntent || automationCreateRequest || workflowCreateRequest ||
       explicitMcpRequest || selectedMediaTools.length || linkedinPostIntent ||
       coderWorkflow || htmlArtifactRequest || generatedAnimationRequest ||
       googleDriveIntent || compositeBizTask || explicitToolRequest.isExplicit ||
@@ -1294,6 +1304,8 @@ export async function processChatRequest({
       !(sheetsIntent.action === 'update' && !sheetsIntent.range)
       ? [`sheets_${sheetsIntent.action}`]
       : []
+  } else if (workflowCreateRequest) {
+    allowedToolIds = ['workflow_create']
   } else if (automationCreateRequest) {
     allowedToolIds = ['automation_create']
   } else if (pipedreamTimeRequest) {
@@ -1397,6 +1409,13 @@ export async function processChatRequest({
           model: activeProvider.model,
           fallbackUsed: false,
         }
+      : workflowCreateRequest
+        ? {
+            planGraph: createWorkflowApprovalPlan(compiledWorkflowGraph, projectId, timezone),
+            provider: activeProvider,
+            model: activeProvider.model,
+            fallbackUsed: false,
+          }
       : automationCreateRequest
         ? {
             planGraph: createAutomationApprovalPlan(automationIntent, projectId, conversationId),
@@ -3527,6 +3546,37 @@ function createAutomationApprovalPlan(intent, projectId = null, conversationId =
       },
     }],
   }, { allowedToolIds: ['automation_create'] })
+}
+
+function createWorkflowApprovalPlan(graph, projectId = null, timezone = 'UTC') {
+  return validatePlanGraph({
+    tasks: [{
+      id: 'create-approved-workflow',
+      description: 'Create the compiled workflow only after explicit approval of the exact graph.',
+      type: 'tool',
+      requiredInputs: [{
+        kind: 'tool_output',
+        description: 'Created workflow record with graph hash.',
+        toolId: 'workflow_create',
+      }],
+      dependencies: [],
+      expectedOutput: 'An active workflow whose exact graph hash was approved.',
+      acceptanceCriteria: ['The exact workflow graph and hash are shown in the approval.'],
+      riskClassification: 'medium',
+      requiredCapability: 'tool_execution',
+      specialistRole: 'execution',
+      maxAttempts: 1,
+      completionConditions: ['The workflow creation is approved.'],
+      toolInput: {
+        name: graph.name,
+        ...(projectId ? { project_id: projectId } : {}),
+        timezone: timezone || 'UTC',
+        trigger: graph.trigger,
+        ...(graph.triggerInputSchema ? { triggerInputSchema: graph.triggerInputSchema } : {}),
+        steps: graph.steps,
+      },
+    }],
+  }, { allowedToolIds: ['workflow_create'] })
 }
 
 function responseForAutomationRun(reply, status) {

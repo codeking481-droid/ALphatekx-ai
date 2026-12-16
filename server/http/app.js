@@ -41,6 +41,15 @@ import {
 import { registerWebSearchTool } from '../tools/web-search.js'
 import { registerTimeNowTool } from '../tools/time-now.js'
 import { registerAutomationTool } from '../automations/service.js'
+import {
+  registerWorkflowTool, createWorkflow, listWorkflows, getWorkflow,
+  createWorkflowVersion, listWorkflowVersions, approveWorkflow, setWorkflowStatus,
+  deleteWorkflow, listWorkflowRuns, getWorkflowRun, runWorkflowNow,
+  replayWorkflowRun, controlWorkflowRun, executeWorkflowRun,
+  enableWorkflowWebhook, handleWorkflowWebhook,
+} from '../workflows/service.js'
+import { compileWorkflow } from '../workflows/compiler.js'
+import { validateWorkflowGraph, approvalPreview } from '../workflows/graph.js'
 import { registerGmailTools } from '../tools/gmail.js'
 import { registerSheetsTools } from '../tools/sheets.js'
 import { registerCalendarTools } from '../tools/calendar.js'
@@ -212,6 +221,7 @@ const bizComputerRateLimit = createRateLimiter({
 registerWebSearchTool()
 registerTimeNowTool()
 registerAutomationTool()
+registerWorkflowTool()
 registerGmailTools()
 registerSheetsTools()
 registerCalendarTools()
@@ -2292,6 +2302,193 @@ app.post('/api/automations/:automationId/webhook', async (req, res, next) => {
   } catch (error) {
     next(error)
   }
+})
+
+
+// Workflow Compiler v1: exact versioned DAGs. Creating/editing stores a
+// draft version; nothing real runs until the owner approves the exact
+// graph hash. Dry-run mocks state-changing steps.
+app.post('/api/workflows/compile', requireUser, requireObjectBody, async (req, res, next) => {
+  try {
+    await withUserMcpTools({ userId: req.user.id, database: pool }, async () => {
+      if (req.body.graph) {
+        const graph = validateWorkflowGraph(req.body.graph)
+        return res.json({ graph, preview: approvalPreview(graph), source: 'graph' })
+      }
+      const compiled = await compileWorkflow({
+        message: req.body.message,
+        timezone: typeof req.body.timezone === 'string' ? req.body.timezone : 'UTC',
+      })
+      res.json(compiled)
+    })
+  } catch (error) { next(error) }
+})
+
+app.get('/api/workflows', requireUser, async (req, res, next) => {
+  try {
+    await withUserMcpTools({ userId: req.user.id, database: pool }, async () => {
+      res.json({ items: await listWorkflows({ userId: req.user.id }) })
+    })
+  } catch (error) { next(error) }
+})
+
+app.post('/api/workflows', requireUser, requireObjectBody, async (req, res, next) => {
+  try {
+    await withUserMcpTools({ userId: req.user.id, database: pool }, async () => {
+      const graph = req.body.graph || (await compileWorkflow({
+        message: req.body.message,
+        timezone: typeof req.body.timezone === 'string' ? req.body.timezone : 'UTC',
+      })).graph
+      const workflow = await createWorkflow({
+        userId: req.user.id,
+        projectId: typeof req.body.project_id === 'string' ? req.body.project_id : null,
+        graph,
+        timezone: typeof req.body.timezone === 'string' ? req.body.timezone : 'UTC',
+        createdBy: 'api',
+      })
+      res.status(201).json(workflow)
+    })
+  } catch (error) { next(error) }
+})
+
+app.get('/api/workflows/:workflowId', requireUser, async (req, res, next) => {
+  try {
+    if (!isUuid(req.params.workflowId)) return res.status(400).json({ error: 'Workflow ID is invalid.' })
+    await withUserMcpTools({ userId: req.user.id, database: pool }, async () => {
+      const workflow = await getWorkflow({ userId: req.user.id, workflowId: req.params.workflowId })
+      if (!workflow) return res.status(404).json({ error: 'Workflow not found.' })
+      res.json(workflow)
+    })
+  } catch (error) { next(error) }
+})
+
+app.patch('/api/workflows/:workflowId', requireUser, requireObjectBody, async (req, res, next) => {
+  try {
+    if (!isUuid(req.params.workflowId)) return res.status(400).json({ error: 'Workflow ID is invalid.' })
+    await withUserMcpTools({ userId: req.user.id, database: pool }, async () => {
+      if (req.body.graph) {
+        return res.json(await createWorkflowVersion({
+          userId: req.user.id, workflowId: req.params.workflowId, graph: req.body.graph, createdBy: 'api',
+        }))
+      }
+      res.json(await setWorkflowStatus({
+        userId: req.user.id, workflowId: req.params.workflowId, status: req.body.status,
+      }))
+    })
+  } catch (error) { next(error) }
+})
+
+app.delete('/api/workflows/:workflowId', requireUser, async (req, res, next) => {
+  try {
+    if (!isUuid(req.params.workflowId)) return res.status(400).json({ error: 'Workflow ID is invalid.' })
+    if (!await deleteWorkflow({ userId: req.user.id, workflowId: req.params.workflowId })) {
+      return res.status(404).json({ error: 'Workflow not found.' })
+    }
+    res.status(204).end()
+  } catch (error) { next(error) }
+})
+
+app.post('/api/workflows/:workflowId/approve', requireUser, requireObjectBody, async (req, res, next) => {
+  try {
+    if (!isUuid(req.params.workflowId)) return res.status(400).json({ error: 'Workflow ID is invalid.' })
+    await withUserMcpTools({ userId: req.user.id, database: pool }, async () => {
+      res.json(await approveWorkflow({
+        userId: req.user.id, workflowId: req.params.workflowId,
+        expectedGraphHash: req.body.graphHash,
+      }))
+    })
+  } catch (error) { next(error) }
+})
+
+app.get('/api/workflows/:workflowId/versions', requireUser, async (req, res, next) => {
+  try {
+    if (!isUuid(req.params.workflowId)) return res.status(400).json({ error: 'Workflow ID is invalid.' })
+    res.json({ items: await listWorkflowVersions({ userId: req.user.id, workflowId: req.params.workflowId }) })
+  } catch (error) { next(error) }
+})
+
+app.get('/api/workflows/:workflowId/runs', requireUser, async (req, res, next) => {
+  try {
+    if (!isUuid(req.params.workflowId)) return res.status(400).json({ error: 'Workflow ID is invalid.' })
+    res.json({ items: await listWorkflowRuns({ userId: req.user.id, workflowId: req.params.workflowId }) })
+  } catch (error) { next(error) }
+})
+
+async function workflowRunHandler(req, res, next, dryRun) {
+  try {
+    if (!isUuid(req.params.workflowId)) return res.status(400).json({ error: 'Workflow ID is invalid.' })
+    await withUserMcpTools({ userId: req.user.id, database: pool }, async () => {
+      const run = await runWorkflowNow({
+        userId: req.user.id, workflowId: req.params.workflowId,
+        triggerInput: req.body?.triggerInput || {},
+        idempotencyKey: req.headers['idempotency-key'] || req.body?.idempotencyKey || null,
+        dryRun,
+      })
+      res.status(run.status === 'awaiting_approval' ? 202 : 200).json(run)
+    })
+  } catch (error) { next(error) }
+}
+app.post('/api/workflows/:workflowId/run', requireUser, (req, res, next) => workflowRunHandler(req, res, next, false))
+app.post('/api/workflows/:workflowId/dry-run', requireUser, (req, res, next) => workflowRunHandler(req, res, next, true))
+
+app.get('/api/workflows/runs/:runId', requireUser, async (req, res, next) => {
+  try {
+    if (!isUuid(req.params.runId)) return res.status(400).json({ error: 'Run ID is invalid.' })
+    const run = await getWorkflowRun({ userId: req.user.id, runId: req.params.runId })
+    if (!run) return res.status(404).json({ error: 'Workflow run not found.' })
+    res.json(run)
+  } catch (error) { next(error) }
+})
+
+app.post('/api/workflows/runs/:runId/replay', requireUser, requireObjectBody, async (req, res, next) => {
+  try {
+    if (!isUuid(req.params.runId)) return res.status(400).json({ error: 'Run ID is invalid.' })
+    await withUserMcpTools({ userId: req.user.id, database: pool }, async () => {
+      const run = await replayWorkflowRun({
+        userId: req.user.id, runId: req.params.runId, fromStep: req.body.fromStep,
+      })
+      res.status(run.status === 'awaiting_approval' ? 202 : 200).json(run)
+    })
+  } catch (error) { next(error) }
+})
+
+app.post('/api/workflows/runs/:runId/resume', requireUser, async (req, res, next) => {
+  try {
+    if (!isUuid(req.params.runId)) return res.status(400).json({ error: 'Run ID is invalid.' })
+    await withUserMcpTools({ userId: req.user.id, database: pool }, async () => {
+      res.json(await executeWorkflowRun({ userId: req.user.id, runId: req.params.runId }))
+    })
+  } catch (error) { next(error) }
+})
+
+app.post('/api/workflows/runs/:runId/control', requireUser, requireObjectBody, async (req, res, next) => {
+  try {
+    if (!isUuid(req.params.runId)) return res.status(400).json({ error: 'Run ID is invalid.' })
+    res.json(await controlWorkflowRun({
+      userId: req.user.id, runId: req.params.runId,
+      action: req.body.action, redirect: req.body.redirect || null,
+    }))
+  } catch (error) { next(error) }
+})
+
+app.post('/api/workflows/:workflowId/webhook/enable', requireUser, async (req, res, next) => {
+  try {
+    if (!isUuid(req.params.workflowId)) return res.status(400).json({ error: 'Workflow ID is invalid.' })
+    res.json(await enableWorkflowWebhook({ userId: req.user.id, workflowId: req.params.workflowId }))
+  } catch (error) { next(error) }
+})
+
+app.post('/api/workflows/:workflowId/webhook', async (req, res, next) => {
+  try {
+    if (!isUuid(req.params.workflowId)) return res.status(400).json({ error: 'Workflow ID is invalid.' })
+    const result = await handleWorkflowWebhook({
+      workflowId: req.params.workflowId,
+      token: req.headers['x-biz-webhook-token'],
+      payload: req.body ?? {},
+      idempotencyKey: req.headers['idempotency-key'] || null,
+    })
+    res.status(result.duplicate ? 200 : 202).json(result)
+  } catch (error) { next(error) }
 })
 
 app.post('/api/projects', requireUser, requireObjectBody, async (req, res, next) => {
