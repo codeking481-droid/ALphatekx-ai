@@ -70,7 +70,7 @@ export async function generateLinkedInDrafts({
     if (remainingBudgetMs() < 5_000) break
     rounds += 1
     const needed = count - drafts.length
-    const batchSize = 1
+    const batchSize = Math.min(4, needed)
     try {
       const batch = await generateBatch(batchSize, drafts.length, count)
       let progressed = false
@@ -114,7 +114,7 @@ export async function generateLinkedInDrafts({
         content: [
           'Write original LinkedIn post drafts on the supplied topic only.',
           'Use clear, professional English only. Do not use Pidgin, slang, or terms such as bro, omo, oya, abi, or wahala, even if the topic or request is phrased that way.',
-          'Return only the post text itself, no JSON, no markdown fences, no preamble.',
+          'Return only the post text itself, no JSON, no markdown fences, no preamble. When more than one draft is requested, separate drafts with a line containing only --- and give each draft a distinct hook and subtopic.',
           revision === 'shorter'
             ? 'Each post must be a shorter revision of the supplied source draft: 70-130 words, clearly shorter than the source, preserving its meaning and topic, with a specific hook, a useful lesson, a clear question or call to action, and relevant hashtags.'
             : 'Each post must be 130-180 words (count carefully; under 110 words is rejected), with a specific hook, substantive explanation of the topic, a useful lesson, a clear question or call to action, and relevant hashtags.',
@@ -153,7 +153,7 @@ export async function generateLinkedInDrafts({
       let completion
       try {
         completion = await invokeWithProviderFallback(registry, provider, {
-          messages, maxTokens: 1400,
+          messages, maxTokens: 1400 * batchCount,
         }, { userId, requestId, database, signal, deadlineMs: Math.min(45_000, Math.max(5_000, remainingBudgetMs())) })
       } catch (error) {
         if (collected.length > 0) return collected

@@ -180,7 +180,7 @@ test('partial valid drafts are preserved instead of discarded (5/7 class)', asyn
   assert.equal(drafts.requestedCount, 7)
 })
 
-test('draft calls are single and serialized for free-lane rate limits', async () => {
+test('draft calls are batched and serialized for free-lane rate limits', async () => {
   const counts = []
   let active = 0
   let maxActive = 0
@@ -197,7 +197,7 @@ test('draft calls are single and serialized for free-lane rate limits', async ()
     database: { query: async () => ({ rows: [] }) },
   })
   assert.equal(drafts.length, 7)
-  assert.deepEqual(counts, [1, 1, 1, 1, 1, 1, 1])
+  assert.deepEqual(counts, [4, 3])
   assert.equal(maxActive, 1)
 })
 
