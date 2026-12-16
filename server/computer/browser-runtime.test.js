@@ -86,3 +86,13 @@ test('queued browser task rejects when aborted while waiting', async () => {
   release()
   assert.equal(await queue.run(async () => 'after'), 'after')
 })
+
+test('browser task queue caps waiting tasks with honest busy error', async () => {
+  const queue = createBrowserTaskQueue({ maxConcurrent: 1, maxWaiting: 1 })
+  const release = await queue.acquire()
+  const waiting = queue.acquire()
+  await assert.rejects(queue.acquire(), /busy with queued tasks/)
+  release()
+  const release2 = await waiting
+  release2()
+})

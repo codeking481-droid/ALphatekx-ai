@@ -230,7 +230,8 @@ function inferBrowserIntent(message) {
   // then open the first result") -> live agent task loop, not a plain open.
   const rest = trimmed.slice(match.index + match[0].length).trim()
   const goalMatch = rest.match(/^(?:and\s+then\s+|and\s+|then\s+|,\s*)(.+)$/i)
-  const goal = goalMatch && /\b(search|find|look|click|fill|type|scroll|compare|cheapest|select|choose|navigate|read|report|check|show|tell|extract|list)\b/i.test(goalMatch[1])
+  const goal = goalMatch && /\b(search|find|look|click|fill|type|scroll|compare|cheapest|select|choose|navigate|read|report|check|show|tell|extract|list)\b/i.test(goalMatch[1]) &&
+    !/^(?:tell|show)\s+me\s+(?:the\s+|its\s+)?(?:pricing|plans?|features|about|contact|docs|documentation)\b/i.test(goalMatch[1].trim())
     ? goalMatch[1].replace(/[.!]+$/, '').slice(0, 500)
     : null
   return {

@@ -188,3 +188,21 @@ test('morning_brief tool is read-only, approval-free, and composes real data', a
     dispose()
   }
 })
+
+test('quiet brief does not push; important flag marks failures/approvals', async () => {
+  const empty = {
+    jobs: async () => [], scheduledPosts: async () => [], pendingApprovals: async () => [],
+    automationRuns: async () => [], notifications: async () => [],
+  }
+  let pushes = 0
+  const { brief, delivery } = await deliverMorningBrief({
+    userId: 'user-1', since, until, fetchers: empty,
+    sendPush: async () => { pushes += 1; return { sent: 1 } },
+  })
+  assert.equal(brief.quiet, true)
+  assert.equal(brief.important, false)
+  assert.equal(pushes, 0)
+  assert.equal(delivery.skipped, 'quiet')
+  const active = await composeMorningBrief({ userId: 'user-1', since, until, fetchers: fixtureFetchers() })
+  assert.equal(active.important, true)
+})

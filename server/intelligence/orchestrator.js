@@ -631,6 +631,17 @@ export async function processChatRequest({
     (computerMode === 'biz' || explicitBizBrowserRequest
       ? parseBizBrowserRequest(intentMessage)
       : compositeBizTaskRequested ? embeddedBrowserIntent : null)
+  if (bizBrowserIntent?.topic) {
+    // Connector > API > MCP > browser: browser is the last resort for
+    // public-web tasks no connected tool can answer; log why it won.
+    log('info', 'routing.browser_selected', {
+      requestId,
+      topic: bizBrowserIntent.topic,
+      action: bizBrowserIntent.action || 'open',
+      reason: naturalBrowserIntent ? 'natural_site_request' : embeddedBrowserIntent ? 'embedded_domain' : 'explicit_browser_request',
+      preference: 'connector>api>mcp>browser',
+    })
+  }
   if (scheduleIntent) {
     contextMessages.push({
       role: 'system',
@@ -2736,8 +2747,11 @@ function extractBrowserAgentGoal(message) {
   const goalMatch = rest.match(/^(?:and\s+then\s+|and\s+|then\s+|,\s*)(.+)$/is)
   if (!goalMatch) return null
   const goal = goalMatch[1].trim()
-  if (!/\b(search|find|look|click|fill|type|scroll|open|submit|select|choose|navigate|go to|read|report|summari[sz]e)\b/i.test(goal)) return null
-  if (/^(?:tell|show)\s+me\b/i.test(goal)) return null
+  if (!/\b(search|find|look|click|fill|type|scroll|open|submit|select|choose|navigate|go to|read|report|summari[sz]e|compare|cheapest|extract|list|check|tell|show)\b/i.test(goal)) return null
+  if (/^(?:tell|show)\s+me\b/i.test(goal) && !/\b(compare|cheapest|search|find|click|fill|type|scroll|open|submit|select|choose|navigate|read|report|extract|list|check)\b/i.test(goal)) return null
+  // "tell me pricing/plans/features" stays a plain open + search_text,
+  // not an agent task (pricing regression guard).
+  if (/^(?:tell|show)\s+me\s+(?:the\s+)?(?:pricing|plans?|features|about|contact|docs|documentation)\b/i.test(goal)) return null
   return goal.replace(/[.!]+$/, '').slice(0, 500)
 }
 function withBrowserAgentGoal(intent, message) {

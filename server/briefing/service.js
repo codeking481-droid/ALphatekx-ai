@@ -169,11 +169,16 @@ export async function composeMorningBrief({
     )
   }
 
+  // Importance filter: failures, pending approvals and due posts are
+  // worth a ping; routine completions alone are not.
+  const important = counts.jobsFailed + counts.postsFailed +
+    counts.approvalsPending + counts.postsDue + counts.automationsFailed > 0
   return {
     userId,
     since: sinceDate.toISOString(),
     until: untilDate.toISOString(),
     quiet,
+    important,
     counts,
     headline: quiet
       ? 'Nothing happened overnight.'
@@ -196,6 +201,10 @@ export async function deliverMorningBrief({
   sendPush = sendUserPushNotification,
 } = {}) {
   const brief = await composeMorningBrief({ userId, since, until, fetchers, database })
+  if (brief.quiet) {
+    // Important-only pings: a quiet night does not wake the owner.
+    return { brief, delivery: { sent: false, skipped: 'quiet', reason: 'Nothing important happened overnight.' } }
+  }
   const delivery = await sendPush({
     userId,
     database,

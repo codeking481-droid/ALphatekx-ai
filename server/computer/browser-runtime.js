@@ -50,7 +50,7 @@ export function resolveBizBrowserProfileDir(userId, { env = process.env, profile
 
 // FIFO queue capping how many browser tasks run at once (default 1, so two
 // users can never launch two Chromiums on the small VM simultaneously).
-export function createBrowserTaskQueue({ maxConcurrent = 1 } = {}) {
+export function createBrowserTaskQueue({ maxConcurrent = 1, maxWaiting = 8 } = {}) {
   let limit = Math.max(1, maxConcurrent)
   let active = 0
   const waiters = []
@@ -77,6 +77,14 @@ export function createBrowserTaskQueue({ maxConcurrent = 1 } = {}) {
     },
     acquire(signal) {
       if (signal?.aborted) return Promise.reject(signal.reason || new Error('Biz Browser was cancelled.'))
+      // Bounded queue: beyond the cap, fail honestly instead of piling
+      // unbounded work onto the small shared VM.
+      if (waiters.filter((waiter) => !waiter.settled).length >= maxWaiting) {
+        return Promise.reject(Object.assign(
+          new Error('Biz Browser is busy with queued tasks. Try again in a few minutes.'),
+          { status: 429 },
+        ))
+      }
       return new Promise((resolve, reject) => {
         const waiter = { resolve, settled: false }
         if (signal) {
