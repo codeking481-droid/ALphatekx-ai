@@ -168,7 +168,7 @@ export async function generateLinkedInDrafts({
       try {
         completion = await invokeWithProviderFallback(registry, provider, {
           messages, maxTokens: 1600 * batchCount,
-        }, { userId, requestId, database, signal, deadlineMs: Math.min(45_000, Math.max(5_000, remainingBudgetMs())), routeClass: 'speed' })
+        }, { userId, requestId, database, signal, deadlineMs: Math.min(120_000, Math.max(5_000, remainingBudgetMs())) /* async: reach worker/Ollama floor */, routeClass: 'speed' })
       } catch (error) {
         if (collected.length > 0) return collected
         error.partialDrafts = collected
