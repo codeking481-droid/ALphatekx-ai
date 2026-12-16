@@ -48,9 +48,12 @@ export async function executeTool({
   const preview = approvalRequired && tool.prepareApproval
     ? await tool.prepareApproval({ userId, input: executionInput, database, signal })
     : null
-  if (preview !== null && (!preview || typeof preview !== 'object' ||
-    typeof preview.screenshot !== 'string' || preview.screenshot.length > 50 * 1024 ||
-    !/^data:image\/jpeg;base64,[a-z0-9+/=]+$/i.test(preview.screenshot))) {
+  // A tool may legitimately have no preview (e.g. browser task before any
+  // page exists) — null/empty is honest; a present screenshot must be valid.
+  if (preview !== null && preview !== undefined && (!preview || typeof preview !== 'object' ||
+    (preview.screenshot !== undefined && preview.screenshot !== null &&
+      (typeof preview.screenshot !== 'string' || preview.screenshot.length > 50 * 1024 ||
+        !/^data:image\/jpeg;base64,[a-z0-9+/=]+$/i.test(preview.screenshot))))) {
     throw new Error('The approval preview was invalid or exceeded the 50 KB limit.')
   }
   const client = await database.connect()

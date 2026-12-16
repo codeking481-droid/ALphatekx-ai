@@ -64,7 +64,7 @@ export function registerBizBrowserTool(options = {}) {
       // Open/task has no real page yet — a blank preview is clutter, not
       // evidence. The live agent screen appears once work starts. Only
       // follow-up actions on an existing session carry a real frame.
-      if (!input?.action || ['open', 'task'].includes(input.action)) return {}
+      if (!input?.action || ['open', 'task'].includes(input.action)) return null
       return { screenshot: await getBizBrowserSessionPreview(userId) }
     },
     auditDetails: ({ action = 'open', topic, url, target }) => ({ action, topic, url, target }),

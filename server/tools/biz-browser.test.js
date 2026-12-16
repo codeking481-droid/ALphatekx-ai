@@ -54,11 +54,11 @@ test('Biz Browser tool includes stream metadata in progress and retains the fina
     const tool = getTool('biz_browser_browse')
     assert.equal(tool.requiresApproval, true)
     // Open/task has no real page yet: no blank preview clutter.
-    assert.deepEqual(await tool.prepareApproval({}), {})
-    assert.deepEqual(await tool.prepareApproval({
+    assert.equal(await tool.prepareApproval({}), null)
+    assert.equal(await tool.prepareApproval({
       input: { action: 'task', topic: 'wikipedia.org', goal: 'search for Python' },
       userId: 'biz-browser-test',
-    }), {})
+    }), null)
     const progress = []
     const result = await tool.execute({
       input: { topic: 'Example pricing' },
