@@ -3,7 +3,7 @@ import { assessLinkedInDraftQuality, hasInternalLinkedInDraftLeak, isCompleteLin
 import { parseModelJson } from './json-extract.js'
 import { log } from '../observability/logger.js'
 
-const LINKEDIN_DRAFTS_SCHEMA = {
+const LINKEDIN_DRAFTS_SCHEMA = { // retained for schema-aware callers/tests
   type: 'OBJECT',
   properties: {
     drafts: {
@@ -114,7 +114,7 @@ export async function generateLinkedInDrafts({
         content: [
           'Write original LinkedIn post drafts on the supplied topic only.',
           'Use clear, professional English only. Do not use Pidgin, slang, or terms such as bro, omo, oya, abi, or wahala, even if the topic or request is phrased that way.',
-          'Return only valid JSON with exactly the requested number of drafts, each containing one text field.',
+          'Return only the post text itself, no JSON, no markdown fences, no preamble.',
           revision === 'shorter'
             ? 'Each post must be a shorter revision of the supplied source draft: 70-130 words, clearly shorter than the source, preserving its meaning and topic, with a specific hook, a useful lesson, a clear question or call to action, and relevant hashtags.'
             : 'Each post must be 130-180 words (count carefully; under 110 words is rejected), with a specific hook, substantive explanation of the topic, a useful lesson, a clear question or call to action, and relevant hashtags.',
@@ -129,7 +129,7 @@ export async function generateLinkedInDrafts({
       {
         role: 'user',
         content: [
-          `Return exactly this JSON shape: {"drafts":[{"text":"..."}]}. Platform: LinkedIn`,
+          `Platform: LinkedIn. Write the post now.`,
           `Topic: ${JSON.stringify(cleanTopic)}`,
           brief ? `Writer brief (subject matter, not copy to repeat): ${JSON.stringify(String(brief).slice(0, 1000))}` : '',
           revision === 'shorter' && sourceText ? `Source draft to shorten (preserve meaning, do not copy it at full length): ${JSON.stringify(String(sourceText).slice(0, 3000))}` : '',
@@ -153,7 +153,7 @@ export async function generateLinkedInDrafts({
       let completion
       try {
         completion = await invokeWithProviderFallback(registry, provider, {
-          messages, jsonSchema: LINKEDIN_DRAFTS_SCHEMA, maxTokens: 800,
+          messages, maxTokens: 700,
         }, { userId, requestId, database, signal, deadlineMs: Math.min(45_000, Math.max(5_000, remainingBudgetMs())) })
       } catch (error) {
         if (collected.length > 0) return collected

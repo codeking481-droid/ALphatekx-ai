@@ -21,7 +21,7 @@ const MAX_ATTEMPT_TIMEOUT_MS = 20_000
 // cap killed healthy Requesty draft calls under load (2026-12-15).
 const LANE_ATTEMPT_TIMEOUT_MS = {
   gemini: 35_000, requesty: 40_000, openrouter_gemma: 30_000,
-  openrouter: 20_000, groq: 12_000, worker1: 8_000, worker2: 8_000,
+  openrouter: 20_000, groq: 20_000, worker1: 8_000, worker2: 8_000,
   workers_ai: 8_000, ollama: 15_000,
 }
 // Free lanes rate-limit on concurrency, not just volume: four parallel
