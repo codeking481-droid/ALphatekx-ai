@@ -186,3 +186,50 @@ test('control messages are sanitized before reaching the worker', () => {
     500,
   )
 })
+
+test('agent loop refuses to type into a dropdown and replans to the searchbox', async () => {
+  const page = fakePage([
+    {
+      url: 'https://www.wikipedia.org/', title: 'Wikipedia', text: 'Search Wikipedia',
+      elements: [
+        { index: 0, tag: 'select', kind: 'dropdown', role: 'dropdown', name: 'language', sensitive: false, x: 100, y: 50, width: 120, height: 30 },
+        { index: 1, tag: 'input', kind: 'searchbox', role: 'searchbox', name: 'Search Wikipedia', sensitive: false, x: 300, y: 50, width: 200, height: 30 },
+      ],
+    },
+    {
+      url: 'https://www.wikipedia.org/', title: 'Wikipedia', text: 'Search Wikipedia',
+      elements: [
+        { index: 0, tag: 'select', kind: 'dropdown', role: 'dropdown', name: 'language', sensitive: false, x: 100, y: 50, width: 120, height: 30 },
+        { index: 1, tag: 'input', kind: 'searchbox', role: 'searchbox', name: 'Search Wikipedia', sensitive: false, x: 300, y: 50, width: 200, height: 30 },
+      ],
+    },
+    resultsPage, resultsPage,
+  ])
+  const replies = [
+    '{"action":"type","index":0,"text":"Python","submit":true,"reason":"wrong element"}',
+    '{"action":"type","index":1,"text":"Python","submit":true,"reason":"search","expected_text":"Python programming"}',
+    '{"action":"done","text":"Found Python.","expected_text":"Python programming"}',
+  ]
+  const result = await runAgentLoop({ page, goal: 'Search for Python', planner: async () => replies.shift() })
+  assert.equal(result.state, 'done')
+  assert.ok(result.history.some((entry) => /not typable/.test(entry.note || '')))
+  assert.equal(page.calls.filter(([kind]) => kind === 'type').length, 1)
+})
+
+test('agent loop bans an element after two unverified failures', async () => {
+  const stuck = {
+    url: 'https://example.com/', title: 'Example', text: 'Nothing changes',
+    elements: [{ index: 0, tag: 'button', kind: 'button', role: 'button', name: 'Go', sensitive: false, x: 100, y: 50, width: 60, height: 30 }],
+  }
+  const page = fakePage([stuck, stuck, stuck, stuck, stuck, stuck])
+  const replies = [
+    '{"action":"click","index":0,"reason":"try"}',
+    '{"action":"click","index":0,"reason":"try again"}',
+    '{"action":"click","index":0,"reason":"banned now"}',
+    '{"action":"ask_user","text":"The button does nothing."}',
+  ]
+  const result = await runAgentLoop({ page, goal: 'Click Go', planner: async () => replies.shift() })
+  assert.equal(result.state, 'needs_user')
+  assert.ok(result.history.some((entry) => /banned/.test(entry.note || '')))
+  assert.equal(page.calls.filter(([kind]) => kind === 'click').length, 2)
+})
