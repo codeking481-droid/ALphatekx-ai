@@ -134,10 +134,73 @@ const NOT_BROWSER = /^(?:open|search|find|check)\s+(?:my|the|this|that)\s+(?:mem
  * Domain requests are handled by the caller's existing parsers too;
  * this covers site names and vague/Nigerian phrasing.
  */
+const BROWSER_ONLY = /\b(?:use\s+(?:your|biz(?:'s)?|the)\s+browser\s+only|browser\s+only|only\s+(?:use\s+)?(?:your|biz(?:'s)?|the)\s+browser|in\s+your\s+browser\s+as\s+you\s+go|show\s+me\s+each\s+page\s+in\s+your\s+browser)\b/i
+
+function browserConstraints(text) {
+  const found = []
+  if (/\b(?:do\s+not|don't|never|no)\s+(?:log\s*in|sign\s*in)\b/i.test(text)) found.push('do not log in')
+  if (/\b(?:do\s+not|don't|never|no)\s+(?:buy|purchase|pay|checkout)\b/i.test(text)) found.push('do not buy or pay for anything')
+  if (/\b(?:do\s+not|don't|never|no)\s+(?:submit|send|post|publish)\b/i.test(text)) found.push('do not submit, send, or post anything')
+  return found
+}
+
+/**
+ * Browser-only / multi-site decomposition fountain.
+ *
+ * Owner failure 2026-12-17: "Use your browser only. Start on YouTube…
+ * Then open Wikipedia… Then open GitHub…" matched no single-site
+ * pattern, fell to the model planner, and an MCP video tool hijacked
+ * it ("Read Video Session action is missing required information").
+ * An explicit browser instruction, or several known-site legs joined
+ * by then/start/open, is ALWAYS a deterministic browser task split
+ * into ordered steps — before MCP, skills, or any model planning.
+ */
+export function parseBrowserOnlyMultiStep(message) {
+  if (typeof message !== 'string') return null
+  const raw = message.trim()
+  if (!raw || LOCAL_ONLY.test(raw) || NOT_BROWSER.test(raw)) return null
+  const explicit = BROWSER_ONLY.test(raw)
+  const legPattern = new RegExp(
+    `\\b(?:start(?:ing)?\\s+(?:on|at|with)|open|go\\s+to|visit|browse|check(?:\\s+out)?|then\\s+(?:open|go\\s+to|visit|check))\\s+(?:the\\s+)?(${SITE_PATTERN})\\b`,
+    'gi',
+  )
+  const legs = [...raw.matchAll(legPattern)]
+  if (!explicit && legs.length < 2) return null
+  if (!legs.length) return null
+  const constraints = browserConstraints(raw)
+  const steps = legs.slice(0, 6).map((leg, index) => {
+    const site = leg[1].toLowerCase()
+    const end = index + 1 < legs.length ? legs[index + 1].index : raw.length
+    let segment = raw.slice(leg.index, end)
+      .replace(/\b(?:show\s+me\s+each\s+page|give\s+me\s+the\s+(?:three|\d+)\s+answers?)[\s\S]*$/i, '')
+      .replace(/\bdo\s+not\s+(?:log\s*in|buy|submit)[\s\S]*$/i, '')
+      .replace(/[\s.;,]+$/g, '')
+      .trim()
+    if (segment.length < 12) segment = `open ${site} and report what you find`
+    const goal = [
+      segment.slice(0, 420),
+      'Report the answer with the exact page title shown in the browser.',
+      ...constraints,
+    ].join('. ').slice(0, 500)
+    return { topic: site, url: KNOWN_SITES.get(site), goal }
+  })
+  if (!steps.length) return null
+  return {
+    action: 'task',
+    topic: steps[0].topic,
+    url: steps[0].url,
+    goal: `Complete ${steps.length} browser step${steps.length === 1 ? '' : 's'} in order (${steps.map((s) => s.topic).join(' → ')}), showing each page live, and report every answer with its page title.${constraints.length ? ` Constraints: ${constraints.join('; ')}.` : ''}`.slice(0, 500),
+    steps,
+    browserOnly: explicit,
+  }
+}
+
 export function parseNaturalBrowserRequest(message, { history = [] } = {}) {
   if (typeof message !== 'string') return null
   const raw = message.trim()
   if (!raw || LOCAL_ONLY.test(raw) || NOT_BROWSER.test(raw)) return null
+  const multi = parseBrowserOnlyMultiStep(raw)
+  if (multi) return multi
   const text = stripFillers(raw)
   const lower = text.toLowerCase()
 

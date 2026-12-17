@@ -28,10 +28,14 @@ export async function createPlanGraph(registry, provider, {
   toolContext = {},
 }) {
   const browserIntent = inferBrowserIntent(message)
-  if (browserIntent && Array.isArray(allowedToolIds) && allowedToolIds.includes('biz_browser_browse')) {
+  // Browser-only / multi-site tasks are deterministic and MCP-proof:
+  // even if tool narrowing forgot the browser, the browser plan wins
+  // over any model/MCP plan for an explicit browser instruction.
+  if (browserIntent && (browserIntent.browserOnly || browserIntent.steps?.length > 1 ||
+      (Array.isArray(allowedToolIds) && allowedToolIds.includes('biz_browser_browse')))) {
     return {
       planGraph: validatePlanGraph(createBrowserPlan(browserIntent), {
-        allowedToolIds,
+        allowedToolIds: ['biz_browser_browse'],
       }),
       provider,
       model: provider.model,
@@ -105,19 +109,49 @@ export async function createPlanGraph(registry, provider, {
         toolContext,
       })
     } catch (repairError) {
-      const fallback = requiresExternalAction && !toolContext.coderWorkflow &&
-        !(toolContext.scheduleIntent?.mode === 'recurring' && toolContext.scheduleIntent.sameText === false)
-        ? createFallbackToolPlan({ message, allowedToolIds, skill })
-        : null
-      if (!fallback) throw repairError
-      planGraph = parsePlanGraph(JSON.stringify(fallback), {
-        allowedToolIds,
-        requiresExternalAction,
-        message,
-        skill,
-        toolContext,
-      })
-      usedLocalFallbackPlan = true
+      // Missing-info auto-repair fountain: a model-chosen tool whose
+      // required inputs cannot be filled (owner: MCP "Read Video
+      // Session") must never surface as a generic task failure. Try
+      // the deterministic fallback, then a browser plan for any
+      // browser-shaped request, and only then fail with a plain
+      // reason + next step.
+      let fallback = null
+      try {
+        fallback = requiresExternalAction && !toolContext.coderWorkflow &&
+          !(toolContext.scheduleIntent?.mode === 'recurring' && toolContext.scheduleIntent.sameText === false)
+          ? createFallbackToolPlan({ message, allowedToolIds, skill })
+          : null
+      } catch { fallback = null }
+      if (fallback) {
+        try {
+          planGraph = parsePlanGraph(JSON.stringify(fallback), {
+            allowedToolIds,
+            requiresExternalAction,
+            message,
+            skill,
+            toolContext,
+          })
+          usedLocalFallbackPlan = true
+        } catch { fallback = null }
+      }
+      if (!fallback) {
+        const repairedBrowserIntent = inferBrowserIntent(message)
+        if (repairedBrowserIntent) {
+          planGraph = validatePlanGraph(createBrowserPlan(repairedBrowserIntent), {
+            allowedToolIds: ['biz_browser_browse'],
+          })
+          usedLocalFallbackPlan = true
+        } else if (!requiresExternalAction && repairError?.code !== 'missing_required_information') {
+          throw repairError
+        } else {
+          const plain = new Error(
+            'I could not prepare that action safely because a required detail was missing, so nothing was submitted. Tell me the missing detail (for example the exact site, recipient, or item) and I will do it straight away.',
+          )
+          plain.code = 'missing_required_information'
+          plain.cause = repairError
+          throw plain
+        }
+      }
     }
   }
   if (usedLocalFallbackPlan) {
@@ -218,6 +252,8 @@ function inferBrowserIntent(message) {
       url: natural.url || null,
       action: natural.action,
       ...(natural.goal ? { goal: natural.goal } : {}),
+      ...(natural.steps ? { steps: natural.steps } : {}),
+      ...(natural.browserOnly ? { browserOnly: true } : {}),
     }
   }
   const trimmed = message.trim()
@@ -270,6 +306,7 @@ function createBrowserPlan(intent) {
         ...(intent.url ? { url: intent.url } : {}),
         action: isTask ? 'task' : 'open',
         ...(isTask ? { goal: intent.goal } : {}),
+        ...(isTask && Array.isArray(intent.steps) && intent.steps.length ? { steps: intent.steps } : {}),
         ...(intent.search_text ? { search_text: intent.search_text } : {}),
       },
     }],

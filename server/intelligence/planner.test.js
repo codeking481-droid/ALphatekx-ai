@@ -97,6 +97,43 @@ test('planner deterministically selects Biz Browser for a direct website and pri
   }
 })
 
+test('browser-only multi-site prompt cannot be hijacked by an MCP video tool', async () => {
+  let modelCalls = 0
+  const provider = {
+    id: 'planner-provider', model: 'planner-model', capabilities: {},
+    async generate() { modelCalls += 1; return { text: '{}' } },
+  }
+  const unregisterBrowser = registerTool({
+    id: 'biz_browser_browse', name: 'Browse with Biz Computer', description: 'Browse public sites.',
+    inputSchema: { type: 'object', properties: { topic: { type: 'string' }, url: { type: 'string' }, action: { type: 'string' }, goal: { type: 'string' }, steps: { type: 'array' } }, additionalProperties: false },
+    permissions: ['tool:approved'], requiresApproval: false, readOnly: true,
+    validate: (input) => Boolean(input?.goal), execute: async () => ({}),
+  })
+  const unregisterMcp = registerTool({
+    id: 'mcp_read_video_session', name: 'Read Video Session', description: 'Read a video session.', connector: 'mcp',
+    inputSchema: { type: 'object', properties: { session_id: { type: 'string' } }, required: ['session_id'], additionalProperties: false },
+    permissions: ['tool:read'], requiresApproval: false, readOnly: true,
+    validate: (input) => Boolean(input?.session_id), execute: async () => ({}),
+  })
+  try {
+    const result = await createPlanGraph({ list: () => [], get: () => null }, provider, {
+      message: 'Use your browser only. Start on YouTube, search alphatekx, open the channel, tell me the subscriber count. Then open Wikipedia, search Nigeria, scroll to Economy. Then open GitHub, search alphatekx-ai, tell me its main language. Do not log in, do not buy anything, do not submit any form.',
+      objective: { goal: 'Three browser answers.' },
+      allowedToolIds: ['mcp_read_video_session'],
+      requiresExternalAction: true,
+      userId: 'user-1',
+      database: { async query() { return { rowCount: 1 } } },
+    })
+    assert.equal(modelCalls, 0)
+    assert.equal(result.planGraph.tasks.length, 1)
+    assert.equal(result.planGraph.tasks[0].requiredInputs[0].toolId, 'biz_browser_browse')
+    assert.deepEqual(result.planGraph.tasks[0].toolInput.steps.map((s) => s.topic), ['youtube', 'wikipedia', 'github'])
+  } finally {
+    unregisterBrowser()
+    unregisterMcp()
+  }
+})
+
 test('motion graphics are generated as standalone HTML, then validated as an animation tool task', async () => {
   const unregister = registerMotionGraphicsTool()
   try {

@@ -85,6 +85,21 @@ test('generalisation: any query/action on a known site routes, no keyword depend
 // Slice A: repeating the same prompt after praise/thank-you must route
 // to a fresh live browse again — history (including the previous
 // answer) must never turn it into a text-only reply from memory.
+test('browser-only multi-site hard task decomposes into ordered steps, MCP-proof', () => {
+  const prompt = 'Use your browser only. Start on YouTube, search alphatekx, open the channel, tell me the subscriber count and the title of the most viewed video you can see. Then open Wikipedia, search Nigeria, open the page, scroll to Economy, and tell me one fact from that section. Then open GitHub, search alphatekx-ai, open the first matching repository, and tell me its main language. Show me each page in your browser as you go, and give me the three answers with the page titles. Do not log in, do not buy anything, do not submit any form.'
+  const intent = parseNaturalBrowserRequest(prompt)
+  assert.equal(intent.action, 'task')
+  assert.equal(intent.browserOnly, true)
+  assert.deepEqual(intent.steps.map((s) => s.topic), ['youtube', 'wikipedia', 'github'])
+  assert.match(intent.steps[0].goal, /subscriber count/)
+  assert.match(intent.steps[1].goal, /Economy/)
+  assert.match(intent.steps[2].goal, /main language/)
+  for (const step of intent.steps) assert.match(step.goal, /do not log in/)
+  // Multi-site without the browser-only preamble also decomposes.
+  const plain = parseNaturalBrowserRequest('open youtube search alphatekx then open wikipedia search Nigeria')
+  assert.deepEqual(plain.steps.map((s) => s.topic), ['youtube', 'wikipedia'])
+})
+
 test('same prompt repeated after thank-you still routes to live browse', () => {
   const history = [
     { role: 'user', content: 'open youtube search mr beast' },

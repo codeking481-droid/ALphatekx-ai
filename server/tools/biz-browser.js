@@ -37,13 +37,21 @@ export const SEARCH_FALLBACK_NOTICE =
 const CONSEQUENTIAL_GOAL = /\b(?:submit|send|post|publish|delete|remove|pay|buy|purchase|checkout|log\s*in|sign\s*in|sign\s*up|upload|book|order|subscribe|unsubscribe|like|follow|comment|message|email|apply|register|confirm|approve|accept)\b/i
 const READ_ONLY_GOAL = /\b(?:search|open|find|read|report|check|view|look|browse|visit|inspect|show|tell|list|compare|scroll|watch|get|fetch|see)\b/i
 
+function stripNegatedConsequential(goal) {
+  // "do not log in, do not buy anything, do not submit any form" is a
+  // read-only constraint, not a consequential instruction.
+  return String(goal || '')
+    .replace(/\b(?:do\s+not|don't|never|no)\s+(?:log\s*in|sign\s*in|sign\s*up|buy|purchase|pay|checkout|submit|send|post|publish|delete|remove|upload|book|order|subscribe|unsubscribe|like|follow|comment|message|email|apply|register|confirm|approve|accept)\b[^.;]*/gi, ' ')
+}
+
 export function bizBrowserRequiresApproval(input) {
   const action = input?.action || 'open'
   if (['open', 'scroll', 'screenshot'].includes(action)) return false
   if (action === 'task') {
-    const goal = String(input?.goal || '')
-    if (CONSEQUENTIAL_GOAL.test(goal)) return true
-    return !READ_ONLY_GOAL.test(goal)
+    const goals = [input?.goal, ...(Array.isArray(input?.steps) ? input.steps.map((s) => s?.goal) : [])]
+      .map(stripNegatedConsequential).join(' ')
+    if (CONSEQUENTIAL_GOAL.test(goals)) return true
+    return !READ_ONLY_GOAL.test(goals)
   }
   // click/type can submit, send, or change state on the page.
   return true
@@ -65,6 +73,19 @@ export function registerBizBrowserTool(options = {}) {
         text: { type: 'string', minLength: 1, maxLength: 2_000 },
         direction: { type: 'string', enum: ['up', 'down'] },
         search_text: { type: 'string', minLength: 1, maxLength: 120 },
+        steps: {
+          type: 'array', minItems: 1, maxItems: 6,
+          items: {
+            type: 'object',
+            properties: {
+              topic: { type: 'string', minLength: 1, maxLength: 400 },
+              url: { type: 'string', minLength: 1, maxLength: 2_000 },
+              goal: { type: 'string', minLength: 1, maxLength: 500 },
+            },
+            required: ['goal'],
+            additionalProperties: false,
+          },
+        },
       },
       additionalProperties: false,
     },
@@ -96,7 +117,12 @@ export function registerBizBrowserTool(options = {}) {
       const action = input?.action || 'open'
       if (!['open', 'click', 'type', 'scroll', 'screenshot', 'task'].includes(action)) return false
       if (action === 'task') {
-        return typeof input.goal === 'string' && input.goal.trim().length > 0 && input.goal.length <= 500 &&
+        const stepsValid = input.steps === undefined || (Array.isArray(input.steps) &&
+          input.steps.length >= 1 && input.steps.length <= 6 && input.steps.every((step) =>
+            step && typeof step.goal === 'string' && step.goal.trim().length > 0 && step.goal.length <= 500 &&
+            ((typeof step.topic === 'string' && step.topic.trim().length > 0 && step.topic.length <= 400) ||
+              (typeof step.url === 'string' && normalizeBizBrowserUrl(step.url) && step.url.length <= 2_000))))
+        return stepsValid && typeof input.goal === 'string' && input.goal.trim().length > 0 && input.goal.length <= 500 &&
           ((typeof input.topic === 'string' && input.topic.trim().length > 0 && input.topic.length <= 400) ||
             (typeof input.url === 'string' && normalizeBizBrowserUrl(input.url) && input.url.length <= 2_000))
       }
@@ -385,20 +411,73 @@ async function executeAgentTask({ input, userId, database, signal, onProgress, j
     // Recipe-first: a saved per-user recipe replays deterministically
     // before any model call; stale recipes self-heal through the agent
     // loop and are updated/invalidated. No database handle = plain loop.
-    const result = await runBrowserTaskWithRecipes({
-      page: session.page,
-      maxSteps: 24,
-      goal: input.goal,
-      startUrl,
-      userId,
-      store: options.recipeStore ?? (database?.query ? createRecipeStore(database) : null),
-      planner,
-      control,
-      signal,
-      navigate: session.navigate,
-      showCursor: showBizCursor,
-      onProgress: (progress) => sendProgress({ ...streamMeta, ...progress }),
-    })
+    // Multi-site steps run sequentially in the SAME live Chrome, each
+    // shown as it happens, answers collected with page titles.
+    const taskSteps = Array.isArray(input.steps) && input.steps.length
+      ? input.steps
+      : [{ topic: input.topic, url: startUrl, goal: input.goal }]
+    const stepResults = []
+    let result = null
+    for (let index = 0; index < taskSteps.length; index += 1) {
+      const step = taskSteps[index]
+      const stepUrl = step.url ? normalizeBizBrowserUrl(step.url) || step.url : startUrl
+      if (index > 0 && session.navigate) {
+        await sendProgress({
+          stage: 'biz_browser', lane: 'browser', ...streamMeta,
+          message: `Step ${index + 1} of ${taskSteps.length}: opening ${step.topic || new URL(stepUrl).hostname} live.`,
+          steps: [`Opening ${step.topic || stepUrl}`],
+        })
+        await session.navigate(stepUrl)
+      }
+      const stepResult = await runBrowserTaskWithRecipes({
+        page: session.page,
+        maxSteps: 24,
+        goal: step.goal,
+        startUrl: stepUrl,
+        userId,
+        store: options.recipeStore ?? (database?.query ? createRecipeStore(database) : null),
+        planner,
+        control,
+        signal,
+        navigate: session.navigate,
+        showCursor: showBizCursor,
+        onProgress: (progress) => sendProgress({ ...streamMeta, ...progress }),
+      })
+      const stepObservation = await extractObservation(session.page).catch(() => ({}))
+      const stepScreenshot = await session.screenshot().catch(() => null)
+      stepResults.push({
+        topic: step.topic || new URL(stepUrl).hostname,
+        goal: step.goal,
+        state: stepResult.state,
+        verified: stepResult.verified !== false && stepResult.state !== 'partial',
+        answer: stepResult.answer || '',
+        title: stepObservation.title || '',
+        url: stepObservation.url || stepUrl,
+        screenshot: stepScreenshot ? `data:image/jpeg;base64,${stepScreenshot.toString('base64')}` : null,
+      })
+      await sendProgress({
+        stage: 'biz_browser', lane: 'browser', ...streamMeta,
+        message: `Step ${index + 1} of ${taskSteps.length} done: ${stepObservation.title || step.topic || stepUrl}`,
+        current_url: stepObservation.url || stepUrl,
+        ...(stepScreenshot ? { screenshot: `data:image/jpeg;base64,${stepScreenshot.toString('base64')}` } : {}),
+        steps: stepResult.steps || [],
+      })
+      result = stepResult
+      if (signal?.aborted) break
+    }
+    if (taskSteps.length > 1) {
+      const anyPartial = stepResults.some((s) => !s.verified)
+      result = {
+        ...result,
+        state: anyPartial ? 'partial' : 'done',
+        verified: !anyPartial,
+        answer: stepResults.map((s, i) =>
+          `${i + 1}. ${s.topic} — page: ${s.title || s.url}\n${String(s.answer || '').trim() || 'No verified answer was returned for this step.'}`,
+        ).join('\n\n'),
+        steps: stepResults.flatMap((s, i) => [`Step ${i + 1}: ${s.topic} — ${s.title || s.url}`]),
+        stepResults,
+      }
+    }
     // Fallback-road partial: open the most relevant real result in the
     // one live Chrome and RE-VERIFY it separately (render wait + evidence
     // gate). If it loads real, the page is verified live and Partial is
@@ -486,6 +565,9 @@ async function executeAgentTask({ input, userId, database, signal, onProgress, j
       steps: result.steps,
       partial,
       verified_page: !partial,
+      ...(Array.isArray(result.stepResults) ? {
+        step_results: result.stepResults.map(({ screenshot: _shot, ...rest }) => rest),
+      } : {}),
       ...(result.fallbackNotice ? { fallback_notice: result.fallbackNotice } : {}),
       ...(result.fallbackRoad ? { fallback_road: result.fallbackRoad } : {}),
       ...(result.wallKind ? { wall_kind: result.wallKind } : {}),

@@ -45,10 +45,10 @@ test("Done appends exactly once for an approved completed execution", () => {
 });
 
 test("no Done claim for failed, cancelled, denied, incomplete or unapproved jobs", () => {
-  assert.match(
-    terminalJobResponse({ status: "failed", error: { message: "Browser timed out." }, result: { reply: "Done" } }),
-    /^The task failed: Browser timed out\.$/,
-  );
+  const failed = terminalJobResponse({ status: "failed", error: { message: "Browser timed out." }, result: { reply: "Done" } });
+  assert.match(failed, /Reason: Browser timed out\./);
+  assert.match(failed, /Tap Retry/);
+  assert.doesNotMatch(failed, /^The task failed/);
   assert.equal(
     terminalJobResponse({ status: "cancelled", result: { reply: "Done" } }),
     "Task cancelled. No further action was taken.",

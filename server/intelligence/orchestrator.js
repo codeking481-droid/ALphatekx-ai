@@ -291,17 +291,26 @@ export async function processChatRequest({
       progressMessage: `${unavailableMessagingService} connection availability was checked.`,
     })
   }
-  const explicitToolRequest = findExplicitToolRequest(intentMessage, registeredTools)
+  // Browser fountain first: an explicit browser-only instruction or a
+  // multi-site browser task is decided BEFORE MCP/media/tool matching,
+  // so a fuzzy MCP match (owner: "Read Video Session") can never
+  // hijack it. Negated MCP mentions ("do not use MCP") are not a
+  // request to use MCP.
+  const earlyBrowserIntent = parseNaturalBrowserRequest(intentMessage, { history: context.messages || [] })
+  const negatedMcp = /\b(?:do\s+not|don't|never|no)\s+(?:use\s+)?(?:mcp|tools?|web\s+search)\b/i.test(intentMessage)
+  const explicitToolRequest = earlyBrowserIntent
+    ? { isExplicit: false, tools: [], reference: '' }
+    : findExplicitToolRequest(intentMessage, registeredTools)
   const hasEnabledMcpTools = registeredTools.some((tool) => tool.connector === 'mcp')
-  const mediaIntent = /\bstickman\b/i.test(intentMessage) ? null : detectMediaIntent(intentMessage)
+  const mediaIntent = earlyBrowserIntent || /\bstickman\b/i.test(intentMessage) ? null : detectMediaIntent(intentMessage)
   const mediaToolMatches = mediaIntent?.types.map((type) => {
     const candidates = registeredTools.filter((tool) => tool.connector === 'mcp')
     const match = matchMediaToolsByIntent(type, candidates)
     return { type, ...match }
   }) || []
   const selectedMediaTools = mediaToolMatches.map((item) => item.matches[0]).filter(Boolean)
-  const explicitMcpRequest = /\bMCP\b/i.test(intentMessage) ||
-    explicitToolRequest.tools.some((tool) => tool.connector === 'mcp')
+  const explicitMcpRequest = !earlyBrowserIntent && !negatedMcp && (/\bMCP\b/i.test(intentMessage) ||
+    explicitToolRequest.tools.some((tool) => tool.connector === 'mcp'))
   if (explicitMcpRequest && !connectedToolContext.connected.mcp && !explicitToolRequest.tools.length) {
     return persistRecentHistoryReply({
       userId,
@@ -363,7 +372,7 @@ export async function processChatRequest({
       score: selected.score, evidence: selected.evidence,
     })
   }
-  const imageGenerationRequest = /\b(?:generate|create|make|draw|render|produce)\b[\s\S]{0,80}\b(?:image|picture|photo|illustration|artwork)\b/i
+  const imageGenerationRequest = !earlyBrowserIntent && /\b(?:generate|create|make|draw|render|produce)\b[\s\S]{0,80}\b(?:image|picture|photo|illustration|artwork)\b/i
     .test(intentMessage) && !/\bprompt\b/i.test(intentMessage)
   const imagePrompt = extractImagePrompt(intentMessage)
   const imageMcpCandidate = registeredTools.find((tool) =>
@@ -439,7 +448,7 @@ export async function processChatRequest({
       progressMessage: 'Image MCP input requirements were checked.',
     })
   }
-  const requestedMcpTools = selectedMediaTools.length
+  const requestedMcpTools = earlyBrowserIntent ? [] : selectedMediaTools.length
     ? selectedMediaTools
     : hasEnabledMcpTools
     ? explicitToolRequest.tools.some((tool) => tool.connector === 'mcp')
@@ -697,9 +706,9 @@ export async function processChatRequest({
     isLinkedInScheduleCorrection(message) &&
     scheduleIntent?.mode === 'recurring' &&
     typeof scheduleIntent.scheduledAt === 'string'
-  const generatedAnimationRequest = !explicitMcpRequest && !mediaIntent?.types.includes('video') &&
+  const generatedAnimationRequest = !earlyBrowserIntent && !explicitMcpRequest && !mediaIntent?.types.includes('video') &&
     isMotionGraphicsRequest(intentMessage, context.messages)
-  const htmlArtifactRequest = !generatedAnimationRequest && isHtmlArtifactRequest(intentMessage)
+  const htmlArtifactRequest = !earlyBrowserIntent && !generatedAnimationRequest && isHtmlArtifactRequest(intentMessage)
   const embeddedBrowserIntent = parseEmbeddedBizBrowserRequest(intentMessage) ||
     parsePublicWebsiteDomainRequest(intentMessage)
   const explicitBizBrowserRequest = /\b(?:your|biz(?:'s)?|own)\s+browser\b/i.test(intentMessage) ||
@@ -714,7 +723,7 @@ export async function processChatRequest({
   // Public-web browsing always routes to Biz Computer, whatever the
   // computer-mode toggle says (owner bug: laptop mode + site name fell
   // through to a chat refusal/link-dump). Laptop is for local actions.
-  const naturalBrowserIntent = parseNaturalBrowserRequest(intentMessage, { history: context.messages })
+  const naturalBrowserIntent = earlyBrowserIntent
   const followUpBrowserIntent = /^(?:please\s+)?(?:click|type|scroll|take\s+a\s+screenshot|capture\s+a\s+screenshot)\b/i.test(intentMessage.trim())
     ? parseBizBrowserRequest(intentMessage)
     : null
@@ -1456,7 +1465,7 @@ export async function processChatRequest({
       .filter(({ id }) => id !== 'linkedin_post' || linkedinPostIntent)
       .map(({ id }) => id)
   }
-  if (objective.planningRequired && requestedMcpTools.length) {
+  if (objective.planningRequired && requestedMcpTools.length && !bizBrowserIntent) {
     const taskSpecificToolIds = new Set(allowedToolIds)
     for (const tool of requestedMcpTools) {
       if (!taskSpecificToolIds.has(tool.id)) allowedToolIds.push(tool.id)
@@ -3168,6 +3177,7 @@ function createBizBrowserPlan(intent) {
       toolInput: {
         ...(action !== 'open' ? { action } : {}),
         ...(action === 'task' && intent.goal ? { goal: intent.goal } : {}),
+        ...(action === 'task' && Array.isArray(intent.steps) && intent.steps.length ? { steps: intent.steps } : {}),
         ...(intent.topic ? { topic: intent.topic } : {}),
         ...(intent.url ? { url: intent.url } : {}),
         ...(intent.searchText ? { search_text: intent.searchText } : {}),
@@ -3533,6 +3543,12 @@ function renderBizBrowserResult(result, request = '') {
   const screenshotProof = getBizBrowserScreenshot(result)
     ? 'A real page screenshot is attached in chat.'
     : 'The browser did not return a screenshot.'
+  if (Array.isArray(result.step_results) && result.step_results.length > 1) {
+    const lines = result.step_results.map((step, index) =>
+      `${index + 1}. ${step.topic} — page: ${step.title || step.url}\n${String(step.answer || '').trim() || 'No verified answer was returned for this step.'}`)
+    const allVerified = result.step_results.every((step) => step.verified)
+    return `${lines.join('\n\n')}\n\n${allVerified ? 'All steps complete and verified on the pages shown live.' : 'Some steps could not be verified live; the answers above say exactly what was seen.'}\n\n${screenshotProof}`
+  }
   if (result.partial || result.verified_page === false || result.agent?.verified === false) {
     const cards = buildBrowserPresentation(result, null)?.results || []
     // Cards below carry titles/thumbnails/views — the reply text stays a

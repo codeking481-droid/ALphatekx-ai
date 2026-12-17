@@ -485,9 +485,14 @@ export function normalizeToolTask(task, {
   const toolReference = task.requiredInputs.find((input) => input.kind === 'tool_output')
   const candidateIds = new Set(allowedToolIds || getAllTools().map(({ id }) => id))
   const referencedId = toolReference?.toolId
-  const inferredId = (requiresExternalAction ? inferToolIdFromRequest(message, [...candidateIds], skill) : null) ||
-    (!referencedId ? inferToolId(task.toolInput, [...candidateIds]) : null)
-  const toolId = requiresExternalAction ? inferredId || referencedId : referencedId || inferredId
+  // An explicit planner tool reference wins over fuzzy inference:
+  // inference overriding it is how a browser task became an MCP
+  // "Read Video Session" action with unfillable required inputs.
+  const inferredId = !referencedId
+    ? (requiresExternalAction ? inferToolIdFromRequest(message, [...candidateIds], skill) : null) ||
+      inferToolId(task.toolInput, [...candidateIds])
+    : null
+  const toolId = referencedId || inferredId
   const tool = getTool(toolId)
   if ((!tool || !candidateIds.has(tool.id)) && !requiresExternalAction) {
     return { ...task, requiredCapability: 'tool_execution', specialistRole: 'execution' }
@@ -521,7 +526,8 @@ export function normalizeToolTask(task, {
     }
   }
   fillMessageInput(tool, toolInput, message)
-  const validSchema = validateJsonSchema(tool.inputSchema, toolInput).length === 0
+  const schemaErrors = validateJsonSchema(tool.inputSchema, toolInput)
+  const validSchema = schemaErrors.length === 0
   let validCustomInput = outputReferences.length > 0 ||
     (tool.id === 'linkedin_post' && typeof toolContext.linkedinPostTopic === 'string' &&
       toolContext.linkedinPostTopic.trim().length > 0)
@@ -533,7 +539,12 @@ export function normalizeToolTask(task, {
     }
   }
   if (!validSchema || !validCustomInput) {
-    throw new Error(`The ${tool.name} action is missing required information; no action was submitted for approval.`)
+    const missing = [...new Set(schemaErrors.map((e) => String(e?.path || e?.message || e)).filter(Boolean))].slice(0, 6)
+    const error = new Error(`The ${tool.name} action is missing required information${missing.length ? ` (${missing.join(', ')})` : ''}; no action was submitted for approval.`)
+    error.code = 'missing_required_information'
+    error.toolId = tool.id
+    error.missing = missing
+    throw error
   }
 
   return {
@@ -578,7 +589,8 @@ export function createFallbackToolPlan({
       ? 'motion_graphics_create'
       : null)
   if (!toolId || toolId === 'motion_graphics_create') return null
-  return {
+  try {
+    return {
     tasks: [normalizeToolTask({
       id: 'tool-task-1',
       description: `Perform the requested ${getTool(toolId).name} action.`,
@@ -593,6 +605,11 @@ export function createFallbackToolPlan({
       maxAttempts: 1,
       completionConditions: ['Result submitted for approval.'],
     }, { message, skill, allowedToolIds, requiresExternalAction: true })],
+    }
+  } catch {
+    // Unfillable inferred tool: no fallback plan, never a throw that
+    // becomes the owner-facing generic failure.
+    return null
   }
 }
 
