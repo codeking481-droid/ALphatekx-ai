@@ -141,6 +141,30 @@ test('guest composite request creates a temporary animation, seven draft-only po
   }
 })
 
+test('guest browser-only multi-site task decomposes and runs steps, no exact-URL dead end', async () => {
+  let seenInput = null
+  const guest = createGuestService({
+    registry: createTestRegistry(),
+    browseTask: async (input) => {
+      seenInput = input
+      return {
+        title: 'GitHub - codeking481-droid/ALphatekx-ai', url: 'https://github.com/codeking481-droid/ALphatekx-ai',
+        screenshot: 'data:image/jpeg;base64,dGVzdA==', text: 'JavaScript', partial: false, verified_page: true,
+        agent: { answer: '1. youtube — 3K subscribers\n2. wikipedia — Economy fact\n3. github — JavaScript' },
+        step_results: input.steps.map((s) => ({ topic: s.topic, title: s.topic, url: s.url, verified: true, answer: 'ok' })),
+      }
+    },
+  })
+  const result = await guest.processMessage({
+    message: 'Use your browser only. Start on YouTube, search alphatekx, tell me the subscriber count. Then open Wikipedia, search Nigeria, scroll to Economy. Then open GitHub, search alphatekx-ai, tell me its main language. Do not log in, do not buy anything, do not submit any form.',
+    timezone: 'Africa/Lagos',
+  })
+  assert.deepEqual(seenInput.steps.map((s) => s.topic), ['youtube', 'wikipedia', 'github'])
+  assert.equal(result.results.browser.status, 'ready')
+  assert.match(result.reply, /3K subscribers/)
+  assert.doesNotMatch(result.reply, /exact public HTTPS/)
+})
+
 test('guest browser reports a wrong host instead of presenting it as the requested site', async () => {
   const guest = createGuestService({
     registry: createTestRegistry(),

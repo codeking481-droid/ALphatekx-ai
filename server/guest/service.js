@@ -21,6 +21,9 @@ import {
   isWeekOrDayPlanRequest,
 } from '../intelligence/week-plan-personalization.js'
 import { extractLinkedInTopic } from '../intelligence/linkedin-post-intent.js'
+import { parseNaturalBrowserRequest } from '../intelligence/browser-intent.js'
+import { registerBizBrowserTool } from '../tools/biz-browser.js'
+import { getTool } from '../tools/registry.js'
 
 export const GUEST_ARTIFACT_TTL_MS = 15 * 60 * 1000
 export const MAX_GUEST_ARTIFACTS = 100
@@ -35,6 +38,7 @@ const GUEST_CSP = `${MOTION_GRAPHIC_CSP}; frame-ancestors 'self'`
 export function createGuestService({
   registry = providerRegistry,
   browse = browsePublicPage,
+  browseTask = null,
   now = Date.now,
   createId = randomUUID,
   database = GUEST_USAGE_DATABASE,
@@ -108,7 +112,8 @@ export function createGuestService({
     const wantsMotion = isMotionGraphicsRequest(cleanMessage)
     const wantsLinkedIn = /\blinkedin\b/i.test(cleanMessage) &&
       /\b(?:draft|write|create|post|schedule|publish)\b/i.test(cleanMessage)
-    const wantsBrowser = /\b(?:browse|open|visit|go to)\b/i.test(cleanMessage)
+    const guestBrowserIntent = parseNaturalBrowserRequest(cleanMessage)
+    const wantsBrowser = Boolean(guestBrowserIntent) || /\b(?:browse|open|visit|go to)\b/i.test(cleanMessage)
     const requestedUrl = wantsBrowser ? extractGuestUrl(cleanMessage) : null
     // Multi-intent: "plan am for me and draft 3 LinkedIn posts about it"
     // must produce BOTH the plan and the drafts, not LinkedIn only.
@@ -194,7 +199,43 @@ export function createGuestService({
       }
     }
 
-    if (wantsBrowser) {
+    if (wantsBrowser && guestBrowserIntent?.action === 'task') {
+      progress('browsing', 'Biz is browsing live for you…')
+      try {
+        const runTask = browseTask || (async (input, onProgress) => {
+          try { registerBizBrowserTool() } catch { /* already registered */ }
+          return getTool('biz_browser_browse').execute({
+            input,
+            userId: `guest-${createId()}`,
+            database: null,
+            onProgress,
+          })
+        })
+        const page = await runTask({
+          action: 'task',
+          topic: guestBrowserIntent.topic,
+          ...(guestBrowserIntent.url ? { url: guestBrowserIntent.url } : {}),
+          goal: guestBrowserIntent.goal,
+          ...(guestBrowserIntent.steps ? { steps: guestBrowserIntent.steps } : {}),
+        }, async (item) => progress('browsing', item?.message || 'Biz is browsing live…'))
+        if (!page || typeof page.title !== 'string' || typeof page.url !== 'string') {
+          throw new Error('Biz Browser returned an incomplete page result.')
+        }
+        results.browser = {
+          status: page.partial ? 'partial' : 'ready',
+          title: page.title,
+          url: page.url,
+          screenshot: page.screenshot,
+          text: typeof page.text === 'string' ? page.text.slice(0, 12_000) : '',
+          summary: page.agent?.answer || '',
+          verified_page: page.verified_page !== false && !page.partial,
+          ...(page.step_results ? { step_results: page.step_results } : {}),
+          ...(page.fallback_notice ? { fallback_notice: page.fallback_notice } : {}),
+        }
+      } catch (error) {
+        results.browser = { status: 'failed', error: safeErrorMessage(error) }
+      }
+    } else if (wantsBrowser) {
       progress('browsing', 'Biz is opening the public page…')
       if (!requestedUrl) {
         results.browser = {
@@ -417,7 +458,9 @@ function summarizeResults(results) {
   const failed = Object.entries(results)
     .filter(([, result]) => result.status === 'failed')
     .map(([key, result]) => `${labels[key]} failed: ${result.error}`)
-  const browserSummary = results.browser?.summary ? `Page summary: ${results.browser.summary}` : ''
+  const browserSummary = results.browser?.summary
+    ? (results.browser.step_results?.length ? results.browser.summary : `Page summary: ${results.browser.summary}`)
+    : ''
   const browserSummaryError = results.browser?.summaryError
     ? `Page summary unavailable: ${results.browser.summaryError}`
     : ''
