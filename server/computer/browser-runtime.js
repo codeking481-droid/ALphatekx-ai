@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process'
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { chmod, lstat, mkdir } from 'node:fs/promises'
 import path from 'node:path'
 import { promisify } from 'node:util'
@@ -53,11 +53,19 @@ const GUEST_IDS = new Set(['', 'guest', 'anonymous'])
 // per user, and a hostile userId (path traversal etc.) can never escape the
 // profile root. Guests get no profile (ephemeral context).
 export function resolveBizBrowserProfileDir(userId, { env = process.env, profileRoot } = {}) {
-  if (typeof userId !== 'string' || GUEST_IDS.has(userId.trim().toLowerCase())) return null
+  const guest = typeof userId !== 'string' || GUEST_IDS.has(userId.trim().toLowerCase())
+  // Guest ephemeral profile: without the host egress layer Playwright's
+  // /tmp profile is fine; with it, Chromium runs as bizbrowser and
+  // cannot write an ubuntu-owned /tmp profile (live launch failure
+  // 2026-12-17), so guests get a unique hashed dir under the
+  // bizbrowser-owned root instead. Never reused across guests.
+  if (guest && !profileRoot && !env.BIZ_BROWSER_PROFILE_ROOT?.trim()) return null
   const root = profileRoot ||
     env.BIZ_BROWSER_PROFILE_ROOT?.trim() ||
     path.resolve(process.cwd(), 'workspace', 'biz-browser-profiles')
-  const dirName = createHash('sha256').update(userId).digest('hex')
+  const dirName = guest
+    ? createHash('sha256').update(`guest-ephemeral:${randomUUID()}`).digest('hex')
+    : createHash('sha256').update(userId).digest('hex')
   const resolvedRoot = path.resolve(root)
   const dir = path.join(resolvedRoot, dirName)
   if (!dir.startsWith(resolvedRoot + path.sep)) return null

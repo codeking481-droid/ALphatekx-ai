@@ -96,3 +96,13 @@ test('browser task queue caps waiting tasks with honest busy error', async () =>
   const release2 = await waiting
   release2()
 })
+
+test('guest ephemeral profile under bizbrowser root when egress layer configured', async () => {
+  const { resolveBizBrowserProfileDir } = await import('./browser-runtime.js')
+  assert.equal(resolveBizBrowserProfileDir(null, { env: {} }), null)
+  const env = { BIZ_BROWSER_PROFILE_ROOT: '/var/lib/biz-browser/profiles' }
+  const first = resolveBizBrowserProfileDir(null, { env })
+  const second = resolveBizBrowserProfileDir('guest', { env })
+  assert.match(first, /^\/var\/lib\/biz-browser\/profiles\/[a-f0-9]{64}$/)
+  assert.notEqual(first, second)
+})
