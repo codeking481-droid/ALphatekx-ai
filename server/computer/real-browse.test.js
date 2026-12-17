@@ -23,6 +23,7 @@ import {
 import { installEgressRouteGuard, isTelemetryRequest } from './egress-guard.js'
 import {
   observationCorpus,
+  planDeterministicAction,
   verifyStep,
   waitForObservation,
 } from './agent-loop.js'
@@ -226,4 +227,42 @@ test('presentation Partial decoupled from execution-report completeness', () => 
     { complete: true, status: 'completed' },
   )
   assert.equal(partial.status, 'partial')
+})
+
+test('deterministic planner: "search youtube for X" types X, not "youtube for X"', () => {
+  const observation = {
+    url: 'https://www.youtube.com/', title: 'YouTube', text: 'Home Shorts Subscriptions',
+    headings: [], links: [],
+    elements: [{ index: 0, kind: 'searchbox', role: 'searchbox', name: 'Search', x: 10, y: 10 }],
+  }
+  for (const goal of [
+    'search youtube for mrbeast and open the channel',
+    'search for alphatekx on youtube and report results',
+    'open youtube search kangaroo sanctuary',
+  ]) {
+    const action = planDeterministicAction({ goal, observation, history: [] })
+    assert.equal(action.action, 'type', goal)
+    assert.doesNotMatch(action.text, /youtube/i, goal)
+  }
+  assert.equal(planDeterministicAction({
+    goal: 'search youtube for mrbeast and open the channel', observation, history: [],
+  }).text, 'mrbeast')
+})
+
+test('deterministic planner: thin results page with link titles finishes done, not planner_failed', () => {
+  const observation = {
+    url: 'https://www.youtube.com/results?search_query=alphatekx',
+    title: 'alphatekx - YouTube',
+    text: 'Filters',
+    headings: [],
+    links: [{ title: 'AlphaTekx Digital intro', url: 'https://www.youtube.com/watch?v=1' }],
+    elements: [{ index: 0, kind: 'searchbox', role: 'searchbox', name: 'Search', x: 10, y: 10 }],
+  }
+  const action = planDeterministicAction({
+    goal: 'search youtube for alphatekx and report the results',
+    observation,
+    history: [{ action: 'type', label: 'Search', verified: true }],
+  })
+  assert.equal(action.action, 'done')
+  assert.match(action.text, /AlphaTekx|alphatekx/i)
 })

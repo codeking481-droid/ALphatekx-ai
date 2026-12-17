@@ -380,7 +380,8 @@ export function planDeterministicAction({ goal, observation, history = [] }) {
   const lower = text.toLowerCase()
   const elements = observation?.elements || []
   const linkTitles = (observation?.links || []).map((link) => link.title).filter(Boolean)
-  const pageText = [String(observation?.text || ''), ...linkTitles,
+  const pageText = [observation?.title || '', observation?.url || '',
+    String(observation?.text || ''), ...linkTitles,
     ...(observation?.headings || [])].join('\n')
   const doneActions = history.filter((entry) => entry.verified)
   const tokens = (value) => String(value || '').toLowerCase().replace(/[^a-z0-9 ]/g, ' ').split(/\s+/).filter((w) => w.length > 2)
@@ -401,7 +402,10 @@ export function planDeterministicAction({ goal, observation, history = [] }) {
 
   // Extract a search query from the goal, whatever the site/query is.
   const searchMatch =
-    /search for (.+?)(?:,| and report| and open| then|$)/i.exec(text) ||
+    /search (?:youtube|google|the web|the site) for (.+?)(?:,| and report| and open| then|$)/i.exec(text) ||
+    /search (?:on \S+ )?for (.+?)(?:\s+(?:on|in)\s+\S+)?(?:,| and report| and open| then|$)/i.exec(text) ||
+    /search (.+?) (?:on|in) \S+(?:,| and report| and open| then|$)/i.exec(text) ||
+    /search (?:youtube|google|the web|the site) (.+?)(?:,| and report| and open| then|$)/i.exec(text) ||
     /search (.+?)(?:,| and report| and open| then|$)/i.exec(text)
   const query = searchMatch ? searchMatch[1].trim().replace(/[.!?]+$/, '') : null
   const wantsOpenResult = /\b(open|channel|profile|video|article|result|subscriber|follower)\b/i.test(text)
