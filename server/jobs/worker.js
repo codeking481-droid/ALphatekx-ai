@@ -19,6 +19,7 @@ import {
 } from '../guest/jobs.js'
 import { createGuestService } from '../guest/service.js'
 import { guardClaimedCompletion } from '../intelligence/semantic-verification.js'
+import { shouldAutoRetry } from '../observability/never-dead-end.js'
 
 const LEASE_MS = 30_000
 const HEARTBEAT_MS = 5_000
@@ -77,7 +78,10 @@ export function createJobWorker({
           registry,
           artifactStore: (artifact) => storeGuestArtifactDb({ ...artifact, database }),
         }).processMessage({ message, timezone, requestId, onProgress, signal }))
-      const result = await Promise.race([
+      let result
+      for (let attempt = 1; ; attempt += 1) {
+       try {
+        result = await Promise.race([
         run({
         message: input.message,
         timezone: input.timezone || 'UTC',
@@ -91,7 +95,14 @@ export function createJobWorker({
         new Promise((_, reject) => {
           guestController.signal.addEventListener('abort', () => reject(guestController.signal.reason), { once: true })
         }),
-      ])
+        ])
+        break
+       } catch (error) {
+        if (leaseLost || !shouldAutoRetry(error, { attempt, maxAttempts: 3 })) throw error
+        lastGuestProgress = { stage: 'recovering', message: `That road hit a snag (${String(error.message || 'error').slice(0, 120)}). Biz is trying another road automatically — attempt ${attempt + 1} of 3.` }
+        void heartbeatGuest({ jobId: job.id, workerId: laneId, leaseMs, progress: lastGuestProgress, database }).catch(() => {})
+       }
+      }
       // Semantic gate: guest mode cannot send/post, so any completion
       // claim in the reply that its own results do not prove is
       // surfaced as plain Partial instead of a fake Done.
@@ -213,6 +224,8 @@ export function createJobWorker({
         throw Object.assign(new Error('Task cancelled by the user.'), { name: 'AbortError' })
       }
       const input = parseJobInput(job.input)
+      for (let attempt = 1; ; attempt += 1) {
+       try {
       await withUserContext({ userId: job.user_id, database }, async (userRegistry) => {
         if (job.approval_id) {
           const approvalResult = await runApprovedTool({
@@ -263,6 +276,14 @@ export function createJobWorker({
           })
         }
       })
+        break
+       } catch (error) {
+        // Approval executions are consequential: never auto-repeat.
+        if (job.approval_id || cancelRequested || leaseLost ||
+            !shouldAutoRetry(error, { attempt, maxAttempts: 3 })) throw error
+        await update({ stage: 'recovering', message: `That road hit a snag (${String(error.message || 'error').slice(0, 120)}). Biz is trying another road automatically — attempt ${attempt + 1} of 3.`, checkpoint: lastProgress })
+       }
+      }
       await notifyTerminalState()
     } catch (error) {
       if (!cancelRequested && !leaseLost) {

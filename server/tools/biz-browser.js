@@ -566,7 +566,7 @@ async function executeAgentTask({ input, userId, database, signal, onProgress, j
       partial,
       verified_page: !partial,
       ...(Array.isArray(result.stepResults) ? {
-        step_results: result.stepResults.map(({ screenshot: _shot, ...rest }) => rest),
+        step_results: result.stepResults,
       } : {}),
       ...(result.fallbackNotice ? { fallback_notice: result.fallbackNotice } : {}),
       ...(result.fallbackRoad ? { fallback_road: result.fallbackRoad } : {}),

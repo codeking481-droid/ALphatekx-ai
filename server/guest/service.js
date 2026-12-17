@@ -24,6 +24,7 @@ import { extractLinkedInTopic } from '../intelligence/linkedin-post-intent.js'
 import { parseNaturalBrowserRequest } from '../intelligence/browser-intent.js'
 import { registerBizBrowserTool } from '../tools/biz-browser.js'
 import { getTool } from '../tools/registry.js'
+import { failureEnvelope } from '../observability/never-dead-end.js'
 
 export const GUEST_ARTIFACT_TTL_MS = 15 * 60 * 1000
 export const MAX_GUEST_ARTIFACTS = 100
@@ -226,7 +227,9 @@ export function createGuestService({
           title: page.title,
           url: page.url,
           screenshot: page.screenshot,
-          text: typeof page.text === 'string' ? page.text.slice(0, 12_000) : '',
+          text: typeof page.text === 'string'
+            ? page.text.replace(page.agent?.answer || '', '').trim().slice(0, 12_000)
+            : '',
           summary: page.agent?.answer || '',
           verified_page: page.verified_page !== false && !page.partial,
           ...(page.step_results ? { step_results: page.step_results } : {}),
@@ -457,7 +460,7 @@ function summarizeResults(results) {
     .map(([key]) => labels[key])
   const failed = Object.entries(results)
     .filter(([, result]) => result.status === 'failed')
-    .map(([key, result]) => `${labels[key]} failed: ${result.error}`)
+    .map(([key, result]) => failureEnvelope(new Error(result.error)).message)
   const browserSummary = results.browser?.summary
     ? (results.browser.step_results?.length ? results.browser.summary : `Page summary: ${results.browser.summary}`)
     : ''
@@ -485,7 +488,7 @@ function summarizeResults(results) {
 }
 
 function safeErrorMessage(error) {
-  return String(error?.message || 'The guest task could not be completed.')
+  return String(error?.message || 'Biz hit a problem it could not recover from automatically this time.')
     .replace(/sk-or-v1-[A-Za-z0-9_-]+/gi, '[REDACTED]')
     .replace(/AIzaSy[A-Za-z0-9_-]+/gi, '[REDACTED]')
     .replace(/gsk_[A-Za-z0-9_-]+/gi, '[REDACTED]')

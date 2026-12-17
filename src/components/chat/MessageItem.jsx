@@ -60,6 +60,26 @@ const THUMB_HOSTS = new Set(["i.ytimg.com", "yt3.ggpht.com", "yt3.googleusercont
 // blank (bot/consent wall), Biz renders the real public-road results
 // inside the same Chrome frame, labelled Partial — never a blank
 // screenshot, never cards promised but missing below a huge gap.
+function BrowserStepCards({ presentation }) {
+  const steps = Array.isArray(presentation?.steps) ? presentation.steps : [];
+  if (steps.length < 2) return null;
+  return (
+    <section aria-label="Biz Browser pages visited" className="mt-3 space-y-2">
+      {steps.map((step, index) => (
+        <figure key={`${step.url}-${index}`} className="overflow-hidden rounded-2xl border border-primary/25 bg-card/80">
+          <figcaption className="flex items-center gap-2 px-3 py-2 text-[12px] text-foreground">
+            <span className={`h-2 w-2 shrink-0 rounded-full ${step.verified ? "bg-primary" : "bg-amber-400"}`} />
+            <span className="min-w-0 truncate font-medium">{index + 1}. {step.title || step.topic}</span>
+            <span className="ml-auto shrink-0 text-[10px] uppercase tracking-wide text-muted-foreground">{step.verified ? "verified live" : "partial"}</span>
+          </figcaption>
+          {step.screenshot && <img src={step.screenshot} alt={`Screenshot of ${step.title || step.topic}`} loading="lazy" className="block w-full" />}
+          {step.url && <div className="truncate px-3 py-1.5 text-[11px] text-muted-foreground">🔒 {step.url}</div>}
+        </figure>
+      ))}
+    </section>
+  );
+}
+
 function BrowserResultCards({ presentation }) {
   const results = Array.isArray(presentation?.results) ? presentation.results : [];
   if (!results.length) return null;
@@ -240,7 +260,8 @@ export default function MessageItem({ message, onApprovalDecision, onApprovalEdi
         )}
         {message.isTyping && <span className="reply-typing-cursor" aria-hidden="true">|</span>}
         <BrowserResultCards presentation={message.presentation} />
-        {!(message.presentation?.status === "partial" && message.presentation?.results?.length && !message.presentation?.screenshotMeaningful) && (
+        <BrowserStepCards presentation={message.presentation} />
+        {!(message.presentation?.steps?.length > 1) && !(message.presentation?.status === "partial" && message.presentation?.results?.length && !message.presentation?.screenshotMeaningful) && (
           <BizBrowserScreenshot screenshot={message.screenshot} pageUrl={message.presentation?.pageUrl || ""} pageTitle={message.presentation?.pageTitle || ""} />
         )}
         {message.approval && (

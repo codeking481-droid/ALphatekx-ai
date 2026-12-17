@@ -1,5 +1,6 @@
 import { createHash, randomBytes } from 'node:crypto'
 import { pool } from '../db/pool.js'
+import { failureEnvelope } from '../observability/never-dead-end.js'
 
 export const GUEST_JOB_TTL_HOURS = 24
 
@@ -105,7 +106,8 @@ export async function completeGuestJob({ jobId, workerId, result, database = poo
 }
 
 export async function failGuestJob({ jobId, workerId, error, database = pool }) {
-  const message = String(error?.message || 'The guest task could not be completed.').slice(0, 500)
+  const envelope = failureEnvelope(error, { partial: error?.partial || null })
+  const message = envelope.message
   const { rowCount } = await database.query(
     `UPDATE guest_jobs
      SET status = 'failed', error = $3::jsonb,
@@ -113,13 +115,9 @@ export async function failGuestJob({ jobId, workerId, error, database = pool }) 
          lease_owner = NULL, lease_expires_at = NULL, heartbeat_at = NULL,
          completed_at = now(), updated_at = now()
      WHERE id = $1 AND lease_owner = $2 AND status = 'running'`,
-    [jobId, workerId, JSON.stringify({
-        message, retryable: error?.retryable !== false,
-        next: 'Tap Retry to run it again.',
-        ...(error?.partial ? { partial: error.partial } : {}),
-      }),
+    [jobId, workerId, JSON.stringify(envelope),
       JSON.stringify({
-        stage: 'failed', message, retryable: true,
+        stage: 'failed', message, retryable: envelope.retryable,
         ...(error?.partial ? { partial: error.partial } : {}),
       })],
   )
@@ -131,10 +129,10 @@ export async function recoverStaleGuestJobs({ database = pool } = {}) {
     `UPDATE guest_jobs
      SET status = CASE WHEN attempts >= 3 THEN 'failed' ELSE 'queued' END,
          error = CASE WHEN attempts >= 3
-           THEN '{"message":"The worker stopped repeatedly before completing this task."}'::jsonb
+           THEN '{"message":"I could not finish that one yet. Reason: the worker stopped repeatedly. Nothing was faked as done. Next step: tap Retry to run it again.","retryable":true}'::jsonb
            ELSE NULL END,
          progress = CASE WHEN attempts >= 3
-           THEN '{"stage":"failed","message":"The worker stopped repeatedly before completing this task."}'::jsonb
+           THEN '{"stage":"failed","message":"I could not finish that one yet. Reason: the worker stopped repeatedly. Nothing was faked as done. Next step: tap Retry to run it again."}'::jsonb
            ELSE '{"stage":"queued","message":"Recovered after a worker restart."}'::jsonb END,
          lease_owner = NULL, lease_expires_at = NULL, heartbeat_at = NULL,
          completed_at = CASE WHEN attempts >= 3 THEN now() ELSE NULL END,

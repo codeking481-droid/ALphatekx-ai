@@ -1,4 +1,5 @@
 import { pool } from '../db/pool.js'
+import { failureEnvelope } from '../observability/never-dead-end.js'
 
 // jobs.progress is JSONB NOT NULL with a queued default. An explicit
 // NULL insert overrides that default and Postgres rejects the whole
@@ -150,6 +151,7 @@ export async function failJob({ jobId, workerId, error, partial = null, database
   // failure instead of being overwritten by a bare failed stage.
   const checkpoint = partial ?? error?.partial ?? null
   const partialDrafts = Array.isArray(error?.partialDrafts) ? error.partialDrafts : null
+  const envelope = failureEnvelope(error, { partial: checkpoint })
   const { rowCount } = await database.query(
     `UPDATE jobs
      SET status = 'failed', error = $3::jsonb,
@@ -160,15 +162,10 @@ export async function failJob({ jobId, workerId, error, partial = null, database
     [
       jobId,
       workerId,
+      JSON.stringify({ ...envelope, ...(partialDrafts?.length ? { partialDrafts } : {}) }),
       JSON.stringify({
-        message: safeErrorMessage(error),
-        retryable: error?.retryable !== false,
-        next: 'Tap Retry — Biz resumes from the checkpoint below instead of starting blind.',
-        ...(partialDrafts?.length ? { partialDrafts } : {}),
-      }),
-      JSON.stringify({
-        stage: 'failed', message: safeErrorMessage(error),
-        retryable: true,
+        stage: 'failed', message: envelope.message,
+        retryable: envelope.retryable,
         ...(checkpoint ? { partial: checkpoint } : {}),
         ...(partialDrafts?.length ? { partialDrafts } : {}),
       }),
@@ -182,7 +179,7 @@ export async function failJob({ jobId, workerId, error, partial = null, database
          SELECT NULLIF(input->>'automation_run_id', '')::uuid
          FROM jobs WHERE id=$1
        ) AND status='running'`,
-      [jobId, safeErrorMessage(error)],
+      [jobId, envelope.message],
     )
   }
   return rowCount > 0
@@ -212,10 +209,10 @@ export async function recoverStaleJobs({ database = pool } = {}) {
     `UPDATE jobs
      SET status = CASE WHEN attempts >= 3 THEN 'failed' ELSE 'queued' END,
          error = CASE WHEN attempts >= 3
-           THEN '{"message":"The worker stopped repeatedly before completing this task."}'::jsonb
+           THEN '{"message":"I could not finish that one yet. Reason: the worker stopped repeatedly before completing it. Nothing was faked as done. Next step: tap Retry — Biz resumes from its checkpoint and tries another road.","retryable":true}'::jsonb
            ELSE NULL END,
          progress = CASE WHEN attempts >= 3
-           THEN jsonb_build_object('stage', 'failed', 'message', 'The worker stopped repeatedly before completing this task.', 'checkpoint', COALESCE(progress->'checkpoint', progress))
+           THEN jsonb_build_object('stage', 'failed', 'message', 'I could not finish that one yet. Reason: the worker stopped repeatedly. Nothing was faked as done. Next step: tap Retry — Biz resumes from its checkpoint.', 'checkpoint', COALESCE(progress->'checkpoint', progress))
            ELSE jsonb_build_object('stage', 'queued', 'message', 'Recovered after a worker restart. Resuming from the last checkpoint.', 'checkpoint', COALESCE(progress->'checkpoint', progress)) END,
          lease_owner = NULL, lease_expires_at = NULL, heartbeat_at = NULL,
          completed_at = CASE WHEN attempts >= 3 THEN now() ELSE NULL END,
@@ -337,6 +334,4 @@ export async function cancelOwnedJob({ userId, jobId, database = pool }) {
   }
 }
 
-function safeErrorMessage(error) {
-  return typeof error?.message === 'string' ? error.message.slice(0, 1000) : 'Task execution failed.'
-}
+

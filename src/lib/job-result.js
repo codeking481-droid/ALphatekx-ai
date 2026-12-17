@@ -23,7 +23,7 @@ export function terminalJobResponse(job, decision = null) {
   let response = job?.result?.reply || "";
   if (job?.status === "failed") {
     // Never a generic dead end: plain reason, what was kept, next step.
-    const reason = String(job.error?.message || "The worker could not complete it.").trim();
+    const reason = String(job.error?.message || "Biz hit a problem it could not recover from automatically this time.").trim();
     const kept = response && !/^\s*done\b/i.test(response) ? `\n\nWork kept so far:\n${response}` : "";
     response = `I could not finish that one. Reason: ${reason}${kept}\n\nNothing was faked as done. Tap Retry and I will try another road, or give me the missing detail and I will continue.`;
   } else if (job?.status === "cancelled" || decision === "denied") {

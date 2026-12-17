@@ -180,7 +180,7 @@ export function parseBrowserOnlyMultiStep(message) {
     const goal = [
       segment.slice(0, 420),
       ...(/(?:most\s+viewed|most\s+popular|top\s+video)/i.test(segment)
-        ? ['Open the Videos tab and sort by Popular if that control is available, then read the first video title and its view count.']
+        ? ['Open the channel Videos tab sorted by Popular: click Videos, then click the Popular sort chip and verify it is selected (or navigate to the channel videos URL with ?view=0&sort=p&flow=grid). Read the first video title and its view count as the most viewed; only if Popular sorting truly cannot be verified, say so plainly and name the featured video instead.']
         : []),
       'Report the answer with the exact page title shown in the browser.',
       ...constraints,

@@ -450,7 +450,7 @@ export default function Approvals() {
                 )}
                 {job?.status === "failed" && (
                   <p role="alert" className="mt-3 text-xs text-destructive">
-                    {job.error?.message || "The worker could not complete this task."}
+                    {job.error?.message || "I could not finish that one yet. Nothing was faked as done. Next step: tap Retry and Biz will try another road."}
                   </p>
                 )}
                 {decision && !job && <p className="mt-3 text-xs text-muted-foreground">Decision recorded: {decision}.</p>}

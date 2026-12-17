@@ -156,12 +156,24 @@ function BrowserResult({ result }) {
               {result.url} <ExternalLink className="h-3.5 w-3.5 shrink-0" />
             </a>
           </div>
-          {result.summary
+          {result.summary && !(result.step_results?.length > 1)
             ? <p className="rounded-xl bg-primary/5 p-3 text-sm leading-6 text-foreground">{result.summary}</p>
             : result.summaryError
               ? <p className="rounded-xl bg-amber-50 p-3 text-sm leading-6 text-amber-900">{result.summaryError}</p>
               : null}
-          <div className="biz-live-frame overflow-hidden rounded-xl border border-border bg-black"><img src={result.screenshot} alt={`Screenshot of ${result.title}`} className="absolute inset-0 h-full w-full object-contain object-top" /></div>
+          {result.step_results?.length > 1 ? result.step_results.map((step, index) => (
+            <figure key={`${step.url}-${index}`} className="overflow-hidden rounded-xl border border-border">
+              <figcaption className="flex items-center gap-2 px-3 py-2 text-xs text-foreground">
+                <span className={`h-2 w-2 shrink-0 rounded-full ${step.verified ? 'bg-primary' : 'bg-amber-400'}`} />
+                <span className="min-w-0 truncate font-medium">{index + 1}. {step.title || step.topic}</span>
+                <span className="ml-auto shrink-0 text-[10px] uppercase tracking-wide text-muted-foreground">{step.verified ? 'verified live' : 'partial'}</span>
+              </figcaption>
+              {step.screenshot && <img src={step.screenshot} alt={`Screenshot of ${step.title || step.topic}`} loading="lazy" className="block w-full" />}
+              {step.url && <div className="truncate px-3 py-1.5 text-[11px] text-muted-foreground">🔒 {step.url}</div>}
+            </figure>
+          )) : (
+            <div className="biz-live-frame overflow-hidden rounded-xl border border-border bg-black"><img src={result.screenshot} alt={`Screenshot of ${result.title}`} className="absolute inset-0 h-full w-full object-contain object-top" /></div>
+          )}
           {result.text && (
             <details className="rounded-lg bg-muted p-3">
               <summary className="cursor-pointer text-sm font-medium text-foreground">Read page text</summary>
