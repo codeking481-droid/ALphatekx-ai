@@ -1267,7 +1267,9 @@ function createLastResortSearchResult(topic) {
   return { title: 'Google search results', url: url.href }
 }
 
-export async function startBizBrowserScreencast(page, framePublisher, onFailure = () => {}) {
+export async function startBizBrowserScreencast(page, framePublisher, onFailure = () => {}, {
+  heartbeatMs = 900,
+} = {}) {
   const context = page.context()
   if (typeof context?.newCDPSession !== 'function') {
     throw new Error('Chromium does not support Biz Browser live video streaming.')
@@ -1275,15 +1277,21 @@ export async function startBizBrowserScreencast(page, framePublisher, onFailure 
   const session = await context.newCDPSession(page)
   let stopped = false
   let reportedFailure = false
+  let lastFrameAt = Date.now()
+  let heartbeatInFlight = false
+  const publish = (frame) => {
+    lastFrameAt = Date.now()
+    if (!framePublisher.sendFrame(frame) && !reportedFailure) {
+      reportedFailure = true
+      void Promise.resolve(onFailure(new Error('The live video stream disconnected.'))).catch(() => {})
+    }
+  }
   const onFrame = ({ data, sessionId }) => {
     void session.send('Page.screencastFrameAck', { sessionId }).catch(() => {})
     if (stopped || typeof data !== 'string') return
     const frame = Buffer.from(data, 'base64')
     if (!frame.length || frame.length > MAX_FRAME_BYTES) return
-    if (!framePublisher.sendFrame(frame) && !reportedFailure) {
-      reportedFailure = true
-      void Promise.resolve(onFailure(new Error('The live video stream disconnected.'))).catch(() => {})
-    }
+    publish(frame)
   }
   session.on('Page.screencastFrame', onFrame)
   try {
@@ -1299,10 +1307,30 @@ export async function startBizBrowserScreencast(page, framePublisher, onFailure 
     await session.detach().catch(() => {})
     throw error
   }
+  // Heartbeat: CDP screencast only emits on repaint. A static results
+  // page (or a fast saved-recipe replay between steps) would starve
+  // the viewer, whose no-frame fallback then flickered over the page.
+  // If no frame has flowed for heartbeatMs, publish a fresh screenshot
+  // of the same page so the live view always shows real current frames.
+  const heartbeat = heartbeatMs > 0 && typeof page.screenshot === 'function'
+    ? setInterval(() => {
+        if (stopped || heartbeatInFlight) return
+        if (Date.now() - lastFrameAt < heartbeatMs) return
+        heartbeatInFlight = true
+        page.screenshot({ type: 'jpeg', quality: 55, timeout: 5_000 })
+          .then((frame) => {
+            if (!stopped && frame?.length && frame.length <= MAX_FRAME_BYTES) publish(frame)
+          })
+          .catch(() => {})
+          .finally(() => { heartbeatInFlight = false })
+      }, Math.min(heartbeatMs, 450))
+    : null
+  heartbeat?.unref?.()
   return {
     async stop() {
       if (stopped) return
       stopped = true
+      if (heartbeat) clearInterval(heartbeat)
       session.removeListener('Page.screencastFrame', onFrame)
       await session.send('Page.stopScreencast').catch(() => {})
       await session.detach().catch(() => {})

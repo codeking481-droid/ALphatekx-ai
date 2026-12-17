@@ -266,6 +266,13 @@ export async function replayRecipe({
     } catch { /* progress is non-critical */ }
   }
   const stale = (note) => ({ ok: false, reason: 'stale', note, steps, history, elapsedMs: Date.now() - startedAt })
+  // Announce the replay before the first step: the owner asked again,
+  // so they must see Biz browse again live — a silent instant replay
+  // that only returns the same text reads as fake/cached.
+  await emit('Replaying the saved recipe live — watch Biz browse again.', {
+    current_action: 'Replaying the saved recipe live',
+    recipe_replay: true,
+  })
 
   for (const [index, recipeStep] of recipe.steps.entries()) {
     // Owner steering wins over replay, same as in the agent loop.
@@ -344,6 +351,7 @@ export async function replayRecipe({
     })
     history.push({ action: action.action, label: element?.name, verified, note: verified ? 'recipe replay' : 'no visible change' })
     if (!verified) return stale(`step ${index + 1} (${description}) produced no verified change`)
+    await emit(description, { current_action: description, recipe_replay: true })
   }
 
   const finalObservation = await extractObservation(page)

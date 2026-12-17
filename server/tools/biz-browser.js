@@ -326,6 +326,7 @@ export function registerBizBrowserTool(options = {}) {
 // streamed to the owner, who can stop/redirect/take over/approve over the
 // live-view control channel. Consequential actions pause in the loop.
 async function executeAgentTask({ input, userId, database, signal, onProgress, jobId, options }) {
+  const startedAt = Date.now()
   const sendProgress = typeof onProgress === 'function' ? onProgress : async () => {}
   const startUrl = await resolveTargetUrl(input, userId, database, signal)
   const streamId = randomUUID()
@@ -454,6 +455,18 @@ async function executeAgentTask({ input, userId, database, signal, onProgress, j
       current_url: observation.url,
       steps: result.steps,
     })
+    // A saved-recipe replay can finish before the owner's viewer has
+    // even connected; hold the live view open briefly (frames keep
+    // flowing via the screencast heartbeat) so a repeated prompt is
+    // visibly browsed again, never answered from cache as text only.
+    const minLiveVisibleMs = options.minLiveVisibleMs ?? 1_500
+    const remainingVisibleMs = minLiveVisibleMs - (Date.now() - startedAt)
+    if (remainingVisibleMs > 0 && !signal?.aborted) {
+      await new Promise((resolve) => {
+        const timer = setTimeout(resolve, remainingVisibleMs)
+        signal?.addEventListener?.('abort', () => { clearTimeout(timer); resolve() }, { once: true })
+      })
+    }
     const partial = !fallbackVerifiedLive && (result.state === 'partial' || result.verified === false)
     return {
       lane: 'playwright',

@@ -59,13 +59,30 @@ test('guest chat only auto-scrolls while pinned', async () => {
   assert.doesNotMatch(guest, /scrollIntoView\(\{ behavior: 'smooth'/)
 })
 
-test('live Chrome view has fixed aspect, reserved caption, no canvas reflow', async () => {
+test('live Chrome view has fixed aspect, status below frame, no overlay or canvas reflow', async () => {
   const live = await readFile(new URL('../components/chat/LiveVideo.js', import.meta.url), 'utf8')
-  assert.match(live, /biz-live-frame/)
-  assert.match(live, /biz-live-caption/)
-  assert.match(live, /canvas\.width !== bitmap\.width/)
+  assert.match(live, /biz-live-frame--browser/)
+  assert.match(live, /biz-live-status/)
+  // Nothing covers the browser: no caption/fallback overlay in frame.
+  assert.doesNotMatch(live, /biz-live-caption|bg-black\/80|absolute bottom-2/)
+  // Canvas is fixed-size, never resized per frame (resize = blank flash).
+  assert.doesNotMatch(live, /canvas\.width =|canvas\.height =/)
+  assert.match(live, /fitFrameRect/)
+  // Per-frame setState re-rendered the chrome at frame rate (shake).
+  assert.match(live, /setStateOnce/)
   assert.doesNotMatch(live, /min-h-40/)
   const css = await readFile(new URL('../index.css', import.meta.url), 'utf8')
-  assert.match(css, /\.biz-live-frame \{[^}]*aspect-ratio: 4 \/ 3/)
+  assert.match(css, /\.biz-live-frame--browser \{[^}]*aspect-ratio: 8 \/ 5/)
   assert.match(css, /overflow-anchor: none/)
+})
+
+test('chat follow is height-gated and presence row never overlays the browser', async () => {
+  const chat = await readFile(new URL('../pages/Chat.jsx', import.meta.url), 'utf8')
+  assert.match(chat, /heightChanged/)
+  assert.match(chat, /lastScrollHeightRef/)
+  // No sticky translucent row covering content while scrolling/searching.
+  assert.doesNotMatch(chat, /biz-presence-row sticky/)
+  assert.doesNotMatch(chat, /backdrop-blur/)
+  // Jump pill slot reserved while working: no viewport shrink jump.
+  assert.match(chat, /bizWorking \|\| showJump/)
 })

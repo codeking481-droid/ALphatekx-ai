@@ -219,3 +219,36 @@ test('BizBrowserPreview renders nothing when there is no screenshot or error', (
   }))
   assert.equal(markup, '')
 })
+
+// Slice A (owner: shaking overlay while searching): nothing may cover
+// the browser frame — no caption pill, no dimmed fallback overlay, no
+// ended badge inside the frame. Status lives below the frame.
+test('live view has no overlay covering the browser frame', () => {
+  const markup = renderToStaticMarkup(React.createElement(LiveVideo, {
+    streamId: 'stream-1',
+    jobId: 'job-1',
+    currentUrl: 'https://www.youtube.com/results?search_query=mr+beast',
+    currentAction: 'Typing "mr beast" into Search',
+    steps: ['Opening youtube.com'],
+    agentState: 'agent',
+  }))
+  assert.doesNotMatch(markup, /biz-live-caption/)
+  assert.doesNotMatch(markup, /bg-black\/80|bg-black\/75|opacity-60/)
+  assert.doesNotMatch(markup, /absolute bottom-2/)
+  // Exactly one canvas, fixed 1280x800 internal size (never resized).
+  assert.match(markup, /<canvas[^>]*width="1280"[^>]*height="800"/)
+  assert.equal((markup.match(/<canvas\b/g) || []).length, 1)
+  // Status bar below the frame carries the current action.
+  assert.match(markup, /biz-live-status/)
+  assert.match(markup, /Typing &quot;mr beast&quot; into Search/)
+  assert.ok(markup.indexOf('biz-live-frame') < markup.indexOf('biz-live-status'),
+    'status bar is below the frame, not over it')
+})
+
+test('fitFrameRect contain-fits frames into the fixed canvas', async () => {
+  const { fitFrameRect, LIVE_VIDEO_STALE_MS } = await import('../../src/components/chat/LiveVideo.js')
+  assert.deepEqual(fitFrameRect(1280, 800, 1280, 800), { x: 0, y: 0, width: 1280, height: 800 })
+  assert.deepEqual(fitFrameRect(1280, 800, 640, 800), { x: 320, y: 0, width: 640, height: 800 })
+  assert.ok(LIVE_VIDEO_STALE_MS > LIVE_VIDEO_FRAME_TIMEOUT_MS,
+    'reconnecting state needs a long gap, short gaps poll silently')
+})

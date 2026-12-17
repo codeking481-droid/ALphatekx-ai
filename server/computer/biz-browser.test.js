@@ -1077,3 +1077,29 @@ test('Biz Browser folds popup tabs back into the one live page', async () => {
     await session.close()
   }
 })
+
+// Slice A: static page = no CDP repaints. The screencast heartbeat must
+// publish fresh screenshot frames so the live view never starves into
+// the flickering fallback overlay, and must stop when the stream ends.
+test('screencast heartbeat publishes frames when the page is static', async () => {
+  const frames = []
+  const session = new EventEmitter()
+  session.send = async () => {}
+  session.detach = async () => {}
+  let screenshots = 0
+  const page = {
+    context: () => ({ newCDPSession: async () => session }),
+    screenshot: async () => {
+      screenshots += 1
+      return Buffer.from([0xff, 0xd8, screenshots, 0xff, 0xd9])
+    },
+  }
+  const publisher = { sendFrame: (frame) => { frames.push(frame); return true } }
+  const stream = await startBizBrowserScreencast(page, publisher, () => {}, { heartbeatMs: 60 })
+  await new Promise((resolve) => setTimeout(resolve, 260))
+  await stream.stop()
+  const countAtStop = frames.length
+  assert.ok(countAtStop >= 2, `heartbeat frames published: ${countAtStop}`)
+  await new Promise((resolve) => setTimeout(resolve, 160))
+  assert.equal(frames.length, countAtStop, 'heartbeat stops with the stream')
+})

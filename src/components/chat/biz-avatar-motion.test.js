@@ -86,7 +86,10 @@ test("lifecycle: idle -> ask -> typing -> answer -> idle in same place", () => {
   const read = (path) => readFileSync(new URL(path, import.meta.url), "utf8");
   const chat = read("../../pages/Chat.jsx");
   // Persistent presence row is always in conversation; progress text only while running.
-  assert.match(chat, /biz-presence-row sticky/);
+  // Slice A: it is NOT sticky/translucent — nothing may overlay the
+  // live browser while Biz searches (shaking-overlay bug).
+  assert.match(chat, /biz-presence-row -mt-2/);
+  assert.doesNotMatch(chat, /biz-presence-row sticky/);
   assert.match(chat, /\{!loading && \(activeJobId \|\| sending\) && !bizBrowserProgress && \(/);
   assert.match(chat, /showAvatar=\{false\}/);
   // ...and never lingers through the reply typewriter reveal.

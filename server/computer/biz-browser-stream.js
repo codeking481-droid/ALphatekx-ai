@@ -139,6 +139,12 @@ export function attachBizBrowserStreamServer(server, {
         publishViewerCount(stream)
       })
       sendJson(connection, { type: 'stream_started', viewer_count: stream.viewers.size })
+      // A viewer who joins after frames were published (fast recipe
+      // replay, static page with no repaints) must see the current
+      // page at once, not a black frame until the next repaint.
+      if (stream.latestFrame && connection.readyState === WebSocket.OPEN) {
+        connection.send(stream.latestFrame, { binary: true })
+      }
       publishViewerCount(stream)
     })
   }

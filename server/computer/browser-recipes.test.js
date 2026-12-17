@@ -409,3 +409,30 @@ test('recorded search URLs are parameterized in encoded form too', () => {
   })
   assert.equal(recipe.steps[0].url, 'https://www.youtube.com/results?search_query={{query}}')
 })
+
+// Slice A: repeat prompt after thank-you — the saved-recipe replay must
+// announce itself and report every step live (with frames flowing via
+// the screencast heartbeat), never silently return the same text.
+test('recipe replay emits live progress at start and after each step', async () => {
+  const store = createMemoryRecipeStore()
+  const first = fakeVideoSite()
+  await runBrowserTaskWithRecipes({
+    page: first.page, goal: goalFor('mr beast'), startUrl: START,
+    userId: 'user-a', store, planner: searchPlanner('mr beast'), navigate: first.navigate,
+  })
+  const second = fakeVideoSite()
+  const progress = []
+  const replayed = await runBrowserTaskWithRecipes({
+    page: second.page, goal: goalFor('mr beast'), startUrl: START,
+    userId: 'user-a', store, navigate: second.navigate, replayOptions: FAST,
+    planner: async () => { throw new Error('model must not be called on replay') },
+    onProgress: async (entry) => { progress.push(entry) },
+  })
+  assert.equal(replayed.recipe.replayed, true)
+  assert.ok(progress.length >= 3, `expected start + per-step progress, got ${progress.length}`)
+  assert.match(progress[0].message, /Replaying the saved recipe live/)
+  assert.equal(progress[0].recipe_replay, true)
+  assert.ok(progress.every((entry) => entry.stage === 'biz_browser'))
+  assert.ok(progress.some((entry) => /Typing "mr beast"/.test(entry.current_action || '')))
+  assert.ok(progress.some((entry) => /Clicking/.test(entry.current_action || '')))
+})

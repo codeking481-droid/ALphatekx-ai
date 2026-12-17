@@ -3,6 +3,29 @@ import { api } from "../../api/client.js";
 
 const h = React.createElement;
 export const LIVE_VIDEO_FRAME_TIMEOUT_MS = 2_000;
+// Hysteresis: a static page emits no screencast repaints, so a short
+// frame gap is normal while searching/reading. Polling starts after
+// 2s silently; the view only reports reconnecting after a long gap,
+// and never covers the last good frame with a fallback overlay
+// (that flicker was the owner-reported shaking overlay).
+export const LIVE_VIDEO_STALE_MS = 8_000;
+// Fixed internal canvas = the Biz Browser viewport. Frames are drawn
+// contain-fit into it; the canvas is never resized (resizing clears
+// it, flashing blank whenever frame dimensions changed mid-search).
+export const LIVE_VIDEO_CANVAS_WIDTH = 1280;
+export const LIVE_VIDEO_CANVAS_HEIGHT = 800;
+
+export function fitFrameRect(canvasWidth, canvasHeight, frameWidth, frameHeight) {
+  const scale = Math.min(canvasWidth / frameWidth, canvasHeight / frameHeight);
+  const width = Math.round(frameWidth * scale);
+  const height = Math.round(frameHeight * scale);
+  return {
+    x: Math.round((canvasWidth - width) / 2),
+    y: Math.round((canvasHeight - height) / 2),
+    width,
+    height,
+  };
+}
 
 export function getLiveVideoNoFrameError(streamId, jobId, liveFrameUrl) {
   const streamEndpoint = `/api/computer/live/${encodeURIComponent(streamId)}`;
@@ -57,7 +80,7 @@ export function BizBrowserScreenshot({ screenshot, pageUrl = "", pageTitle = "" 
         h("span", { className: "text-white/60 text-xs" }, "‹ › ⟳"),
         h("div", { className: "min-w-0 flex-1 truncate rounded-full bg-[#202124] px-3 py-1 text-[11px] text-white/90" },
           pageUrl ? `🔒 ${pageUrl}` : host))),
-    h("div", { className: "biz-live-frame bg-black" },
+    h("div", { className: "biz-live-frame biz-live-frame--browser bg-black" },
       h("img", {
         src: screenshot,
         alt: "Screenshot of Biz Computer",
@@ -69,7 +92,6 @@ export default function LiveVideo({
   streamId,
   jobId,
   liveFrameUrl,
-  fallbackScreenshot,
   steps = [],
   onStreamEnded,
   agentState = null,
@@ -116,9 +138,19 @@ export default function LiveVideo({
     let pollInFlight = false;
     let streamEnded = false;
     let lastReportedError = "";
+    let hasFrame = false;
+    let frameSeq = 0;
+    let drawnSeq = 0;
+    let stateRef = "connecting";
+    let staleTimer = null;
+    const setStateOnce = (next) => {
+      if (stateRef === next) return;
+      stateRef = next;
+      setConnectionState(next);
+    };
     console.info("[Biz Computer] Connecting live viewer.", { streamId, jobId, liveFrameUrl });
     const reportError = (reason) => {
-      setConnectionError(reason);
+      setConnectionError((current) => (current === reason ? current : reason));
       if (reason !== lastReportedError) {
         console.warn("[Biz Computer] Live video connection issue.", { streamId, jobId, liveFrameUrl, reason });
         lastReportedError = reason;
@@ -134,26 +166,43 @@ export default function LiveVideo({
     };
     const resetFrameTimeout = () => {
       clearFrameTimeout();
+      clearTimeout(staleTimer);
+      staleTimer = null;
+      // Short gap: poll silently, keep the last frame fully visible.
       frameTimeout = setTimeout(() => {
-        if (active) {
-          setConnectionState("failed");
-          reportError(getLiveVideoNoFrameError(streamId, jobId, liveFrameUrl));
-          startPolling();
-        }
+        if (active && !streamEnded) startPolling();
       }, LIVE_VIDEO_FRAME_TIMEOUT_MS);
+      // Long gap: only now say reconnecting (in the status bar below
+      // the frame, never as an overlay covering the browser).
+      staleTimer = setTimeout(() => {
+        if (!active || streamEnded) return;
+        setStateOnce(hasFrame ? "reconnecting" : "failed");
+        if (!hasFrame) reportError(getLiveVideoNoFrameError(streamId, jobId, liveFrameUrl));
+        startPolling();
+      }, LIVE_VIDEO_STALE_MS);
     };
     const drawFrame = async (image, { fromPolling = false } = {}) => {
+      const seq = ++frameSeq;
       const bitmap = await createImageBitmap(image);
       try {
-        if (!active) return;
+        // Drop out-of-order decodes: an older frame landing after a
+        // newer one reads as the page shaking backwards.
+        if (!active || seq < drawnSeq) return;
         const canvas = canvasRef.current;
         const context = canvas?.getContext("2d");
         if (canvas && context) {
-          if (canvas.width !== bitmap.width) canvas.width = bitmap.width;
-          if (canvas.height !== bitmap.height) canvas.height = bitmap.height;
-          context.drawImage(bitmap, 0, 0);
-          setConnectionState("live");
-          setConnectionError("");
+          drawnSeq = seq;
+          hasFrame = true;
+          const rect = fitFrameRect(canvas.width, canvas.height, bitmap.width, bitmap.height);
+          if (rect.x > 0 || rect.y > 0) {
+            context.fillStyle = "#000";
+            context.fillRect(0, 0, canvas.width, canvas.height);
+          }
+          context.drawImage(bitmap, rect.x, rect.y, rect.width, rect.height);
+          // State setters only on real change: per-frame setState
+          // re-rendered the whole Chrome chrome at frame rate.
+          setStateOnce("live");
+          setConnectionError((current) => (current ? "" : current));
           lastReportedError = "";
           resetFrameTimeout();
           if (!fromPolling) stopPolling();
@@ -169,8 +218,8 @@ export default function LiveVideo({
         const frame = await fetchBizBrowserFrame(streamId, api.computer.liveFrame, liveFrameUrl, jobId);
         if (frame) await drawFrame(frame, { fromPolling: true });
       } catch (error) {
-        if (active && !streamEnded) {
-          setConnectionState("failed");
+        if (active && !streamEnded && !hasFrame) {
+          setStateOnce("failed");
           reportError(error.message || "The frame polling request failed.");
         }
       } finally {
@@ -185,11 +234,11 @@ export default function LiveVideo({
 
     const connect = () => {
       if (!active) return;
-      setConnectionState("connecting");
+      setStateOnce(hasFrame ? "reconnecting" : "connecting");
       try {
         socket = new WebSocket(getLiveVideoUrl(streamId, jobId));
       } catch (error) {
-        setConnectionState("failed");
+        setStateOnce(hasFrame ? "reconnecting" : "failed");
         reportError(error.message || "The live video WebSocket could not be opened.");
         startPolling();
         retryTimer = setTimeout(connect, 1_000);
@@ -208,12 +257,13 @@ export default function LiveVideo({
             if (message.type === "stream_ended") {
               streamEnded = true;
               clearFrameTimeout();
+              clearTimeout(staleTimer);
               stopPolling();
-              setConnectionState("ended");
+              setStateOnce("ended");
               onStreamEnded?.();
             }
           } catch {
-            setConnectionState("failed");
+            if (!hasFrame) setStateOnce("failed");
             reportError("The live video server sent an unreadable status message.");
             startPolling();
           }
@@ -223,7 +273,7 @@ export default function LiveVideo({
         try {
           await drawFrame(event.data);
         } catch (error) {
-          setConnectionState("failed");
+          if (!hasFrame) setStateOnce("failed");
           reportError(error.message || "A live video frame could not be decoded.");
           startPolling();
         }
@@ -231,7 +281,7 @@ export default function LiveVideo({
       socket.onerror = () => {
         if (active) {
           clearFrameTimeout();
-          setConnectionState("failed");
+          setStateOnce(hasFrame ? "reconnecting" : "failed");
           reportError("The live video WebSocket connection failed; checking the polling endpoint.");
           startPolling();
         }
@@ -239,7 +289,7 @@ export default function LiveVideo({
       socket.onclose = (event) => {
         if (!active || streamEnded) return;
         clearFrameTimeout();
-        setConnectionState("reconnecting");
+        setStateOnce(hasFrame ? "reconnecting" : "connecting");
         reportError(`The live video WebSocket closed (code ${event.code}${event.reason ? `: ${event.reason}` : ""}).`);
         startPolling();
         retryTimer = setTimeout(connect, 1_000);
@@ -251,6 +301,7 @@ export default function LiveVideo({
       active = false;
       clearTimeout(retryTimer);
       clearTimeout(frameTimeout);
+      clearTimeout(staleTimer);
       stopPolling();
       socket?.close();
     };
@@ -261,22 +312,29 @@ export default function LiveVideo({
     setRetryVersion((current) => current + 1);
   }, []);
 
-  const fallbackVisible = connectionState === "failed" || connectionState === "reconnecting";
   const isLive = connectionState === "live";
-  const fallback = fallbackVisible && h(
+  // Nothing ever covers the browser frame: no caption pill, no dimmed
+  // fallback overlay, no ended badge inside the frame. Status text
+  // lives in one reserved-height bar BELOW the frame, so step changes
+  // and reconnects cannot shake, dim, or hide the page being watched.
+  const statusText = connectionState === "ended"
+    ? "Live session ended"
+    : connectionState === "failed"
+      ? (connectionError || "Live video unavailable.")
+      : connectionState === "reconnecting"
+        ? "Reconnecting to the live view…"
+        : currentAction || (steps?.length > 0 ? steps[steps.length - 1] : "");
+  const statusBar = h(
     "div",
-    { className: "absolute inset-0 flex flex-col items-center justify-center gap-2 bg-black/80 p-3 text-center text-xs text-white" },
-    fallbackScreenshot && h("img", {
-      src: fallbackScreenshot,
-      alt: "Fallback screenshot of Biz Computer",
-      className: "absolute inset-0 h-full w-full object-contain opacity-60",
-    }),
-    h("p", null, "Live video unavailable, showing screenshot."),
-    connectionError && h("p", { role: "status", className: "max-w-full break-words opacity-80" }, connectionError),
-    streamId && h("button", {
+    { className: "biz-live-status flex h-8 items-center gap-2 border-t border-border/70 px-3" },
+    h("p", {
+      className: "min-w-0 flex-1 truncate text-[11px] font-medium leading-4 text-muted-foreground",
+      role: "status",
+    }, statusText || "\u00a0"),
+    connectionState === "failed" && streamId && h("button", {
       type: "button",
       onClick: retryLive,
-      className: "rounded-md border border-white/40 px-3 py-1.5 hover:bg-white/10",
+      className: "shrink-0 rounded-md border border-border px-2.5 py-1 text-[11px] font-medium",
     }, "Retry Live"),
   );
 
@@ -301,11 +359,11 @@ export default function LiveVideo({
     ),
     h(
       "div",
-      { className: "biz-live-frame bg-black" },
+      { className: "biz-live-frame biz-live-frame--browser bg-black" },
       h("canvas", {
         ref: canvasRef,
-        width: 800,
-        height: 600,
+        width: LIVE_VIDEO_CANVAS_WIDTH,
+        height: LIVE_VIDEO_CANVAS_HEIGHT,
         "aria-label": mode === "takeover" ? "Biz Computer live video — tap to click" : "Biz Computer live video",
         className: `absolute inset-0 block h-full w-full object-contain ${mode === "takeover" ? "cursor-pointer" : ""}`,
         onClick: mode === "takeover" ? (event) => {
@@ -316,28 +374,11 @@ export default function LiveVideo({
           });
         } : undefined,
       }),
-      fallback,
-      // Caption space is always reserved; text swaps via opacity so
-      // step changes never reflow the frame or the chat around it.
-      h(
-        "p",
-        {
-          className: `biz-live-caption absolute bottom-2 left-2 max-w-[92%] truncate rounded-full bg-black/75 px-3 text-[11px] font-medium leading-7 text-white transition-opacity duration-150 ${(currentAction || steps?.length > 0) && connectionState !== "ended" ? "opacity-100" : "opacity-0"}`,
-          role: "status",
-          "aria-hidden": !((currentAction || steps?.length > 0) && connectionState !== "ended"),
-        },
-        currentAction || (steps?.length > 0 ? steps[steps.length - 1] : "\u00a0"),
-      ),
-      connectionState === "ended" && h(
-        "p",
-        { className: "absolute bottom-2 right-2 rounded bg-black/70 px-2 py-1 text-[10px] text-white" },
-        "Live session ended",
-      ),
     ),
+    statusBar,
     agentState && connectionState !== "ended" && h(
       "div",
-      { className: "space-y-2 border-t border-border/70 px-3 py-2" },
-      h("p", { className: "h-4 truncate text-[11px] font-medium leading-4", role: "status" }, currentAction || "\u00a0"),
+      { className: "space-y-2 px-3 py-2" },
       mode === "paused_approval" && pendingAction && h(
         "div",
         { className: "rounded-lg border border-amber-400/40 bg-amber-400/10 px-3 py-2 text-[11px]" },
@@ -440,7 +481,7 @@ export function BizBrowserPreview({
 }) {
   if (streamId && streamOpen && jobId && !liveStreamUnavailable) {
     return h(LiveVideo, {
-      streamId, jobId, liveFrameUrl, fallbackScreenshot, steps, onStreamEnded,
+      streamId, jobId, liveFrameUrl, steps, onStreamEnded,
       agentState, pendingAction, currentAction, currentUrl,
     });
   }
@@ -453,7 +494,7 @@ export function BizBrowserPreview({
     "section",
     { "aria-label": "Biz Computer screenshot", className: "mt-4 overflow-hidden rounded-xl border border-primary/25 bg-card/80" },
     h("div", { className: "bg-[#35363a] px-3 py-2 text-[11px] text-white/90 truncate" }, currentUrl ? `🔒 ${currentUrl}` : "Biz Computer"),
-    fallbackScreenshot && h("div", { className: "biz-live-frame bg-black" },
+    fallbackScreenshot && h("div", { className: "biz-live-frame biz-live-frame--browser bg-black" },
       h("img", {
         src: fallbackScreenshot,
         alt: "Screenshot of Biz Computer",

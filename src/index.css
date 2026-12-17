@@ -442,7 +442,11 @@ button, a, summary { -webkit-tap-highlight-color: transparent; }
 }
 .biz-live-frame > canvas,
 .biz-live-frame > img { will-change: opacity; }
-.biz-live-caption { height: 28px; }
+/* Browser frames are the 1280x800 viewport: exact 8/5 shape, no
+   letterbox bars, nothing overlaid inside the frame. */
+.biz-live-frame--browser { aspect-ratio: 8 / 5; }
+/* Status/action text sits below the frame in reserved height. */
+.biz-live-status { min-height: 32px; }
 
 /* Biz Browser results surface: typing caret + cursor replay. */
 .biz-browser-caret { display:inline-block; width:2px; height:1em; margin-left:2px; vertical-align:-2px; background:hsl(var(--primary)); animation:biz-caret-blink 1s steps(1) infinite; }

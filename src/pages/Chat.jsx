@@ -56,6 +56,7 @@ export default function Chat() {
   // frames must never yank the user's position (the shaking bug).
   const pinnedRef = useRef(true);
   const lastScrollTopRef = useRef(0);
+  const lastScrollHeightRef = useRef(0);
   const touchStartYRef = useRef(null);
   const prevMessageCountRef = useRef(0);
   const replyRenderFrameRef = useRef(null);
@@ -368,6 +369,9 @@ export default function Chat() {
     scrollFrameRef.current = window.requestAnimationFrame(() => {
       scrollFrameRef.current = null;
       if (!pinnedRef.current) return;
+      lastScrollHeightRef.current = el.scrollHeight;
+      if (behavior === "auto" &&
+          el.scrollHeight - el.scrollTop - el.clientHeight < 2) return;
       el.scrollTo({ top: el.scrollHeight, behavior });
       lastScrollTopRef.current = el.scrollTop;
     });
@@ -414,9 +418,13 @@ export default function Chat() {
       setShowJump(shouldShowJump({ pinned: false, metrics }));
       return undefined;
     }
-    // Pinned: follow instantly during work/typing (no smooth-scroll
-    // animation for progress polls to fight over); smooth only for a
+    // Pinned: follow only when content height actually changed.
+    // Progress polls replace the progress object ~4x/sec while Biz
+    // searches; scrolling on every poll shook the live Chrome view
+    // under the owner even when nothing had grown. Smooth only for a
     // fresh message landing while idle.
+    const heightChanged = el.scrollHeight !== lastScrollHeightRef.current;
+    if (!heightChanged && !grew) return undefined;
     pinToBottom(grew && !sending && !replyTyping && messages.length > 1 ? "smooth" : "auto");
     return undefined;
   }, [messages, replyTyping, sending, loading, jobSteps, jobProgress, bizBrowserProgress, pinToBottom]);
@@ -1035,7 +1043,7 @@ export default function Chat() {
             className="biz-chat-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain"
           >
             <div className="mx-auto w-full biz-scroll-room max-w-3xl px-4 pt-5 sm:px-8 sm:pt-9">
-              <div className="biz-presence-row sticky top-0 z-10 -mt-2 mb-7 bg-background/85 py-3 backdrop-blur" role="status" aria-label={bizWorking ? "Biz is typing" : "Biz is here"}>
+              <div className="biz-presence-row -mt-2 mb-7 py-3" role="status" aria-label={bizWorking ? "Biz is typing" : "Biz is here"}>
                 <BizTypingAvatar active={bizWorking} className="biz-presence-avatar" />
                 <div className="min-w-0">
                   <p className="text-[15px] font-semibold leading-tight text-foreground">Biz</p>
@@ -1068,7 +1076,7 @@ export default function Chat() {
                 />
               )}
               {/* Persistent avatar lifecycle: idle -> ask -> typing -> answer -> idle
-                  in the same sticky presence row above. Only the progress text
+                  in the same presence row above. Only the progress text
                   appears/disappears here; Biz himself never unmounts. */}
               {!loading && (activeJobId || sending) && !bizBrowserProgress && (
                 <div className="mt-6">
@@ -1133,12 +1141,14 @@ export default function Chat() {
 
           <div className="shrink-0 bg-gradient-to-t from-background via-background to-background/0">
             <div className="mx-auto w-full max-w-3xl px-4 pb-[var(--biz-composer-bottom)] pt-2.5 sm:px-8">
-              {showJump && (
-                <div className="flex h-11 shrink-0 items-center justify-center pb-2">
-                  <button type="button" onClick={() => pinToBottom("smooth")} className="biz-jump-pill">
-                    <ArrowDown className="h-3.5 w-3.5" strokeWidth={2.2} />
-                    {bizWorking ? "Jump to live" : "Jump to latest"}
-                  </button>
+              {(bizWorking || showJump) && (
+                <div className="flex h-11 shrink-0 items-center justify-center pb-2" aria-hidden={!showJump}>
+                  {showJump && (
+                    <button type="button" onClick={() => pinToBottom("smooth")} className="biz-jump-pill">
+                      <ArrowDown className="h-3.5 w-3.5" strokeWidth={2.2} />
+                      {bizWorking ? "Jump to live" : "Jump to latest"}
+                    </button>
+                  )}
                 </div>
               )}
               {clarificationQuestions.length > 0 && !sending && (

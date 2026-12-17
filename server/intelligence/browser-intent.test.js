@@ -81,3 +81,20 @@ test('generalisation: any query/action on a known site routes, no keyword depend
   assert.equal(follow.topic, 'youtube')
   assert.match(follow.goal, /alphatekx/)
 })
+
+// Slice A: repeating the same prompt after praise/thank-you must route
+// to a fresh live browse again — history (including the previous
+// answer) must never turn it into a text-only reply from memory.
+test('same prompt repeated after thank-you still routes to live browse', () => {
+  const history = [
+    { role: 'user', content: 'open youtube search mr beast' },
+    { role: 'assistant', content: 'Found MrBeast on YouTube: 400M subscribers.' },
+    { role: 'user', content: 'You tried' },
+    { role: 'assistant', content: 'Thank you! What would you like me to do next?' },
+  ]
+  const first = parseNaturalBrowserRequest('open youtube search mr beast')
+  const repeat = parseNaturalBrowserRequest('open youtube search mr beast', { history })
+  assert.deepEqual(repeat, first)
+  assert.equal(repeat.action, 'task')
+  assert.match(repeat.goal, /search for mr beast/)
+})

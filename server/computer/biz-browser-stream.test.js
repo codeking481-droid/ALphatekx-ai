@@ -141,3 +141,56 @@ test('Biz Browser publisher exposes its producer endpoint when the API connectio
     publisher.close()
   }
 })
+
+// Slice A: a viewer joining after frames were published (fast recipe
+// replay / static page) immediately receives the latest frame instead
+// of a black frame that later flickers into the fallback overlay.
+test('late-joining viewer immediately receives the latest frame', async () => {
+  const server = createServer()
+  const streamServer = attachBizBrowserStreamServer(server, {
+    secret,
+    allowedOrigins: ['https://biz.test'],
+    authorizeViewer: async () => 'user-1',
+  })
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  const apiUrl = `http://127.0.0.1:${server.address().port}`
+  let publisher
+  let viewer
+  try {
+    publisher = await createBizBrowserFramePublisher({
+      userId: 'user-1', jobId: 'job-1', secret,
+      streamId: '123e4567-e89b-42d3-a456-426614174002', apiUrl,
+    })
+    await new Promise((resolve) => {
+      const check = setInterval(() => {
+        if (publisher.connected) { clearInterval(check); resolve() }
+      }, 10)
+    })
+    // Frame published BEFORE any viewer joins; page then goes static.
+    const frame = Buffer.from([0xff, 0xd8, 0x42, 0xff, 0xd9])
+    publisher.sendFrame(frame)
+    await new Promise((resolve) => setTimeout(resolve, 150))
+
+    const viewerUrl = new URL(`/api/computer/live/${publisher.streamId}?role=viewer&jobId=job-1`, apiUrl)
+    viewerUrl.protocol = 'ws:'
+    viewer = new WebSocket(viewerUrl, {
+      origin: 'https://biz.test',
+      headers: { cookie: 'biz_session=valid' },
+    })
+    const received = await new Promise((resolve, reject) => {
+      const timeout = setTimeout(() => reject(new Error('late viewer got no frame')), 2_000)
+      viewer.on('message', (data, isBinary) => {
+        if (!isBinary) return
+        clearTimeout(timeout)
+        resolve(data)
+      })
+    })
+    assert.deepEqual(received, frame)
+  } finally {
+    publisher?.close()
+    viewer?.close()
+    streamServer.close()
+    await new Promise((resolve) => server.close(resolve))
+  }
+})
