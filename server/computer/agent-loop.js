@@ -467,6 +467,12 @@ export async function runAgentLoop({
   const startedAt = Date.now()
   const history = []
   const steps = []
+  // Verified executed actions with element descriptors, for the browser
+  // recipe cache (Slice 2). Recording only; caching policy lives in
+  // browser-recipes.js. Sensitive values are never recorded as text.
+  const recipeSteps = []
+  let initialUrl = ''
+  let redirected = false
   const failures = new Map() // "action:index" -> unverified count; banned at 2
   const rejectedKeys = new Set()
   const banned = () => [...failures.entries()].filter(([, count]) => count >= 2).map(([key]) => key)
@@ -504,12 +510,14 @@ export async function runAgentLoop({
 
     const redirect = control.consumeRedirect()
     if (redirect) {
+      redirected = true
       currentGoal = redirect
       steps.push(`Owner redirected: ${redirect}`)
       await emit(`Redirected: ${redirect}`)
     }
 
     const observation = await extractObservation(page)
+    if (!initialUrl) initialUrl = observation.url || ''
     let action = null
     try {
       const reply = await planner(buildPlannerMessages({ goal: currentGoal, observation, history, redirect, banned: banned() }), { signal })
@@ -539,7 +547,7 @@ export async function runAgentLoop({
       const verified = !action.expectedText ||
         observation.text.toLowerCase().includes(action.expectedText.toLowerCase())
       steps.push(verified ? 'Goal verified on the page' : 'Goal claimed but not verified on the page')
-      return finish(verified ? 'done' : 'unverified_done', action.text, { verified })
+      return finish(verified ? 'done' : 'unverified_done', action.text, { verified, doneExpectedText: action.expectedText || '' })
     }
     if (action.action === 'ask_user') {
       return finish('needs_user', action.text)
@@ -618,6 +626,25 @@ export async function runAgentLoop({
       failures.set(key, (failures.get(key) || 0) + 1)
     }
     history.push({ action: action.action, label: element?.name, verified, note: verified ? '' : 'no visible change' })
+    recipeSteps.push({
+      action: action.action,
+      ...(action.text !== undefined && !element?.sensitive ? { text: action.text } : {}),
+      ...(action.submit ? { submit: true } : {}),
+      ...(action.key ? { key: action.key } : {}),
+      ...(action.direction ? { direction: action.direction } : {}),
+      ...(action.url ? { url: action.url } : {}),
+      ...(action.expectedText ? { expectedText: action.expectedText } : {}),
+      consequential: isConsequentialAction(action, element),
+      verified,
+      element: element ? {
+        kind: element.kind || element.role || '',
+        role: element.role || '',
+        tag: element.tag || '',
+        name: element.name || '',
+        selector: element.selector || '',
+        sensitive: Boolean(element.sensitive),
+      } : null,
+    })
     await emit(verified ? `Verified: ${description}` : `No visible change after: ${description}. Re-observing.`, {
       current_url: after.url,
     })
@@ -636,6 +663,10 @@ export async function runAgentLoop({
       history: [...history],
       stepsTaken: history.length,
       verified: extra.verified ?? state === 'done',
+      recipeSteps: [...recipeSteps],
+      initialUrl,
+      redirected,
+      doneExpectedText: extra.doneExpectedText || '',
       elapsedMs: Date.now() - startedAt,
     }
   }
@@ -652,7 +683,7 @@ function describeAction(action, element) {
   return action.action
 }
 
-function verifyStep({ action, before, after }) {
+export function verifyStep({ action, before, after }) {
   if (action.expectedText) {
     return after.text.toLowerCase().includes(action.expectedText.toLowerCase()) ||
       after.elements.some((element) => element.name.toLowerCase().includes(action.expectedText.toLowerCase()))
@@ -677,13 +708,13 @@ function verifyStep({ action, before, after }) {
   return after.url !== before.url || after.text !== before.text
 }
 
-async function executeAction(page, action, element, { showCursor, navigate }) {
+export async function executeAction(page, action, element, { showCursor, navigate, cursorDelayMs = 520, typeDelayMs = 80 }) {
   if (action.action === 'select') {
     await showCursor(page, element.x, element.y).catch(() => {})
     if (typeof page.mouse?.move === 'function') {
       await page.mouse.move(element.x, element.y, { steps: 10 }).catch(() => {})
     }
-    await sleep(520)
+    await sleep(cursorDelayMs)
     await showCursor(page, element.x, element.y, { pulse: true }).catch(() => {})
     if (!element.selector || typeof page.selectOption !== 'function') {
       throw new Error('Dropdown has no stable selector to select from.')
@@ -700,7 +731,7 @@ async function executeAction(page, action, element, { showCursor, navigate }) {
     if (typeof page.mouse?.move === 'function') {
       await page.mouse.move(element.x, element.y, { steps: 10 }).catch(() => {})
     }
-    await sleep(520)
+    await sleep(cursorDelayMs)
     await showCursor(page, element.x, element.y, { pulse: true }).catch(() => {})
     if (action.action === 'type' && element.selector && typeof page.focus === 'function') {
       // Focus beats coordinate click when an overlay covers the field.
@@ -715,7 +746,7 @@ async function executeAction(page, action, element, { showCursor, navigate }) {
         await page.keyboard.press('Control+A').catch(() => {})
         await page.keyboard.press('Backspace').catch(() => {})
       }
-      await page.keyboard.type(action.text, { delay: 80 })
+      await page.keyboard.type(action.text, { delay: typeDelayMs })
       if (action.submit) await page.keyboard.press('Enter')
     }
     return
@@ -730,7 +761,7 @@ async function executeAction(page, action, element, { showCursor, navigate }) {
   throw new Error(`Unsupported agent action: ${action.action}`)
 }
 
-async function executeTakeoverInput(page, item, showCursor) {
+export async function executeTakeoverInput(page, item, showCursor) {
   const viewport = typeof page.viewportSize === 'function' ? page.viewportSize() : null
   const width = viewport?.width || 800
   const height = viewport?.height || 600

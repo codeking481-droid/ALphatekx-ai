@@ -272,3 +272,13 @@ test('workflow condition-skip migration only widens the step status check', asyn
   assert.match(migration, /ADD CONSTRAINT workflow_step_runs_status_check/)
   assert.doesNotMatch(migration, /\bDROP\s+(?:TABLE|COLUMN)|\bDELETE\s+FROM|\bTRUNCATE\b/i)
 })
+
+test('browser recipes migration is per-user, parameterized, additive', async () => {
+  const migration = await readFile(new URL('./032_browser_recipes.sql', import.meta.url), 'utf8')
+  assert.match(migration, /CREATE TABLE IF NOT EXISTS browser_recipes/)
+  assert.match(migration, /user_id TEXT NOT NULL REFERENCES "user"\("id"\) ON DELETE CASCADE/)
+  assert.match(migration, /UNIQUE \(user_id, site_host, start_path, intent_template\)/)
+  assert.match(migration, /steps JSONB NOT NULL/)
+  assert.match(migration, /CHECK \(status IN \('active', 'invalid'\)\)/)
+  assert.doesNotMatch(migration, /\bDROP\s+(?:TABLE|COLUMN)|\bDELETE\s+FROM|\bTRUNCATE\b/i)
+})

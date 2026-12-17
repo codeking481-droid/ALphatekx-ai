@@ -11,7 +11,8 @@ import {
   selectBizBrowserSearchResult,
   showBizCursor,
 } from '../computer/biz-browser.js'
-import { createAgentControl, extractObservation, runAgentLoop } from '../computer/agent-loop.js'
+import { createAgentControl, extractObservation } from '../computer/agent-loop.js'
+import { createRecipeStore, runBrowserTaskWithRecipes } from '../computer/browser-recipes.js'
 import { invokeWithProviderFallback } from '../intelligence/error-recovery.js'
 import { selectProvider } from '../intelligence/provider-selector.js'
 import { providerRegistry } from '../providers/registry.js'
@@ -357,10 +358,16 @@ async function executeAgentTask({ input, userId, database, signal, onProgress, j
       )
       return completion.result.text
     })
-    const result = await runAgentLoop({
+    // Recipe-first: a saved per-user recipe replays deterministically
+    // before any model call; stale recipes self-heal through the agent
+    // loop and are updated/invalidated. No database handle = plain loop.
+    const result = await runBrowserTaskWithRecipes({
       page: session.page,
       maxSteps: 24,
       goal: input.goal,
+      startUrl,
+      userId,
+      store: options.recipeStore ?? (database?.query ? createRecipeStore(database) : null),
       planner,
       control,
       signal,
@@ -397,6 +404,7 @@ async function executeAgentTask({ input, userId, database, signal, onProgress, j
         steps_taken: result.stepsTaken,
         elapsed_ms: result.elapsedMs,
         answer: result.answer,
+        ...(result.recipe ? { recipe: result.recipe } : {}),
       },
     }
   } finally {
