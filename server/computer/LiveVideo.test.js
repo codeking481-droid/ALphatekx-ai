@@ -131,10 +131,12 @@ test('BizBrowserPreview replaces an ended stream with its screenshot', () => {
 
 test('BizBrowserScreenshot renders the persisted final screenshot', () => {
   const screenshot = 'data:image/jpeg;base64,/9j/2Q=='
-  const markup = renderToStaticMarkup(React.createElement(BizBrowserScreenshot, { screenshot }))
+  const markup = renderToStaticMarkup(React.createElement(BizBrowserScreenshot, { screenshot, pageUrl: 'https://en.wikipedia.org/wiki/Python', pageTitle: 'Python' }))
 
   assert.match(markup, /src="data:image\/jpeg;base64,\/9j\/2Q=="/)
   assert.match(markup, /alt="Screenshot of Biz Computer"/)
+  assert.match(markup, /Python/)
+  assert.match(markup, /en\.wikipedia\.org\/wiki\/Python/)
 })
 
 test('LiveVideo polling fetches private JPEG frames without caching', async () => {

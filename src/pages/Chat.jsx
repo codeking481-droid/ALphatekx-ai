@@ -1129,20 +1129,18 @@ export default function Chat() {
               )}
             </div>
           </div>
-          {showJump && (
-            <button
-              type="button"
-              onClick={() => pinToBottom("smooth")}
-              className="absolute bottom-4 left-1/2 z-20 flex -translate-x-1/2 items-center gap-1.5 rounded-full border border-primary/40 bg-background/95 px-3.5 py-2 text-[12px] font-semibold text-primary shadow-lg backdrop-blur transition-transform active:scale-95"
-            >
-              <ArrowDown className="h-3.5 w-3.5" strokeWidth={2.2} />
-              {bizWorking ? "Jump to live" : "Jump to latest"}
-            </button>
-          )}
           </div>
 
           <div className="shrink-0 bg-gradient-to-t from-background via-background to-background/0">
             <div className="mx-auto w-full max-w-3xl px-4 pb-[var(--biz-composer-bottom)] pt-2.5 sm:px-8">
+              {showJump && (
+                <div className="flex h-11 shrink-0 items-center justify-center pb-2">
+                  <button type="button" onClick={() => pinToBottom("smooth")} className="biz-jump-pill">
+                    <ArrowDown className="h-3.5 w-3.5" strokeWidth={2.2} />
+                    {bizWorking ? "Jump to live" : "Jump to latest"}
+                  </button>
+                </div>
+              )}
               {clarificationQuestions.length > 0 && !sending && (
                 <QuestionCard
                   key={latestAssistant.id}

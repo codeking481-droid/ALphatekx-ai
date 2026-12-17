@@ -195,7 +195,7 @@ export default function MessageItem({ message, onApprovalDecision, onApprovalEdi
         )}
         {message.isTyping && <span className="reply-typing-cursor" aria-hidden="true">|</span>}
         <BrowserResultCards presentation={message.presentation} />
-        <BizBrowserScreenshot screenshot={message.screenshot} />
+        <BizBrowserScreenshot screenshot={message.screenshot} pageUrl={message.presentation?.pageUrl || ""} pageTitle={message.presentation?.pageTitle || ""} />
         {message.approval && (
           <InlineApprovalCard
             approval={message.approval}

@@ -465,18 +465,16 @@ export default function GuestChat() {
 
         </section>
       </div>
-      {showJump && (
-        <button
-          type="button"
-          onClick={() => pinToBottom('smooth')}
-          className="absolute bottom-4 left-1/2 z-20 -translate-x-1/2 rounded-full border border-primary/40 bg-background/95 px-3.5 py-2 text-[12px] font-semibold text-primary shadow-lg backdrop-blur transition-transform active:scale-95"
-        >
-          {busy ? 'Jump to live' : 'Jump to latest'}
-        </button>
-      )}
       </div>
       <div className="shrink-0 px-4 pb-[var(--biz-composer-bottom)] pt-3 sm:px-6">
         <div className="mx-auto w-full max-w-3xl">
+          {showJump && (
+            <div className="flex h-11 shrink-0 items-center justify-center pb-2">
+              <button type="button" onClick={() => pinToBottom('smooth')} className="biz-jump-pill">
+                {busy ? 'Jump to live' : 'Jump to latest'}
+              </button>
+            </div>
+          )}
           {!messages.length && (
             <button type="button" onClick={() => setDraft(examplePrompt)} className="mb-2.5 ml-1 max-w-full rounded-full bg-primary/5 px-3 py-2 text-left text-[11px] leading-4 text-primary hover:bg-primary/10 sm:ml-2 sm:px-3.5 sm:text-sm sm:leading-5">
               Try the full motion + LinkedIn + muse.ai task

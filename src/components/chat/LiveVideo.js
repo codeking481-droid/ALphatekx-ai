@@ -42,14 +42,27 @@ export function mergeBizBrowserProgress(current, update) {
   return merged;
 }
 
-export function BizBrowserScreenshot({ screenshot }) {
+export function BizBrowserScreenshot({ screenshot, pageUrl = "", pageTitle = "" }) {
   if (!screenshot) return null;
-  return h("div", { className: "biz-live-frame mt-4 overflow-hidden rounded-xl border border-primary/25 bg-black" },
-    h("img", {
-      src: screenshot,
-      alt: "Screenshot of Biz Computer",
-      className: "absolute inset-0 h-full w-full object-contain",
-    }));
+  let host = "Biz Computer";
+  try { host = new URL(pageUrl).hostname; } catch { /* keep default */ }
+  return h("section", { "aria-label": "Biz Browser page", className: "mt-4 overflow-hidden rounded-xl border border-primary/25 bg-card/80" },
+    h("div", { className: "bg-[#202124] px-2.5 pt-2" },
+      h("div", { className: "flex h-8 items-end gap-2 overflow-hidden" },
+        h("div", { className: "flex min-w-0 max-w-[70%] items-center gap-2 rounded-t-lg bg-[#35363a] px-3 py-1.5 text-[11px] text-white" },
+          h("span", { className: "h-2 w-2 shrink-0 rounded-full bg-primary" }),
+          h("span", { className: "truncate" }, pageTitle || host),
+          h("span", { className: "shrink-0 text-white/60" }, "×"))),
+      h("div", { className: "flex h-9 items-center gap-2 overflow-hidden bg-[#35363a] px-2.5" },
+        h("span", { className: "text-white/60 text-xs" }, "‹ › ⟳"),
+        h("div", { className: "min-w-0 flex-1 truncate rounded-full bg-[#202124] px-3 py-1 text-[11px] text-white/90" },
+          pageUrl ? `🔒 ${pageUrl}` : host))),
+    h("div", { className: "biz-live-frame bg-black" },
+      h("img", {
+        src: screenshot,
+        alt: "Screenshot of Biz Computer",
+        className: "absolute inset-0 h-full w-full object-contain",
+      })));
 }
 
 export default function LiveVideo({

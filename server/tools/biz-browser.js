@@ -29,11 +29,27 @@ export const DAEMON_OFFLINE_NOTICE =
 export const SEARCH_FALLBACK_NOTICE =
   'The Playwright browser could not open the page, so I used web search instead. These are search results, not an opened page, and no screenshot was captured.'
 
+
+const CONSEQUENTIAL_GOAL = /\b(?:submit|send|post|publish|delete|remove|pay|buy|purchase|checkout|log\s*in|sign\s*in|sign\s*up|upload|book|order|subscribe|unsubscribe|like|follow|comment|message|email|apply|register|confirm|approve|accept)\b/i
+const READ_ONLY_GOAL = /\b(?:search|open|find|read|report|check|view|look|browse|visit|inspect|show|tell|list|compare|scroll|watch|get|fetch|see)\b/i
+
+export function bizBrowserRequiresApproval(input) {
+  const action = input?.action || 'open'
+  if (['open', 'scroll', 'screenshot'].includes(action)) return false
+  if (action === 'task') {
+    const goal = String(input?.goal || '')
+    if (CONSEQUENTIAL_GOAL.test(goal)) return true
+    return !READ_ONLY_GOAL.test(goal)
+  }
+  // click/type can submit, send, or change state on the page.
+  return true
+}
+
 export function registerBizBrowserTool(options = {}) {
   return registerTool({
     id: 'biz_browser_browse',
     name: 'Browse with Biz Computer',
-    description: 'Use for requests to open, visit, browse, or inspect a public website, including current prices, pricing plans, features, news, or other live page details. Open a supplied public HTTPS URL directly, search for a site by name, or click, type, scroll, and capture a screenshot on the last-opened page. For multi-step goals on a site (search for X and open the result, find Y on this site, fill the search box and read results), use action "task" with the goal: Biz Computer runs a live observe-act-verify loop the owner can watch, interrupt, redirect, or take over, pausing for approval before consequential actions. Return only the actual visited URL, page title, extracted page text, pricing evidence, and screenshot from the browser. Never answer live site facts from memory. Exact URLs are never searched or replaced by similar-name sites. Browser actions are approval-gated and limited to public HTTPS.',
+    description: 'Use for requests to open, visit, browse, or inspect a public website, including current prices, pricing plans, features, news, or other live page details. Open a supplied public HTTPS URL directly, search for a site by name, or click, type, scroll, and capture a screenshot on the last-opened page. For multi-step goals on a site (search for X and open the result, find Y on this site, fill the search box and read results), use action "task" with the goal: Biz Computer runs a live observe-act-verify loop the owner can watch, interrupt, redirect, or take over, pausing for approval before consequential actions. Return only the actual visited URL, page title, extracted page text, pricing evidence, and screenshot from the browser. Never answer live site facts from memory. Exact URLs are never searched or replaced by similar-name sites. Read-only browsing runs without approval; consequential actions (click/type, submit/send/post/pay/delete/login) are approval-gated, and all browsing is limited to public HTTPS.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -49,7 +65,10 @@ export function registerBizBrowserTool(options = {}) {
       additionalProperties: false,
     },
     permissions: ['tool:approved'],
-    requiresApproval: true,
+    // Approval is per-input: read-only browsing (open/search/report)
+    // runs immediately; click/type and consequential task goals pause.
+    requiresApproval: false,
+    requiresApprovalForInput: async ({ input }) => bizBrowserRequiresApproval(input),
     retrySafe: false,
     timeoutMs: 300_000,
     describeAction: (input) => {
@@ -394,6 +413,9 @@ async function executeAgentTask({ input, userId, database, signal, onProgress, j
     }
     const observation = await extractObservation(session.page)
     const screenshot = await session.screenshot()
+    // A blank/interstitial wall frame is not evidence worth retaining:
+    // partial fallback with no readable page text suppresses it.
+    const screenshotMeaningful = !(result.state === 'partial' && String(observation.text || '').trim().length < 40)
     const evidence = getFreeEvidence(observation.text)
     await sendProgress({
       stage: 'biz_browser',
@@ -404,7 +426,7 @@ async function executeAgentTask({ input, userId, database, signal, onProgress, j
           : `Task ended (${result.state.replaceAll('_', ' ')}): ${result.answer}`,
       ...streamMeta,
       agent_state: result.state,
-      screenshot: `data:image/jpeg;base64,${screenshot.toString('base64')}`,
+      ...(screenshotMeaningful ? { screenshot: `data:image/jpeg;base64,${screenshot.toString('base64')}` } : {}),
       current_url: observation.url,
       steps: result.steps,
     })
@@ -414,6 +436,7 @@ async function executeAgentTask({ input, userId, database, signal, onProgress, j
       title: observation.title || result.fallbackTitle || new URL(observation.url).hostname,
       url: openedFallbackUrl || observation.url,
       screenshot: `data:image/jpeg;base64,${screenshot.toString('base64')}`,
+      screenshot_meaningful: screenshotMeaningful,
       text: [result.answer, '', observation.text].join('\n').slice(0, 12_000),
       free: evidence.status,
       free_evidence: evidence.evidence,

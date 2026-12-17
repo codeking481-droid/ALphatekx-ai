@@ -3341,11 +3341,15 @@ export function buildBrowserPresentation(output, executionReport) {
     status: partial ? 'partial' : 'done',
     verifiedPage: output.verified_page !== false && output.agent?.verified !== false,
     notice: output.fallback_notice || null,
+    pageUrl: typeof output.url === 'string' ? output.url : null,
+    pageTitle: typeof output.title === 'string' ? output.title.slice(0, 200) : null,
     results,
   }
 }
 
 function getBizBrowserScreenshot(result) {
+  if (result?.screenshot_meaningful === false) return null
+  if ((result?.partial || result?.verified_page === false) && result?.wall_kind) return null
   const match = typeof result?.screenshot === 'string'
     ? /^data:image\/(?:jpeg|png);base64,([A-Za-z0-9+/]+={0,2})$/.exec(result.screenshot)
     : null
@@ -3511,14 +3515,14 @@ function renderBizBrowserResult(result, request = '') {
     : 'The browser did not return a screenshot.'
   if (result.partial || result.verified_page === false || result.agent?.verified === false) {
     const cards = buildBrowserPresentation(result, null)?.results || []
-    const lines = cards.map((item, index) =>
-      `${index + 1}. [${item.title.replace(/[\[\]]/g, '')}](${item.url})${item.channel && item.channel !== item.title ? ` — ${item.channel}` : ''}${item.meta ? ` · ${item.meta}` : ''}`)
+    // Cards below carry titles/thumbnails/views — the reply text stays a
+    // concise summary, never a duplicate numbered list of the same results.
     return [
-      'Partial — real results found, but the page was not verified live in Biz Browser.',
+      cards.length
+        ? `Found ${cards.length} real result${cards.length === 1 ? '' : 's'} — tap a card below to open it.`
+        : 'Partial — real results found, but the page was not verified live in Biz Browser.',
       result.fallback_notice || '',
-      lines.length ? lines.join('\n') : (result.agent?.answer || result.text || '').trim().slice(0, 1500),
-      `Opened in the live view: [${result.title || result.url}](${result.url}).`,
-      screenshotProof,
+      cards.length ? '' : (result.agent?.answer || result.text || '').trim().slice(0, 1500),
     ].filter(Boolean).join('\n\n')
   }
   if (result.agent && typeof result.agent.answer === 'string' && result.agent.answer.trim()) {

@@ -407,7 +407,7 @@ button, a, summary { -webkit-tap-highlight-color: transparent; }
   --biz-section-gap: clamp(14px, 3dvh, 28px);
   --biz-composer-bottom: calc(0.85rem + env(safe-area-inset-bottom));
 }
-.biz-scroll-room { padding-bottom: clamp(28px, 6dvh, 56px); }
+.biz-scroll-room { padding-bottom: clamp(48px, 6dvh, 64px); }
 /* Short phones: sidebar must show every item + account, never cut mid-item. */
 @media (max-height: 680px) {
   .biz-sidebar-head { padding-top: 0.65rem; padding-bottom: 0.55rem; }
@@ -425,7 +425,10 @@ button, a, summary { -webkit-tap-highlight-color: transparent; }
 
 /* ---- Scroll-stability foundation: live Chrome never shakes chat ---- */
 /* Browser scroll anchoring must not fight our pinned-follow logic. */
-.biz-chat-scroll { overflow-anchor: none; scroll-behavior: auto; }
+.biz-chat-scroll { overflow-anchor: none; scroll-behavior: auto; scroll-padding-bottom: 24px; }
+/* Jump pill lives in flow above the composer — never an overlay over text. */
+.biz-jump-pill { position: static; display: inline-flex; height: 36px; align-items: center; gap: 6px; padding: 0 14px; border-radius: 9999px; border: 1px solid hsl(var(--primary) / 0.4); background: hsl(var(--background) / 0.95); color: hsl(var(--primary)); font-size: 12px; font-weight: 600; box-shadow: 0 8px 24px rgb(0 0 0 / 0.35); }
+.biz-jump-pill:active { transform: scale(0.95); }
 /* Biz browser viewport is 800x600: reserve exactly that shape before
    the first frame/image decodes, cap height on tall screens. Frames
    swap inside via canvas/opacity — layout height never changes. */

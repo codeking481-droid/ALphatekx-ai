@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import Jimp from 'jimp'
 import { getTool, registerTool } from './registry.js'
-import { registerBizBrowserTool } from './biz-browser.js'
+import { bizBrowserRequiresApproval, registerBizBrowserTool } from './biz-browser.js'
 
 const screenshot = await new Jimp(32, 32, 0x28594aff).getBufferAsync(Jimp.MIME_JPEG)
 
@@ -52,7 +52,8 @@ test('Biz Browser tool includes stream metadata in progress and retains the fina
   })
   try {
     const tool = getTool('biz_browser_browse')
-    assert.equal(tool.requiresApproval, true)
+    assert.equal(tool.requiresApproval, false)
+    assert.equal(await tool.requiresApprovalForInput({ input: { action: 'task', goal: 'search for mr beast, open the most relevant result, and report what you find' } }), false)
     // Open/task has no real page yet: no blank preview clutter.
     assert.equal(await tool.prepareApproval({}), null)
     assert.equal(await tool.prepareApproval({
@@ -247,4 +248,17 @@ test('blocked private URL is not laundered into a search fallback', async () => 
   } finally {
     unregister()
   }
+})
+
+test('read-only browse needs no approval; consequential browser actions do', () => {
+  assert.equal(bizBrowserRequiresApproval({ action: 'open', url: 'https://youtube.com' }), false)
+  assert.equal(bizBrowserRequiresApproval({ action: 'scroll', direction: 'down' }), false)
+  assert.equal(bizBrowserRequiresApproval({ action: 'screenshot' }), false)
+  assert.equal(bizBrowserRequiresApproval({ action: 'task', goal: 'search for mr beast, open the most relevant result, and report what you find' }), false)
+  assert.equal(bizBrowserRequiresApproval({ action: 'task', goal: 'find the pricing and tell me the plans' }), false)
+  assert.equal(bizBrowserRequiresApproval({ action: 'click', target: 'Submit' }), true)
+  assert.equal(bizBrowserRequiresApproval({ action: 'type', target: 'Email', text: 'a@b.c' }), true)
+  assert.equal(bizBrowserRequiresApproval({ action: 'task', goal: 'log in and post this comment' }), true)
+  assert.equal(bizBrowserRequiresApproval({ action: 'task', goal: 'buy the cheapest plan' }), true)
+  assert.equal(bizBrowserRequiresApproval({ action: 'task', goal: 'do the thing' }), true)
 })
