@@ -57,7 +57,8 @@ async function extract(page, kind, arg = {}) {
       return {
         title: document.title, url: location.href, selected,
         firstTitle: first?.title || '',
-        views: /([\d.,]+\s*[KMB]?\s+views)/i.exec(`${first?.meta || ''} ${first?.all || ''}`)?.[1] || '',
+        views: /([\d.,]+\s*[KMB]?\s+views)/i.exec(`${first?.meta || ''} ${first?.all || ''}`)?.[1] ||
+          /([\d.,]+\s*[KMB]?\s+views)/i.exec(links.find((l) => l.href.includes('/watch'))?.aria || '')?.[1] || '',
         text: document.body?.innerText || '',
       }
     }
@@ -105,6 +106,11 @@ const done = (answer, steps) => ({
   state: 'done', verified: true, answer, steps, stepsTaken: steps.length, elapsedMs: 0,
 })
 
+function subscriberEvidence(text) {
+  return /(\d[\d.,]*\s*[KMB]?)\s+subscribers/i.exec(text || '')?.[0] ||
+    (() => { const m = /@\S+\s*[•·]\s*(\d[\d.,]*\s*[KMB]?)\s*[•·]/i.exec(text || ''); return m ? `${m[1]} subscribers` : null })()
+}
+
 export async function runDeterministicStep({ step, session, onProgress = async () => {} }) {
   const plan = parseDeterministicStep(step)
   if (!plan || !session?.page || !session?.navigate) return null
@@ -130,11 +136,11 @@ export async function runDeterministicStep({ step, session, onProgress = async (
       const channel = channels.find((l) => norm(`${l.text} ${l.href}`).includes(norm(plan.term))) || channels[0]
       if (!channel) return partial(`YouTube search for ${plan.term} showed no channel link to open; no subscriber or most-viewed claim is made.`, steps)
       let channelPage = await go(channel.href, `Opening the ${plan.term} channel`)
-      let subs = /(\d[\d.,]*\s*[KMB]?)\s+subscribers/i.exec(channelPage.text || '')?.[0]
+      let subs = subscriberEvidence(channelPage.text)
       for (let attempt = 0; !subs && attempt < 4; attempt += 1) {
         await session.page.waitForTimeout?.(1500).catch(() => {})
         channelPage = await extract(session.page, 'page').catch(() => channelPage)
-        subs = /(\d[\d.,]*\s*[KMB]?)\s+subscribers/i.exec(channelPage.text || '')?.[0]
+        subs = subscriberEvidence(channelPage.text)
       }
       const base = new URL(channel.href).pathname.replace(/\/$/, '')
       const popularUrl = `https://www.youtube.com${base}/videos?view=0&sort=p&flow=grid`
@@ -146,6 +152,7 @@ export async function runDeterministicStep({ step, session, onProgress = async (
         await session.page.waitForTimeout?.(1500).catch(() => {})
         popular = await extract(session.page, 'youtubePopular')
       }
+      if (!subs) subs = subscriberEvidence(popular.text)
       const sortVerified = popular.selected || /[?&]sort=p(?:&|$)/.test(popular.url || '')
       if (!subs || !sortVerified || !popular.firstTitle || !popular.views) {
         return partial([
