@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import Jimp from 'jimp'
 import { getTool, registerTool } from './registry.js'
-import { bizBrowserRequiresApproval, registerBizBrowserTool } from './biz-browser.js'
+import { bizBrowserRequiresApproval, extractiveStepAnswer, registerBizBrowserTool } from './biz-browser.js'
 
 const screenshot = await new Jimp(32, 32, 0x28594aff).getBufferAsync(Jimp.MIME_JPEG)
 
@@ -266,4 +266,13 @@ test('read-only browse needs no approval; consequential browser actions do', () 
   assert.equal(bizBrowserRequiresApproval({ action: 'task', goal: 'Complete 3 browser steps in order, showing each page live, and report every answer. Constraints: do not log in; do not buy or pay for anything; do not submit, send, or post anything.' }), false)
   assert.equal(bizBrowserRequiresApproval({ action: 'task', goal: 'order the cheapest plan and report the total' }), true)
   assert.equal(bizBrowserRequiresApproval({ action: 'task', goal: 'do the thing' }), true)
+})
+
+test('extractive rescue labels subscriber count and most-viewed title', () => {
+  const answer = extractiveStepAnswer(
+    { topic: 'youtube', goal: 'tell me the subscriber count and the title of the most viewed video' },
+    { title: 'Alphatekxai - YouTube', text: '3K subscribers\n6.5K views', headings: ['Alphatekxai', 'Videos', 'I FOUND 10 FREE AI VIDEO GENERATORS?! (2026 Tutorial)'], links: [] },
+  )
+  assert.match(answer, /Subscriber count: 3K subscribers/)
+  assert.match(answer, /Most viewed video visible: I FOUND 10 FREE AI VIDEO GENERATORS/)
 })

@@ -73,6 +73,11 @@ export function extractiveStepAnswer(step, observation) {
   const views = lines.filter((l) => /\bviews\b/i.test(l)).slice(0, 3)
   if (views.length) facts.push(`Visible view counts: ${views.join(' | ')}`)
   const headings = (observation?.headings || []).slice(0, 3)
+  if (/most viewed|popular/i.test(step?.goal || '')) {
+    const videoTitle = headings.filter((h) => h.length > 20)
+      .sort((a, b) => b.length - a.length)[0]
+    if (videoTitle) facts.push(`Most viewed video visible: ${videoTitle}`)
+  }
   if (headings.length) facts.push(`Page headings: ${headings.join(' | ')}`)
   const linkTitles = (observation?.links || []).map((l) => l.text || l.title || '').filter((t) => t.length > 12).slice(0, 3)
   if (linkTitles.length) facts.push(`Top visible items: ${linkTitles.join(' | ')}`)
@@ -457,6 +462,7 @@ async function executeAgentTask({ input, userId, database, signal, onProgress, j
         })
         await session.navigate(stepUrl)
       }
+      const stepEvidence = []
       let stepResult = await runBrowserTaskWithRecipes({
         page: session.page,
         maxSteps: 24,
@@ -469,7 +475,10 @@ async function executeAgentTask({ input, userId, database, signal, onProgress, j
         signal,
         navigate: session.navigate,
         showCursor: showBizCursor,
-        onProgress: (progress) => sendProgress({ ...streamMeta, ...progress }),
+        onProgress: (progress) => {
+          if (progress?.message) stepEvidence.push(String(progress.message))
+          return sendProgress({ ...streamMeta, ...progress })
+        },
       })
       const stepObservation = await extractObservation(session.page).catch(() => ({}))
       if (['max_steps', 'planner_failed', 'unverified_done'].includes(stepResult.state) ||
@@ -478,6 +487,14 @@ async function executeAgentTask({ input, userId, database, signal, onProgress, j
         if (rescued) {
           stepResult = { ...stepResult, state: 'done', verified: true, answer: rescued, rescued: true }
         }
+      }
+      // Preserve facts seen live mid-step (e.g. "3K subscribers" on the
+      // channel card) even when the final page no longer shows them.
+      const evidenceText = stepEvidence.join('\n')
+      const seenSubs = /(\d[\d.,]*\s*[KMB]?)\s+subscribers/i.exec(evidenceText)?.[0]
+      if (seenSubs && /subscriber/i.test(step.goal || '') &&
+          !new RegExp(seenSubs.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i').test(stepResult.answer || '')) {
+        stepResult = { ...stepResult, answer: `${stepResult.answer || ''}\nSubscriber count seen live: ${seenSubs}.`.trim() }
       }
       const stepScreenshot = await session.screenshot().catch(() => null)
       stepResults.push({
