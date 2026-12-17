@@ -79,7 +79,7 @@ fi
 #    browser user (used by chromium-as-bizbrowser.sh).
 SUDOERS_FILE="/etc/sudoers.d/biz-browser"
 SUDOERS_LINE="Defaults:$APP_USER closefrom_override
-$APP_USER ALL=($BROWSER_USER) NOPASSWD: $CHROMIUM_BIN
+$APP_USER ALL=($BROWSER_USER) NOPASSWD:SETENV: $CHROMIUM_BIN
 $APP_USER ALL=(root) NOPASSWD: /usr/local/lib/biz-browser/ensure-profile-dir.sh"
 if [[ "$APPLY" == 1 ]]; then
   echo "$SUDOERS_LINE" > "$SUDOERS_FILE.tmp"
