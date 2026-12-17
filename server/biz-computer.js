@@ -9,7 +9,14 @@ import { promisify } from 'node:util'
 import { chromium } from 'playwright-core'
 import Jimp from 'jimp'
 import { config } from './config.js'
-import { assertPublicHttpsUrl, normalizeBizBrowserUrl } from './computer/biz-browser.js'
+import {
+  assertPublicHttpsUrl,
+  normalizeBizBrowserUrl,
+  verifiedLiveEvidence,
+  waitForPageContent,
+} from './computer/biz-browser.js'
+import { bizBrowserContextOptions } from './computer/browser-runtime.js'
+import { installEgressRouteGuard } from './computer/egress-guard.js'
 
 const execFileAsync = promisify(execFile)
 const MODULE_PATH = fileURLToPath(import.meta.url)
@@ -268,10 +275,19 @@ export class BizComputerController {
 
   async pageSummaryUnsafe() {
     await this.requirePage()
+    // Same render wait + snapshot as every other browse lane: title,
+    // text, link titles, headings — never the first blank frame.
+    const snapshot = await waitForPageContent(this.page, { timeoutMs: 9_000 })
+    const gate = verifiedLiveEvidence({ snapshot, screenshotBytes: 1 })
     return {
-      url: this.page.url(),
-      title: await this.page.title().catch(() => this.page.url()),
-      text: (await this.page.locator('body').innerText({ timeout: 5_000 }).catch(() => '')).slice(0, 40_000),
+      url: snapshot.url || this.page.url(),
+      title: snapshot.title || this.page.url(),
+      text: snapshot.text.slice(0, 40_000),
+      links: snapshot.links || [],
+      headings: snapshot.headings || [],
+      evidence: gate.evidence,
+      verified_page: gate.verified,
+      partial: !gate.verified,
       steps: [...this.steps],
     }
   }
@@ -299,6 +315,7 @@ export class BizComputerController {
         '--no-sandbox',
         '--disable-gpu',
         '--window-size=1280,800',
+        '--lang=en-NG',
         '--remote-debugging-address=127.0.0.1',
         '--remote-debugging-port=9222',
         '--remote-allow-origins=*',
@@ -313,18 +330,16 @@ export class BizComputerController {
       this.browserProcess.unref()
       this.browser = await this.waitForBrowser()
     }
-    const context = this.browser.contexts()[0] || await this.browser.newContext({ viewport: { width: 1280, height: 800 } })
+    let chromiumVersion = null
+    try { chromiumVersion = this.browser.version?.() || null } catch { /* omit UA */ }
+    const context = this.browser.contexts()[0] ||
+      await this.browser.newContext(bizBrowserContextOptions({ chromiumVersion }))
     this.page = context.pages()[0] || await context.newPage()
     this.page.setDefaultNavigationTimeout(PAGE_TIMEOUT_MS)
-    await this.page.route('**/*', async (route) => {
-      const targetUrl = route.request().url()
-      if (/^(?:about:|data:|blob:)/i.test(targetUrl)) return route.continue()
-      try {
-        await assertPublicHttpsUrl(targetUrl, this.resolveHost)
-        return route.continue()
-      } catch {
-        return route.abort('blockedbyclient')
-      }
+    await installEgressRouteGuard(context.route ? context : this.page, {
+      resolveHost: this.resolveHost,
+      maxRequestsPerNavigation: 500,
+      allowedMethods: ['GET', 'HEAD', 'POST'],
     }).catch(() => {})
   }
 

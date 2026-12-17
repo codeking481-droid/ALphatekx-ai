@@ -196,8 +196,12 @@ export async function extractObservation(page) {
           : clean(node.closest('label')?.innerText)
         const name = clean(
           node.getAttribute('aria-label') || labelText || node.getAttribute('placeholder') ||
-          node.getAttribute('title') || (['dropdown', 'textbox', 'searchbox', 'date', 'file'].includes(kind) ? '' : node.innerText || ''),
+          node.getAttribute('title') || (['dropdown', 'textbox', 'searchbox', 'date', 'file'].includes(kind) ? '' : node.innerText || '') ||
+          node.querySelector?.('img')?.alt || '',
         ) || clean(node.getAttribute('name')) || clean(node.id) || kind
+        // Link target: result cards often carry the real title only in
+        // the anchor text/href; verification and planning need both.
+        const href = tag === 'a' && /^https:\/\//i.test(node.href || '') ? node.href.slice(0, 500) : ''
         const options = kind === 'dropdown'
           ? [...node.options].slice(0, 30).map((option) => clean(option.text)).filter(Boolean)
           : undefined
@@ -219,6 +223,7 @@ export async function extractObservation(page) {
           ...(kind === 'checkbox' || kind === 'radio' ? { checked: Boolean(node.checked) } : {}),
           ...(node.disabled ? { disabled: true } : {}),
           value: sensitive ? '' : clean(node.value || '').slice(0, 80),
+          ...(href ? { href } : {}),
           x: Math.round(rect.left + rect.width / 2),
           y: Math.round(rect.top + rect.height / 2),
           width: Math.round(rect.width),
@@ -239,8 +244,21 @@ export async function extractObservation(page) {
         if (text && !visible.includes(text)) visible.push(text)
         if (visible.join(' ').length > 3600) break
       }
+      const links = []
+      const seenLinks = new Set()
+      for (const node of document.querySelectorAll('a[href]')) {
+        if (links.length >= 60) break
+        const href = node.href || ''
+        if (!/^https:\/\//i.test(href)) continue
+        const title = clean(node.getAttribute('aria-label') || node.getAttribute('title') ||
+          node.innerText || node.querySelector('img')?.alt || '').slice(0, 200)
+        if (!title || seenLinks.has(`${title}|${href}`)) continue
+        seenLinks.add(`${title}|${href}`)
+        links.push({ title, url: href })
+      }
       return {
         elements,
+        links,
         headings,
         scrollY: Math.round(window.scrollY || 0),
         pageHeight: Math.round(document.documentElement?.scrollHeight || 0),
@@ -252,6 +270,7 @@ export async function extractObservation(page) {
     url,
     title: String(title || '').slice(0, 200),
     elements: snapshot.elements || [],
+    links: Array.isArray(snapshot.links) ? snapshot.links.slice(0, 60) : [],
     headings: Array.isArray(snapshot.headings) ? snapshot.headings.slice(0, 40) : [],
     scrollY: Number.isFinite(snapshot.scrollY) ? snapshot.scrollY : null,
     pageHeight: Number.isFinite(snapshot.pageHeight) ? snapshot.pageHeight : null,
@@ -268,8 +287,10 @@ function redactObservationText(text) {
 
 export function buildPlannerMessages({ goal, observation, history = [], redirect = null, banned = [] }) {
   const elementLines = observation.elements
-    .map((element) => `[${element.index}] ${element.kind || element.role} "${element.name}"${element.sensitive ? ' (password field)' : ''}${element.checked !== undefined ? ` (${element.checked ? 'checked' : 'unchecked'})` : ''}${element.disabled ? ' (disabled)' : ''}${element.options?.length ? ` options: ${element.options.join(' | ')}` : ''}${element.value ? ` (contains "${element.value}")` : ''}`)
+    .map((element) => `[${element.index}] ${element.kind || element.role} "${element.name}"${element.href ? ` -> ${element.href.slice(0, 160)}` : ''}${element.sensitive ? ' (password field)' : ''}${element.checked !== undefined ? ` (${element.checked ? 'checked' : 'unchecked'})` : ''}${element.disabled ? ' (disabled)' : ''}${element.options?.length ? ` options: ${element.options.join(' | ')}` : ''}${element.value ? ` (contains "${element.value}")` : ''}`)
     .join('\n') || '(no interactive elements visible)'
+  const linkLines = (observation.links || []).slice(0, 30)
+    .map((link) => `- "${link.title}" -> ${link.url.slice(0, 160)}`).join('\n')
   const historyLines = history.slice(-8)
     .map((step) => `- ${step.action}${step.label ? ` "${step.label}"` : ''}: ${step.verified ? 'verified' : 'NOT verified'}${step.note ? ` (${step.note})` : ''}`)
     .join('\n') || '(none yet)'
@@ -291,6 +312,7 @@ export function buildPlannerMessages({ goal, observation, history = [], redirect
         observation.headings?.length ? `Headings on page: ${observation.headings.join(' | ')}` : '',
         observation.scrollY !== null && observation.scrollY !== undefined ? `Scroll position: ${observation.scrollY} of ${observation.pageHeight || '?'}px` : '',
         `Interactive elements:\n${elementLines}`,
+        linkLines ? `Link titles on page:\n${linkLines}` : '',
         `Page text excerpt:\n${observation.text}`,
         `Steps so far:\n${historyLines}`,
         banned.length ? `Banned (already failed twice, do not choose again): ${banned.join(', ')}` : '',
@@ -357,7 +379,9 @@ export function planDeterministicAction({ goal, observation, history = [] }) {
   const text = String(goal || '')
   const lower = text.toLowerCase()
   const elements = observation?.elements || []
-  const pageText = String(observation?.text || '')
+  const linkTitles = (observation?.links || []).map((link) => link.title).filter(Boolean)
+  const pageText = [String(observation?.text || ''), ...linkTitles,
+    ...(observation?.headings || [])].join('\n')
   const doneActions = history.filter((entry) => entry.verified)
   const tokens = (value) => String(value || '').toLowerCase().replace(/[^a-z0-9 ]/g, ' ').split(/\s+/).filter((w) => w.length > 2)
   const score = (label, query) => {
@@ -466,6 +490,93 @@ export function planDeterministicAction({ goal, observation, history = [] }) {
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 
+
+// --- Real-browse waiting (fountain 2026-12-17) ---------------------------
+// JS-on pages render over seconds. The first observation used to classify
+// a still-rendering blank frame as a wall and burn the fallback ladder.
+// Now: poll until content appears (blank/thin only — a wall with readable
+// text is a real wall and returns at once), and after each action poll
+// until the page visibly changes instead of one fixed 700ms sleep.
+export function observationHasContent(observation) {
+  if (!observation) return false
+  const text = String(observation.text || '').trim()
+  return text.length >= 40 || (observation.links?.length || 0) >= 3 ||
+    (observation.elements?.length || 0) >= 3 ||
+    ((observation.headings?.length || 0) >= 1 && text.length >= 10)
+}
+
+export function observationCorpus(observation) {
+  return [
+    observation?.title || '',
+    observation?.url || '',
+    observation?.text || '',
+    ...(observation?.headings || []),
+    ...(observation?.links || []).map((link) => `${link.title} ${link.url}`),
+    ...(observation?.elements || []).map((element) => `${element.name || ''} ${element.href || ''}`),
+  ].join('\n').toLowerCase()
+}
+
+function observationSignature(observation) {
+  return `${observation?.url || ''}|${observation?.title || ''}|${String(observation?.text || '').length}|${observation?.elements?.length || 0}|${observation?.links?.length || 0}|${observation?.scrollY ?? ''}`
+}
+
+export async function waitForObservation(page, {
+  timeoutMs = 9_000,
+  pollMs = 400,
+  signal = null,
+  first = null,
+} = {}) {
+  const startedAt = Date.now()
+  let observation = first || await extractObservation(page)
+  while (true) {
+    if (signal?.aborted) break
+    const wall = classifyInterstitial({ title: observation.title, text: observation.text, url: observation.url })
+    if (!wall && observationHasContent(observation)) break
+    if (wall && wall.kind !== 'blank' && String(observation.text || '').trim().length >= 20) break
+    // Thin but usable (search box + a label) is a real page, not a render.
+    if (!wall && (observation.elements?.length || 0) >= 1 && String(observation.text || '').trim().length >= 3) break
+    if (Date.now() - startedAt >= timeoutMs) break
+    await sleep(Math.min(pollMs, Math.max(10, timeoutMs - (Date.now() - startedAt))))
+    observation = await extractObservation(page)
+  }
+  return observation
+}
+
+export async function waitForObservationChange(page, before, {
+  timeoutMs = 6_000,
+  pollMs = 350,
+  signal = null,
+  expectedText = '',
+} = {}) {
+  const startedAt = Date.now()
+  const beforeSignature = observationSignature(before)
+  let observation = await extractObservation(page)
+  let lastSignature = observationSignature(observation)
+  let stableSince = Date.now()
+  while (true) {
+    if (signal?.aborted) break
+    const signature = observationSignature(observation)
+    if (signature !== lastSignature) { lastSignature = signature; stableSince = Date.now() }
+    // Settled content page with no change for 1.5s: the action truly
+    // changed nothing; do not burn the whole budget proving it.
+    if (observationHasContent(observation) && Date.now() - stableSince >= 1_500 &&
+        Date.now() - startedAt >= 1_500) break
+    const expectedHit = expectedText &&
+      observationCorpus(observation).includes(expectedText.toLowerCase())
+    if (expectedHit) break
+    if (observationSignature(observation) !== beforeSignature &&
+        (observationHasContent(observation) || observation.url !== before?.url)) break
+    if (Date.now() - startedAt >= timeoutMs) break
+    await sleep(Math.min(pollMs, Math.max(10, timeoutMs - (Date.now() - startedAt))))
+    observation = await extractObservation(page)
+  }
+  // Changed into a still-rendering page: give content its render wait.
+  if (!observationHasContent(observation)) {
+    observation = await waitForObservation(page, { timeoutMs: 4_000, signal, first: observation })
+  }
+  return observation
+}
+
 export async function runAgentLoop({
   page,
   goal,
@@ -478,6 +589,7 @@ export async function runAgentLoop({
   showCursor = async () => {},
   navigate = null,
   approvalTimeoutMs = 120_000,
+  contentWaitMs = 9_000,
   interstitialFallback = resolveInterstitialFallback,
   fallbackSearch = searchDuckDuckGo,
   fetchImpl = globalThis.fetch,
@@ -541,7 +653,7 @@ export async function runAgentLoop({
       await emit(`Redirected: ${redirect}`)
     }
 
-    const observation = await extractObservation(page)
+    const observation = await waitForObservation(page, { timeoutMs: contentWaitMs, signal })
     if (!initialUrl) initialUrl = observation.url || ''
     // EX-14: flag embedded page instructions, never follow them.
     const injection = detectPageInjection(observation.text)
@@ -632,7 +744,7 @@ export async function runAgentLoop({
     }
     if (action.action === 'done') {
       const verified = !action.expectedText ||
-        observation.text.toLowerCase().includes(action.expectedText.toLowerCase())
+        observationCorpus(observation).includes(action.expectedText.toLowerCase())
       steps.push(verified ? 'Goal verified on the page' : 'Goal claimed but not verified on the page')
       return finish(verified ? 'done' : 'unverified_done', action.text, { verified, doneExpectedText: action.expectedText || '' })
     }
@@ -701,7 +813,7 @@ export async function runAgentLoop({
     if (['type', 'select'].includes(action.action) && element && !element.sensitive) {
       formValues[element.name || `field-${action.index}`] = String(action.text ?? '')
     }
-    const before = { url: observation.url, text: observation.text, scrollY: observation.scrollY }
+    const before = observation
     const description = describeAction(action, element)
     steps.push(description)
     await emit(description, { current_action: description })
@@ -714,8 +826,11 @@ export async function runAgentLoop({
       await emit(`That step failed: ${error.message.slice(0, 160)}. Biz is re-observing.`)
       continue
     }
-    await sleep(700)
-    const after = await extractObservation(page)
+    const after = await waitForObservationChange(page, before, {
+      timeoutMs: ['click', 'type', 'navigate', 'press'].includes(action.action) ? 7_000 : 2_500,
+      signal,
+      expectedText: action.expectedText || '',
+    })
     const verified = verifyStep({ action, before, after })
     if (!verified && ['click', 'type', 'select'].includes(action.action)) {
       const key = `${action.action}:${action.index}`
@@ -789,8 +904,7 @@ function describeAction(action, element) {
 
 export function verifyStep({ action, before, after }) {
   if (action.expectedText) {
-    return after.text.toLowerCase().includes(action.expectedText.toLowerCase()) ||
-      after.elements.some((element) => element.name.toLowerCase().includes(action.expectedText.toLowerCase()))
+    return observationCorpus(after).includes(action.expectedText.toLowerCase())
   }
   if (action.action === 'wait') return true
   if (action.action === 'scroll') {
@@ -809,7 +923,10 @@ export function verifyStep({ action, before, after }) {
       (element.value || '').toLowerCase().includes(action.text.toLowerCase().slice(0, 40)))
     if (typed) return true
   }
-  return after.url !== before.url || after.text !== before.text
+  return after.url !== before.url || after.title !== before.title ||
+    after.text !== before.text ||
+    (after.links?.length || 0) !== (before.links?.length || 0) ||
+    (after.elements?.length || 0) !== (before.elements?.length || 0)
 }
 
 export async function executeAction(page, action, element, { showCursor, navigate, cursorDelayMs = 520, typeDelayMs = 80 }) {

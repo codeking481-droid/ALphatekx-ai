@@ -118,28 +118,83 @@ export async function assertPublicHttpsUrl(value, resolveHost = lookup) {
   return url
 }
 
+// Telemetry/ads beacons: blocked so a JS-on page's request budget and the
+// small VM are spent on content, not trackers. Content CDNs are NOT here.
+const TELEMETRY_HOST = /(^|\.)(google-analytics\.com|googletagmanager\.com|doubleclick\.net|googlesyndication\.com|googleadservices\.com|facebook\.net|hotjar\.com|segment\.io|segment\.com|mixpanel\.com|amplitude\.com|clarity\.ms|bat\.bing\.com|scorecardresearch\.com|quantserve\.com|fullstory\.com|mouseflow\.com|loggly\.com|sentry\.io)$/i
+const TELEMETRY_PATH = /\/(collect|g\/collect|tr\?|pixel|beacon|telemetry|analytics)(\/|\?|$)/i
+
+export function isTelemetryRequest(urlValue) {
+  try {
+    const url = new URL(urlValue)
+    return TELEMETRY_HOST.test(url.hostname) ||
+      (TELEMETRY_PATH.test(url.pathname + url.search) &&
+        /(analytics|telemetry|tracking|pixel|beacon|collect)/i.test(url.hostname))
+  } catch {
+    return false
+  }
+}
+
 // Per-request guard for navigations, subresources (including iframe loads
 // and page-script fetch/XHR) and every redirect hop: Playwright routing
 // fires for each of those, so a public page redirecting to — or embedding —
 // a private target is aborted before any bytes flow.
+//
+// Real-browse fountain (2026-12-17): a JS-on page legitimately fires
+// hundreds of subresource requests, so the budget is PER NAVIGATION (reset
+// on each main-frame document load), not a tiny session total that starved
+// rendering at 40. data:/blob:/about: URLs never leave the page and are
+// allowed without DNS. Telemetry is blocked without eating the budget.
+// DNS answers are cached ONLY when the pinned-IP proxy is on: with the
+// proxy, the proxy re-resolves and pins the real connection, so a cached
+// guard answer cannot reopen the rebinding window; without it, every
+// request resolves fresh.
 export async function installEgressRouteGuard(target, {
   resolveHost = lookup,
-  maxRequests = 600,
+  maxRequests = 400,
+  maxRequestsPerNavigation = null,
+  maxSessionRequests = 6_000,
   maxRedirects = 8,
   allowedMethods = ['GET', 'HEAD', 'POST'],
+  dnsCache = null,
+  pinnedProxy = null,
+  env = process.env,
 } = {}) {
   const routable = target?.route ? target : null
   if (!routable) return false
-  let requestCount = 0
+  const perNavigationBudget = maxRequestsPerNavigation ?? maxRequests
+  const useDnsCache = dnsCache ?? (pinnedProxy ?? egressProxyConfig(env).enabled)
+  const cache = useDnsCache ? new Map() : null
+  const cachedResolveHost = cache
+    ? async (host, options) => {
+        const key = normalizeHostname(host)
+        const hit = cache.get(key)
+        if (hit && hit.expiresAt > Date.now()) return hit.addresses
+        const addresses = await resolveHost(host, options)
+        if (cache.size >= 256) cache.delete(cache.keys().next().value)
+        cache.set(key, { addresses, expiresAt: Date.now() + 60_000 })
+        return addresses
+      }
+    : resolveHost
+  let navigationCount = 0
+  let sessionCount = 0
   await routable.route('**/*', async (route) => {
-    requestCount += 1
     const request = route.request()
-    if (requestCount > maxRequests || redirectCount(request) > maxRedirects) {
+    const url = request.url()
+    // In-page URLs: no network, no DNS, no budget.
+    if (/^(data|blob|about):/i.test(url)) return route.continue()
+    if (isTelemetryRequest(url)) return route.abort('blockedbyclient')
+    const isMainNavigation = request.resourceType?.() === 'document' &&
+      (typeof request.isNavigationRequest !== 'function' || request.isNavigationRequest())
+    if (isMainNavigation && redirectCount(request) === 0) navigationCount = 0
+    navigationCount += 1
+    sessionCount += 1
+    if (navigationCount > perNavigationBudget || sessionCount > maxSessionRequests ||
+        redirectCount(request) > maxRedirects) {
       return route.abort('blockedbyclient')
     }
     if (!allowedMethods.includes(request.method())) return route.abort('blockedbyclient')
     try {
-      await assertPublicHttpsUrl(request.url(), resolveHost)
+      await assertPublicHttpsUrl(url, cachedResolveHost)
       await route.continue()
     } catch {
       await route.abort('blockedbyclient')

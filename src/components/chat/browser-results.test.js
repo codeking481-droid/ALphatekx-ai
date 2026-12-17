@@ -30,3 +30,8 @@ test('partial reply text is one line, no long blank-page explanation', () => {
   assert.match(orchestrator, /real result.*in Biz Browser — tap a card to open it/)
   assert.doesNotMatch(orchestrator, /tap a card below/)
 })
+
+test('partial results suppress retained blank screenshot frame, meaningful frame respected', () => {
+  const item = read('./MessageItem.jsx')
+  assert.match(item, /presentation\?\.status === "partial" && message\.presentation\?\.results\?\.length && !message\.presentation\?\.screenshotMeaningful/)
+})

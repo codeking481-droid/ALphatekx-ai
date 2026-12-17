@@ -7,9 +7,13 @@ import {
   normalizeBizBrowserUrl,
   openBizBrowserAgentSession,
   performBizBrowserAction,
+  pickFallbackResult,
   searchDuckDuckGo,
   selectBizBrowserSearchResult,
   showBizCursor,
+  snapshotHasContent,
+  verifiedLiveEvidence,
+  waitForPageContent,
 } from '../computer/biz-browser.js'
 import { createAgentControl, extractObservation } from '../computer/agent-loop.js'
 import { createRecipeStore, runBrowserTaskWithRecipes } from '../computer/browser-recipes.js'
@@ -395,31 +399,51 @@ async function executeAgentTask({ input, userId, database, signal, onProgress, j
       onProgress: (progress) => sendProgress({ ...streamMeta, ...progress }),
     })
     // Fallback-road partial: open the most relevant real result in the
-    // one live Chrome so the retained frame shows the result, not the
-    // blank wall. Exact channel match wins; otherwise first result.
+    // one live Chrome and RE-VERIFY it separately (render wait + evidence
+    // gate). If it loads real, the page is verified live and Partial is
+    // dropped — never label a working page partial. If it stays a wall,
+    // Partial stays honest and the blank frame is suppressed.
     let openedFallbackUrl = null
+    let fallbackVerifiedLive = false
     if (result.state === 'partial' && Array.isArray(result.fallbackResults) && result.fallbackResults.length) {
-      const query = /search (?:for )?(.+?)(?:,| and report| and open| then|$)/i.exec(input.goal)?.[1]?.trim().toLowerCase() || ''
-      const norm = (v) => String(v || '').toLowerCase().replace(/[^a-z0-9]/g, '')
-      const top = result.fallbackResults.find((item) => item.kind === 'channel' && norm(item.title) === norm(query)) ||
-        result.fallbackResults[0]
+      const query = /search (?:for )?(.+?)(?:,| and report| and open| then|$)/i.exec(input.goal)?.[1]?.trim() || input.goal
+      const top = pickFallbackResult(result.fallbackResults, query)
       if (top?.url && session.navigate) {
         try {
-          await session.navigate(top.url)
+          const verifySnapshot = await session.navigate(top.url)
           openedFallbackUrl = top.url
-          result.steps = [...(result.steps || []), `Opened most relevant result: ${top.title}`]
+          const verifyShot = await session.screenshot().catch(() => null)
+          const gate = verifiedLiveEvidence({
+            snapshot: verifySnapshot && typeof verifySnapshot === 'object' && 'text' in verifySnapshot
+              ? verifySnapshot
+              : await waitForPageContent(session.page, { timeoutMs: 9_000, signal }),
+            screenshotBytes: verifyShot?.length || 0,
+          })
+          if (gate.verified) {
+            fallbackVerifiedLive = true
+            result.steps = [...(result.steps || []), `Opened and verified live: ${top.title}`]
+            result.answer = `${result.answer}\n\nBiz then opened ${top.title} live in the browser and verified it on the page.`
+          } else {
+            result.steps = [...(result.steps || []),
+              `Opened most relevant result: ${top.title} (did not verify live: ${gate.reasons.join('; ')})`]
+          }
         } catch { /* frame stays on wall; cards still delivered */ }
       }
     }
     const observation = await extractObservation(session.page)
     const screenshot = await session.screenshot()
-    // A blank/interstitial wall frame is not evidence worth retaining:
-    // partial fallback with no readable page text suppresses it.
-    const screenshotMeaningful = !(result.state === 'partial' && String(observation.text || '').trim().length < 40)
+    // Meaningful = the retained frame shows real content. A verified-live
+    // page or any content-bearing page keeps its screenshot even when
+    // result cards are also shown; only a blank wall frame is suppressed.
+    const screenshotMeaningful = fallbackVerifiedLive ||
+      snapshotHasContent({ text: observation.text, links: observation.links, headings: observation.headings }) ||
+      !(result.state === 'partial' && String(observation.text || '').trim().length < 40)
     const evidence = getFreeEvidence(observation.text)
     await sendProgress({
       stage: 'biz_browser',
-      message: result.state === 'done' && result.verified
+      message: fallbackVerifiedLive
+        ? 'Task complete — result opened and verified live in the browser.'
+        : result.state === 'done' && result.verified
         ? 'Task complete and verified on the page.'
         : result.state === 'partial'
           ? 'Partial — real results found, page not verified live.'
@@ -430,7 +454,7 @@ async function executeAgentTask({ input, userId, database, signal, onProgress, j
       current_url: observation.url,
       steps: result.steps,
     })
-    const partial = result.state === 'partial' || result.verified === false
+    const partial = !fallbackVerifiedLive && (result.state === 'partial' || result.verified === false)
     return {
       lane: 'playwright',
       title: observation.title || result.fallbackTitle || new URL(observation.url).hostname,
@@ -438,6 +462,12 @@ async function executeAgentTask({ input, userId, database, signal, onProgress, j
       screenshot: `data:image/jpeg;base64,${screenshot.toString('base64')}`,
       screenshot_meaningful: screenshotMeaningful,
       text: [result.answer, '', observation.text].join('\n').slice(0, 12_000),
+      links: observation.links || [],
+      headings: observation.headings || [],
+      evidence: verifiedLiveEvidence({
+        snapshot: { url: observation.url, title: observation.title, text: observation.text, links: observation.links, headings: observation.headings },
+        screenshotBytes: screenshot.length,
+      }).evidence,
       free: evidence.status,
       free_evidence: evidence.evidence,
       steps: result.steps,
@@ -448,8 +478,8 @@ async function executeAgentTask({ input, userId, database, signal, onProgress, j
       ...(result.wallKind ? { wall_kind: result.wallKind } : {}),
       ...(Array.isArray(result.fallbackResults) ? { fallback_results: result.fallbackResults, results: result.fallbackResults } : {}),
       agent: {
-        state: result.state,
-        verified: result.verified,
+        state: fallbackVerifiedLive ? 'done' : result.state,
+        verified: fallbackVerifiedLive || result.verified,
         steps_taken: result.stepsTaken,
         elapsed_ms: result.elapsedMs,
         answer: result.answer,

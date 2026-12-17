@@ -189,7 +189,7 @@ test('Biz Browser normalizes bare domains to HTTPS without matching similar name
   assert.equal(normalizeBizBrowserUrl('Muse AI'), null)
 })
 
-test('Biz Browser searches, reads, and reports bounded evidence without enabling JavaScript', async () => {
+test('Biz Browser searches, reads, and reports bounded evidence with JavaScript enabled (real browse)', async () => {
   const progress = []
   let browserClosed = false
   let contextClosed = false
@@ -233,7 +233,7 @@ test('Biz Browser searches, reads, and reports bounded evidence without enabling
   assert.ok(result.free_evidence.some((line) => line.includes('$18 per month')))
   assert.equal(result.url, 'https://dreamina.example/pricing')
   assert.ok(result.screenshot_bytes <= MAX_BIZ_BROWSER_SCREENSHOT_BYTES)
-  assert.equal(javaScriptEnabled, false)
+  assert.equal(javaScriptEnabled, true)
   assert.equal(browserClosed, true)
   assert.equal(contextClosed, true)
   assert.ok(progress.length >= 4)
@@ -455,7 +455,7 @@ test('Biz Browser blocks reserved and documentation IPv6 ranges', async () => {
   ]))
 })
 
-test('Biz Browser streams CDP screencast frames as quality-60 JPEGs capped at 800px wide', async () => {
+test('Biz Browser streams CDP screencast frames as JPEGs fitted to the 1280x800 viewport', async () => {
   const commands = []
   const frames = []
   class MockCdpSession extends EventEmitter {
@@ -480,9 +480,9 @@ test('Biz Browser streams CDP screencast frames as quality-60 JPEGs capped at 80
   await stream.stop()
 
   const start = commands.find(({ command }) => command === 'Page.startScreencast')
-  assert.equal(start.payload.quality, 60)
-  assert.equal(start.payload.maxWidth, 800)
-  assert.equal(start.payload.maxHeight, 600)
+  assert.equal(start.payload.quality, 55)
+  assert.equal(start.payload.maxWidth, 1280)
+  assert.equal(start.payload.maxHeight, 800)
   assert.equal(commands.find(({ command }) => command === 'Page.screencastFrameAck').payload.sessionId, 7)
   session.emit('Page.screencastFrame', {
     data: Buffer.alloc(MAX_BIZ_BROWSER_FRAME_BYTES + 1, 0x01).toString('base64'),
@@ -614,7 +614,7 @@ test('Biz Browser keeps the page and CDP frames alive for over five seconds, the
   })
 
   assert.equal(result.url, 'https://example.test/')
-  assert.equal(requestedWaitMs, 2_000)
+  assert.equal(requestedWaitMs, undefined) // render wait polls content, no fixed sleep
   assert.equal(screenshotAfterNavigation, true)
   assert.equal(browserClosed, false)
   assert.equal(contextClosed, false)
@@ -930,6 +930,7 @@ test('blank YouTube interstitial takes fallback road, honestly labelled, guest a
       close: async () => {},
     }),
     liveSessionDurationMs: 0,
+    contentWaitMs: 300,
   })
   assert.equal(guest.fallback_road, 'youtube-results-fetch')
   assert.equal(guest.verified_page, false)
@@ -948,6 +949,7 @@ test('blank YouTube interstitial takes fallback road, honestly labelled, guest a
       return { newPage: async () => makePage(), close: async () => {}, browser: () => ({ close: async () => {} }) }
     },
     liveSessionDurationMs: 60_000,
+    contentWaitMs: 300,
   })
   assert.ok(persistentDir)
   assert.equal(owner.fallback_road, 'youtube-results-fetch')

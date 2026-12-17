@@ -7,7 +7,10 @@ import { promisify } from 'node:util'
 import { MAX_BIZ_BROWSER_FRAME_BYTES as MAX_FRAME_BYTES } from './biz-browser-stream.js'
 import { log } from '../observability/logger.js'
 import {
+  BIZ_BROWSER_VIEWPORT,
+  bizBrowserContextOptions,
   bizBrowserLaunchArgs,
+  coherentUserAgent,
   createBrowserTaskQueue,
   ensureBizBrowserProfileDir,
   getBizBrowserLimits,
@@ -28,12 +31,16 @@ import {
 
 export { assertPublicHttpsUrl, guardWebSockets } from './egress-guard.js'
 
-export { bizBrowserLaunchArgs, getBizBrowserLimits, resolveBizBrowserProfileDir }
+export { bizBrowserContextOptions, bizBrowserLaunchArgs, coherentUserAgent, getBizBrowserLimits, resolveBizBrowserProfileDir }
 
 export const MAX_BIZ_BROWSER_SCREENSHOT_BYTES = 32 * 1024
 export { MAX_BIZ_BROWSER_FRAME_BYTES } from './biz-browser-stream.js'
 export const MAX_BIZ_BROWSER_TEXT_CHARS = 12_000
-const MAX_PAGE_REQUESTS = 40
+// Per-navigation subresource budget (route guard resets it on each
+// main-frame load). 40 starved JS-on pages mid-render; telemetry is
+// blocked separately and never eats this budget.
+const MAX_PAGE_REQUESTS = 400
+export const BIZ_BROWSER_CONTENT_WAIT_MS = 9_000
 const MAX_REDIRECTS = 8
 const PAGE_TIMEOUT_MS = 15_000
 const execFileAsync = promisify(execFile)
@@ -45,6 +52,165 @@ const browserTaskQueue = createBrowserTaskQueue()
 async function runQueuedBrowserTask(task, signal) {
   browserTaskQueue.setMaxConcurrent(getBizBrowserLimits().maxConcurrent)
   return browserTaskQueue.run(task, signal)
+}
+
+const sleepMs = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+
+// One read of what is actually on the page: title, URL, visible text,
+// link titles+hrefs, headings. Link titles matter — video/channel cards
+// often carry their title only in the anchor, not in body text order.
+export async function readPageSnapshot(page) {
+  const url = typeof page?.url === 'function' ? page.url() : ''
+  let snapshot = null
+  if (typeof page?.evaluate === 'function') {
+    snapshot = await page.evaluate(() => {
+      const clean = (value) => String(value || '').replace(/\s+/g, ' ').trim()
+      const links = []
+      const seen = new Set()
+      for (const node of document.querySelectorAll('a[href]')) {
+        if (links.length >= 60) break
+        const href = node.href || ''
+        if (!/^https:\/\//i.test(href)) continue
+        const title = clean(node.getAttribute('aria-label') || node.getAttribute('title') ||
+          node.innerText || node.querySelector('img')?.alt || '').slice(0, 200)
+        if (!title || seen.has(`${title}|${href}`)) continue
+        seen.add(`${title}|${href}`)
+        links.push({ title, url: href })
+      }
+      const headings = [...document.querySelectorAll('h1,h2,h3')]
+        .map((node) => clean(node.innerText).slice(0, 200)).filter(Boolean).slice(0, 40)
+      return {
+        title: clean(document.title).slice(0, 200),
+        text: String(document.body?.innerText || '').slice(0, 20_000),
+        links,
+        headings,
+      }
+    }).catch(() => null)
+  }
+  if (!snapshot || typeof snapshot !== 'object' || typeof snapshot.text !== 'string') {
+    const text = typeof page?.locator === 'function'
+      ? await page.locator('body').innerText({ timeout: 5_000 }).catch(() => '')
+      : ''
+    snapshot = { title: '', text: String(text || ''), links: [], headings: [] }
+  }
+  const title = snapshot.title || await getPageTitle(page, url)
+  return {
+    url,
+    title,
+    text: redactPageText(snapshot.text || ''),
+    links: Array.isArray(snapshot.links) ? snapshot.links : [],
+    headings: Array.isArray(snapshot.headings) ? snapshot.headings : [],
+  }
+}
+
+export function snapshotHasContent(snapshot) {
+  if (!snapshot) return false
+  const text = String(snapshot.text || '').trim()
+  return text.length >= 20 || (snapshot.links?.length || 0) >= 3 ||
+    (snapshot.headings?.length || 0) >= 1 && text.length >= 10
+}
+
+// Wait-for-content: JS-on pages render over seconds (YouTube ~5.5s on
+// Oracle). Poll until real content appears or the budget ends, BEFORE any
+// wall classification — classifying the first blank frame was the bug.
+// A wall with readable text (bot/consent/login) returns immediately: it
+// is a real wall, not a slow render. Blank/thin keeps polling.
+export async function waitForPageContent(page, {
+  timeoutMs = BIZ_BROWSER_CONTENT_WAIT_MS,
+  pollMs = 400,
+  signal = null,
+  classify = classifyInterstitial,
+} = {}) {
+  const startedAt = Date.now()
+  let snapshot = await readPageSnapshot(page)
+  let lastSignature = `${snapshot.url}|${snapshot.title}|${snapshot.text.length}|${snapshot.links.length}`
+  let stablePolls = 0
+  // A page we cannot read at all (no evaluate/locator) cannot be waited
+  // on; real Playwright pages always expose both.
+  if (typeof page?.evaluate !== 'function' && typeof page?.locator !== 'function') {
+    return { ...snapshot, waitedMs: 0 }
+  }
+  while (true) {
+    if (signal?.aborted) throw signal.reason || new Error('Biz Browser was cancelled.')
+    const wall = classify({ title: snapshot.title, text: snapshot.text, url: snapshot.url })
+    if (!wall && snapshotHasContent(snapshot)) break
+    if (wall && wall.kind !== 'blank' && String(snapshot.text || '').trim().length >= 20) break
+    // Settled thin page (some text, unchanged across polls): rendered,
+    // just sparse. Blank (0 chars) never settles — it keeps waiting.
+    if (String(snapshot.text || '').trim().length >= 10 && stablePolls >= 2) break
+    if (Date.now() - startedAt >= timeoutMs) break
+    await sleepMs(Math.min(pollMs, Math.max(10, timeoutMs - (Date.now() - startedAt))))
+    snapshot = await readPageSnapshot(page)
+    const signature = `${snapshot.url}|${snapshot.title}|${snapshot.text.length}|${snapshot.links.length}`
+    stablePolls = signature === lastSignature ? stablePolls + 1 : 0
+    lastSignature = signature
+  }
+  return { ...snapshot, waitedMs: Date.now() - startedAt }
+}
+
+// Verified-live evidence gate: "verified_page" may only be claimed when
+// the live page itself proved it — public HTTPS final URL, a real title,
+// readable content or link titles, no interstitial wall, and a
+// meaningful screenshot. Anything else is fallback/partial, said plainly.
+export function verifiedLiveEvidence({ snapshot, screenshotBytes = 0, expectedHost = null } = {}) {
+  const reasons = []
+  let host = ''
+  try {
+    const parsed = new URL(snapshot?.url || '')
+    host = parsed.hostname
+    if (parsed.protocol !== 'https:') reasons.push('final URL is not HTTPS')
+  } catch {
+    reasons.push('final URL is invalid')
+  }
+  if (expectedHost && host && !matchesExpectedHost(snapshot.url, expectedHost)) {
+    reasons.push(`final host ${host} does not match ${expectedHost}`)
+  }
+  const title = String(snapshot?.title || '').trim()
+  if (!title || title.toLowerCase() === host.toLowerCase()) reasons.push('page title is missing or generic')
+  const wall = classifyInterstitial({ title, text: snapshot?.text || '', url: snapshot?.url || '' })
+  if (wall) reasons.push(`page is a ${wall.kind} interstitial`)
+  if (!snapshotHasContent(snapshot)) reasons.push('no readable content or link titles on the page')
+  if (!(screenshotBytes > 0)) reasons.push('no meaningful screenshot captured')
+  return {
+    verified: reasons.length === 0,
+    reasons,
+    evidence: {
+      url: snapshot?.url || '',
+      title,
+      text_chars: String(snapshot?.text || '').trim().length,
+      link_count: snapshot?.links?.length || 0,
+      heading_count: snapshot?.headings?.length || 0,
+      screenshot_bytes: screenshotBytes,
+    },
+  }
+}
+
+// Open a context the shared real-browse way for either lane. The UA is
+// derived from the actual Chromium: browser.version() for ephemeral,
+// the executable's --version for persistent profiles (context options
+// must be known before launchPersistentContext).
+async function openBizBrowserContext({ userId, profileRoot, launchBrowser, launchPersistentContext }) {
+  const profileDir = resolveBizBrowserProfileDir(userId, { profileRoot })
+  if (profileDir && (launchPersistentContext || !launchBrowser)) {
+    const chromiumVersion = launchPersistentContext ? null : await chromiumVersionForUa().catch(() => null)
+    const context = await (launchPersistentContext || launchBizPersistentContext)(
+      profileDir, bizBrowserContextOptions({ chromiumVersion }))
+    return { browser: context.browser?.() || { close: async () => {} }, context }
+  }
+  const browser = await (launchBrowser || launchBizChromium)()
+  let chromiumVersion = null
+  try { chromiumVersion = typeof browser.version === 'function' ? browser.version() : null } catch { /* omit UA */ }
+  const context = await browser.newContext(bizBrowserContextOptions({ chromiumVersion }))
+  return { browser, context }
+}
+
+let cachedChromiumVersion = null
+async function chromiumVersionForUa() {
+  if (cachedChromiumVersion) return cachedChromiumVersion
+  const executablePath = getBizChromiumExecutablePath()
+  const { stdout } = await inspectChromiumExecutable(executablePath)
+  cachedChromiumVersion = String(stdout || '').trim() || null
+  return cachedChromiumVersion
 }
 
 export async function browsePublicPage(options = {}) {
@@ -76,6 +242,7 @@ async function browsePublicPageInternal({
   fetchImpl = globalThis.fetch,
   interstitialFallback = resolveInterstitialFallback,
   liveSessionDurationMs,
+  contentWaitMs = BIZ_BROWSER_CONTENT_WAIT_MS,
   onLiveSessionRetained = () => {},
 } = {}) {
   if (action !== 'open') {
@@ -218,20 +385,12 @@ async function browsePublicPageInternal({
     // restarts, isolated per user); guests get an ephemeral context. An
     // injected launchBrowser (tests) stays ephemeral unless a persistent
     // launcher is injected too.
-    const profileDir = resolveBizBrowserProfileDir(userId, { profileRoot })
-    const contextOptions = {
-      viewport: { width: 800, height: 600 },
-      javaScriptEnabled: false,
-      acceptDownloads: false,
-      serviceWorkers: 'block',
-    }
-    if (profileDir && (launchPersistentContext || !launchBrowser)) {
-      context = await (launchPersistentContext || launchBizPersistentContext)(profileDir, contextOptions)
-      browser = context.browser?.() || { close: async () => {} }
-    } else {
-      browser = await (launchBrowser || launchBizChromium)()
-      context = await browser.newContext(contextOptions)
-    }
+    // Shared real-browse context: JS on, en-NG/Africa-Lagos, 1280x800,
+    // coherent UA (see browser-runtime.js). Signed-in users get a
+    // persistent per-user profile; guests ephemeral.
+    ;({ browser, context } = await openBizBrowserContext({
+      userId, profileRoot, launchBrowser, launchPersistentContext,
+    }))
     // Cap pages per context so popups/extra tabs cannot grow memory.
     context.on?.('page', (extraPage) => {
       if ((context.pages?.().length || 0) > limits.maxPages) {
@@ -241,8 +400,11 @@ async function browsePublicPageInternal({
     try {
       const page = await context.newPage()
       await installEgressRouteGuard(context.route ? context : page, {
-        resolveHost, maxRequests: MAX_PAGE_REQUESTS, maxRedirects: MAX_REDIRECTS,
-        allowedMethods: ['GET', 'HEAD'],
+        resolveHost, maxRequestsPerNavigation: MAX_PAGE_REQUESTS, maxRedirects: MAX_REDIRECTS,
+        // POST allowed: JS-on SPAs fetch their content with POST XHR;
+        // blocking it re-blanks the page. Public-HTTPS guard still applies
+        // to every request; this lane never clicks/types/submits.
+        allowedMethods: ['GET', 'HEAD', 'POST'],
       })
       await guardWebSockets(context, resolveHost)
       page.setDefaultNavigationTimeout(PAGE_TIMEOUT_MS)
@@ -340,24 +502,16 @@ async function browsePublicPageInternal({
         }
         await resumeLiveVideo()
         await page.goto(result.url, { waitUntil: 'domcontentloaded', timeout: PAGE_TIMEOUT_MS })
-        if (typeof page.waitForLoadState === 'function') {
-          try {
-            await page.waitForLoadState('networkidle', { timeout: 5_000 })
-          } catch (error) {
-            if (signal?.aborted) throw signal.reason || error
-          }
-        }
+        // Wait for the JS-on page to actually render BEFORE classifying
+        // walls or verifying the title (YouTube needs ~5.5s on Oracle;
+        // the old fixed 2s + first-frame read called real pages blank).
+        let snapshot = await waitForPageContent(page, { timeoutMs: contentWaitMs, signal })
         if (signal?.aborted) throw signal.reason || new Error('Biz Browser was cancelled.')
-        if (typeof page.waitForTimeout === 'function') await page.waitForTimeout(2_000)
-        else await new Promise((resolve) => setTimeout(resolve, 2_000))
-        if (signal?.aborted) throw signal.reason || new Error('Biz Browser was cancelled.')
-        let finalUrl = page.url()
+        let finalUrl = snapshot.url || page.url()
         await assertPublicHttpsUrl(finalUrl, resolveHost)
         const expectedHost = new URL(result.url).hostname
-        let pageTitle = await getPageTitle(page, result.title || finalUrl)
-        const matchesExpected = matchesExpectedHost(finalUrl, expectedHost) &&
-          (!directUrl || titleMatchesSite(pageTitle, expectedHost))
-        if (directUrl && !matchesExpected) {
+        let pageTitle = snapshot.title || result.title || finalUrl
+        if (directUrl && !matchesExpectedHost(finalUrl, expectedHost)) {
           await emitProgress({
             stage: 'biz_browser',
             message: `The page resolved to ${new URL(finalUrl).hostname}, not ${expectedHost}; wrong site, fixing.`,
@@ -365,66 +519,35 @@ async function browsePublicPageInternal({
             steps,
           })
           await page.goto(directUrl, { waitUntil: 'domcontentloaded', timeout: PAGE_TIMEOUT_MS })
-          if (typeof page.waitForLoadState === 'function') {
-            try {
-              await page.waitForLoadState('networkidle', { timeout: 5_000 })
-            } catch (error) {
-              if (signal?.aborted) throw signal.reason || error
-            }
-          }
-          finalUrl = page.url()
+          snapshot = await waitForPageContent(page, { timeoutMs: contentWaitMs, signal })
+          finalUrl = snapshot.url || page.url()
           await assertPublicHttpsUrl(finalUrl, resolveHost)
-          pageTitle = await getPageTitle(page, result.title || finalUrl)
+          pageTitle = snapshot.title || pageTitle
           if (!matchesExpectedHost(finalUrl, expectedHost)) {
             throw new Error(`Biz Browser could not verify ${expectedHost}: the page URL or title did not match the requested site.`)
           }
-          // Host matches but title does not (consent/bot interstitial
-          // titles like "Before you continue"): do not dead-end here.
-          // The interstitial ladder below reads the text, dismisses
-          // consent reject-first, or takes a fallback road; a non-wall
-          // title mismatch still fails verification after the read.
         } else if (!matchesExpectedHost(finalUrl, expectedHost)) {
           throw new Error(`Biz Browser refused to open a search result that redirected from ${expectedHost} to ${new URL(finalUrl).hostname}.`)
         }
-        latestScreenshot = await captureSmallScreenshot(page)
-        steps.push(`Opened ${new URL(finalUrl).hostname}`, 'Reading page content')
-        await emitProgress({
-          stage: 'biz_browser',
-          message: liveStreamFailed ? 'Page loaded; showing screenshot fallback.' : 'Page loaded in Biz Computer.',
-          ...((streamUnavailable || !framePublisher || liveStreamFailed)
-            ? { live_stream_unavailable: true }
-            : { live_stream_unavailable: false }),
-          ...(liveStreamFailed && liveStreamError
-            ? { live_video_error: `${liveStreamError} Endpoint: ${activeStreamUrl || '/api/computer/live/:streamId'}.`.slice(0, 400) }
-            : {}),
-          screenshot: `data:image/jpeg;base64,${latestScreenshot.toString('base64')}`,
-          current_url: finalUrl,
-          steps,
-        })
-        const text = await page.locator('body').innerText({ timeout: 5_000 }).catch((error) => {
-          if (signal?.aborted) throw signal.reason || error
-          throw new Error(`Could not read the public page: ${error.message}`)
-        })
-        let boundedText = redactPageText(text).slice(0, MAX_BIZ_BROWSER_TEXT_CHARS)
+        let boundedText = snapshot.text.slice(0, MAX_BIZ_BROWSER_TEXT_CHARS)
         let fallback = null
+        let fallbackVerifiedLive = false
         let wall = classifyInterstitial({ title: pageTitle, text: boundedText, url: finalUrl })
-        if (!wall && directUrl && !titleMatchesSite(pageTitle, expectedHost)) {
+        if (!wall && directUrl && !titleMatchesSite(pageTitle, expectedHost) && !snapshotHasContent(snapshot)) {
           throw new Error(`Biz Browser could not verify ${expectedHost}: the page URL or title did not match the requested site.`)
         }
         if (wall) {
-          // Host matched but no real content (blank/consent/bot/login
-          // interstitial, e.g. YouTube www title + 0 chars): never call
-          // that ready. Road ladder: reject-first consent dismissal,
-          // re-read, then site-native/search fallback roads, then an
-          // honest failure naming every road tried.
-          steps.push(`Page hit a ${wall.kind} interstitial; dismissing consent (reject first) and re-reading`)
+          // Host matched but no real content after the full render wait:
+          // never call that ready. Road ladder: reject-first consent
+          // dismissal (never auto-accept), re-wait, then fallback roads,
+          // then re-verify the top fallback result live in this browser.
+          steps.push(`Page hit a ${wall.kind} interstitial after waiting for content; dismissing consent (reject first) and re-reading`)
           await dismissGenericConsent(page).catch(() => {})
-          if (typeof page.waitForTimeout === 'function') await page.waitForTimeout(3_000).catch(() => {})
-          finalUrl = page.url()
+          snapshot = await waitForPageContent(page, { timeoutMs: Math.min(contentWaitMs, 6_000), signal })
+          finalUrl = snapshot.url || page.url()
           await assertPublicHttpsUrl(finalUrl, resolveHost)
-          const retryText = await page.locator('body').innerText({ timeout: 5_000 }).catch(() => '')
-          boundedText = redactPageText(retryText).slice(0, MAX_BIZ_BROWSER_TEXT_CHARS)
-          pageTitle = await getPageTitle(page, pageTitle)
+          boundedText = snapshot.text.slice(0, MAX_BIZ_BROWSER_TEXT_CHARS)
+          pageTitle = snapshot.title || pageTitle
           wall = classifyInterstitial({ title: pageTitle, text: boundedText, url: finalUrl })
           if (wall) {
             steps.push(`Still ${wall.kind}; trying fallback roads`)
@@ -451,15 +574,72 @@ async function browsePublicPageInternal({
                 host: expectedHost, wall, tried: fallback?.tried || [],
               }))
             }
-            steps.push(`Fallback road worked: ${fallback.road} (${fallback.results.length} real results, page itself not verified)`)
-            boundedText = redactPageText(`${fallback.notice}\n\n${fallback.text}`).slice(0, MAX_BIZ_BROWSER_TEXT_CHARS)
-            pageTitle = fallback.title || pageTitle
-            finalUrl = fallback.url || finalUrl
-            latestScreenshot = await captureSmallScreenshot(page).catch(() => latestScreenshot)
+            steps.push(`Fallback road worked: ${fallback.road} (${fallback.results.length} real results)`)
+            // Re-verify separately: open the most relevant fallback
+            // result in the live browser and wait for it to render. If
+            // it is real, the page IS verified live — no Partial label
+            // for a page the owner can see working.
+            const topResult = pickFallbackResult(fallback.results, normalizedTopic)
+            if (topResult?.url) {
+              try {
+                await assertPublicHttpsUrl(topResult.url, resolveHost)
+                await page.goto(topResult.url, { waitUntil: 'domcontentloaded', timeout: PAGE_TIMEOUT_MS })
+                const verifySnapshot = await waitForPageContent(page, { timeoutMs: contentWaitMs, signal })
+                const verifyShot = await captureSmallScreenshot(page).catch(() => null)
+                const gate = verifiedLiveEvidence({
+                  snapshot: verifySnapshot,
+                  screenshotBytes: verifyShot?.length || 0,
+                })
+                if (gate.verified) {
+                  fallbackVerifiedLive = true
+                  snapshot = verifySnapshot
+                  finalUrl = verifySnapshot.url
+                  pageTitle = verifySnapshot.title
+                  boundedText = redactPageText(
+                    `${fallback.notice} Biz then opened the top result live and verified it in the browser.\n\n${fallback.text}\n\nLive page text:\n${verifySnapshot.text}`,
+                  ).slice(0, MAX_BIZ_BROWSER_TEXT_CHARS)
+                  latestScreenshot = verifyShot
+                  steps.push(`Opened and verified live: ${topResult.title}`)
+                } else {
+                  steps.push(`Fallback result did not verify live (${gate.reasons.join('; ')})`)
+                }
+              } catch (error) {
+                if (signal?.aborted) throw signal.reason || error
+                steps.push(`Fallback result could not be opened live: ${error.message}`)
+              }
+            }
+            if (!fallbackVerifiedLive) {
+              boundedText = redactPageText(`${fallback.notice}\n\n${fallback.text}`).slice(0, MAX_BIZ_BROWSER_TEXT_CHARS)
+              pageTitle = fallback.title || pageTitle
+              finalUrl = fallback.url || finalUrl
+            }
           }
         }
+        if (!latestScreenshot) latestScreenshot = await captureSmallScreenshot(page)
+        steps.push(`Opened ${new URL(finalUrl).hostname}`, 'Reading page content')
+        await emitProgress({
+          stage: 'biz_browser',
+          message: liveStreamFailed ? 'Page loaded; showing screenshot fallback.' : 'Page loaded in Biz Computer.',
+          ...((streamUnavailable || !framePublisher || liveStreamFailed)
+            ? { live_stream_unavailable: true }
+            : { live_stream_unavailable: false }),
+          ...(liveStreamFailed && liveStreamError
+            ? { live_video_error: `${liveStreamError} Endpoint: ${activeStreamUrl || '/api/computer/live/:streamId'}.`.slice(0, 400) }
+            : {}),
+          screenshot: `data:image/jpeg;base64,${latestScreenshot.toString('base64')}`,
+          current_url: finalUrl,
+          steps,
+        })
         const freeEvidence = getFreeEvidence(boundedText)
         const screenshot = latestScreenshot
+        // Evidence gate decides verified vs partial — not the lane, not
+        // the execution report, not hope.
+        const liveGate = verifiedLiveEvidence({
+          snapshot: { ...snapshot, url: finalUrl, title: pageTitle, text: snapshot.text },
+          screenshotBytes: screenshot.length,
+          expectedHost: fallbackVerifiedLive ? null : expectedHost,
+        })
+        const verifiedPage = fallback ? fallbackVerifiedLive : liveGate.verified
         steps.push(freeEvidence.status === 'unclear'
           ? 'No clear free-plan evidence found'
           : `Found: ${freeEvidence.status === 'yes' ? 'free plan' : 'paid-only evidence'}`)
@@ -469,7 +649,11 @@ async function browsePublicPageInternal({
           url: finalUrl,
           screenshot: `data:image/jpeg;base64,${screenshot.toString('base64')}`,
           screenshot_bytes: screenshot.length,
+          screenshot_meaningful: verifiedPage || snapshotHasContent(snapshot),
           text: boundedText,
+          links: snapshot.links || [],
+          headings: snapshot.headings || [],
+          evidence: liveGate.evidence,
           free: freeEvidence.status,
           free_evidence: freeEvidence.evidence,
           steps,
@@ -478,8 +662,9 @@ async function browsePublicPageInternal({
             fallback_road: fallback.road,
             fallback_results: fallback.results,
             wall_kind: wall?.kind || null,
-            verified_page: false,
-          } : { verified_page: true }),
+            verified_page: verifiedPage,
+            partial: !verifiedPage,
+          } : { verified_page: verifiedPage, partial: !verifiedPage }),
         }
         await emitProgress({
           stage: 'biz_browser',
@@ -492,7 +677,7 @@ async function browsePublicPageInternal({
           current_url: finalUrl,
           steps,
         })
-        if (!fallback && idleTimeoutMs > 0 && (userId || framePublisher)) {
+        if ((!wall || fallbackVerifiedLive) && idleTimeoutMs > 0 && (userId || framePublisher)) {
           signal?.removeEventListener('abort', abortPage)
           liveSessionRetained = true
           retainedSessionRecord = {
@@ -596,17 +781,18 @@ async function performBizBrowserActionInternal({
       if (!['up', 'down'].includes(direction)) throw new Error('Scroll direction must be up or down.')
       await session.page.mouse.wheel(0, direction === 'up' ? -600 : 600)
     }
-    if (action !== 'screenshot' && typeof session.page.waitForTimeout === 'function') {
-      await session.page.waitForTimeout(300)
-    }
     if (signal?.aborted) throw signal.reason || new Error('Biz Browser was cancelled.')
-
-    const url = session.page.url()
+    // Post-action render wait: a click/type can navigate to a JS-on page
+    // that needs seconds; reading after 300ms read the blank frame.
+    const snapshot = await waitForPageContent(session.page, {
+      timeoutMs: action === 'screenshot' ? 1_500 : 6_000, signal,
+    })
+    const url = snapshot.url || session.page.url()
     await assertPublicHttpsUrl(url, session.resolveHost)
-    const title = await getPageTitle(session.page, url)
+    const title = snapshot.title || url
     const screenshot = await captureSmallScreenshot(session.page)
-    const pageText = await session.page.locator('body').innerText({ timeout: 5_000 })
-    const boundedText = redactPageText(pageText).slice(0, MAX_BIZ_BROWSER_TEXT_CHARS)
+    const boundedText = snapshot.text.slice(0, MAX_BIZ_BROWSER_TEXT_CHARS)
+    const liveGate = verifiedLiveEvidence({ snapshot, screenshotBytes: screenshot.length })
     const freeEvidence = getFreeEvidence(boundedText)
     const actionDescription = action === 'click'
       ? `Clicked "${target}"`
@@ -653,7 +839,13 @@ async function performBizBrowserActionInternal({
       url,
       screenshot: `data:image/jpeg;base64,${screenshot.toString('base64')}`,
       screenshot_bytes: screenshot.length,
+      screenshot_meaningful: liveGate.verified || snapshotHasContent(snapshot),
       text: boundedText,
+      links: snapshot.links || [],
+      headings: snapshot.headings || [],
+      evidence: liveGate.evidence,
+      verified_page: liveGate.verified,
+      partial: !liveGate.verified,
       free: freeEvidence.status,
       free_evidence: freeEvidence.evidence,
       steps: session.steps,
@@ -663,11 +855,11 @@ async function performBizBrowserActionInternal({
   }
 }
 
-// Agent-task session (Skydive-class slice): unlike the read-only browse
-// lane (JS disabled, GET only), an owner-approved agent task needs real
-// pages to work — JS enabled and same-flow POSTs allowed — while every
-// request still passes the public-HTTPS guard, downloads stay blocked,
-// and consequential actions pause in the agent loop for owner approval.
+// Agent-task session (Skydive-class slice): same shared real-browse
+// context as the plain lane (JS on, en-NG/Africa-Lagos, 1280x800,
+// coherent UA), POSTs allowed, every request still passes the
+// public-HTTPS guard, downloads blocked, consequential actions pause
+// in the agent loop for owner approval.
 export async function openBizBrowserAgentSession({
   userId = null,
   startUrl,
@@ -680,24 +872,10 @@ export async function openBizBrowserAgentSession({
 } = {}) {
   if (!startUrl) throw new Error('Biz Computer agent session needs a start URL.')
   await assertPublicHttpsUrl(startUrl, resolveHost)
-  const limits = getBizBrowserLimits()
   if (userId) await closeBizBrowserSession(userId).catch(() => {})
-  const profileDir = resolveBizBrowserProfileDir(userId, { profileRoot })
-  const contextOptions = {
-    viewport: { width: 800, height: 600 },
-    javaScriptEnabled: true,
-    acceptDownloads: false,
-    serviceWorkers: 'block',
-  }
-  let browser
-  let context
-  if (profileDir && (launchPersistentContext || !launchBrowser)) {
-    context = await (launchPersistentContext || launchBizPersistentContext)(profileDir, contextOptions)
-    browser = context.browser?.() || { close: async () => {} }
-  } else {
-    browser = await (launchBrowser || launchBizChromium)()
-    context = await browser.newContext(contextOptions)
-  }
+  const { browser, context } = await openBizBrowserContext({
+    userId, profileRoot, launchBrowser, launchPersistentContext,
+  })
   const page = await context.newPage()
   // One Chrome, one tab (owner direction): a link that opens a new tab
   // is folded back into the live page so the agent and the owner keep
@@ -719,7 +897,7 @@ export async function openBizBrowserAgentSession({
   // Native dialogs (alert/confirm/beforeunload) must never hang the loop.
   page.on?.('dialog', (dialog) => { void dialog.dismiss().catch(() => {}) })
   await installEgressRouteGuard(context.route ? context : page, {
-    resolveHost, maxRequests: 600, maxRedirects: MAX_REDIRECTS,
+    resolveHost, maxRequestsPerNavigation: 500, maxRedirects: MAX_REDIRECTS,
     allowedMethods: ['GET', 'HEAD', 'POST'],
   })
   await guardWebSockets(context, resolveHost)
@@ -728,16 +906,15 @@ export async function openBizBrowserAgentSession({
   if (framePublisher) {
     screencast = await startBizBrowserScreencast(page, framePublisher, () => {}).catch(() => null)
   }
-  const navigate = async (url) => {
+  const navigate = async (url, { contentWaitMs = BIZ_BROWSER_CONTENT_WAIT_MS } = {}) => {
     await assertPublicHttpsUrl(url, resolveHost)
     await page.goto(url, { waitUntil: 'domcontentloaded', timeout: PAGE_TIMEOUT_MS })
     await assertPublicHttpsUrl(page.url(), resolveHost)
+    // Render wait before anyone observes/classifies this page.
+    return waitForPageContent(page, { timeoutMs: contentWaitMs, signal })
   }
   try {
     await navigate(startUrl)
-    if (typeof page.waitForLoadState === 'function') {
-      await page.waitForLoadState('networkidle', { timeout: 5_000 }).catch(() => {})
-    }
   } catch (error) {
     await screencast?.stop().catch(() => {})
     await context.close().catch(() => {})
@@ -944,6 +1121,18 @@ export function titleMatchesSite(title, host) {
 export function isBlankInterstitial({ title, text, url } = {}) {
   return classifyInterstitial({ title, text, url }) !== null
 }
+// Most relevant fallback result to re-verify live: exact channel/title
+// match for the query wins, else the first real result.
+export function pickFallbackResult(results, topic = '') {
+  const list = (Array.isArray(results) ? results : []).filter((item) => item?.url)
+  if (!list.length) return null
+  const norm = (value) => String(value || '').toLowerCase().replace(/[^a-z0-9]/g, '')
+  const query = norm(String(topic).replace(/^(?:open|search|find)\s+/i, ''))
+  return list.find((item) => item.kind === 'channel' && norm(item.title) === query) ||
+    list.find((item) => query && norm(item.title) === query) ||
+    list[0]
+}
+
 async function dismissGenericConsent(page) {
   if (typeof page.getByRole !== 'function') return
   // Reject first, never Accept/Agree: accepting consent in a persistent
@@ -1095,9 +1284,9 @@ export async function startBizBrowserScreencast(page, framePublisher, onFailure 
   try {
     await session.send('Page.startScreencast', {
       format: 'jpeg',
-      quality: 60,
-      maxWidth: 800,
-      maxHeight: 600,
+      quality: 55,
+      maxWidth: BIZ_BROWSER_VIEWPORT.width,
+      maxHeight: BIZ_BROWSER_VIEWPORT.height,
       everyNthFrame: 1,
     })
   } catch (error) {
@@ -1120,7 +1309,7 @@ export async function captureBizBrowserPreview(launchBrowser = launchBizChromium
   return runQueuedBrowserTask(async () => {
   const browser = await launchBrowser()
   try {
-    const page = await browser.newPage({ viewport: { width: 800, height: 600 } })
+    const page = await browser.newPage(bizBrowserContextOptions())
     const screenshot = await captureSmallScreenshot(page)
     return `data:image/jpeg;base64,${screenshot.toString('base64')}`
   } finally {
@@ -1130,17 +1319,32 @@ export async function captureBizBrowserPreview(launchBrowser = launchBizChromium
 }
 
 export async function captureSmallScreenshot(page) {
-  for (const width of [800, 640, 480, 360]) {
-    await page.setViewportSize({ width, height: Math.round(width * 0.75) })
-    const source = await page.screenshot({ type: 'jpeg', quality: 60, timeout: 5_000 })
+  // Never shrink the live viewport to fit the byte cap (that left the
+  // retained session at 360px wide — the viewport-shrink bug). Capture
+  // at the real viewport, then resize the IMAGE down the ladder.
+  const originalViewport = typeof page.viewportSize === 'function' ? page.viewportSize() : null
+  try {
+    const source = await page.screenshot({ type: 'jpeg', quality: 70, timeout: 5_000 })
+    if (source.length <= MAX_BIZ_BROWSER_SCREENSHOT_BYTES) return source
     let image = await Jimp.read(source)
-    image = image.quality(60)
-    for (const quality of [60, 45, 30, 20]) {
-      const encoded = await image.clone().quality(quality).getBufferAsync(Jimp.MIME_JPEG)
-      if (encoded.length <= MAX_BIZ_BROWSER_SCREENSHOT_BYTES) return encoded
+    for (const width of [1280, 1024, 800, 640, 480, 360]) {
+      const resized = image.bitmap.width > width ? image.clone().resize(width, Jimp.AUTO) : image.clone()
+      for (const quality of [60, 45, 30, 20]) {
+        const encoded = await resized.clone().quality(quality).getBufferAsync(Jimp.MIME_JPEG)
+        if (encoded.length <= MAX_BIZ_BROWSER_SCREENSHOT_BYTES) return encoded
+      }
+    }
+    throw new Error('Biz Browser could not reduce its screenshot below 32 KB.')
+  } finally {
+    // Defensive restore: if anything ever changed the viewport, put the
+    // real one back so the live view and next actions keep 1280x800.
+    if (originalViewport && typeof page.setViewportSize === 'function') {
+      const current = typeof page.viewportSize === 'function' ? page.viewportSize() : null
+      if (current && (current.width !== originalViewport.width || current.height !== originalViewport.height)) {
+        await page.setViewportSize(originalViewport).catch(() => {})
+      }
     }
   }
-  throw new Error('Biz Browser could not reduce its screenshot below 32 KB.')
 }
 
 export function getFreeEvidence(text) {

@@ -1920,7 +1920,7 @@ export async function processChatRequest({
   const bizBrowserScreenshot = getBizBrowserScreenshot(bizBrowserOutput)
   const bizBrowserPresentation = buildBrowserPresentation(bizBrowserOutput, executionReport)
   const bizBrowserReply = bizBrowserIntent?.topic
-    ? executionReport?.complete || bizBrowserOutput?.partial
+    ? bizBrowserOutput
       ? renderBizBrowserResult(bizBrowserOutput, intentMessage)
       : (await tryBizBrowserWebSearchFallback({
           intent: bizBrowserIntent,
@@ -2482,7 +2482,7 @@ export async function resumeExecutionAfterApproval({
   } : null
   const bizBrowserPresentation = buildBrowserPresentation(bizBrowserOutput, executionReport)
   const bizBrowserReply = browserTaskExists
-    ? executionReport.complete || bizBrowserOutput?.partial
+    ? bizBrowserOutput
       ? renderBizBrowserResult(bizBrowserOutput, continuation.request || '')
       : (await tryBizBrowserWebSearchFallback({
           intent: browserIntent,
@@ -3335,8 +3335,11 @@ export function buildBrowserPresentation(output, executionReport) {
     }))
     .sort((a, b) => (a.kind === 'channel' ? 0 : 1) - (b.kind === 'channel' ? 0 : 1))
     .slice(0, 10)
+  // Partial is a BROWSER-evidence verdict only. An unrelated incomplete
+  // task in the execution report must not relabel a verified-live page
+  // as Partial (decoupled 2026-12-17).
   const partial = output.partial === true || output.verified_page === false ||
-    output.agent?.verified === false || executionReport?.complete === false
+    output.agent?.verified === false
   let query = null
   try {
     const params = new URL(output.url).searchParams
@@ -3345,6 +3348,7 @@ export function buildBrowserPresentation(output, executionReport) {
   return {
     status: partial ? 'partial' : 'done',
     verifiedPage: output.verified_page !== false && output.agent?.verified !== false,
+    screenshotMeaningful: output.screenshot_meaningful === true,
     notice: output.fallback_notice || null,
     road: output.fallback_road || null,
     wallKind: output.wall_kind || null,
@@ -3357,7 +3361,11 @@ export function buildBrowserPresentation(output, executionReport) {
 
 function getBizBrowserScreenshot(result) {
   if (result?.screenshot_meaningful === false) return null
-  if ((result?.partial || result?.verified_page === false) && result?.wall_kind) return null
+  // A meaningful screenshot (real content in frame) is always respected,
+  // even beside Partial result cards; only legacy results with no
+  // meaningful flag keep the blank-wall suppression.
+  if (result?.screenshot_meaningful !== true &&
+      (result?.partial || result?.verified_page === false) && result?.wall_kind) return null
   const match = typeof result?.screenshot === 'string'
     ? /^data:image\/(?:jpeg|png);base64,([A-Za-z0-9+/]+={0,2})$/.exec(result.screenshot)
     : null

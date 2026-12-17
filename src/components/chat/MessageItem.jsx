@@ -240,7 +240,9 @@ export default function MessageItem({ message, onApprovalDecision, onApprovalEdi
         )}
         {message.isTyping && <span className="reply-typing-cursor" aria-hidden="true">|</span>}
         <BrowserResultCards presentation={message.presentation} />
-        <BizBrowserScreenshot screenshot={message.screenshot} pageUrl={message.presentation?.pageUrl || ""} pageTitle={message.presentation?.pageTitle || ""} />
+        {!(message.presentation?.status === "partial" && message.presentation?.results?.length && !message.presentation?.screenshotMeaningful) && (
+          <BizBrowserScreenshot screenshot={message.screenshot} pageUrl={message.presentation?.pageUrl || ""} pageTitle={message.presentation?.pageTitle || ""} />
+        )}
         {message.approval && (
           <InlineApprovalCard
             approval={message.approval}

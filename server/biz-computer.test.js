@@ -22,6 +22,9 @@ function makeController({ screenshotRunner = async (target) => writeFile(target,
     title: async () => 'Example Domain',
     locator: () => ({ innerText: async () => pageText }),
     evaluate: async (_callback, amount) => {
+      if (amount === undefined) {
+        return { title: 'Example Domain', text: pageText, links: [], headings: ['Example Domain'] }
+      }
       scrollY += Number(amount) || 0
       actions.push(`scroll:${amount}`)
       return scrollY

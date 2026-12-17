@@ -20,6 +20,45 @@ export function getBizBrowserLimits(env = process.env) {
   }
 }
 
+// Shared real-browse context (fountain fix 2026-12-17): EVERY browse lane
+// (plain read, agent task, retained-session actions, desktop daemon) opens
+// pages the same way a real desktop Chrome in Lagos would — JavaScript ON
+// (JS-off rendered YouTube and every modern SPA blank; Oracle probe:
+// JS-off blank, JS-on real page in ~5.5s), en-NG locale, Africa/Lagos
+// timezone, 1280x800 viewport the screencast fits without shrinking, and a
+// user-agent coherent with the ACTUAL Chromium build (never a hardcoded
+// version, never HeadlessChrome). Downloads stay blocked and service
+// workers stay blocked; network safety lives in egress-guard.js, not in
+// crippling the page.
+export const BIZ_BROWSER_VIEWPORT = { width: 1280, height: 800 }
+export const BIZ_BROWSER_LOCALE = 'en-NG'
+export const BIZ_BROWSER_TIMEZONE = 'Africa/Lagos'
+
+// Coherent UA from the real Chromium version string ("131.0.6778.204" from
+// browser.version(), or "Chromium 131.0.6778.204" from --version). Chrome's
+// reduced UA carries only the major version. Unknown version -> null, and
+// the caller omits the override rather than inventing one.
+export function coherentUserAgent(chromiumVersion) {
+  const match = /(\d+)\.\d+\.\d+\.\d+/.exec(String(chromiumVersion || ''))
+  if (!match) return null
+  return `Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${match[1]}.0.0.0 Safari/537.36`
+}
+
+export function bizBrowserContextOptions({ viewport = BIZ_BROWSER_VIEWPORT, chromiumVersion = null, userAgent = null } = {}) {
+  const ua = userAgent || coherentUserAgent(chromiumVersion)
+  return {
+    viewport: { ...viewport },
+    javaScriptEnabled: true,
+    acceptDownloads: false,
+    serviceWorkers: 'block',
+    locale: BIZ_BROWSER_LOCALE,
+    timezoneId: BIZ_BROWSER_TIMEZONE,
+    colorScheme: 'dark',
+    extraHTTPHeaders: { 'accept-language': 'en-NG,en;q=0.9' },
+    ...(ua ? { userAgent: ua } : {}),
+  }
+}
+
 export function bizBrowserLaunchArgs(env = process.env) {
   const { maxMemoryMb } = getBizBrowserLimits(env)
   const heapMb = Math.max(64, Math.floor(maxMemoryMb / 2))
@@ -30,6 +69,7 @@ export function bizBrowserLaunchArgs(env = process.env) {
     '--disable-background-networking',
     '--disable-sync',
     '--no-first-run',
+    `--lang=${BIZ_BROWSER_LOCALE}`,
     // DNS-level deny for local names (defense in depth behind the
     // per-request public-HTTPS guard and the pinned-IP egress proxy in
     // egress-guard.js, which removes the rebinding TOCTOU window).
