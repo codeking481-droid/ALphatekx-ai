@@ -1,6 +1,10 @@
+import { execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { chmod, lstat, mkdir } from 'node:fs/promises'
 import path from 'node:path'
+import { promisify } from 'node:util'
+
+const execFileAsync = promisify(execFile)
 
 // Resource limits sized for the co-tenant Oracle VM (1 CPU / ~5.8 GiB RAM
 // shared with the API, worker, Postgres and Ollama): one Chromium task at a
@@ -65,11 +69,22 @@ export function resolveBizBrowserProfileDir(userId, { env = process.env, profile
 // another user's profile (exam task 24). The parent root is tightened
 // too when we create it. Ownership transfer to the dedicated browser OS
 // user is an operator step (scripts/browser-egress/), not app code.
-export async function ensureBizBrowserProfileDir(profileDir) {
+export async function ensureBizBrowserProfileDir(profileDir, { env = process.env } = {}) {
   if (!profileDir) return null
   const parent = path.dirname(profileDir)
-  await mkdir(parent, { recursive: true, mode: 0o700 })
-  await mkdir(profileDir, { recursive: true, mode: 0o700 })
+  try {
+    await mkdir(parent, { recursive: true, mode: 0o700 })
+    await mkdir(profileDir, { recursive: true, mode: 0o700 })
+  } catch (error) {
+    // Host egress layer: profile root is owned by the dedicated browser
+    // user, so the app user cannot mkdir inside it. Fall back to the
+    // narrow root-owned helper (validates the sha256 dir name itself).
+    const helper = env.BIZ_BROWSER_PROFILE_HELPER?.trim()
+    if (error?.code !== 'EACCES' || !helper) throw error
+    await execFileAsync('sudo', ['-n', helper, path.basename(profileDir)], {
+      timeout: 10_000,
+    })
+  }
   const stat = await lstat(profileDir)
   if (stat.isSymbolicLink() || !stat.isDirectory()) {
     throw new Error('Biz Browser profile path is not a real directory; refusing to launch.')

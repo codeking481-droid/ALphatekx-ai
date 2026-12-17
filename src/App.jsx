@@ -41,6 +41,16 @@ const AuthenticatedApp = () => {
   const { toast } = useToast();
   const notifiedJobIds = useRef(new Set());
 
+  // Duet-style proactivity: once signed in, ensure the Gmail/Calendar
+  // watch + morning brief are scheduled (idempotent server-side, user's
+  // own timezone). Failure is silent — chat must never block on this.
+  useEffect(() => {
+    if (!isAuthenticated) return;
+    const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'Africa/Lagos';
+    void api.proactivity.schedule({ timezone }).catch(() => {});
+    void api.proactivity.scheduleMorningBrief({ timezone }).catch(() => {});
+  }, [isAuthenticated]);
+
   useEffect(() => {
     if (!isAuthenticated) {
       notifiedJobIds.current.clear();

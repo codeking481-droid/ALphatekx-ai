@@ -243,6 +243,12 @@ export const api = {
       body: {},
     }),
   },
+  proactivity: {
+    // Idempotent server-side: ensures the 2-hourly Gmail/Calendar scan
+    // and daily morning brief exist for this user (Duet-style watch).
+    schedule: ({ timezone }) => request('/api/proactivity/schedule', { method: 'POST', body: { timezone } }),
+    scheduleMorningBrief: ({ timezone }) => request('/api/briefing/morning/schedule', { method: 'POST', body: { timezone } }),
+  },
   chat: (body) => request('/api/chat', { method: 'POST', body }),
   guest: {
     chat: ({ message, timezone, guestToken, clientMessageId }) => request('/api/guest/chat', {

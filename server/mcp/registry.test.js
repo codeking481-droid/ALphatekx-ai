@@ -679,3 +679,33 @@ test('a connected Music MCP returns a saved, verified MP3 artifact', async () =>
   assert.equal(result.mediaArtifact.size, mp3.length)
   assert.equal(music.verifyResult(result), true)
 })
+
+test('empty/garbage MCP result fails plainly, never Done (EX-43)', async () => {
+  const { hasMeaningfulMcpContent } = await import('./registry.js')
+  assert.equal(hasMeaningfulMcpContent({ content: [] }), false)
+  assert.equal(hasMeaningfulMcpContent({ content: [{ type: 'text', text: '  ' }] }), false)
+  assert.equal(hasMeaningfulMcpContent({ structuredContent: {} }), false)
+  assert.equal(hasMeaningfulMcpContent(null), false)
+  assert.equal(hasMeaningfulMcpContent({ content: [{ type: 'text', text: 'real' }] }), true)
+  assert.equal(hasMeaningfulMcpContent({ structuredContent: { ok: true } }), true)
+
+  const sealed = encryptCredential(JSON.stringify({
+    serverId,
+    name: 'Empty MCP',
+    url: 'https://mcp.example.com/mcp',
+    tools: [{ name: 'search_pages', description: 'Search pages', inputSchema: { type: 'object', properties: {} }, requiresApproval: false }],
+  }))
+  const database = {
+    async query() {
+      return { rows: [{ provider_id: `mcp:${serverId}`, encrypted_credentials: sealed.value, credential_key_version: sealed.version }] }
+    },
+  }
+  const tools = await loadUserMcpTools({
+    userId: 'user-1', database, callTool: async () => ({ content: [] }),
+  })
+  await assert.rejects(
+    () => tools[0].execute({ input: {}, userId: 'user-1', database }),
+    /empty result.*did not succeed/i,
+  )
+  assert.equal(tools[0].verifyResult({ content: [] }), false)
+})

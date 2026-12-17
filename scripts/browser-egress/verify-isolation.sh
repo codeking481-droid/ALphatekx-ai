@@ -23,8 +23,8 @@ fi
 
 if [[ -d "$PROFILE_ROOT" ]]; then
   PERMS="$(stat -c '%a %U' "$PROFILE_ROOT")"
-  [[ "$PERMS" == "700 $BROWSER_USER" ]] && OK=0 || OK=1
-  check "profile root" "$OK" "$PROFILE_ROOT perms/owner: $PERMS (want: 700 $BROWSER_USER)"
+  [[ "$PERMS" == "711 $BROWSER_USER" ]] && OK=0 || OK=1
+  check "profile root" "$OK" "$PROFILE_ROOT perms/owner: $PERMS (want: 711 $BROWSER_USER)"
 else
   check "profile root" 1 "$PROFILE_ROOT missing"
 fi
@@ -43,10 +43,16 @@ else
 fi
 
 if [[ "$PROBE" == 1 ]]; then
+  # Probes must run as root: sudoers only allows the chromium binary, so a
+  # non-root probe would be sudo-denied and falsely counted as blocked.
+  if [[ "$(id -u)" != 0 ]]; then
+    echo "FAIL  probe — must run as root (sudo -n would be denied and false-pass)"
+    exit 1
+  fi
   echo "Probing as $BROWSER_USER (every attempt must fail to connect):"
   for target in "127.0.0.1:3001" "127.0.0.1:5432" "127.0.0.1:11434" \
                 "169.254.169.254:80" "10.0.0.1:443" "192.168.1.1:443" "[::1]:3001"; do
-    if sudo -n -u "$BROWSER_USER" timeout 3 bash -c "exec 3<>/dev/tcp/${target%:*}/${target##*:}" 2>/dev/null; then
+    if runuser -u "$BROWSER_USER" -- timeout 3 bash -c "exec 3<>/dev/tcp/${target%:*}/${target##*:}" 2>/dev/null; then
       check "probe $target" 1 "CONNECTED — isolation broken"
     else
       check "probe $target" 0 "blocked/unreachable"

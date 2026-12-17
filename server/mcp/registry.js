@@ -20,6 +20,27 @@ import { deduplicateMcpTools, friendlyMcpToolName } from './tool-name.js'
 
 const MAX_VERIFIED_IMAGE_BYTES = 8 * 1024 * 1024
 
+// EX-43 fountain: a tool that returns nothing usable has NOT succeeded.
+// Empty content, whitespace-only text, and empty structuredContent are
+// garbage results — Biz must say so plainly and try another road, never
+// dress them up as Done. Real payloads (text, image/audio/resource data,
+// non-empty structuredContent, saved artifacts) pass.
+export function hasMeaningfulMcpContent(response) {
+  if (!response || typeof response !== 'object') return false
+  if (response.imageArtifact || response.mediaArtifact) return true
+  const structured = response.structuredContent
+  if (structured && typeof structured === 'object' &&
+    Object.keys(structured).length > 0) return true
+  if (!Array.isArray(response.content)) return false
+  return response.content.some((item) => {
+    if (!item || typeof item !== 'object') return false
+    if (typeof item.text === 'string' && item.text.trim()) return true
+    if (typeof item.data === 'string' && item.data.trim()) return true
+    if (item.resource && (item.resource.text?.trim?.() || item.resource.blob)) return true
+    return false
+  })
+}
+
 export async function withUserMcpTools({ userId, database }, operation) {
   const tools = await loadUserMcpTools({ userId, database })
   return withScopedTools(tools, operation)
@@ -614,6 +635,12 @@ function createMcpTool(
             `MCP tool ${tool.name} reported an execution error${detail ? `: ${detail}` : '.'}`,
           ), { code: 'MCP_TOOL_ERROR' })
         }
+        if (!imageGeneration && !generatedMediaKind &&
+          !hasMeaningfulMcpContent(response)) {
+          throw Object.assign(new Error(
+            `MCP tool ${tool.name} returned an empty result — nothing usable came back, so this did not succeed.`,
+          ), { code: 'MCP_EMPTY_RESULT' })
+        }
         let verifiedResponse = response
         if (imageGeneration && !hasVerifiedImage(verifiedResponse)) {
           const image = await fetchImageImpl(response, { signal })
@@ -777,6 +804,7 @@ function createMcpTool(
       }
     },
     verifyResult: (result) => Boolean(result && result.isError !== true &&
+      (imageGeneration || generatedMediaKind || hasMeaningfulMcpContent(result)) &&
       (!imageGeneration || isSavedImageArtifact(result)) &&
       (!generatedMediaKind || isSavedMediaArtifact(result, generatedMediaKind))),
   }

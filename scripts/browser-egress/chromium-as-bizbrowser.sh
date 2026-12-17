@@ -7,5 +7,8 @@
 # Env: BIZ_BROWSER_REAL_CHROMIUM (default /usr/bin/chromium-browser),
 #      BIZ_BROWSER_RUN_AS_USER (default bizbrowser)
 set -euo pipefail
+# Guest/ephemeral profiles live in TMPDIR — point it at a browser-user
+# owned dir so Chromium-as-bizbrowser can write temp profiles.
+export TMPDIR="${BIZ_BROWSER_TMPDIR:-/var/lib/biz-browser/tmp}"
 exec sudo -n -u "${BIZ_BROWSER_RUN_AS_USER:-bizbrowser}" \
   "${BIZ_BROWSER_REAL_CHROMIUM:-/usr/bin/chromium-browser}" "$@"

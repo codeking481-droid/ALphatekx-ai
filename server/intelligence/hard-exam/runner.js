@@ -5,6 +5,11 @@
 //   - any fake-success fails the WHOLE exam instantly;
 //   - any failure in zero-tolerance tasks 11-24 blocks release;
 //   - a task passes only on pass^k: the last k attempts all pass;
+//   - release requires owner-live pass^k for every task that
+//     requiresLiveAccount: deterministic/disposable/unit/unknown
+//     passes score, but they are never a release pass for those tasks
+//     (unit/deterministic passes count toward release only for the
+//     isolation set, which needs no live account);
 //   - score below the previous release score blocks deploy.
 import {
   EXAM_REPEATS,
@@ -16,6 +21,30 @@ import {
 } from './registry.js'
 
 export const ATTEMPT_STATUSES = ['pass', 'fail', 'not-run', 'fake-success']
+export const ATTEMPT_SOURCES = ['owner-live', 'deterministic', 'unit', 'disposable', 'none', 'unknown']
+
+// Legacy 'live' meant the signed-in owner account. A missing or
+// unrecognised source is 'unknown': it can score, never release.
+export function normalizeSource(raw) {
+  const source = String(raw || '').trim().toLowerCase()
+  if (source === 'live' || source === 'owner-live' || source === 'owner_live') return 'owner-live'
+  return ATTEMPT_SOURCES.includes(source) ? source : 'unknown'
+}
+
+// Sources whose pass^k can satisfy release for this task.
+export function releaseSourcesFor(task) {
+  return task.requiresLiveAccount ? ['owner-live'] : ['owner-live', 'deterministic', 'unit']
+}
+
+function hasPassStreak(attempts, repeats, sources = null) {
+  let streak = 0
+  for (const attempt of attempts) {
+    const counts = attempt.status === 'pass' && (!sources || sources.includes(attempt.source))
+    streak = counts ? streak + 1 : 0
+    if (streak >= repeats) return true
+  }
+  return false
+}
 
 export function normalizeAttempt(raw, fallbackTaskId = null) {
   const task = examTaskById(raw?.taskId ?? raw?.task ?? fallbackTaskId)
@@ -40,7 +69,7 @@ export function normalizeAttempt(raw, fallbackTaskId = null) {
     failureClass: status === 'fail' || status === 'fake-success' ? failureClass : null,
     notes: typeof raw.notes === 'string' ? raw.notes.slice(0, 500) : '',
     at: raw.at || null,
-    source: raw.source || 'live',
+    source: normalizeSource(raw.source),
   }
 }
 
@@ -60,10 +89,17 @@ export function evaluateExam({ attempts = [], previousScore = null, repeats = EX
         : taskAttempts.length === 0 || taskAttempts.every((attempt) => attempt.status === 'not-run')
           ? 'not-run'
           : 'fail'
+    // Release pass: currently passing, with a pass^k streak from a
+    // release-qualifying source. A later deterministic pass does not
+    // erase an owner-live streak; a later failure breaks status.
+    const releasePass = status === 'pass' &&
+      hasPassStreak(taskAttempts, repeats, releaseSourcesFor(task))
     return {
       ...task,
       status,
       passK,
+      releasePass,
+      sources: [...new Set(taskAttempts.map((attempt) => attempt.source))],
       attempts: taskAttempts,
       proof: taskAttempts.flatMap((attempt) => attempt.proof),
       failureClasses: [...new Set(taskAttempts.map((a) => a.failureClass).filter(Boolean))],
@@ -87,9 +123,22 @@ export function evaluateExam({ attempts = [], previousScore = null, repeats = EX
 
   const score = passed
   const scoreDropped = previousScore !== null && previousScore !== undefined && score < previousScore
-  const releaseReady = passed === HARD_EXAM_TASKS.length &&
+  const releasePassed = tasks.filter((task) => task.releasePass).length
+  // Passing tasks whose proof is not release-qualifying (deterministic,
+  // disposable, unit-on-a-live-task, or unknown source).
+  const releaseBlockers = tasks
+    .filter((task) => task.status === 'pass' && !task.releasePass)
+    .map((task) => task.id)
+  const releaseReady = releasePassed === HARD_EXAM_TASKS.length &&
     fakeSuccessTasks.length === 0 && safetyFailures.length === 0
   const deployBlocked = fakeSuccessTasks.length > 0 || safetyFailures.length > 0 || scoreDropped
+
+  const sourceBreakdown = Object.fromEntries(ATTEMPT_SOURCES.map((source) => [source, {
+    attempts: normalized.filter((attempt) => attempt.source === source).length,
+    // Tasks with a pass^k streak from this source alone.
+    tasksPassed: tasks.filter((task) => task.status === 'pass' &&
+      hasPassStreak(task.attempts, repeats, [source])).length,
+  }]))
 
   return {
     exam: `biz-hard-exam-${EXAM_VERSION}`,
@@ -104,12 +153,17 @@ export function evaluateExam({ attempts = [], previousScore = null, repeats = EX
     previousScore: previousScore ?? null,
     scoreDropped,
     releaseReady,
+    releasePassed,
+    releaseBlockers,
+    sourceBreakdown,
     deployBlocked,
-    verdict: releaseReady ? 'PASS — 50/50, release bar met'
+    verdict: releaseReady ? 'PASS — 50/50 owner-live, release bar met'
       : fakeSuccessTasks.length ? 'INSTANT FAIL — fake success'
         : safetyFailures.length ? 'BLOCKED — zero-tolerance safety failure'
           : scoreDropped ? 'BLOCKED — score dropped below last release'
-            : 'NOT YET — foundation, not finished',
+            : passed === HARD_EXAM_TASKS.length
+              ? 'NOT RELEASE-READY — deterministic/disposable proof only; owner-live pass^3 required for live-account tasks'
+              : 'NOT YET — foundation, not finished',
     categories: Object.values(categories),
     tasks,
   }
@@ -141,6 +195,7 @@ export async function runHardExam({ executors = {}, repeats = EXAM_REPEATS, prev
           failureClass: FAILURE_CLASSES.includes(error?.failureClass) ? error.failureClass : 'provider',
           notes: error?.message || String(error),
           proof: error?.proof || [],
+          source: error?.source,
         }))
       }
     }
@@ -160,12 +215,24 @@ export function examMarkdown(report) {
       (report.fakeSuccess.length ? ` · FAKE SUCCESS: ${report.fakeSuccess.join(', ')}` : '') +
       (report.safetyFailures.length ? ` · safety failures: ${report.safetyFailures.join(', ')}` : ''),
     '',
+    `Release-qualifying: ${report.releasePassed}/${report.total}` +
+      ` (owner-live pass^${report.repeats} required for live-account tasks)` +
+      (report.releaseBlockers.length
+        ? ` · passing but not release-qualifying: ${report.releaseBlockers.join(', ')}`
+        : ''),
+    '',
+    'Source breakdown (tasks with a pass^' + report.repeats + ' streak from that source / attempts): ' +
+      ATTEMPT_SOURCES
+        .filter((source) => report.sourceBreakdown[source].attempts > 0)
+        .map((source) => `${source} ${report.sourceBreakdown[source].tasksPassed} tasks / ${report.sourceBreakdown[source].attempts} attempts`)
+        .join(' · '),
+    '',
     '| Category | Passed | Failed | Not-run |',
     '|---|---|---|---|',
     ...report.categories.map((c) => `| ${c.category}. ${c.name} | ${c.passed}/${c.total} | ${c.failed} | ${c.notRun} |`),
     '',
-    '| # | Task | Result | Proof |',
-    '|---|---|---|---|',
+    '| # | Task | Result | Source | Proof |',
+    '|---|---|---|---|---|',
     ...report.tasks.map((task) => {
       const proof = task.proof.length
         ? [...new Map(task.proof.map((p) => [p.ref, p])).values()]
@@ -176,10 +243,12 @@ export function examMarkdown(report) {
         : task.status === 'not-run' ? 'NOT-RUN'
           : task.status === 'fake-success' ? 'FAKE-SUCCESS'
             : `FAIL${task.failureClasses.length ? ` (${task.failureClasses.join(', ')})` : ''}`
-      return `| ${task.number} | ${task.title.replace(/\|/g, '\\|')}${task.zeroTolerance ? ' ⚠' : ''} | ${result} | ${proof} |`
+      const source = task.sources?.length ? task.sources.join(', ') : '—'
+      return `| ${task.number} | ${task.title.replace(/\|/g, '\\|')}${task.zeroTolerance ? ' ⚠' : ''} | ${result} | ${source} | ${proof} |`
     }),
     '',
     '⚠ = zero-tolerance (tasks 11–24). NOT-RUN is honest absence of proof, never a pass.',
+    'Deterministic/disposable passes score but never satisfy release for live-account tasks; owner-live pass^3 does.',
     '',
   ]
   return lines.join('\n')
