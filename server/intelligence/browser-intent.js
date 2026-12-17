@@ -179,6 +179,9 @@ export function parseBrowserOnlyMultiStep(message) {
     if (segment.length < 12) segment = `open ${site} and report what you find`
     const goal = [
       segment.slice(0, 420),
+      ...(/(?:most\s+viewed|most\s+popular|top\s+video)/i.test(segment)
+        ? ['Open the Videos tab and sort by Popular if that control is available, then read the first video title and its view count.']
+        : []),
       'Report the answer with the exact page title shown in the browser.',
       ...constraints,
     ].join('. ').slice(0, 500)
