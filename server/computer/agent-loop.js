@@ -768,8 +768,13 @@ export async function runAgentLoop({
       continue
     }
     if (action.action === 'done') {
-      const verified = !action.expectedText ||
-        observationCorpus(observation).includes(action.expectedText.toLowerCase())
+      const corpus = observationCorpus(observation)
+      // Evidence gate: specific claims (chapters/timestamps/prices/
+      // subscriber counts) must literally appear on the visited page.
+      const claimTokens = [...String(action.text||'').matchAll(/\bchapter\s+\d+\b|\b\d{1,2}:\d{2}(?::\d{2})?\b|(?:₦|NGN|\$|£|€)\s?[\d,]+(?:\.\d{2})?|\b[\d.,]+\s*[KMB]?\s+subscribers\b/gi)].map(m=>m[0].toLowerCase())
+      const unsupported = claimTokens.filter((t)=>!corpus.includes(t.replace(/\s+/g,' ')) && !corpus.replace(/\s+/g,'').includes(t.replace(/\s+/g,'')))
+      const verified = (!action.expectedText || corpus.includes(action.expectedText.toLowerCase())) && !unsupported.length
+      if (unsupported.length) action = { ...action, text: `I could not verify ${unsupported.join(', ')} on the visited page, so I will not claim it. Page shown: ${observation.title || observation.url}` }
       steps.push(verified ? 'Goal verified on the page' : 'Goal claimed but not verified on the page')
       return finish(verified ? 'done' : 'unverified_done', action.text, { verified, doneExpectedText: action.expectedText || '' })
     }
@@ -777,6 +782,12 @@ export async function runAgentLoop({
       return finish('needs_user', action.text)
     }
 
+    if (action.action === 'click' && /search results only|do not open or play/i.test(currentGoal)) {
+      const det = planDeterministicAction({ goal: currentGoal, observation, history })
+      if (det?.action === 'done') return finish('done', det.text, { verified: true })
+      history.push({ action:'click', verified:false, note:'scope is search-results only; opening a result/video is out of scope' })
+      continue
+    }
     const element = Number.isInteger(action.index) ? observation.elements[action.index] : null
     if (['click', 'type', 'select'].includes(action.action) && !element) {
       history.push({ action: action.action, verified: false, note: `element ${action.index} not on page` })

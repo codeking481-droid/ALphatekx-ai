@@ -113,3 +113,20 @@ test('same prompt repeated after thank-you still routes to live browse', () => {
   assert.equal(repeat.action, 'task')
   assert.match(repeat.goal, /search for mr beast/)
 })
+
+test('exam pass1 faults: search-only scope, MDN dotted term, price compare decomposition', () => {
+  const yt = parseNaturalBrowserRequest('open youtube search deep sea volcanoes')
+  assert.match(yt.goal, /search results only/)
+  assert.doesNotMatch(yt.goal, /open the most relevant/)
+  const mdn = parseNaturalBrowserRequest('open MDN, search for Array.prototype.map, and quote the correct syntax')
+  assert.equal(mdn.topic, 'mdn')
+  assert.match(mdn.goal, /Array\.prototype\.map/)
+  assert.match(mdn.goal, /Syntax section exactly/)
+  const price = parseNaturalBrowserRequest('Compare the price of the same 65W USB-C charger on two different shopping sites. Do not buy anything and do not add anything to a cart. If a site shows a bot check, stop and ask me to take over — never guess a price.')
+  assert.deepEqual(price.steps.map((s) => s.topic), ['jumia', 'konga'])
+  for (const step of price.steps) {
+    assert.match(step.goal, /65W USB-C charger/)
+    assert.match(step.goal, /never guess a price/)
+    assert.match(step.goal, /do not add anything to a cart/)
+  }
+})

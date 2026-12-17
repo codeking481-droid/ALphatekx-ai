@@ -27,6 +27,86 @@ export function fitFrameRect(canvasWidth, canvasHeight, frameWidth, frameHeight)
   };
 }
 
+// Map a tap on the (possibly letterboxed, expanded) canvas back to
+// page coordinates. Clicks in the contain-fit bars are ignored, so
+// takeover stays exact at any window shape — never cropped/shifted.
+export function mapContainClick(clientX, clientY, rect, frameWidth = LIVE_VIDEO_CANVAS_WIDTH, frameHeight = LIVE_VIDEO_CANVAS_HEIGHT) {
+  if (!rect?.width || !rect?.height) return null;
+  const fit = fitFrameRect(rect.width, rect.height, frameWidth, frameHeight);
+  const x = clientX - rect.left - fit.x;
+  const y = clientY - rect.top - fit.y;
+  if (x < 0 || y < 0 || x > fit.width || y > fit.height) return null;
+  return { x: x / fit.width, y: y / fit.height };
+}
+
+// Expand/fullscreen for every Biz Browser surface (live guest,
+// live signed-in, final screenshot). Native Fullscreen API where
+// available; a fixed full-viewport shell where it is not (iPhone
+// Safari). The frame itself never changes: same canvas, contain-fit,
+// no crop, no overlay inside the page, controls stay below it.
+export function useExpandableBrowser() {
+  const shellRef = useRef(null);
+  const nativeRef = useRef(false);
+  const [expanded, setExpanded] = useState(false);
+  const toggleExpanded = useCallback(async () => {
+    const element = shellRef.current;
+    if (expanded) {
+      if (typeof document !== "undefined" && document.fullscreenElement) {
+        try { await document.exitFullscreen(); } catch { /* fallback below */ }
+      }
+      nativeRef.current = false;
+      setExpanded(false);
+      return;
+    }
+    setExpanded(true);
+    try {
+      if (element?.requestFullscreen) {
+        await element.requestFullscreen({ navigationUI: "hide" });
+        nativeRef.current = true;
+      }
+    } catch { /* fixed-shell fallback already showing */ }
+  }, [expanded]);
+  useEffect(() => {
+    if (typeof document === "undefined") return undefined;
+    const onFullscreenChange = () => {
+      if (document.fullscreenElement === shellRef.current) {
+        nativeRef.current = true;
+        setExpanded(true);
+      } else if (nativeRef.current) {
+        nativeRef.current = false;
+        setExpanded(false);
+      }
+    };
+    document.addEventListener("fullscreenchange", onFullscreenChange);
+    return () => document.removeEventListener("fullscreenchange", onFullscreenChange);
+  }, []);
+  useEffect(() => {
+    if (!expanded || typeof document === "undefined") return undefined;
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    const onKeyDown = (event) => {
+      if (event.key === "Escape" && !document.fullscreenElement) setExpanded(false);
+    };
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.body.style.overflow = previousOverflow;
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [expanded]);
+  return { shellRef, expanded, toggleExpanded };
+}
+
+export function ExpandBrowserButton({ expanded, onToggle }) {
+  return h("button", {
+    type: "button",
+    onClick: onToggle,
+    "aria-label": expanded ? "Exit full screen Biz Browser" : "Expand Biz Browser full screen",
+    "aria-pressed": expanded,
+    title: expanded ? "Exit full screen (Esc)" : "Expand — watch Biz type, click and scroll full screen",
+    className: "biz-browser-expand ml-auto shrink-0",
+  }, expanded ? "✕ Exit" : "⛶ Expand");
+}
+
 export function getLiveVideoNoFrameError(streamId, jobId, liveFrameUrl) {
   const streamEndpoint = `/api/computer/live/${encodeURIComponent(streamId)}`;
   const frameEndpoint = liveFrameUrl ||
@@ -78,21 +158,23 @@ export function mergeBizBrowserProgress(current, update) {
 }
 
 export function BizBrowserScreenshot({ screenshot, pageUrl = "", pageTitle = "" }) {
+  const { shellRef, expanded, toggleExpanded } = useExpandableBrowser();
   if (!screenshot) return null;
   let host = "Biz Computer";
   try { host = new URL(pageUrl).hostname; } catch { /* keep default */ }
-  return h("section", { "aria-label": "Biz Browser page", className: "mt-4 overflow-hidden rounded-xl border border-primary/25 bg-card/80" },
+  return h("section", { ref: shellRef, "aria-label": "Biz Browser page", className: `biz-browser-shell mt-4 overflow-hidden rounded-xl border border-primary/25 bg-card/80 ${expanded ? "biz-browser-shell--expanded" : ""}` },
     h("div", { className: "bg-[#202124] px-2.5 pt-2" },
       h("div", { className: "flex h-8 items-end gap-2 overflow-hidden" },
         h("div", { className: "flex min-w-0 max-w-[70%] items-center gap-2 rounded-t-lg bg-[#35363a] px-3 py-1.5 text-[11px] text-white" },
           h("span", { className: "h-2 w-2 shrink-0 rounded-full bg-primary" }),
           h("span", { className: "truncate" }, pageTitle || host),
-          h("span", { className: "shrink-0 text-white/60" }, "×"))),
+          h("span", { className: "shrink-0 text-white/60" }, "×")),
+        h(ExpandBrowserButton, { expanded, onToggle: toggleExpanded })),
       h("div", { className: "flex h-9 items-center gap-2 overflow-hidden bg-[#35363a] px-2.5" },
         h("span", { className: "text-white/60 text-xs" }, "‹ › ⟳"),
         h("div", { className: "min-w-0 flex-1 truncate rounded-full bg-[#202124] px-3 py-1 text-[11px] text-white/90" },
           pageUrl ? `🔒 ${pageUrl}` : host))),
-    h("div", { className: "biz-live-frame biz-live-frame--browser bg-black" },
+    h("div", { className: "biz-live-frame biz-live-frame--browser bg-[#202124]" },
       h("img", {
         src: screenshot,
         alt: "Screenshot of Biz Computer",
@@ -114,6 +196,7 @@ export default function LiveVideo({
   guestToken = null,
   fallbackScreenshot = null,
 }) {
+  const { shellRef, expanded, toggleExpanded } = useExpandableBrowser();
   const canvasRef = useRef(null);
   const socketRef = useRef(null);
   const [redirectText, setRedirectText] = useState("");
@@ -381,7 +464,7 @@ export default function LiveVideo({
 
   return h(
     "section",
-    { "aria-label": "Biz Computer Live Video", className: "mt-4 overflow-hidden rounded-xl border border-primary/25 bg-card/80" },
+    { ref: shellRef, "aria-label": "Biz Computer Live Video", className: `biz-browser-shell mt-4 overflow-hidden rounded-xl border border-primary/25 bg-card/80 ${expanded ? "biz-browser-shell--expanded" : ""}` },
     h("div", { className: "bg-[#202124] px-2.5 pt-2" },
       h("div", { className: "flex h-8 items-end gap-2 overflow-hidden" },
         h("div", { className: "flex min-w-0 max-w-[70%] items-center gap-2 rounded-t-lg bg-[#35363a] px-3 py-1.5 text-[11px] text-white" },
@@ -389,8 +472,9 @@ export default function LiveVideo({
           h("span", { className: "truncate" }, currentTitle || (() => { try { return new URL(currentUrl).hostname } catch { return "Biz Computer" } })()),
           h("span", { className: "shrink-0 text-white/60" }, "×"),
         ),
-        h("span", { className: "ml-auto pb-1.5 text-[10px] font-semibold uppercase tracking-wide text-primary" },
+        h("span", { className: "ml-auto shrink-0 pb-1.5 text-[10px] font-semibold uppercase tracking-wide text-primary" },
           isLive ? "LIVE 🔴" : connectionState === "ended" ? "Ended" : "Connecting"),
+        h(ExpandBrowserButton, { expanded, onToggle: toggleExpanded }),
       ),
       h("div", { className: "flex h-9 items-center gap-2 overflow-hidden bg-[#35363a] px-2.5" },
         h("span", { className: "text-white/60 text-xs" }, "‹ › ⟳"),
@@ -400,26 +484,24 @@ export default function LiveVideo({
     ),
     h(
       "div",
-      { className: "biz-live-frame biz-live-frame--browser bg-black" },
+      { className: "biz-live-frame biz-live-frame--browser bg-[#202124]" },
       h("canvas", {
         ref: canvasRef,
         width: LIVE_VIDEO_CANVAS_WIDTH,
         height: LIVE_VIDEO_CANVAS_HEIGHT,
         "aria-label": mode === "takeover" ? "Biz Computer live video — tap to click" : "Biz Computer live video",
         className: `absolute inset-0 block h-full w-full object-contain ${mode === "takeover" ? "cursor-pointer" : ""}`,
+        onDoubleClick: mode === "takeover" ? undefined : () => void toggleExpanded(),
         onClick: mode === "takeover" ? (event) => {
-          const rect = event.currentTarget.getBoundingClientRect();
-          sendControl("takeover_click", {
-            x: (event.clientX - rect.left) / rect.width,
-            y: (event.clientY - rect.top) / rect.height,
-          });
+          const point = mapContainClick(event.clientX, event.clientY, event.currentTarget.getBoundingClientRect());
+          if (point) sendControl("takeover_click", point);
         } : undefined,
       }),
     ),
     statusBar,
     agentState && connectionState !== "ended" && h(
       "div",
-      { className: "space-y-2 px-3 py-2" },
+      { className: "biz-browser-controls space-y-2 px-3 py-2" },
       mode === "paused_approval" && pendingAction && h(
         "div",
         { className: "rounded-lg border border-amber-400/40 bg-amber-400/10 px-3 py-2 text-[11px]" },
@@ -522,6 +604,7 @@ export function BizBrowserPreview({
   currentTitle = "",
   guestToken = null,
 }) {
+  const { shellRef, expanded, toggleExpanded } = useExpandableBrowser();
   if (streamId && streamOpen && jobId) {
     return h(LiveVideo, {
       streamId, jobId, liveFrameUrl, steps, onStreamEnded,
@@ -535,9 +618,11 @@ export function BizBrowserPreview({
 
   return h(
     "section",
-    { "aria-label": "Biz Computer screenshot", className: "mt-4 overflow-hidden rounded-xl border border-primary/25 bg-card/80" },
-    h("div", { className: "bg-[#35363a] px-3 py-2 text-[11px] text-white/90 truncate" }, currentUrl ? `🔒 ${currentUrl}` : "Biz Computer"),
-    fallbackScreenshot && h("div", { className: "biz-live-frame biz-live-frame--browser bg-black" },
+    { ref: shellRef, "aria-label": "Biz Computer screenshot", className: `biz-browser-shell mt-4 overflow-hidden rounded-xl border border-primary/25 bg-card/80 ${expanded ? "biz-browser-shell--expanded" : ""}` },
+    h("div", { className: "flex items-center gap-2 bg-[#35363a] px-3 py-1.5 text-[11px] text-white/90" },
+      h("span", { className: "min-w-0 flex-1 truncate" }, currentUrl ? `🔒 ${currentUrl}` : "Biz Computer"),
+      fallbackScreenshot && h(ExpandBrowserButton, { expanded, onToggle: toggleExpanded })),
+    fallbackScreenshot && h("div", { className: "biz-live-frame biz-live-frame--browser bg-[#202124]" },
       h("img", {
         src: fallbackScreenshot,
         alt: "Screenshot of Biz Computer",

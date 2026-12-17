@@ -17,7 +17,7 @@ import {
 } from '../computer/biz-browser.js'
 import { createAgentControl, extractObservation } from '../computer/agent-loop.js'
 import { createRecipeStore, runBrowserTaskWithRecipes } from '../computer/browser-recipes.js'
-import { runDeterministicStep } from '../computer/deterministic-browser-steps.js'
+import { parseDeterministicStep, runDeterministicStep } from '../computer/deterministic-browser-steps.js'
 import { invokeWithProviderFallback } from '../intelligence/error-recovery.js'
 import { selectProvider } from '../intelligence/provider-selector.js'
 import { providerRegistry } from '../providers/registry.js'
@@ -46,7 +46,7 @@ function stripNegatedConsequential(goal) {
     // ordering a product (this alone forced approval on the exact
     // multi-site hard prompt and broke guest/signed-in parity).
     .replace(/\bin\s+order(?:\s+to)?\b/gi, ' ')
-    .replace(/\b(?:do\s+not|don't|never|no)\s+(?:log\s*in|sign\s*in|sign\s*up|buy|purchase|pay|checkout|submit|send|post|publish|delete|remove|upload|book|order|subscribe|unsubscribe|like|follow|comment|message|email|apply|register|confirm|approve|accept)\b[^.;]*/gi, ' ')
+    .replace(/\b(?:do\s+not|don't|never|no)\s+(?:log\s*in|sign\s*in|sign\s*up|buy|purchase|pay|checkout|check\s+out|add[^.;]*?to\s+(?:a\s+)?cart|submit|send|post|publish|delete|remove|upload|book|order|subscribe|unsubscribe|like|follow|comment|message|email|apply|register|confirm|approve|accept)\b[^.;]*/gi, ' ')
 }
 
 export function bizBrowserRequiresApproval(input) {
@@ -428,12 +428,13 @@ async function executeAgentTask({ input, userId, database, signal, onProgress, j
     })
   }
   const multiStep = Array.isArray(input.steps) && input.steps.length > 1
+  const deterministicSteps = (Array.isArray(input.steps)&&input.steps.length?input.steps:[{topic:input.topic,goal:input.goal}]).some((step)=>parseDeterministicStep(step))
   const session = await (options.openAgentSession || openBizBrowserAgentSession)({
     // Parity: guest gets a fresh per-job profile; signed-in multi-site
     // read-only work must not inherit a stale profile either. Account
     // identity still owns the stream/job; only the browser profile is
     // ephemeral, exactly like guest.
-    userId: multiStep && jobId ? `shared-job:${jobId}` : userId,
+    userId: (multiStep || deterministicSteps) && jobId ? `shared-job:${jobId}` : userId,
     startUrl,
     framePublisher,
     signal,
@@ -477,7 +478,7 @@ async function executeAgentTask({ input, userId, database, signal, onProgress, j
       // Multi-site shared engine: deterministic search-first road for
       // guest AND signed-in. No signed-in-only recipe replay and no
       // model planner guessing URLs (the regression fountain).
-      let stepResult = taskSteps.length > 1
+      let stepResult = parseDeterministicStep(step)
         ? await runDeterministicStep({
             step,
             session,

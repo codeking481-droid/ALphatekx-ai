@@ -447,6 +447,52 @@ button, a, summary { -webkit-tap-highlight-color: transparent; }
 .biz-live-frame--browser { aspect-ratio: 8 / 5; width: 100%; max-height: none; }
 /* Status/action text sits below the frame in reserved height. */
 .biz-live-status { min-height: 32px; }
+/* Expand/fullscreen Biz Browser (guest + signed-in, live + final
+   screenshot): one clean full-viewport Chrome. The page frame is
+   contain-fit at every shape — never cropped, never covered by an
+   overlay; status and controls stay in flow below the frame. */
+.biz-browser-expand {
+  display: inline-flex; align-items: center; justify-content: center;
+  min-height: 32px; min-width: 44px; padding: 4px 10px; margin-bottom: 4px;
+  border-radius: 8px; border: 1px solid rgb(255 255 255 / 0.22);
+  background: #35363a; color: #fff; font-size: 11px; font-weight: 600;
+  line-height: 1; cursor: pointer; touch-action: manipulation;
+}
+.biz-browser-expand:hover { background: #45464b; }
+.biz-browser-expand:focus-visible { outline: 2px solid hsl(var(--primary)); outline-offset: 2px; }
+.biz-browser-shell--expanded,
+.biz-browser-shell:fullscreen {
+  position: fixed; inset: 0; z-index: 90;
+  width: 100dvw; height: 100dvh; max-width: none; max-height: none;
+  margin: 0; border: 0; border-radius: 0;
+  display: flex; flex-direction: column;
+  background: #202124;
+  padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+}
+.biz-browser-shell--expanded .biz-live-frame--browser,
+.biz-browser-shell:fullscreen .biz-live-frame--browser {
+  flex: 1 1 auto; min-height: 0; width: 100%;
+  aspect-ratio: auto; max-height: none;
+  background: #202124;
+}
+.biz-browser-shell--expanded .biz-live-frame--browser > canvas,
+.biz-browser-shell--expanded .biz-live-frame--browser > img,
+.biz-browser-shell:fullscreen .biz-live-frame--browser > canvas,
+.biz-browser-shell:fullscreen .biz-live-frame--browser > img {
+  object-fit: contain;
+}
+.biz-browser-shell--expanded .biz-live-status,
+.biz-browser-shell:fullscreen .biz-live-status { flex-shrink: 0; background: hsl(var(--card)); }
+.biz-browser-shell--expanded .biz-browser-controls,
+.biz-browser-shell:fullscreen .biz-browser-controls {
+  flex-shrink: 0; max-height: 40dvh; overflow-y: auto; background: hsl(var(--card));
+}
+@media (orientation: portrait) {
+  /* Phone upright: page spans full width at its true 8/5 shape,
+     centred in the remaining space; rotate for a bigger view. */
+  .biz-browser-shell--expanded .biz-live-frame--browser,
+  .biz-browser-shell:fullscreen .biz-live-frame--browser { align-self: center; }
+}
 
 /* Biz Browser results surface: typing caret + cursor replay. */
 .biz-browser-caret { display:inline-block; width:2px; height:1em; margin-left:2px; vertical-align:-2px; background:hsl(var(--primary)); animation:biz-caret-blink 1s steps(1) infinite; }

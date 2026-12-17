@@ -217,7 +217,12 @@ export async function processChatRequest({
   clarificationAnswers = normalizeClarificationAnswers(clarificationAnswers, {
     previousRequest: context.pendingQuestion?.previousUserMessage || '',
   })
-  const intentMessage = mergeShortClarification(message, context.pendingQuestion, clarificationAnswers)
+  // A fresh explicit browser/search instruction is a new task, never a
+  // clarification answer to a stale LinkedIn/skill question (EX-03
+  // first attempt hijacked into manage-linkedin/AI-unavailable).
+  const intentMessage = parseNaturalBrowserRequest(message, { history: context.messages || [] })
+    ? message
+    : mergeShortClarification(message, context.pendingQuestion, clarificationAnswers)
   const recentMessageCount = parseRecentMessagesRequest(message)
   if (recentMessageCount) {
     const reply = formatRecentMessages(context.messages, message, recentMessageCount)
@@ -308,9 +313,10 @@ export async function processChatRequest({
   // Composite requests (browser + LinkedIn/motion/schedule/watch) keep
   // the full planner road so no deliverable is dropped.
   const compositeDeliverable = attachments.length > 0 ||
-    /\blinkedin\b[\s\S]{0,80}\b(?:draft|write|create|post|schedule|publish)\b/i.test(intentMessage) ||
-    /\b(?:motion\s+graphic|animation|animate)\b/i.test(intentMessage) ||
-    /\b(?:schedule|every\s+(?:day|week|morning|hour)|watch\s+(?:the|this|for))\b/i.test(intentMessage)
+    /\b(?:and|then)\s+(?:draft|write|create|post|schedule|publish|make|generate)\b[\s\S]{0,80}\b(?:linkedin|motion\s+graphic|animation|post|draft)\b/i.test(intentMessage) ||
+    (!earlyBrowserIntent && (/\blinkedin\b[\s\S]{0,80}\b(?:draft|write|create|post|schedule|publish)\b/i.test(intentMessage) ||
+    /\b(?:motion\s+graphic|animation|animate)\b/i.test(intentMessage))) ||
+    /\b(?:schedule|every\s+(?:day|week|morning|hour))\b/i.test(intentMessage)
   if (earlyBrowserIntent && !compositeDeliverable &&
       sharedBrowserIntent(intentMessage, { history: context.messages || [] })) {
     await onProgress({ stage: 'biz_browser', message: 'Biz is browsing live for you…' })

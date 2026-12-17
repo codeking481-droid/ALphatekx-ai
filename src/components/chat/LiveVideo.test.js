@@ -1,0 +1,37 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { readFile } from 'node:fs/promises'
+import { mapContainClick } from './LiveVideo.js'
+
+test('expanded takeover click maps through contain-fit bars exactly', () => {
+  // Square expanded shell, 1280x800 page: bars top/bottom.
+  const rect = { left: 0, top: 0, width: 1000, height: 1000 }
+  const centre = mapContainClick(500, 500, rect)
+  assert.ok(Math.abs(centre.x - 0.5) < 0.01 && Math.abs(centre.y - 0.5) < 0.01)
+  assert.equal(mapContainClick(500, 40, rect), null, 'bar click ignored, not shifted')
+  // Wide desktop shell: bars left/right.
+  const wide = { left: 100, top: 50, width: 1920, height: 800 }
+  const wideCentre = mapContainClick(1060, 450, wide)
+  assert.ok(Math.abs(wideCentre.x - 0.5) < 0.01 && Math.abs(wideCentre.y - 0.5) < 0.01)
+  assert.equal(mapContainClick(120, 450, wide), null)
+})
+
+test('every Biz Browser surface can expand full screen, clean and uncropped', async () => {
+  const live = await readFile(new URL('./LiveVideo.js', import.meta.url), 'utf8')
+  // Live (guest + signed-in share BizBrowserPreview), final
+  // screenshot, and fallback screenshot all carry the expand control.
+  assert.equal((live.match(/ExpandBrowserButton/g) || []).length >= 4, true)
+  assert.match(live, /requestFullscreen/)
+  assert.match(live, /Exit full screen/)
+  assert.match(live, /Escape/)
+  // No overlay inside the page frame, no black frame background.
+  assert.doesNotMatch(live, /biz-live-caption|bg-black\/80|absolute bottom-2/)
+  assert.doesNotMatch(live, /biz-live-frame--browser bg-black/)
+  const css = await readFile(new URL('../../index.css', import.meta.url), 'utf8')
+  assert.match(css, /\.biz-browser-shell--expanded/)
+  assert.match(css, /\.biz-browser-shell:fullscreen/)
+  assert.match(css, /100dvh/)
+  assert.match(css, /object-fit: contain/)
+  // Controls/status stay in flow below the frame when expanded.
+  assert.match(css, /biz-browser-controls/)
+})

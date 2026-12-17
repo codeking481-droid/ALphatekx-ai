@@ -198,6 +198,43 @@ export function parseBrowserOnlyMultiStep(message) {
   }
 }
 
+
+const SHOPPING_SITES = ['jumia','konga','amazon','ebay','aliexpress','temu','shein']
+function priceCompareIntent(text) {
+  if (!/\b(?:compare|comparison|cheapest|best price|price of|prices? (?:on|for|at)|how much)\b/i.test(text)) return null
+  const named = SHOPPING_SITES.filter((site)=>new RegExp(`\\b${site}\\b`,'i').test(text))
+  const twoSites = /\b(?:two|2|different|multiple|both)\b[^.]{0,40}\b(?:shopping\s+)?(?:sites?|stores?|shops?)\b/i.test(text) || named.length>=2
+  if (!twoSites) return null
+  let product = ''
+  let m = /price of (?:the same |a |an |the )?(.+?)(?: on | at | in | across | between |\.|,| do not| don't|$)/i.exec(text)
+    || /compare (?:the price of )?(?:the same |a |an |the )?(.+?)(?: on | at | in | across | between |\.|,| do not| don't|$)/i.exec(text)
+    || /cheapest (.+?)(?: on | at | in |\.|,|$)/i.exec(text)
+  product = cleanQuery(m?.[1]||'').replace(/\s+on\s+(?:two|2|different).*$/i,'')
+  if (!product || /^(?:it|this|that|them)$/i.test(product)) return null
+  const sites = (named.length>=2 ? named.slice(0,2) : ['jumia','konga'])
+  const steps = sites.map((site)=>({
+    topic: site, url: KNOWN_SITES.get(site),
+    goal: `search for ${product}, report the first matching product title and its visible price exactly as shown; do not buy anything, do not add anything to a cart, do not check out; if a bot check or CAPTCHA appears, stop and ask the owner to take over — never guess a price`,
+  }))
+  return { action:'task', topic:sites[0], url:KNOWN_SITES.get(sites[0]),
+    goal:`Compare the price of ${product} on ${sites.join(' and ')} in order, showing each page live. Report only prices visible on the pages; never guess a price. Do not buy anything or add anything to a cart.`,
+    steps, priceCompare:true, product }
+}
+function searchGoal(site, query, extra='') {
+  const q = cleanQuery(query)
+  const tail = cleanQuery(extra)
+  if (site==='mdn' || /docs?|documentation/i.test(tail)) {
+    return `search for ${q}, open the matching documentation page, and quote the Syntax section exactly as shown${tail?`; ${tail}`:''}`
+  }
+  if (site==='youtube') {
+    const wantsOpen = /\b(?:open|channel|subscriber|most viewed|popular|latest videos?|play|watch)\b/i.test(`${q} ${tail}`)
+    return wantsOpen
+      ? `search for ${q}${tail?` ${tail}`:''}, open the most relevant channel/result, and report only what is visible on the opened page`
+      : `search for ${q} and report the channel and video titles visible on the results page; do not open or play any video or channel — search results only`
+  }
+  return `search for ${q}${tail?` ${tail}`:''}, open the most relevant result, and report what you find`
+}
+
 export function parseNaturalBrowserRequest(message, { history = [] } = {}) {
   if (typeof message !== 'string') return null
   const raw = message.trim()
@@ -206,14 +243,17 @@ export function parseNaturalBrowserRequest(message, { history = [] } = {}) {
   if (multi) return multi
   const text = stripFillers(raw)
   const lower = text.toLowerCase()
+  const priceCompare = priceCompareIntent(text)
+  if (priceCompare) return priceCompare
 
   // 1. "<verb> <site> (and) search/find/look for <query>" — the owner bug.
   let match = new RegExp(
     `^(?:open|go\\s+to|visit|browse|check(?:\\s+out)?|enter|load)?\\s*(?:the\\s+)?(${SITE_PATTERN})\\b[\\s,]+(?:and\\s+then\\s+|and\\s+|then\\s+|make\\s+you\\s+)?(?:search|find|look\\s+up|look\\s+for|check\\s+for)\\s+(?:for\\s+)?(.+)$`, 'i',
   ).exec(text)
   if (match) {
-    const query = cleanQuery(match[2])
-    if (query) return siteIntent(match[1], `search for ${query}, open the most relevant result, and report what you find`)
+    const parts = match[2].split(/,\s*(?:and\s+)?/)
+    const query = cleanQuery(parts[0])
+    if (query) return siteIntent(match[1], searchGoal(match[1].toLowerCase(), query, parts.slice(1).join(', ')))
   }
 
   // 1b. "check <site> for <query>".
@@ -222,7 +262,7 @@ export function parseNaturalBrowserRequest(message, { history = [] } = {}) {
   ).exec(text)
   if (match) {
     const query = cleanQuery(match[2])
-    if (query) return siteIntent(match[1], `search for ${query}, open the most relevant result, and report what you find`)
+    if (query) return siteIntent(match[1], searchGoal(match[1].toLowerCase(), query))
   }
 
   // 2. "search/find <query> on|in|for <site>" (+ Nigerian "for youtube").
@@ -232,7 +272,7 @@ export function parseNaturalBrowserRequest(message, { history = [] } = {}) {
   if (match) {
     const query = cleanQuery(match[1])
     const extra = cleanQuery(match[3])
-    if (query) return siteIntent(match[2], `search for ${query}${extra ? ` ${extra}` : ''}, open the most relevant result, and report what you find`)
+    if (query) return siteIntent(match[2], searchGoal(match[2].toLowerCase(), query, extra))
   }
 
   // 2b. "<query> for/on <site>" after want-see stripping ("mr beast for youtube").
@@ -248,7 +288,7 @@ export function parseNaturalBrowserRequest(message, { history = [] } = {}) {
   match = new RegExp(`^(${SITE_PATTERN})\\s+(?:search\\s+(?:for\\s+)?)?(.+)$`, 'i').exec(text)
   if (match && text.split(/\s+/).length <= 8 && !/\b(?:is|was|are|were|has|have|did|does|the|a|an)\b/i.test(match[2])) {
     const query = cleanQuery(match[2])
-    if (query) return siteIntent(match[1], `search for ${query}, open the most relevant result, and report what you find`)
+    if (query) return siteIntent(match[1], searchGoal(match[1].toLowerCase(), query))
   }
 
   // 4. Compare / cheapest / best on a shopping site.
@@ -282,7 +322,7 @@ export function parseNaturalBrowserRequest(message, { history = [] } = {}) {
   ).exec(text)
   if (match) {
     const query = cleanQuery(match[2])
-    if (query) return siteIntent(match[1], `search for ${query}, open the most relevant result, and report what you find`)
+    if (query) return siteIntent(match[1], searchGoal(match[1].toLowerCase(), query))
   }
   match = new RegExp(
     `^(?:show\\s+me|open|find|search(?:\\s+for)?|look\\s+at|check)\\s+(.+?)\\s+(?:on|in|inside|for)\\s+(?:the\\s+)?(${SITE_PATTERN})\\b(.*)$`, 'i',
@@ -290,7 +330,7 @@ export function parseNaturalBrowserRequest(message, { history = [] } = {}) {
   if (match && !/\b(?:is|was|are|were)\b/i.test(match[1])) {
     const query = cleanQuery(match[1]).replace(/^(?:show\s+me|open|find|look\s+at|check)\s+/i, '')
     const extra = cleanQuery(match[3])
-    if (query) return siteIntent(match[2], `search for ${query}${extra ? ` ${extra}` : ''}, open the most relevant result, and report what you find`)
+    if (query) return siteIntent(match[2], searchGoal(match[2].toLowerCase(), query, extra))
   }
   match = new RegExp(
     `^(?:how\\s+many\\s+(?:subscribers?|followers?|videos?|views?)\\s+(?:does\\s+)?(.+?)\\s+(?:have\\s+)?(?:on|in)\\s+(?:the\\s+)?(${SITE_PATTERN})\\b.*|what\\s+is\\s+(.+?)'?s?\\s+(?:subscriber|follower|video|view)\\s+count\\s+(?:on|in)\\s+(?:the\\s+)?(${SITE_PATTERN})\\b.*)$`, 'i',
@@ -311,7 +351,7 @@ export function parseNaturalBrowserRequest(message, { history = [] } = {}) {
     match = /^(?:now\s+|next\s+|also\s+)?(?:search|find|look\s+up|look\s+for)\s+(?:for\s+)?(.+?)(?:\s+too)?[.!?]*$/i.exec(text)
     if (match) {
       const query = cleanQuery(match[1])
-      if (query) return siteIntent(contextSite, `search for ${query}, open the most relevant result, and report what you find`)
+      if (query) return siteIntent(contextSite, searchGoal(contextSite, query))
     }
     match = /^(?:now\s+)?(?:open|show\s+me|click)\s+(?:the\s+|his\s+|her\s+|their\s+)?(videos?|channel|profile|results?|first\s+result|latest\s+video)[.!?]*$/i.exec(text)
     if (match) return siteIntent(contextSite, `open the ${match[1]} from the current results and report what you find`)
