@@ -66,6 +66,14 @@ export function mergeBizBrowserProgress(current, update) {
     agent_state: update.agent_state || update.agentState || current?.agent_state || current?.agentState,
   };
   if (update.live_stream_unavailable === false) delete merged.live_video_error;
+  // A later stream/frame/screenshot progress supersedes an earlier
+  // daemon/publisher-unavailable notice; unavailable must not stick
+  // and hide the viewer for the rest of the job.
+  if (update.live_stream_unavailable !== true &&
+      (update.streamId || update.stream_id || update.screenshot || update.current_url)) {
+    merged.live_stream_unavailable = false;
+    delete merged.live_video_error;
+  }
   return merged;
 }
 
@@ -104,6 +112,7 @@ export default function LiveVideo({
   currentUrl = "",
   currentTitle = "",
   guestToken = null,
+  fallbackScreenshot = null,
 }) {
   const canvasRef = useRef(null);
   const socketRef = useRef(null);
@@ -245,7 +254,7 @@ export default function LiveVideo({
       if (guestToken && typeof document !== "undefined") {
         document.cookie = `biz_guest_token=${encodeURIComponent(guestToken)}; Path=/api/computer/live; SameSite=Lax${window.location.protocol === "https:" ? "; Secure" : ""}`;
       }
-      setStateOnce(hasFrame ? "reconnecting" : "connecting");
+      setStateOnce(hasFrame ? "live" : "connecting");
       try {
         socket = new WebSocket(getLiveVideoUrl(streamId, jobId));
       } catch (error) {
@@ -292,16 +301,16 @@ export default function LiveVideo({
       socket.onerror = () => {
         if (active) {
           clearFrameTimeout();
-          setStateOnce(hasFrame ? "reconnecting" : "failed");
-          reportError("The live video WebSocket connection failed; checking the polling endpoint.");
+          setStateOnce(hasFrame ? "live" : "failed");
+          if (!hasFrame) reportError("The live video WebSocket connection failed; checking the polling endpoint.");
           startPolling();
         }
       };
       socket.onclose = (event) => {
         if (!active || streamEnded) return;
         clearFrameTimeout();
-        setStateOnce(hasFrame ? "reconnecting" : "connecting");
-        reportError(`The live video WebSocket closed (code ${event.code}${event.reason ? `: ${event.reason}` : ""}).`);
+        setStateOnce(hasFrame ? "live" : "connecting");
+        if (!hasFrame) reportError(`The live video WebSocket closed (code ${event.code}${event.reason ? `: ${event.reason}` : ""}).`);
         startPolling();
         retryTimer = setTimeout(connect, 1_000);
       };
@@ -317,6 +326,27 @@ export default function LiveVideo({
       socket?.close();
     };
   }, [guestToken, jobId, liveFrameUrl, onStreamEnded, streamId, retryVersion]);
+
+  // Screenshot underlay drawn into the same canvas: the viewer never
+  // shows black/skeleton while the stream connects, and there is
+  // still exactly one Chrome surface (no static img replacing live).
+  useEffect(() => {
+    if (!fallbackScreenshot || connectionState === "live") return undefined;
+    let cancelled = false;
+    const image = new Image();
+    image.onload = () => {
+      if (cancelled) return;
+      const canvas = canvasRef.current;
+      const context = canvas?.getContext("2d");
+      if (!canvas || !context) return;
+      const rect = fitFrameRect(canvas.width, canvas.height, image.naturalWidth, image.naturalHeight);
+      context.fillStyle = "#000";
+      context.fillRect(0, 0, canvas.width, canvas.height);
+      context.drawImage(image, rect.x, rect.y, rect.width, rect.height);
+    };
+    image.src = fallbackScreenshot;
+    return () => { cancelled = true; };
+  }, [fallbackScreenshot, connectionState]);
 
   const retryLive = useCallback(() => {
     setConnectionState("connecting");
@@ -492,10 +522,10 @@ export function BizBrowserPreview({
   currentTitle = "",
   guestToken = null,
 }) {
-  if (streamId && streamOpen && jobId && !liveStreamUnavailable) {
+  if (streamId && streamOpen && jobId) {
     return h(LiveVideo, {
       streamId, jobId, liveFrameUrl, steps, onStreamEnded,
-      agentState, pendingAction, currentAction, currentUrl, currentTitle, guestToken,
+      agentState, pendingAction, currentAction, currentUrl, currentTitle, guestToken, fallbackScreenshot,
     });
   }
   const fallbackError = connectionError || (streamId && streamOpen && !jobId

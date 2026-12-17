@@ -17,6 +17,7 @@ import {
 } from '../computer/biz-browser.js'
 import { createAgentControl, extractObservation } from '../computer/agent-loop.js'
 import { createRecipeStore, runBrowserTaskWithRecipes } from '../computer/browser-recipes.js'
+import { runDeterministicStep } from '../computer/deterministic-browser-steps.js'
 import { invokeWithProviderFallback } from '../intelligence/error-recovery.js'
 import { selectProvider } from '../intelligence/provider-selector.js'
 import { providerRegistry } from '../providers/registry.js'
@@ -426,8 +427,13 @@ async function executeAgentTask({ input, userId, database, signal, onProgress, j
       ...streamMeta,
     })
   }
+  const multiStep = Array.isArray(input.steps) && input.steps.length > 1
   const session = await (options.openAgentSession || openBizBrowserAgentSession)({
-    userId,
+    // Parity: guest gets a fresh per-job profile; signed-in multi-site
+    // read-only work must not inherit a stale profile either. Account
+    // identity still owns the stream/job; only the browser profile is
+    // ephemeral, exactly like guest.
+    userId: multiStep && jobId ? `shared-job:${jobId}` : userId,
     startUrl,
     framePublisher,
     signal,
@@ -468,7 +474,26 @@ async function executeAgentTask({ input, userId, database, signal, onProgress, j
         await session.navigate(stepUrl)
       }
       const stepEvidence = []
-      let stepResult = await runBrowserTaskWithRecipes({
+      // Multi-site shared engine: deterministic search-first road for
+      // guest AND signed-in. No signed-in-only recipe replay and no
+      // model planner guessing URLs (the regression fountain).
+      let stepResult = taskSteps.length > 1
+        ? await runDeterministicStep({
+            step,
+            session,
+            onProgress: async (progress) => {
+              if (progress?.message) stepEvidence.push(String(progress.message))
+              const shot = await session.screenshot().catch(() => null)
+              return sendProgress({
+                stage: 'biz_browser', lane: 'browser', ...streamMeta,
+                agent_state: 'agent', live_stream_unavailable: false,
+                ...progress,
+                ...(shot ? { screenshot: `data:image/jpeg;base64,${shot.toString('base64')}` } : {}),
+              })
+            },
+          })
+        : null
+      if (!stepResult) stepResult = await runBrowserTaskWithRecipes({
         page: session.page,
         maxSteps: 24,
         goal: step.goal,
@@ -488,8 +513,8 @@ async function executeAgentTask({ input, userId, database, signal, onProgress, j
         },
       })
       const stepObservation = await extractObservation(session.page).catch(() => ({}))
-      if (['max_steps', 'planner_failed', 'unverified_done'].includes(stepResult.state) ||
-          /without verified completion|could not produce a valid/i.test(stepResult.answer || '')) {
+      if (taskSteps.length === 1 && (['max_steps', 'planner_failed', 'unverified_done'].includes(stepResult.state) ||
+          /without verified completion|could not produce a valid/i.test(stepResult.answer || ''))) {
         const rescued = extractiveStepAnswer(step, stepObservation)
         if (rescued) {
           stepResult = { ...stepResult, state: 'done', verified: true, answer: rescued, rescued: true }
@@ -514,7 +539,7 @@ async function executeAgentTask({ input, userId, database, signal, onProgress, j
         topic: step.topic || new URL(stepUrl).hostname,
         goal: step.goal,
         state: stepResult.state,
-        verified: stepResult.verified !== false && stepResult.state !== 'partial',
+        verified: stepResult.verified === true && stepResult.state === 'done',
         answer: stepResult.answer || '',
         title: stepObservation.title || '',
         url: stepObservation.url || stepUrl,
@@ -553,7 +578,7 @@ async function executeAgentTask({ input, userId, database, signal, onProgress, j
     // Partial stays honest and the blank frame is suppressed.
     let openedFallbackUrl = null
     let fallbackVerifiedLive = false
-    if (result.state === 'partial' && Array.isArray(result.fallbackResults) && result.fallbackResults.length) {
+    if (taskSteps.length === 1 && result.state === 'partial' && Array.isArray(result.fallbackResults) && result.fallbackResults.length) {
       const query = /search (?:for )?(.+?)(?:,| and report| and open| then|$)/i.exec(input.goal)?.[1]?.trim() || input.goal
       const top = pickFallbackResult(result.fallbackResults, query)
       if (top?.url && session.navigate) {

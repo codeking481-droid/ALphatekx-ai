@@ -444,7 +444,7 @@ button, a, summary { -webkit-tap-highlight-color: transparent; }
 .biz-live-frame > img { will-change: opacity; }
 /* Browser frames are the 1280x800 viewport: exact 8/5 shape, no
    letterbox bars, nothing overlaid inside the frame. */
-.biz-live-frame--browser { aspect-ratio: 8 / 5; }
+.biz-live-frame--browser { aspect-ratio: 8 / 5; width: 100%; max-height: none; }
 /* Status/action text sits below the frame in reserved height. */
 .biz-live-status { min-height: 32px; }
 
