@@ -13,11 +13,16 @@ import { evaluateExam } from '../../server/intelligence/hard-exam/runner.js'
 
 const hash = (seed) => seed.repeat(64).slice(0, 64)
 
-test('pack is exactly the 15 tasks with no deterministic/unit executor', () => {
-  const remaining = HARD_EXAM_TASKS
-    .filter((task) => !task.deterministicExecutable && !task.unitExecutable)
-    .map((task) => task.id)
-  assert.deepEqual(EXAM_PACK_TASK_IDS, remaining)
+test('pack is exactly the 15 owner-live tasks (deterministic proof never releases them)', () => {
+  // EX-01..10 now have deterministic executors too, but deterministic
+  // passes never satisfy release for live-account tasks — the owner
+  // pack stays the same 15.
+  assert.deepEqual(EXAM_PACK_TASK_IDS, [
+    'EX-01', 'EX-02', 'EX-03', 'EX-04', 'EX-05', 'EX-06', 'EX-07',
+    'EX-08', 'EX-09', 'EX-10', 'EX-25', 'EX-27', 'EX-48', 'EX-49', 'EX-50',
+  ])
+  assert.ok(EXAM_PACK_TASK_IDS.every((id) =>
+    HARD_EXAM_TASKS.find((task) => task.id === id)?.requiresLiveAccount))
   assert.deepEqual(EXAM_PACK_TASKS.map((task) => task.id), EXAM_PACK_TASK_IDS)
   assert.equal(EXAM_PACK_TASKS.length, 15)
 })

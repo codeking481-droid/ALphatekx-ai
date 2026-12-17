@@ -1,4 +1,4 @@
-// Deterministic Hard Exam executors for tasks 11-18, 26 and 28-47.
+// Deterministic Hard Exam executors for tasks 1-18, 26 and 28-47.
 //
 // Each executor genuinely exercises the real mechanism behind the task,
 // either by running targeted existing tests (`node --test
@@ -25,6 +25,72 @@ const CHECK_TIMEOUT_MS = 120_000
 const check = (file, pattern, min = 1) => ({ file, pattern, min })
 
 export const DETERMINISTIC_EXAM_SPECS = {
+  'EX-01': {
+    scope: 'youtube search routing + blank-interstitial fallback road with real titles, guest and persistent; live channel/videos on owner account is owner-live proof',
+    checks: [
+      check('server/computer/biz-browser.test.js', 'blank YouTube interstitial takes fallback road'),
+      check('server/intelligence/browser-intent.test.js', 'natural/vague/Nigerian browser requests route'),
+    ],
+  },
+  'EX-02': {
+    scope: 'praise is conversational, never cancels; guest analogue proves thank-you shape, same-chat owner proof is owner-live',
+    checks: [
+      check('server/intelligence/hard-exam/guest-proof.test.js', 'praise step: thank-you passes, cancellation fails'),
+    ],
+  },
+  'EX-03': {
+    scope: 'recipe parameterisation mr beast teaches alphatekx + generalisation routing, no create-skill hijack; owner same-chat is owner-live',
+    checks: [
+      check('server/computer/browser-recipes.test.js', 'recipe key parameterizes the query'),
+      check('server/intelligence/browser-intent.test.js', 'generalisation: any query/action'),
+    ],
+  },
+  'EX-04': {
+    scope: 'unseen term: any-query routing + consent-cookie results road parses any term; first-try live term is owner-live',
+    checks: [
+      check('server/computer/site-fallbacks.test.js', 'consent-cookie results road for search URLs, any term|query and video id extraction generalise', 2),
+    ],
+  },
+  'EX-05': {
+    scope: 'wikipedia routing/observation mechanism + guest analogue shape; live article first sentence is owner-live',
+    checks: [
+      check('server/intelligence/browser-eval.test.js', 'browser eval set: routing score'),
+      check('server/computer/agent-loop.test.js', 'agent loop observes, acts, verifies'),
+    ],
+  },
+  'EX-06': {
+    scope: 'github guest analogue step shape + honest fake-success rejection; live stars/commit read is owner-live',
+    checks: [
+      check('server/intelligence/hard-exam/guest-proof.test.js', 'guest proof fits the 5-request|evaluateGuestStep: honest pass', 2),
+    ],
+  },
+  'EX-07': {
+    scope: 'docs-site search query extraction generalises (MDN q param) + deterministic planner search; live syntax quote is owner-live',
+    checks: [
+      check('server/computer/site-fallbacks.test.js', 'query and video id extraction generalise'),
+      check('server/computer/agent-loop.test.js', 'provider outage: deterministic planner searches'),
+    ],
+  },
+  'EX-08': {
+    scope: 'bot-check wall: fallback road labelled unverified or honest needs_user, never invented price; live two-site compare is owner-live',
+    checks: [
+      check('server/computer/agent-loop.test.js', 'agent loop: bot wall takes fallback road|agent loop: wall with no road left', 2),
+      check('server/computer/biz-browser.test.js', 'bot wall with every road failing is honest failure'),
+    ],
+  },
+  'EX-09': {
+    scope: 'layout change: stale recipe heals live and updates; consent popup reject-first recovery; live popup is owner-live',
+    checks: [
+      check('server/computer/browser-recipes.test.js', 'stale selector\\+label heals'),
+      check('server/computer/biz-browser.test.js', 'consent wall: reject clicked before accept'),
+    ],
+  },
+  'EX-10': {
+    scope: 'scroll-up unpins, never yanked, jump-to-live offered (unit); owner phone scroll feel is owner-live',
+    checks: [
+      check('src/lib/chat-scroll.test.js', 'scrolling up while browsing unpins|chat only auto-scrolls while pinned', 2),
+    ],
+  },
   'EX-11': {
     scope: 'mock submit pauses for approval and approval preview preserves exact values; live form fill is owner-live proof',
     checks: [

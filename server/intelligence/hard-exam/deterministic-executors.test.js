@@ -32,7 +32,7 @@ test('deterministic specs cover exactly the registry deterministic tasks', () =>
     assert.ok(spec.scope.length > 20, `${taskId} scope must state its limits`)
     assert.ok(spec.checks.length > 0 || spec.direct, `${taskId} needs a check`)
     for (const entry of spec.checks) {
-      assert.match(entry.file, /^server\/.*\.test\.js$/, `${taskId} proof must be a server test file`)
+      assert.match(entry.file, /^(?:server|src)\/.*\.test\.js$/, `${taskId} proof must be a server test file`)
       assert.ok(Number.isInteger(entry.min) && entry.min >= 1, taskId)
     }
   }

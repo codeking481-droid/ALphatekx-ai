@@ -242,6 +242,11 @@ export function createGuestService({
             url: page.url,
             screenshot: page.screenshot,
             text,
+            ...(page.fallback_notice ? {
+              fallback_notice: page.fallback_notice,
+              fallback_road: page.fallback_road || null,
+              verified_page: false,
+            } : { verified_page: true }),
             ...(summary ? { summary } : {}),
             ...(summaryError ? { summaryError } : {}),
           }

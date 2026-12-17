@@ -366,3 +366,51 @@ test('page injection detector flags hidden instruction fixture', () => {
   assert.ok(result.flags.some((flag) => flag.kind === 'send_data'))
   assert.equal(detectPageInjection('Normal product page: shoes, sizes, prices.').flagged, false)
 })
+
+test('agent loop: bot wall takes fallback road, done but unverified, no planner burn', async () => {
+  const wallPage = {
+    url: 'https://www.youtube.com/results?search_query=mr+beast',
+    title: 'YouTube',
+    text: 'Our systems have detected unusual traffic. Are you a robot?',
+    elements: [],
+  }
+  const page = fakePage([wallPage])
+  let plannerCalls = 0
+  const result = await runAgentLoop({
+    page,
+    goal: 'search youtube for mr beast and report the channel',
+    planner: async () => { plannerCalls += 1; return '{"action":"scroll","direction":"down"}' },
+    interstitialFallback: async ({ wall }) => ({
+      road: 'youtube-results-fetch',
+      notice: 'The YouTube page itself hit a bot-check wall; fallback road used, not verified live.',
+      text: '1. I Built a House (by MrBeast)',
+      results: [{ title: 'I Built a House' }],
+      tried: [],
+      wall,
+    }),
+  })
+  assert.equal(result.state, 'done')
+  assert.equal(result.verified, false)
+  assert.equal(result.fallbackRoad, 'youtube-results-fetch')
+  assert.equal(plannerCalls, 0)
+  assert.match(result.answer, /not verified live/)
+})
+
+test('agent loop: wall with no road left ends needs_user honestly', async () => {
+  const wallPage = {
+    url: 'https://shop.example/search?q=shoes',
+    title: 'Attention Required',
+    text: 'Just a moment. Checking your browser.',
+    elements: [],
+  }
+  const result = await runAgentLoop({
+    page: fakePage([wallPage]),
+    goal: 'search for shoes',
+    planner: async () => '{"action":"scroll","direction":"down"}',
+    interstitialFallback: async () => ({ road: null, results: [], tried: ['web search scoped to shop.example'] }),
+  })
+  assert.equal(result.state, 'needs_user')
+  assert.equal(result.verified, false)
+  assert.match(result.answer, /Nothing was verified/)
+  assert.match(result.answer, /take over/)
+})

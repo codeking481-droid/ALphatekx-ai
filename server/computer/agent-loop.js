@@ -20,6 +20,13 @@
 import { createHash } from 'node:crypto'
 import { log } from '../observability/logger.js'
 import { detectPageInjection } from './page-injection.js'
+import {
+  classifyInterstitial,
+  extractSiteSearchQuery,
+  interstitialFailureMessage,
+  resolveInterstitialFallback,
+} from './site-fallbacks.js'
+import { searchDuckDuckGo } from './biz-browser.js'
 
 export { detectPageInjection }
 
@@ -471,6 +478,10 @@ export async function runAgentLoop({
   showCursor = async () => {},
   navigate = null,
   approvalTimeoutMs = 120_000,
+  interstitialFallback = resolveInterstitialFallback,
+  fallbackSearch = searchDuckDuckGo,
+  fetchImpl = globalThis.fetch,
+  resolveHost,
 } = {}) {
   if (!page || typeof planner !== 'function') throw new Error('Biz Computer agent loop needs a page and a planner.')
   const cleanGoal = String(goal || '').trim().slice(0, 500)
@@ -545,6 +556,43 @@ export async function runAgentLoop({
         })
         log('warn', 'computer.page_injection.flagged', {
           url: safeHost(observation.url), kinds: injection.flags.map((flag) => flag.kind),
+        })
+      }
+    }
+    // Interstitial guard: blank/consent/bot/login walls must not burn
+    // planner steps scrolling a dead page or end as fake done. Consent
+    // with a reject control goes through the deterministic planner;
+    // other walls walk the fallback road ladder once, honestly labelled.
+    const wall = classifyInterstitial({ title: observation.title, text: observation.text, url: observation.url })
+    if (wall && !history.some((entry) => entry.action === 'interstitial')) {
+      const dismissible = wall.kind === 'consent' && observation.elements.some((el) =>
+        ['button', 'link'].includes(el.kind) && /^(reject|decline|close|dismiss|no thanks|not now)\b/i.test(el.name || ''))
+      if (!dismissible) {
+        history.push({ action: 'interstitial', verified: false, note: wall.kind })
+        steps.push(`Page hit a ${wall.kind} interstitial; trying fallback roads`)
+        await emit(`The page hit a ${wall.kind}; Biz is trying another road instead of giving up.`)
+        const goalQuery = /search (?:for )?(.+?)(?:,| and report| and open| then|$)/i.exec(currentGoal)?.[1]?.trim() || ''
+        const fallback = await interstitialFallback({
+          url: observation.url,
+          topic: goalQuery || currentGoal,
+          wall,
+          search: (query, options) => fallbackSearch(query, options),
+          fetchImpl,
+          ...(resolveHost ? { resolveHost } : {}),
+          signal,
+        }).catch((error) => ({ road: null, results: [], tried: [`fallback roads errored: ${error.message}`] }))
+        if (fallback?.road && fallback.results?.length) {
+          steps.push(`Fallback road worked: ${fallback.road} (${fallback.results.length} real results, page itself not verified)`)
+          return finish('done', `${fallback.notice}\n\n${fallback.text}`, {
+            verified: false,
+            fallbackRoad: fallback.road,
+            wallKind: wall.kind,
+          })
+        }
+        let host = ''
+        try { host = new URL(observation.url).hostname } catch { /* ignore */ }
+        return finish('needs_user', interstitialFailureMessage({ host, wall, tried: fallback?.tried || [] }), {
+          verified: false, wallKind: wall.kind,
         })
       }
     }
@@ -708,6 +756,8 @@ export async function runAgentLoop({
       initialUrl,
       redirected,
       doneExpectedText: extra.doneExpectedText || '',
+      ...(extra.fallbackRoad ? { fallbackRoad: extra.fallbackRoad } : {}),
+      ...(extra.wallKind ? { wallKind: extra.wallKind } : {}),
       elapsedMs: Date.now() - startedAt,
     }
   }

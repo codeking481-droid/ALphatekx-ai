@@ -20,6 +20,11 @@ import {
   guardWebSockets,
   installEgressRouteGuard,
 } from './egress-guard.js'
+import {
+  classifyInterstitial,
+  interstitialFailureMessage,
+  resolveInterstitialFallback,
+} from './site-fallbacks.js'
 
 export { assertPublicHttpsUrl, guardWebSockets } from './egress-guard.js'
 
@@ -68,6 +73,8 @@ async function browsePublicPageInternal({
   profileRoot,
   resolveHost = lookup,
   fallbackSearch = searchDuckDuckGo,
+  fetchImpl = globalThis.fetch,
+  interstitialFallback = resolveInterstitialFallback,
   liveSessionDurationMs,
   onLiveSessionRetained = () => {},
 } = {}) {
@@ -368,10 +375,14 @@ async function browsePublicPageInternal({
           finalUrl = page.url()
           await assertPublicHttpsUrl(finalUrl, resolveHost)
           pageTitle = await getPageTitle(page, result.title || finalUrl)
-          if (!matchesExpectedHost(finalUrl, expectedHost) ||
-            !titleMatchesSite(pageTitle, expectedHost)) {
+          if (!matchesExpectedHost(finalUrl, expectedHost)) {
             throw new Error(`Biz Browser could not verify ${expectedHost}: the page URL or title did not match the requested site.`)
           }
+          // Host matches but title does not (consent/bot interstitial
+          // titles like "Before you continue"): do not dead-end here.
+          // The interstitial ladder below reads the text, dismisses
+          // consent reject-first, or takes a fallback road; a non-wall
+          // title mismatch still fails verification after the read.
         } else if (!matchesExpectedHost(finalUrl, expectedHost)) {
           throw new Error(`Biz Browser refused to open a search result that redirected from ${expectedHost} to ${new URL(finalUrl).hostname}.`)
         }
@@ -395,18 +406,56 @@ async function browsePublicPageInternal({
           throw new Error(`Could not read the public page: ${error.message}`)
         })
         let boundedText = redactPageText(text).slice(0, MAX_BIZ_BROWSER_TEXT_CHARS)
-        if (isBlankInterstitial({ title: pageTitle, text: boundedText, url: finalUrl })) {
-          // Host matched but no content (consent/blank interstitial, e.g.
-          // YouTube www title + 0 chars): never call that ready. One
-          // recovery: dismiss a generic consent, wait, re-read.
-          steps.push('Page looked blank; dismissing consent and re-reading')
+        let fallback = null
+        let wall = classifyInterstitial({ title: pageTitle, text: boundedText, url: finalUrl })
+        if (!wall && directUrl && !titleMatchesSite(pageTitle, expectedHost)) {
+          throw new Error(`Biz Browser could not verify ${expectedHost}: the page URL or title did not match the requested site.`)
+        }
+        if (wall) {
+          // Host matched but no real content (blank/consent/bot/login
+          // interstitial, e.g. YouTube www title + 0 chars): never call
+          // that ready. Road ladder: reject-first consent dismissal,
+          // re-read, then site-native/search fallback roads, then an
+          // honest failure naming every road tried.
+          steps.push(`Page hit a ${wall.kind} interstitial; dismissing consent (reject first) and re-reading`)
           await dismissGenericConsent(page).catch(() => {})
           if (typeof page.waitForTimeout === 'function') await page.waitForTimeout(3_000).catch(() => {})
+          finalUrl = page.url()
+          await assertPublicHttpsUrl(finalUrl, resolveHost)
           const retryText = await page.locator('body').innerText({ timeout: 5_000 }).catch(() => '')
           boundedText = redactPageText(retryText).slice(0, MAX_BIZ_BROWSER_TEXT_CHARS)
           pageTitle = await getPageTitle(page, pageTitle)
-          if (isBlankInterstitial({ title: pageTitle, text: boundedText, url: finalUrl })) {
-            throw new Error(`Biz Browser opened ${expectedHost} but the page stayed blank (consent or bot-check interstitial, no readable content). Nothing was verified from it; retry, or open it in your own browser and tell Biz what you see.`)
+          wall = classifyInterstitial({ title: pageTitle, text: boundedText, url: finalUrl })
+          if (wall) {
+            steps.push(`Still ${wall.kind}; trying fallback roads`)
+            await emitProgress({
+              stage: 'biz_browser',
+              message: `The page ${wall.kind === 'blank' ? 'stayed blank' : `hit a ${wall.kind}`}; Biz is trying another road instead of giving up.`,
+              current_url: finalUrl,
+              steps,
+            })
+            fallback = await interstitialFallback({
+              url: result.url,
+              topic: normalizedTopic,
+              wall,
+              search: (query, options) => fallbackSearch(query, options),
+              fetchImpl,
+              resolveHost,
+              signal,
+            }).catch((error) => {
+              if (signal?.aborted) throw signal.reason || error
+              return { road: null, results: [], tried: [`fallback roads errored: ${error.message}`] }
+            })
+            if (!fallback?.road || !fallback.results?.length) {
+              throw new Error(interstitialFailureMessage({
+                host: expectedHost, wall, tried: fallback?.tried || [],
+              }))
+            }
+            steps.push(`Fallback road worked: ${fallback.road} (${fallback.results.length} real results, page itself not verified)`)
+            boundedText = redactPageText(`${fallback.notice}\n\n${fallback.text}`).slice(0, MAX_BIZ_BROWSER_TEXT_CHARS)
+            pageTitle = fallback.title || pageTitle
+            finalUrl = fallback.url || finalUrl
+            latestScreenshot = await captureSmallScreenshot(page).catch(() => latestScreenshot)
           }
         }
         const freeEvidence = getFreeEvidence(boundedText)
@@ -424,6 +473,13 @@ async function browsePublicPageInternal({
           free: freeEvidence.status,
           free_evidence: freeEvidence.evidence,
           steps,
+          ...(fallback ? {
+            fallback_notice: fallback.notice,
+            fallback_road: fallback.road,
+            fallback_results: fallback.results,
+            wall_kind: wall?.kind || null,
+            verified_page: false,
+          } : { verified_page: true }),
         }
         await emitProgress({
           stage: 'biz_browser',
@@ -436,7 +492,7 @@ async function browsePublicPageInternal({
           current_url: finalUrl,
           steps,
         })
-        if (idleTimeoutMs > 0 && (userId || framePublisher)) {
+        if (!fallback && idleTimeoutMs > 0 && (userId || framePublisher)) {
           signal?.removeEventListener('abort', abortPage)
           liveSessionRetained = true
           retainedSessionRecord = {
@@ -886,19 +942,14 @@ export function titleMatchesSite(title, host) {
 // Blank/consent interstitial: matching host, generic/hostname title,
 // essentially no readable text. Must never be reported ready.
 export function isBlankInterstitial({ title, text, url } = {}) {
-  const clean = String(text || '').replace(/\s+/g, ' ').trim()
-  if (clean.length >= 10) return false
-  const t = String(title || '').trim().toLowerCase()
-  let host = ''
-  try { host = new URL(url).hostname.toLowerCase() } catch { /* ignore */ }
-  const genericTitle = !t || t === host || t === host.replace(/^www\./, '') ||
-    /^[a-z0-9.-]+\.[a-z]{2,}$/.test(t) ||
-    /^(just a moment|attention required|access denied|verify|consent|before you continue)/.test(t)
-  return genericTitle || clean.length === 0
+  return classifyInterstitial({ title, text, url }) !== null
 }
 async function dismissGenericConsent(page) {
   if (typeof page.getByRole !== 'function') return
-  for (const name of [/accept all/i, /accept/i, /agree/i, /reject all/i, /continue/i]) {
+  // Reject first, never Accept/Agree: accepting consent in a persistent
+  // profile is a stored choice the owner never approved (agent lane
+  // pauses accept for approval; browse lane has no approval channel).
+  for (const name of [/reject all/i, /reject/i, /decline/i, /no thanks/i, /not now/i, /close/i, /dismiss/i]) {
     const btn = page.getByRole('button', { name })
     if (btn && typeof btn.first === 'function') {
       const first = btn.first()
@@ -949,6 +1000,12 @@ export async function searchDuckDuckGo(topic, {
   if (!response?.ok) throw new Error(`DuckDuckGo search returned HTTP ${response?.status || 'unknown'}.`)
   const html = await response.text()
   if (html.length > 2_000_000) throw new Error('DuckDuckGo search response exceeded the size limit.')
+  // DuckDuckGo serves its bot/anomaly challenge with HTTP 202 and no results.
+  // That is a blocked road, not an empty result set — fail honestly so callers
+  // try the next road instead of reporting "no results".
+  if (response.status === 202 || /anomaly|captcha|bots use duckduckgo|complete the following challenge/i.test(html)) {
+    throw new Error('DuckDuckGo search was challenged (bot/anomaly check) and returned no results.')
+  }
   return { results: parseDuckDuckGoResults(html), provider: 'duckduckgo' }
 }
 

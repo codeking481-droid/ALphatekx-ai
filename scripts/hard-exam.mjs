@@ -3,7 +3,7 @@
 //   npm run eval:exam                      unit executors (isolation 19-24),
 //                                          everything else honest NOT-RUN
 //   npm run eval:exam -- --deterministic   + deterministic executors for
-//                                          11-18, 26, 28-47 (targeted
+//                                          1-18, 26, 28-47 (targeted
 //                                          tests / in-process checks,
 //                                          source='deterministic'; takes
 //                                          a few minutes, mock only)

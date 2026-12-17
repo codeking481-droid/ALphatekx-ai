@@ -363,6 +363,21 @@ test('Biz Browser falls back to DuckDuckGo HTML when Tavily is unavailable', asy
   assert.ok(result.steps.some((step) => step.includes('Searched for Dreamina AI')))
 })
 
+test('DuckDuckGo anomaly challenge fails honestly instead of empty results', async () => {
+  await assert.rejects(
+    searchDuckDuckGo('anything', {
+      resolveHost: publicDns,
+      fetchImpl: async () => ({
+        ok: true,
+        status: 202,
+        headers: { get: () => null },
+        text: async () => '<div class="anomaly-modal">bots use DuckDuckGo too</div>',
+      }),
+    }),
+    /challenged \(bot\/anomaly check\)/,
+  )
+})
+
 test('Biz Browser uses Google search as the last resort when DuckDuckGo is unavailable', async () => {
   let openedUrl
   const page = {
@@ -882,4 +897,121 @@ test('blank interstitial never ready', () => {
   assert.equal(isBlankInterstitial({ title: 'www.youtube.com', text: '', url: 'https://www.youtube.com/results?search_query=mr+beast' }), true)
   assert.equal(isBlankInterstitial({ title: 'MrBeast - YouTube', text: 'x'.repeat(100), url: 'https://www.youtube.com/results?search_query=mr+beast' }), false)
   assert.equal(isBlankInterstitial({ title: 'Quantum computing - Wikipedia', text: 'Quantum computing is a type of computation whose operations can harness quantum mechanics.', url: 'https://en.wikipedia.org/wiki/Quantum_computing' }), false)
+})
+
+test('blank YouTube interstitial takes fallback road, honestly labelled, guest and persistent', async () => {
+  const ytHtml = '{"videoRenderer":{"videoId":"abc123XYZ09","title":{"runs":[{"text":"I Built a House"}]},"ownerText":{"runs":[{"text":"MrBeast"}]},"viewCountText":{"simpleText":"10M views"}}}'
+  const makePage = () => {
+    const page = {
+      setDefaultNavigationTimeout: () => {},
+    setViewportSize: async () => {},
+      setViewportSize: async () => {},
+      route: async () => {},
+      goto: async (url) => { page.currentUrl = url },
+      waitForTimeout: async () => {},
+      url: () => page.currentUrl,
+      title: async () => 'www.youtube.com',
+      locator: () => ({ innerText: async () => '' }),
+      screenshot: async () => screenshot,
+    }
+    return page
+  }
+  const fetchImpl = async () => ({
+    ok: true, status: 200, headers: new Headers(), text: async () => ytHtml,
+  })
+  // Guest ephemeral road.
+  const guest = await browsePublicPage({
+    url: 'https://www.youtube.com/results?search_query=mr+beast',
+    resolveHost: publicDns,
+    fetchImpl,
+    launchBrowser: async () => ({
+      newContext: async () => ({ newPage: async () => makePage(), close: async () => {} }),
+      close: async () => {},
+    }),
+    liveSessionDurationMs: 0,
+  })
+  assert.equal(guest.fallback_road, 'youtube-results-fetch')
+  assert.equal(guest.verified_page, false)
+  assert.match(guest.fallback_notice, /not verified live/)
+  assert.match(guest.text, /I Built a House/)
+  // Signed-in persistent-profile road: same ladder, session not retained
+  // on a blank page.
+  let persistentDir = null
+  const owner = await browsePublicPage({
+    url: 'https://www.youtube.com/results?search_query=alphatekx',
+    userId: 'owner-1',
+    resolveHost: publicDns,
+    fetchImpl,
+    launchPersistentContext: async (dir) => {
+      persistentDir = dir
+      return { newPage: async () => makePage(), close: async () => {}, browser: () => ({ close: async () => {} }) }
+    },
+    liveSessionDurationMs: 60_000,
+  })
+  assert.ok(persistentDir)
+  assert.equal(owner.fallback_road, 'youtube-results-fetch')
+  await assert.rejects(() => performBizBrowserAction({ userId: 'owner-1', action: 'screenshot' }), /No active Biz Browser page/)
+})
+
+test('consent wall: reject clicked before accept, content then reads ready', async () => {
+  const clicked = []
+  let text = 'Before you continue to YouTube. Reject all Accept all'
+  const page = {
+    setDefaultNavigationTimeout: () => {},
+    setViewportSize: async () => {},
+      setViewportSize: async () => {},
+    route: async () => {},
+    goto: async (url) => { page.currentUrl = url },
+    waitForTimeout: async () => {},
+    url: () => page.currentUrl,
+    title: async () => (text.startsWith('Before') ? 'Before you continue' : 'mr beast - YouTube'),
+    locator: () => ({ innerText: async () => text }),
+    screenshot: async () => screenshot,
+    getByRole: (role, { name }) => ({
+      first: () => ({
+        click: async () => {
+          clicked.push(String(name))
+          text = 'MrBeast 300M subscribers. Videos and channel content here.'
+        },
+      }),
+    }),
+  }
+  const result = await browsePublicPage({
+    url: 'https://www.youtube.com/results?search_query=mr+beast',
+    resolveHost: publicDns,
+    launchBrowser: async () => ({
+      newContext: async () => ({ newPage: async () => page, close: async () => {} }),
+      close: async () => {},
+    }),
+    liveSessionDurationMs: 0,
+  })
+  assert.match(clicked[0], /reject all/i)
+  assert.equal(result.verified_page, true)
+  assert.equal(result.fallback_road, undefined)
+})
+
+test('bot wall with every road failing is honest failure, never ready', async () => {
+  const page = {
+    setDefaultNavigationTimeout: () => {},
+    setViewportSize: async () => {},
+      setViewportSize: async () => {},
+    route: async () => {},
+    goto: async (url) => { page.currentUrl = url },
+    waitForTimeout: async () => {},
+    url: () => page.currentUrl,
+    title: async () => 'YouTube',
+    locator: () => ({ innerText: async () => 'Our systems have detected unusual traffic. Are you a robot?' }),
+    screenshot: async () => screenshot,
+  }
+  await assert.rejects(() => browsePublicPage({
+    url: 'https://www.youtube.com/results?search_query=mr+beast',
+    resolveHost: publicDns,
+    fetchImpl: async () => ({ ok: false, status: 403, headers: new Headers(), text: async () => '' }),
+    fallbackSearch: async () => ({ results: [] }),
+    launchBrowser: async () => ({
+      newContext: async () => ({ newPage: async () => page, close: async () => {} }),
+      close: async () => {},
+    }),
+    liveSessionDurationMs: 0,
+  }), /bot-check wall[\s\S]*Nothing was verified[\s\S]*Roads tried/)
 })
