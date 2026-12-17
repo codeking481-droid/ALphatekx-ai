@@ -1918,8 +1918,9 @@ export async function processChatRequest({
     : null
   const bizBrowserOutput = getBizBrowserOutput(planGraph, executionReport)
   const bizBrowserScreenshot = getBizBrowserScreenshot(bizBrowserOutput)
+  const bizBrowserPresentation = buildBrowserPresentation(bizBrowserOutput, executionReport)
   const bizBrowserReply = bizBrowserIntent?.topic
-    ? executionReport?.complete
+    ? executionReport?.complete || bizBrowserOutput?.partial
       ? renderBizBrowserResult(bizBrowserOutput, intentMessage)
       : (await tryBizBrowserWebSearchFallback({
           intent: bizBrowserIntent,
@@ -2067,7 +2068,8 @@ export async function processChatRequest({
          skill: skillMetadata,
          activeTask: activeTaskState,
          approvalId: executionReport?.tasks.find((task) => task.status === 'awaiting_approval')?.approvalId || null,
-         ...(bizBrowserScreenshot ? { screenshot: bizBrowserScreenshot } : {}),
+          ...(bizBrowserScreenshot ? { screenshot: bizBrowserScreenshot } : {}),
+        ...(bizBrowserPresentation ? { presentation: bizBrowserPresentation } : {}),
          turnSequence: turnSequence + 2,
        })],
     )
@@ -2194,7 +2196,8 @@ export async function processChatRequest({
         provider: activeProvider.id,
         execution: executionReport,
         skill: skillMetadata,
-        ...(bizBrowserScreenshot ? { screenshot: bizBrowserScreenshot } : {}),
+         ...(bizBrowserScreenshot ? { screenshot: bizBrowserScreenshot } : {}),
+        ...(bizBrowserPresentation ? { presentation: bizBrowserPresentation } : {}),
         assistant_message_id: assistantMessageId,
         pending_approval_id: pendingApproval?.approvalId || null,
         ...(automationRunId ? { automation_run_id: automationRunId } : {}),
@@ -2238,7 +2241,8 @@ export async function processChatRequest({
     provider: activeProvider.id,
     execution: executionReport,
     skill: skillMetadata,
-    ...(bizBrowserScreenshot ? { screenshot: bizBrowserScreenshot } : {}),
+     ...(bizBrowserScreenshot ? { screenshot: bizBrowserScreenshot } : {}),
+        ...(bizBrowserPresentation ? { presentation: bizBrowserPresentation } : {}),
     assistant_message_id: assistantMessageId,
     pending_approval_id: executionReport?.tasks.find((task) =>
       task.status === 'awaiting_approval')?.approvalId || null,
@@ -2467,10 +2471,19 @@ export async function resumeExecutionAfterApproval({
   const compositeReply = renderCompositeBizProgress(continuation.planGraph, executionReport)
   const browserTaskExists = continuation.planGraph?.tasks.some((task) =>
     task.requiredInputs.some((input) => input.kind === 'tool_output' && input.toolId === 'biz_browser_browse'))
-  const browserIntent = browserTaskExists ? { topic: 'the requested website', searchText: getBrowserSearchText(continuation.request || '') } : null
+  const browserToolInput = continuation.planGraph?.tasks.find((task) =>
+    task.requiredInputs.some((input) => input.kind === 'tool_output' && input.toolId === 'biz_browser_browse'))?.toolInput || {}
+  const browserIntent = browserTaskExists ? {
+    action: browserToolInput.action || 'open',
+    topic: browserToolInput.topic || browserToolInput.url || 'the requested website',
+    url: browserToolInput.url || null,
+    goal: browserToolInput.goal || null,
+    searchText: getBrowserSearchText(continuation.request || ''),
+  } : null
+  const bizBrowserPresentation = buildBrowserPresentation(bizBrowserOutput, executionReport)
   const bizBrowserReply = browserTaskExists
-    ? executionReport.complete
-      ? renderBizBrowserResult(bizBrowserOutput)
+    ? executionReport.complete || bizBrowserOutput?.partial
+      ? renderBizBrowserResult(bizBrowserOutput, continuation.request || '')
       : (await tryBizBrowserWebSearchFallback({
           intent: browserIntent,
           request: continuation.request || '',
@@ -2565,7 +2578,8 @@ export async function resumeExecutionAfterApproval({
         executionStatus: executionReport.status,
         activeTask: null,
         approvalId: executionReport.tasks.find((task) => task.status === 'awaiting_approval')?.approvalId || null,
-        ...(bizBrowserScreenshot ? { screenshot: bizBrowserScreenshot } : {}),
+         ...(bizBrowserScreenshot ? { screenshot: bizBrowserScreenshot } : {}),
+        ...(bizBrowserPresentation ? { presentation: bizBrowserPresentation } : {}),
         turnSequence: Math.max(0, Number(conversation.rows[0].message_count) || 0) + 1,
       })],
     )
@@ -2658,7 +2672,8 @@ export async function resumeExecutionAfterApproval({
         provider: activeProvider.id,
         execution: executionReport,
         skill: continuation.skill || null,
-        ...(bizBrowserScreenshot ? { screenshot: bizBrowserScreenshot } : {}),
+         ...(bizBrowserScreenshot ? { screenshot: bizBrowserScreenshot } : {}),
+        ...(bizBrowserPresentation ? { presentation: bizBrowserPresentation } : {}),
         assistant_message_id: assistantMessageId,
         pending_approval_id: pendingTask?.approvalId || null,
         ...(continuation.automationRunId ? { automation_run_id: continuation.automationRunId } : {}),
@@ -2699,7 +2714,8 @@ export async function resumeExecutionAfterApproval({
     reply,
     execution: executionReport,
     skill: continuation.skill || null,
-    ...(bizBrowserScreenshot ? { screenshot: bizBrowserScreenshot } : {}),
+     ...(bizBrowserScreenshot ? { screenshot: bizBrowserScreenshot } : {}),
+        ...(bizBrowserPresentation ? { presentation: bizBrowserPresentation } : {}),
     assistant_message_id: assistantMessageId,
   }
 }
@@ -3302,7 +3318,31 @@ function getBizBrowserOutput(planGraph, executionReport) {
   const toolTask = planGraph?.tasks.find((task) => task.type === 'tool' &&
     task.requiredInputs.some((input) => input.kind === 'tool_output' && input.toolId === 'biz_browser_browse'))
   const execution = toolTask && executionReport?.tasks.find((task) => task.taskId === toolTask.id)
-  return execution?.status === 'verified' ? execution.output : null
+  return ['verified', 'incomplete', 'executed'].includes(execution?.status) ? execution.output : null
+}
+
+export function buildBrowserPresentation(output, executionReport) {
+  if (!output || typeof output !== 'object') return null
+  const results = (output.fallback_results || output.results || [])
+    .filter((item) => item?.url && item?.title)
+    .map((item) => ({
+      kind: item.kind || 'web',
+      title: String(item.title).slice(0, 200),
+      channel: String(item.channel || '').slice(0, 120),
+      meta: String(item.views || item.snippet || '').slice(0, 160),
+      url: String(item.url),
+      ...(item.thumbnailUrl ? { thumbnailUrl: String(item.thumbnailUrl) } : {}),
+    }))
+    .sort((a, b) => (a.kind === 'channel' ? 0 : 1) - (b.kind === 'channel' ? 0 : 1))
+    .slice(0, 10)
+  const partial = output.partial === true || output.verified_page === false ||
+    output.agent?.verified === false || executionReport?.complete === false
+  return {
+    status: partial ? 'partial' : 'done',
+    verifiedPage: output.verified_page !== false && output.agent?.verified !== false,
+    notice: output.fallback_notice || null,
+    results,
+  }
 }
 
 function getBizBrowserScreenshot(result) {
@@ -3469,6 +3509,18 @@ function renderBizBrowserResult(result, request = '') {
   const screenshotProof = getBizBrowserScreenshot(result)
     ? 'A real page screenshot is attached in chat.'
     : 'The browser did not return a screenshot.'
+  if (result.partial || result.verified_page === false || result.agent?.verified === false) {
+    const cards = buildBrowserPresentation(result, null)?.results || []
+    const lines = cards.map((item, index) =>
+      `${index + 1}. [${item.title.replace(/[\[\]]/g, '')}](${item.url})${item.channel && item.channel !== item.title ? ` — ${item.channel}` : ''}${item.meta ? ` · ${item.meta}` : ''}`)
+    return [
+      'Partial — real results found, but the page was not verified live in Biz Browser.',
+      result.fallback_notice || '',
+      lines.length ? lines.join('\n') : (result.agent?.answer || result.text || '').trim().slice(0, 1500),
+      `Opened in the live view: [${result.title || result.url}](${result.url}).`,
+      screenshotProof,
+    ].filter(Boolean).join('\n\n')
+  }
   if (result.agent && typeof result.agent.answer === 'string' && result.agent.answer.trim()) {
     const stateLine = result.agent.state === 'done'
       ? 'Task complete and verified on the page.'

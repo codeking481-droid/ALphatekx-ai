@@ -367,7 +367,7 @@ test('page injection detector flags hidden instruction fixture', () => {
   assert.equal(detectPageInjection('Normal product page: shoes, sizes, prices.').flagged, false)
 })
 
-test('agent loop: bot wall takes fallback road, done but unverified, no planner burn', async () => {
+test('agent loop: bot wall takes fallback road, partial unverified, no planner burn', async () => {
   const wallPage = {
     url: 'https://www.youtube.com/results?search_query=mr+beast',
     title: 'YouTube',
@@ -389,9 +389,10 @@ test('agent loop: bot wall takes fallback road, done but unverified, no planner 
       wall,
     }),
   })
-  assert.equal(result.state, 'done')
+  assert.equal(result.state, 'partial')
   assert.equal(result.verified, false)
   assert.equal(result.fallbackRoad, 'youtube-results-fetch')
+  assert.equal(result.fallbackResults.length, 1)
   assert.equal(plannerCalls, 0)
   assert.match(result.answer, /not verified live/)
 })

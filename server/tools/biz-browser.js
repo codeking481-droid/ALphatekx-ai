@@ -375,35 +375,62 @@ async function executeAgentTask({ input, userId, database, signal, onProgress, j
       showCursor: showBizCursor,
       onProgress: (progress) => sendProgress({ ...streamMeta, ...progress }),
     })
+    // Fallback-road partial: open the most relevant real result in the
+    // one live Chrome so the retained frame shows the result, not the
+    // blank wall. Exact channel match wins; otherwise first result.
+    let openedFallbackUrl = null
+    if (result.state === 'partial' && Array.isArray(result.fallbackResults) && result.fallbackResults.length) {
+      const query = /search (?:for )?(.+?)(?:,| and report| and open| then|$)/i.exec(input.goal)?.[1]?.trim().toLowerCase() || ''
+      const norm = (v) => String(v || '').toLowerCase().replace(/[^a-z0-9]/g, '')
+      const top = result.fallbackResults.find((item) => item.kind === 'channel' && norm(item.title) === norm(query)) ||
+        result.fallbackResults[0]
+      if (top?.url && session.navigate) {
+        try {
+          await session.navigate(top.url)
+          openedFallbackUrl = top.url
+          result.steps = [...(result.steps || []), `Opened most relevant result: ${top.title}`]
+        } catch { /* frame stays on wall; cards still delivered */ }
+      }
+    }
     const observation = await extractObservation(session.page)
     const screenshot = await session.screenshot()
     const evidence = getFreeEvidence(observation.text)
     await sendProgress({
       stage: 'biz_browser',
-      message: result.state === 'done'
+      message: result.state === 'done' && result.verified
         ? 'Task complete and verified on the page.'
-        : `Task ended (${result.state.replaceAll('_', ' ')}): ${result.answer}`,
+        : result.state === 'partial'
+          ? 'Partial — real results found, page not verified live.'
+          : `Task ended (${result.state.replaceAll('_', ' ')}): ${result.answer}`,
       ...streamMeta,
       agent_state: result.state,
       screenshot: `data:image/jpeg;base64,${screenshot.toString('base64')}`,
       current_url: observation.url,
       steps: result.steps,
     })
+    const partial = result.state === 'partial' || result.verified === false
     return {
       lane: 'playwright',
-      title: observation.title || new URL(observation.url).hostname,
-      url: observation.url,
+      title: observation.title || result.fallbackTitle || new URL(observation.url).hostname,
+      url: openedFallbackUrl || observation.url,
       screenshot: `data:image/jpeg;base64,${screenshot.toString('base64')}`,
       text: [result.answer, '', observation.text].join('\n').slice(0, 12_000),
       free: evidence.status,
       free_evidence: evidence.evidence,
       steps: result.steps,
+      partial,
+      verified_page: !partial,
+      ...(result.fallbackNotice ? { fallback_notice: result.fallbackNotice } : {}),
+      ...(result.fallbackRoad ? { fallback_road: result.fallbackRoad } : {}),
+      ...(result.wallKind ? { wall_kind: result.wallKind } : {}),
+      ...(Array.isArray(result.fallbackResults) ? { fallback_results: result.fallbackResults, results: result.fallbackResults } : {}),
       agent: {
         state: result.state,
         verified: result.verified,
         steps_taken: result.stepsTaken,
         elapsed_ms: result.elapsedMs,
         answer: result.answer,
+        ...(result.fallbackRoad ? { fallback_road: result.fallbackRoad } : {}),
         ...(result.recipe ? { recipe: result.recipe } : {}),
       },
     }

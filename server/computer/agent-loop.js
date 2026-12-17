@@ -583,10 +583,19 @@ export async function runAgentLoop({
         }).catch((error) => ({ road: null, results: [], tried: [`fallback roads errored: ${error.message}`] }))
         if (fallback?.road && fallback.results?.length) {
           steps.push(`Fallback road worked: ${fallback.road} (${fallback.results.length} real results, page itself not verified)`)
-          return finish('done', `${fallback.notice}\n\n${fallback.text}`, {
+          log('warn', 'computer.agent_loop.interstitial_fallback', {
+            wallKind: wall.kind, road: fallback.road, host: safeHost(observation.url),
+            title: observation.title, textLength: observation.text.length,
+            resultCount: fallback.results.length,
+          })
+          return finish('partial', `${fallback.notice}\n\n${fallback.text}`, {
             verified: false,
             fallbackRoad: fallback.road,
             wallKind: wall.kind,
+            fallbackResults: fallback.results,
+            fallbackNotice: fallback.notice,
+            fallbackUrl: fallback.url || observation.url,
+            fallbackTitle: fallback.title || observation.title,
           })
         }
         let host = ''
@@ -758,6 +767,10 @@ export async function runAgentLoop({
       doneExpectedText: extra.doneExpectedText || '',
       ...(extra.fallbackRoad ? { fallbackRoad: extra.fallbackRoad } : {}),
       ...(extra.wallKind ? { wallKind: extra.wallKind } : {}),
+      ...(extra.fallbackResults ? { fallbackResults: extra.fallbackResults } : {}),
+      ...(extra.fallbackNotice ? { fallbackNotice: extra.fallbackNotice } : {}),
+      ...(extra.fallbackUrl ? { fallbackUrl: extra.fallbackUrl } : {}),
+      ...(extra.fallbackTitle ? { fallbackTitle: extra.fallbackTitle } : {}),
       elapsedMs: Date.now() - startedAt,
     }
   }

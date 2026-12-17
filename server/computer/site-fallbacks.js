@@ -111,6 +111,7 @@ export function parseYouTubeResultsHtml(html, limit = 10) {
       channel: decodeJsonString(channel).slice(0, 120),
       views: decodeJsonString(views).slice(0, 60),
       url: `https://www.youtube.com/watch?v=${match[1]}`,
+      thumbnailUrl: `https://i.ytimg.com/vi/${match[1]}/hqdefault.jpg`,
     })
   }
   for (const match of source.matchAll(/"channelRenderer":\{"channelId":"([\w-]{10,40})"[\s\S]{0,800}?"title":\{"simpleText":"((?:[^"\\]|\\.)*)"/g)) {
@@ -118,12 +119,14 @@ export function parseYouTubeResultsHtml(html, limit = 10) {
     const chunk = source.slice(match.index, match.index + 4_000)
     const subs = /"subscriberCountText":\{"simpleText":"((?:[^"\\]|\\.)*)"/.exec(chunk)?.[1] ||
       /"videoCountText":\{"runs":\[\{"text":"((?:[^"\\]|\\.)*)"/.exec(chunk)?.[1] || ''
+    const avatar = /yt3\.(?:ggpht|googleusercontent)\.com[^"\\]*/.exec(chunk)?.[0] || ''
     push({
       kind: 'channel',
       title: decodeJsonString(match[2]).slice(0, 200),
       channel: decodeJsonString(match[2]).slice(0, 120),
       views: decodeJsonString(subs).slice(0, 60),
       url: `https://www.youtube.com/channel/${match[1]}`,
+      ...(avatar ? { thumbnailUrl: `https://${avatar}` } : {}),
     })
   }
   return results.slice(0, limit)
@@ -182,6 +185,7 @@ export async function fetchYouTubeFallback({
             channel: String(data.author_name || '').slice(0, 120),
             views: '',
             url: `https://www.youtube.com/watch?v=${videoId}`,
+            ...(data.thumbnail_url ? { thumbnailUrl: String(data.thumbnail_url) } : {}),
           }],
         }
       }
@@ -215,8 +219,9 @@ export async function fetchYouTubeFallback({
 function formatResults(results) {
   return results.map((item, index) => {
     const bits = [item.channel && item.channel !== item.title ? `by ${item.channel}` : '',
-      item.views || '', item.url].filter(Boolean).join(' · ')
-    return `${index + 1}. ${item.title}${bits ? ` (${bits})` : ''}`
+      item.views || ''].filter(Boolean).join(' · ')
+    const title = String(item.title || item.url).replace(/[\[\]]/g, '')
+    return `${index + 1}. [${title}](${item.url})${bits ? ` — ${bits}` : ''}`
   }).join('\n')
 }
 

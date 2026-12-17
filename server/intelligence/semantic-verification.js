@@ -353,6 +353,7 @@ function checkClaim(claim, { strong, weak, mocked, corpusNumbers, corpusDates, c
     const claimed = claim.value.replace(/\/$/, '')
     const urls = strong.filter((item) => item.kind === 'url')
     if (urls.some((item) => item.url === claimed)) return yes('claimed URL matches URL evidence')
+    if (corpusText.includes(claimed)) return yes('claimed URL appears in tool output evidence')
     if (urls.length) return no(`claimed URL ${claimed} does not match evidence URL ${urls[0].url}`)
     return corpusText.includes(claimed)
       ? yes('claimed URL appears in tool output evidence')

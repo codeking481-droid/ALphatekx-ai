@@ -81,7 +81,7 @@ export async function executePlanGraph({
       transition(state, 'authorized')
       transition(state, 'executed')
       const approvedGuard = approvedTaskResult.status === 'verified'
-        ? semanticGuard({ text: outputText(state.output), evidence: state.evidence, result: state.output, corpus: [state.evidence] })
+        ? semanticGuard({ text: outputText(state.output), evidence: state.evidence, result: state.output, corpus: [state.evidence, evidenceCorpus(state.output)] })
         : null
       if (approvedTaskResult.status === 'verified' && !approvedGuard.blocked) {
         transition(state, 'verified')
@@ -136,7 +136,7 @@ export async function executePlanGraph({
             text: outputText(result.output),
             evidence: result.evidence,
             result: result.output,
-            corpus: [result.evidence, dependencyOutputs],
+            corpus: [result.evidence, dependencyOutputs, evidenceCorpus(result.output)],
             includeNumeric: task.type === 'tool',
             includeDates: task.type === 'tool',
             externalOnly: task.type !== 'tool',
@@ -299,6 +299,14 @@ function transition(state, next) {
   }
   state.status = next
   state.transitions.push(next)
+}
+
+// Structured tool evidence (fallback_results, url/title, ids) supports
+// claims; the output's own prose must not self-support invented numbers.
+function evidenceCorpus(output) {
+  if (!output || typeof output !== 'object') return null
+  const { text, message, summary, reply, screenshot, agent, ...rest } = output
+  return { ...rest, ...(agent ? { agent: { state: agent.state, verified: agent.verified } } : {}) }
 }
 
 function outputText(output) {

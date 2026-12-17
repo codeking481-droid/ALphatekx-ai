@@ -18,6 +18,7 @@ export function humanStatus(status) {
     approved: "Approved",
     denied: "Rejected",
     completed: "Done",
+    partial: "Partial",
     failed: "Failed",
     cancelled: "Cancelled",
     waiting_approval: "Waiting for approval",

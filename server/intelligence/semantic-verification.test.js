@@ -277,3 +277,18 @@ test('externalOnly: specialist prose "completed result" is not an external claim
   })
   assert.equal(external.verdict, 'unsupported')
 })
+
+test('owner attempt2: fallback readback URLs and comma view counts are supported, partial not verified', () => {
+  const output = {
+    url: 'https://www.youtube.com/', title: 'YouTube', partial: true, verified_page: false,
+    text: '1. Eat Everything (by MrBeast · 22,479,523 views · https://www.youtube.com/watch?v=abc123XYZ09)',
+    agent: { state: 'partial', verified: false },
+  }
+  const v = verifyClaimEvidence({
+    text: output.text, evidence: toolEvidence, result: output, corpus: [toolEvidence, { fallback_results: [{ title: 'Eat Everything', views: '22,479,523 views', url: 'https://www.youtube.com/watch?v=abc123XYZ09' }] }],
+  })
+  assert.equal(v.complete, true, JSON.stringify(v.unsupported))
+  const ev = evaluateToolResult({ verifyResult: () => true }, output)
+  assert.equal(ev.accepted, false)
+  assert.equal(ev.partial, true)
+})

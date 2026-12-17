@@ -26,6 +26,11 @@ export function evaluateToolResult(tool, result) {
         (result.mocked === true || result.dryRun === true || result.mock === true)) {
       return { accepted: false, reason: 'The result is marked mocked/dry-run; nothing was actually executed.' }
     }
+    if (result && typeof result === 'object' &&
+        (result.partial === true || result.verified_page === false ||
+         (result.agent && result.agent.verified === false))) {
+      return { accepted: false, partial: true, reason: 'Partial result — real evidence delivered, but the page/task was not verified live.' }
+    }
     if (result && typeof result === 'object' && (result.success === false || result.ok === false)) {
       return { accepted: false, reason: 'The tool result reports failure, so it cannot be verified as done.' }
     }

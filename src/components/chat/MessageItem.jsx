@@ -55,6 +55,37 @@ function WeekPlanCard({ plan, fullContent }) {
   );
 }
 
+const THUMB_HOSTS = new Set(["i.ytimg.com", "yt3.ggpht.com", "yt3.googleusercontent.com"]);
+function BrowserResultCards({ presentation }) {
+  const results = Array.isArray(presentation?.results) ? presentation.results : [];
+  if (!results.length && presentation?.status !== "partial") return null;
+  return (
+    <section aria-label="Browser results" className="mt-3 space-y-2">
+      {presentation.status === "partial" && (
+        <span className="inline-flex rounded-full border border-amber-400/40 bg-amber-400/10 px-2.5 py-1 text-[11px] font-semibold text-amber-300">
+          Partial — not verified live
+        </span>
+      )}
+      {results.map((item) => {
+        let thumb = null;
+        try { if (THUMB_HOSTS.has(new URL(item.thumbnailUrl).hostname)) thumb = item.thumbnailUrl; } catch { /* no thumb */ }
+        return (
+          <a key={item.url} href={item.url} target="_blank" rel="noreferrer"
+            className="flex gap-3 rounded-2xl border border-border/70 bg-card/60 p-2.5 transition-colors hover:bg-accent">
+            {thumb && <img src={thumb} alt="" loading="lazy" className="h-14 w-24 shrink-0 rounded-lg object-cover" />}
+            <span className="min-w-0">
+              <span className="block truncate text-[14px] font-semibold text-foreground">{item.title}</span>
+              <span className="block truncate text-[12px] text-muted-foreground">
+                {[item.kind === "channel" ? "Channel" : item.channel, item.meta].filter(Boolean).join(" · ")}
+              </span>
+            </span>
+          </a>
+        );
+      })}
+    </section>
+  );
+}
+
 export default function MessageItem({ message, onApprovalDecision, onApprovalEdit, onRetry, retryDisabled = false, animateIn = false }) {
   const [copied, setCopied] = useState(false);
   const isUser = message.role === "user";
@@ -163,6 +194,7 @@ export default function MessageItem({ message, onApprovalDecision, onApprovalEdi
           </button>
         )}
         {message.isTyping && <span className="reply-typing-cursor" aria-hidden="true">|</span>}
+        <BrowserResultCards presentation={message.presentation} />
         <BizBrowserScreenshot screenshot={message.screenshot} />
         {message.approval && (
           <InlineApprovalCard

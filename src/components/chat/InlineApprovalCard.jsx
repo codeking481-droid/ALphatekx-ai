@@ -32,8 +32,10 @@ export default function InlineApprovalCard({ approval, onDecide, onEdit }) {
   const isComputerAction = approval.tool_id?.startsWith("computer_") && approval.tool_id !== "computer_screenshot";
   const isCoderPreview = ["coder_build_project", "github_push", "cloudflare_deploy"].includes(approval.tool_id);
   const canEdit = EDITABLE_TOOL_IDS.has(approval.tool_id) && approval.input;
-  const effectiveStatus = ["failed", "completed", "cancelled"].includes(approval.execution_status)
-    ? approval.execution_status : approval.status;
+  const effectiveStatus = approval.result_partial && approval.execution_status === "completed"
+    ? "partial"
+    : ["failed", "completed", "cancelled"].includes(approval.execution_status)
+      ? approval.execution_status : approval.status;
   const decided = effectiveStatus && effectiveStatus !== "pending";
 
   useEffect(() => {
@@ -203,7 +205,7 @@ export default function InlineApprovalCard({ approval, onDecide, onEdit }) {
             </>
           )}
         </div>
-      ) : effectiveStatus === "completed" ? null : (
+      ) : effectiveStatus === "completed" || effectiveStatus === "partial" ? null : (
         <p role="status" className="px-3.5 py-3 text-xs text-muted-foreground">
           {effectiveStatus === "approved" ? "Approved. Biz is continuing the action." :
             effectiveStatus === "denied" ? "Ok, cancelled. What next?" :

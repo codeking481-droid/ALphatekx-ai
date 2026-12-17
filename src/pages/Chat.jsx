@@ -462,7 +462,9 @@ export default function Chat() {
                     ...message.approval,
                     status: decision === "denied"
                       ? "denied"
-                      : decision === "computer_failed" ? "failed" : "completed",
+                      : decision === "computer_failed" ? "failed"
+                        : job.result?.presentation?.status === "partial" ? "partial" : "completed",
+                    result_partial: job.result?.presentation?.status === "partial",
                   }
                 : null,
             }
@@ -473,6 +475,8 @@ export default function Chat() {
           content: "",
           isTyping: false,
           ...(typeof job.result?.screenshot === "string" ? { screenshot: job.result.screenshot } : {}),
+          ...(job.result?.presentation ? { presentation: job.result.presentation } : {}),
+          ...(job.result?.presentation ? { presentation: job.result.presentation } : {}),
           skill: job.result?.skill || null,
           approvalId: job.result?.pending_approval_id || null,
         };

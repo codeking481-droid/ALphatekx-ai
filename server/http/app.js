@@ -2722,6 +2722,7 @@ app.get('/api/approvals', requireUser, async (req, res, next) => {
       const { rows } = await pool.query(
         `SELECT a.id, a.status, a.tool_execution_id, a.description, a.preview, a.expires_at, a.created_at,
                 e.tool_id, e.status AS execution_status, e.input AS tool_input, j.id AS job_id, j.conversation_id,
+                (e.result->>'partial' = 'true' OR e.result->>'verified_page' = 'false') AS result_partial,
                 EXISTS (
                   SELECT 1 FROM jobs active_job
                   WHERE active_job.approval_id = a.id
