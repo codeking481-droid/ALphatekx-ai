@@ -34,7 +34,12 @@ async function extract(page, kind, arg = {}) {
       href: el.href, text: text(el), aria: el.getAttribute('aria-label') || '',
     }))
     if (k === 'links') return { title: document.title, url: location.href, links, text: document.body?.innerText || '' }
-    if (k === 'page') return { title: document.title, url: location.href, text: document.body?.innerText || '' }
+    if (k === 'page') {
+      const meta = document.querySelector('meta[name="description"], meta[property="og:description"]')?.content || ''
+      const header = [...document.querySelectorAll('yt-page-header-renderer, #channel-header, ytd-channel-name, #subscriber-count')]
+        .map((el) => text(el)).join(' ')
+      return { title: document.title, url: location.href, text: `${header} ${meta} ${document.body?.innerText || ''}` }
+    }
     if (k === 'youtubePopular') {
       const chips = [...document.querySelectorAll('yt-chip-cloud-chip-renderer, button, [role="tab"]')]
       const popular = chips.find((el) => /^popular$/i.test(text(el)))
