@@ -766,7 +766,9 @@ export async function processChatRequest({
   const requestedSkill = requestedSkillName
     ? findSkillByName(requestedSkillName, availableSkills)
     : null
-  const selectedSkill = requestedSkillName
+  const selectedSkill = bizBrowserIntent
+    ? null // browser-only/multi-site parity with guest: no skill hijack, even a named/history skill
+    : requestedSkillName
     ? requestedSkill?.enabled ? requestedSkill : null
     : bizBrowserIntent
     ? null // deterministic browser task: a fuzzy skill match (history
@@ -776,7 +778,7 @@ export async function processChatRequest({
         activeSkill: continuingLinkedInTask ? context.activeTask.skill : null,
         preserveActiveSkill: continuingLinkedInTask,
       })
-  if (requestedSkillName && !selectedSkill) {
+  if (requestedSkillName && !selectedSkill && !bizBrowserIntent) {
     const availableNames = availableSkills.filter((skill) => skill.enabled).map((skill) => skill.name)
     const reply = requestedSkill
       ? `Skill "${requestedSkill.name}" is disabled. Enable it in Skills before using it. Available: ${availableNames.join(', ') || 'none'}.`
@@ -1975,9 +1977,10 @@ export async function processChatRequest({
   const verifiedExternalAction = hasVerifiedExternalAction(executionReport)
   let reply = mcpTimeUnavailable
     ? 'Pipedream Time is not connected, or its Time tool is disabled. Connect Pipedream in Connections and enable the Time tool, then I can use it. I can help convert a time between time zones in the meantime.'
+    : bizBrowserReply ? bizBrowserReply
     : motionGenerationUnavailable
       ? motionGenerationFailureMessage
-    : compositeReply || mediaArtifactReply || motionGraphicsReply || imageMcpReply || workspaceFileReply || gmailConnectionReply || bizBrowserReply || webSearchReply || scheduleUpdateReply || clarificationReply || (executionReport && !executionReport.complete
+    : compositeReply || mediaArtifactReply || motionGraphicsReply || imageMcpReply || workspaceFileReply || gmailConnectionReply || webSearchReply || scheduleUpdateReply || clarificationReply || (executionReport && !executionReport.complete
     ? renderIncompleteExecution(executionReport, planGraph, objective.requiresExternalAction && !verifiedExternalAction)
     : objective.requiresExternalAction && !verifiedExternalAction
       ? renderUnverifiedExternalAction(executionReport)
@@ -2017,6 +2020,9 @@ export async function processChatRequest({
     const evaluation = evaluateProviderResult(completion.result)
     if (!evaluation.accepted) throw new Error('The configured AI provider returned an empty response.')
     reply = completion.reply
+    if (/AI service unavailable|AI generation is unavailable/i.test(reply) && bizBrowserOutput) {
+      reply = renderBizBrowserResult(bizBrowserOutput, intentMessage)
+    }
   }
 
   reply = applySemanticReplyGuard(reply, { planGraph, executionReport, contextText: message, contextMessages })
