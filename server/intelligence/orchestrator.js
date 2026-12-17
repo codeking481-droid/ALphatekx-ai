@@ -56,6 +56,7 @@ import { parseCalendarRequest } from '../tools/calendar.js'
 import { parseWebSearchRequest, renderWebSearchResults } from '../tools/web-search.js'
 import { normalizeBizBrowserUrl } from '../computer/biz-browser.js'
 import { parseNaturalBrowserRequest } from './browser-intent.js'
+import { runSharedBrowserEngine, sharedBrowserIntent } from './shared-browser-engine.js'
 import { formatRecentMessages, parseRecentMessagesRequest } from './conversation-history.js'
 import { BIZ_CORE_SYSTEM_PROMPT, generateBizCoreResponse } from './biz-core.js'
 import { getConnectedToolContext, getUnavailableConnectorReply } from './connected-tools.js'
@@ -298,6 +299,64 @@ export async function processChatRequest({
   // hijack it. Negated MCP mentions ("do not use MCP") are not a
   // request to use MCP.
   const earlyBrowserIntent = parseNaturalBrowserRequest(intentMessage, { history: context.messages || [] })
+  // Guest-engine swap (owner decision 2026-12-17): a read-only browser
+  // task runs on the SAME guest-proven shared engine as guest mode,
+  // before skills/MCP/objective/planner/synthesis can hijack or fail
+  // it. Account memory was already retrieved above; MCP/approvals stay
+  // available for non-browser and consequential work (sharedBrowserIntent
+  // returns null for consequential goals, which keep the approval road).
+  // Composite requests (browser + LinkedIn/motion/schedule/watch) keep
+  // the full planner road so no deliverable is dropped.
+  const compositeDeliverable = attachments.length > 0 ||
+    /\blinkedin\b[\s\S]{0,80}\b(?:draft|write|create|post|schedule|publish)\b/i.test(intentMessage) ||
+    /\b(?:motion\s+graphic|animation|animate)\b/i.test(intentMessage) ||
+    /\b(?:schedule|every\s+(?:day|week|morning|hour)|watch\s+(?:the|this|for))\b/i.test(intentMessage)
+  if (earlyBrowserIntent && !compositeDeliverable &&
+      sharedBrowserIntent(intentMessage, { history: context.messages || [] })) {
+    await onProgress({ stage: 'browsing', message: 'Biz is browsing live for you…' })
+    const shared = await runSharedBrowserEngine({
+      intent: earlyBrowserIntent,
+      userId,
+      database,
+      jobId,
+      signal,
+      onProgress: async (item) => onProgress({
+        stage: 'browsing',
+        message: item?.message || 'Biz is browsing live…',
+      }),
+    })
+    if (shared) {
+      log('info', 'routing.shared_browser_engine', {
+        requestId, topic: earlyBrowserIntent.topic,
+        steps: earlyBrowserIntent.steps?.length || 1, partial: shared.partial,
+      })
+      return persistRecentHistoryReply({
+        userId,
+        requestId,
+        conversationId,
+        projectId: context.projectId || projectId,
+        message,
+        reply: shared.reply,
+        count: 0,
+        attachments,
+        activeTask: context.activeTask,
+        database,
+        signal,
+        jobId,
+        workerId,
+        auditEvent: 'conversation.browser.shared_engine',
+        auditDetails: {
+          request_id: requestId, topic: earlyBrowserIntent.topic,
+          steps: earlyBrowserIntent.steps?.length || 1, partial: shared.partial,
+        },
+        progressMessage: shared.partial
+          ? 'Browser task finished with partial evidence.'
+          : 'Browser task completed and verified live.',
+        screenshot: shared.screenshot,
+        presentation: shared.presentation,
+      })
+    }
+  }
   const negatedMcp = /\b(?:do\s+not|don't|never|no)\s+(?:use\s+)?(?:mcp|tools?|web\s+search)\b/i.test(intentMessage)
   const explicitToolRequest = earlyBrowserIntent
     ? { isExplicit: false, tools: [], reference: '' }
@@ -2289,6 +2348,8 @@ async function persistRecentHistoryReply({
   auditEvent,
   auditDetails,
   progressMessage,
+  screenshot = null,
+  presentation = null,
 }) {
   throwIfAborted(signal)
   const client = await database.connect()
@@ -2331,6 +2392,8 @@ async function persistRecentHistoryReply({
       [conversation.id, userId, reply, JSON.stringify({
         activeTask: activeTask || null,
         approvalId: activeTask?.approvalId || null,
+        ...(screenshot ? { screenshot } : {}),
+        ...(presentation ? { presentation } : {}),
         turnSequence: turnSequence + 2,
       })],
     )
@@ -2355,6 +2418,8 @@ async function persistRecentHistoryReply({
       reply,
       assistant_message_id: assistantMessageId,
       skill: null,
+      ...(screenshot ? { screenshot } : {}),
+      ...(presentation ? { presentation } : {}),
     }
     if (jobId) {
       if (!workerId) throw new Error('A durable job completion requires its worker lease owner.')
@@ -2386,6 +2451,9 @@ async function persistRecentHistoryReply({
     project_id: projectId,
     reply,
     assistant_message_id: assistantMessageId,
+    skill: null,
+    ...(screenshot ? { screenshot } : {}),
+    ...(presentation ? { presentation } : {}),
   }
 }
 

@@ -41,6 +41,10 @@ function stripNegatedConsequential(goal) {
   // "do not log in, do not buy anything, do not submit any form" is a
   // read-only constraint, not a consequential instruction.
   return String(goal || '')
+    // Idioms are not actions: "steps in order" must not read as
+    // ordering a product (this alone forced approval on the exact
+    // multi-site hard prompt and broke guest/signed-in parity).
+    .replace(/\bin\s+order(?:\s+to)?\b/gi, ' ')
     .replace(/\b(?:do\s+not|don't|never|no)\s+(?:log\s*in|sign\s*in|sign\s*up|buy|purchase|pay|checkout|submit|send|post|publish|delete|remove|upload|book|order|subscribe|unsubscribe|like|follow|comment|message|email|apply|register|confirm|approve|accept)\b[^.;]*/gi, ' ')
 }
 

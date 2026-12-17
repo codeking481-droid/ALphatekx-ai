@@ -22,8 +22,7 @@ import {
 } from '../intelligence/week-plan-personalization.js'
 import { extractLinkedInTopic } from '../intelligence/linkedin-post-intent.js'
 import { parseNaturalBrowserRequest } from '../intelligence/browser-intent.js'
-import { registerBizBrowserTool } from '../tools/biz-browser.js'
-import { getTool } from '../tools/registry.js'
+import { runSharedBrowserEngine } from '../intelligence/shared-browser-engine.js'
 import { failureEnvelope } from '../observability/never-dead-end.js'
 
 export const GUEST_ARTIFACT_TTL_MS = 15 * 60 * 1000
@@ -203,25 +202,20 @@ export function createGuestService({
     if (wantsBrowser && guestBrowserIntent?.action === 'task') {
       progress('browsing', 'Biz is browsing live for you…')
       try {
-        const runTask = browseTask || (async (input, onProgress) => {
-          try { registerBizBrowserTool() } catch { /* already registered */ }
-          return getTool('biz_browser_browse').execute({
-            input,
-            userId: `guest-${createId()}`,
-            database: null,
-            onProgress,
-          })
+        // Guest runs the shared engine that signed-in Biz now inherits
+        // (owner swap decision); guest stays ephemeral/public: no
+        // database, no account tools, fresh guest id per task.
+        const shared = await runSharedBrowserEngine({
+          intent: guestBrowserIntent,
+          userId: `guest-${createId()}`,
+          database: null,
+          onProgress: async (item) => progress('browsing', item?.message || 'Biz is browsing live…'),
+          ...(browseTask ? { execute: (input) => browseTask(input, async (item) => progress('browsing', item?.message || 'Biz is browsing live…')) } : {}),
         })
-        const page = await runTask({
-          action: 'task',
-          topic: guestBrowserIntent.topic,
-          ...(guestBrowserIntent.url ? { url: guestBrowserIntent.url } : {}),
-          goal: guestBrowserIntent.goal,
-          ...(guestBrowserIntent.steps ? { steps: guestBrowserIntent.steps } : {}),
-        }, async (item) => progress('browsing', item?.message || 'Biz is browsing live…'))
-        if (!page || typeof page.title !== 'string' || typeof page.url !== 'string') {
-          throw new Error('Biz Browser returned an incomplete page result.')
+        if (!shared?.page) {
+          throw new Error(shared?.reply || 'Biz Browser returned an incomplete page result.')
         }
+        const page = shared.page
         results.browser = {
           status: page.partial ? 'partial' : 'ready',
           title: page.title,

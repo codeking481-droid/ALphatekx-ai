@@ -262,5 +262,8 @@ test('read-only browse needs no approval; consequential browser actions do', () 
   assert.equal(bizBrowserRequiresApproval({ action: 'task', goal: 'buy the cheapest plan' }), true)
   // Negated constraints are read-only, not consequential instructions.
   assert.equal(bizBrowserRequiresApproval({ action: 'task', goal: 'search alphatekx and report. do not log in. do not buy anything. do not submit any form', steps: [{ topic: 'youtube', url: 'https://www.youtube.com/', goal: 'search alphatekx, open channel, report subscriber count. do not log in' }] }), false)
+  // "in order" is an idiom, not ordering a product.
+  assert.equal(bizBrowserRequiresApproval({ action: 'task', goal: 'Complete 3 browser steps in order, showing each page live, and report every answer. Constraints: do not log in; do not buy or pay for anything; do not submit, send, or post anything.' }), false)
+  assert.equal(bizBrowserRequiresApproval({ action: 'task', goal: 'order the cheapest plan and report the total' }), true)
   assert.equal(bizBrowserRequiresApproval({ action: 'task', goal: 'do the thing' }), true)
 })

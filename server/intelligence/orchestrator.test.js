@@ -954,7 +954,11 @@ test('natural site-name browser requests route in laptop mode, never refuse/link
     permissions: ['tool:approved'],
     requiresApproval: true,
     validate: (input) => typeof input?.topic === 'string',
-    execute: async () => ({ accepted: true }),
+    execute: async ({ input }) => ({
+      title: `${input.topic} page`, url: input.url || `https://${input.topic}.example/`,
+      screenshot: 'data:image/jpeg;base64,dGVzdA==', partial: false, verified_page: true,
+      agent: { answer: `Goal done: ${input.goal}` },
+    }),
   })
   try {
     for (const [message, topic, goalPart] of [
@@ -970,11 +974,11 @@ test('natural site-name browser requests route in laptop mode, never refuse/link
       const { registry, calls } = createRegistry()
       // Default owner mode is laptop — public browsing must still route.
       const result = await request({ database, registry, computerMode: 'laptop', message })
-      assert.equal(result.execution.status, 'awaiting_approval', message)
-      assert.equal(database.state.toolExecutions[0].toolId, 'biz_browser_browse', message)
-      assert.equal(database.state.toolExecutions[0].input.topic, topic, message)
-      assert.equal(database.state.toolExecutions[0].input.action, 'task', message)
-      assert.match(database.state.toolExecutions[0].input.goal, new RegExp(goalPart), message)
+      // Shared guest engine: read-only browse runs immediately, no
+      // approval card, no planner/model call, page presentation back.
+      assert.equal(result.presentation?.pageTitle, `${topic} page`, message)
+      assert.match(result.reply, new RegExp(goalPart), message)
+      assert.equal(result.skill, null, message)
       assert.doesNotMatch(result.reply, /can't open a browser|just click/i, message)
       assert.equal(calls.length, 0, message)
     }
@@ -5247,7 +5251,11 @@ test('same-chat sequence: praise never cancels, next YouTube query generalises, 
     permissions: ['tool:approved'],
     requiresApproval: true,
     validate: (input) => typeof input?.topic === 'string',
-    execute: async () => ({ accepted: true }),
+    execute: async ({ input }) => ({
+      title: 'alphatekx - YouTube', url: 'https://www.youtube.com/results?search_query=alphatekx',
+      screenshot: 'data:image/jpeg;base64,dGVzdA==', partial: false, verified_page: true,
+      agent: { answer: `Searched YouTube for alphatekx (${input.topic}).` },
+    }),
   })
   try {
     const history = [
@@ -5274,9 +5282,11 @@ test('same-chat sequence: praise never cancels, next YouTube query generalises, 
       const database = createDatabase({ history })
       const { registry, calls } = createRegistry()
       const result = await request({ database, registry, message, skillResolver: async () => [createSkill] })
-      assert.equal(database.state.toolExecutions[0]?.toolId, 'biz_browser_browse', message)
-      assert.equal(database.state.toolExecutions[0]?.input.topic, 'youtube', message)
-      assert.match(database.state.toolExecutions[0]?.input.goal || '', /alphatekx/, message)
+      // Guest-engine swap: signed-in browser tasks run the shared
+      // guest-proven road directly (no planner/skill/model), returning
+      // the page presentation instead of a plan execution report.
+      assert.equal(result.presentation?.pageTitle, 'alphatekx - YouTube', message)
+      assert.match(result.reply, /alphatekx/, message)
       assert.equal(result.skill, null, message)
       assert.doesNotMatch(result.reply, /AI service unavailable|create-skill/i, message)
       assert.equal(calls.length, 0, message)

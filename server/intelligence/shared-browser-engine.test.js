@@ -1,0 +1,45 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { runSharedBrowserEngine, sharedBrowserIntent } from './shared-browser-engine.js'
+
+const EXACT = 'Use your browser only. Start on YouTube, search alphatekx, open the channel, tell me the subscriber count and the title of the most viewed video you can see. Then open Wikipedia, search Nigeria, open the page, scroll to Economy, and tell me one fact from that section. Then open GitHub, search alphatekx-ai, open the first matching repository, and tell me its main language. Show me each page in your browser as you go, and give me the three answers with the page titles. Do not log in, do not buy anything, do not submit any form.'
+
+test('guest checkpoint: exact hard prompt is shared-engine eligible with 3 steps', () => {
+  const shared = sharedBrowserIntent(EXACT)
+  assert.deepEqual(shared.input.steps.map((s) => s.topic), ['youtube', 'wikipedia', 'github'])
+})
+
+test('consequential browser goals stay on approval road, not shared engine', () => {
+  assert.equal(sharedBrowserIntent('open youtube and subscribe to alphatekx'), null)
+})
+
+test('shared engine renders per-page answers, screenshots, presentation', async () => {
+  const result = await runSharedBrowserEngine({
+    message: EXACT, userId: 'owner-1',
+    execute: async (input) => ({
+      title: 'GitHub - codeking481-droid/ALphatekx-ai · GitHub',
+      url: 'https://github.com/codeking481-droid/ALphatekx-ai',
+      screenshot: 'data:image/jpeg;base64,x', partial: false, verified_page: true,
+      agent: { answer: 'combined' },
+      step_results: input.steps.map((s) => ({
+        topic: s.topic, title: `${s.topic} title`, url: s.url, verified: true,
+        answer: `${s.topic} answer`, screenshot: 'data:image/jpeg;base64,y',
+      })),
+    }),
+  })
+  assert.match(result.reply, /1\. youtube — page: youtube title/)
+  assert.match(result.reply, /3\. github/)
+  assert.equal(result.presentation.steps.length, 3)
+  assert.ok(result.presentation.steps.every((s) => s.screenshot))
+  assert.equal(result.partial, false)
+})
+
+test('shared engine failure is never a generic dead end', async () => {
+  const result = await runSharedBrowserEngine({
+    message: EXACT,
+    execute: async () => { throw new Error('The task failed') },
+  })
+  assert.doesNotMatch(result.reply, /^The task failed/)
+  assert.match(result.reply, /Reason:/)
+  assert.match(result.reply, /Next step:/)
+})
