@@ -178,13 +178,13 @@ export function parseBrowserOnlyMultiStep(message) {
       .trim()
     if (segment.length < 12) segment = `open ${site} and report what you find`
     const goal = [
-      segment.slice(0, 420),
+      segment.slice(0, 300),
       ...(/(?:most\s+viewed|most\s+popular|top\s+video)/i.test(segment)
         ? ['FIRST read and remember the subscriber count on the channel home page, THEN open the channel Videos tab sorted by Popular: click Videos, then click the Popular sort chip and verify it is selected (or navigate to the channel videos URL with ?view=0&sort=p&flow=grid). Read the first video title and its view count as the most viewed; only if Popular sorting truly cannot be verified, say so plainly and name the featured video instead.']
         : []),
       'Report the answer with the exact page title shown in the browser.',
       ...constraints,
-    ].join('. ').slice(0, 500)
+    ].join('. ').slice(0, 900)
     return { topic: site, url: KNOWN_SITES.get(site), goal }
   })
   if (!steps.length) return null
