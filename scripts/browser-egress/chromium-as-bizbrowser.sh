@@ -15,5 +15,7 @@ export TMPDIR="${BIZ_BROWSER_TMPDIR:-/var/lib/biz-browser/tmp}"
 export HOME="$TMPDIR"
 export XDG_CONFIG_HOME="$TMPDIR/.config"
 export XDG_CACHE_HOME="$TMPDIR/.cache"
-exec sudo -n -u "${BIZ_BROWSER_RUN_AS_USER:-bizbrowser}" \
+# -C 5: keep Playwright remote-debugging-pipe FDs 3/4 open through
+# sudo (default closefrom=3 kills the browser: "pipe FDs not open").
+exec sudo -n -C 5 -u "${BIZ_BROWSER_RUN_AS_USER:-bizbrowser}" \
   "${BIZ_BROWSER_REAL_CHROMIUM:-/usr/bin/chromium-browser}" "$@"

@@ -78,7 +78,7 @@ fi
 # 3. Narrow sudoers: app user may run ONLY the chromium binary as the
 #    browser user (used by chromium-as-bizbrowser.sh).
 SUDOERS_FILE="/etc/sudoers.d/biz-browser"
-SUDOERS_LINE="$APP_USER ALL=($BROWSER_USER) NOPASSWD: $CHROMIUM_BIN
+SUDOERS_LINE="Defaults:$APP_USER closefrom_override\n$APP_USER ALL=($BROWSER_USER) NOPASSWD: $CHROMIUM_BIN
 $APP_USER ALL=(root) NOPASSWD: /usr/local/lib/biz-browser/ensure-profile-dir.sh"
 if [[ "$APPLY" == 1 ]]; then
   echo "$SUDOERS_LINE" > "$SUDOERS_FILE.tmp"
