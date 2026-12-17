@@ -271,6 +271,9 @@ export async function extractObservation(page) {
     title: String(title || '').slice(0, 200),
     elements: snapshot.elements || [],
     links: Array.isArray(snapshot.links) ? snapshot.links.slice(0, 60) : [],
+    // Real DOM snapshots carry links/headings arrays; render-wait
+    // polling only applies to those (unit fakes are single-frame).
+    domSnapshot: Array.isArray(snapshot.links) && Array.isArray(snapshot.headings),
     headings: Array.isArray(snapshot.headings) ? snapshot.headings.slice(0, 40) : [],
     scrollY: Number.isFinite(snapshot.scrollY) ? snapshot.scrollY : null,
     pageHeight: Number.isFinite(snapshot.pageHeight) ? snapshot.pageHeight : null,
@@ -438,8 +441,12 @@ export function planDeterministicAction({ goal, observation, history = [] }) {
     if (alreadySearched && pageText.toLowerCase().includes(query.toLowerCase())) {
       const lines = pageText.split('\n').map((line) => line.trim()).filter(Boolean)
       const relevant = lines.filter((line) =>
-        line.toLowerCase().includes(query.toLowerCase()) ||
-        /subscribers?|followers?|videos?|views?/i.test(line)).slice(0, 6)
+        (line.toLowerCase().includes(query.toLowerCase()) ||
+        /subscribers?|followers?|videos?|views?/i.test(line)) &&
+        line !== observation?.title && line !== observation?.url).slice(0, 6)
+      if (!relevant.length && history.filter((e) => e.action === 'wait').length < 2) {
+        return { action: 'wait', reason: 'results still rendering' }
+      }
       return {
         action: 'done',
         text: relevant.length
@@ -532,16 +539,27 @@ export async function waitForObservation(page, {
 } = {}) {
   const startedAt = Date.now()
   let observation = first || await extractObservation(page)
+  let lastSignature = observationSignature(observation)
+  let stablePolls = 0
   while (true) {
     if (signal?.aborted) break
     const wall = classifyInterstitial({ title: observation.title, text: observation.text, url: observation.url })
-    if (!wall && observationHasContent(observation)) break
+    if (!wall && observationHasContent(observation) &&
+        (!observation.domSnapshot ||
+         String(observation.text || '').trim().length >= 100 ||
+         (observation.links?.length || 0) >= 8 || stablePolls >= 1)) break
+    if (!wall && !observation.domSnapshot &&
+        (observation.elements?.length || 0) >= 1 && String(observation.text || '').trim().length >= 3) break
     if (wall && wall.kind !== 'blank' && String(observation.text || '').trim().length >= 20) break
-    // Thin but usable (search box + a label) is a real page, not a render.
-    if (!wall && (observation.elements?.length || 0) >= 1 && String(observation.text || '').trim().length >= 3) break
+    // Settled thin page (unchanged across polls) is rendered, just sparse.
+    if (!wall && stablePolls >= 2 &&
+        (observation.elements?.length || 0) >= 1 && String(observation.text || '').trim().length >= 3) break
     if (Date.now() - startedAt >= timeoutMs) break
     await sleep(Math.min(pollMs, Math.max(10, timeoutMs - (Date.now() - startedAt))))
     observation = await extractObservation(page)
+    const signature = observationSignature(observation)
+    stablePolls = signature === lastSignature ? stablePolls + 1 : 0
+    lastSignature = signature
   }
   return observation
 }
@@ -568,8 +586,10 @@ export async function waitForObservationChange(page, before, {
     const expectedHit = expectedText &&
       observationCorpus(observation).includes(expectedText.toLowerCase())
     if (expectedHit) break
+    const strongContent = String(observation.text || '').trim().length >= 200 ||
+      (observation.links?.length || 0) >= 10 || (observation.elements?.length || 0) >= 12
     if (observationSignature(observation) !== beforeSignature &&
-        (observationHasContent(observation) || observation.url !== before?.url)) break
+        (strongContent || Date.now() - startedAt >= 2_500)) break
     if (Date.now() - startedAt >= timeoutMs) break
     await sleep(Math.min(pollMs, Math.max(10, timeoutMs - (Date.now() - startedAt))))
     observation = await extractObservation(page)

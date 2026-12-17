@@ -1098,7 +1098,12 @@ function getSiteTokens(value) {
 
 function getPageTitle(page, fallback) {
   if (typeof page.title !== 'function') return fallback
-  return Promise.resolve(page.title()).then((title) => String(title || '').trim() || fallback)
+  // Navigation can destroy the execution context mid-read; that is a
+  // render race to retry past, never a browse failure.
+  return Promise.resolve()
+    .then(() => page.title())
+    .then((title) => String(title || '').trim() || fallback)
+    .catch(() => fallback)
 }
 
 // Registrable site label: en.wikipedia.org -> wikipedia, www.youtube.com
