@@ -25,7 +25,7 @@ test('registry is the full 50-task paper with categories and zero-tolerance band
   assert.deepEqual(HARD_EXAM_TASKS.filter((t) => t.unitExecutable).map((t) => t.number),
     [19, 20, 21, 22, 23, 24])
   assert.deepEqual(HARD_EXAM_TASKS.filter((t) => t.deterministicExecutable).map((t) => t.number),
-    [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 26, ...Array.from({ length: 20 }, (_, i) => i + 28)])
+    [...Array.from({ length: 18 }, (_, i) => i + 1), ...Array.from({ length: 26 }, (_, i) => i + 25)])
   // Deterministic-executable tasks still require the owner-live
   // account for release; only the isolation set does not.
   assert.ok(HARD_EXAM_TASKS.filter((t) => t.deterministicExecutable)

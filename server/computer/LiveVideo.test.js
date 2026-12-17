@@ -181,3 +181,39 @@ test('LiveVideo polling distinguishes an active-but-empty stream from a missing 
 
   assert.equal(notStarted, null)
 })
+
+// EX-48: exactly ONE Chrome-like live view — one tab (hostname), one
+// address bar carrying the full current URL, one canvas, LIVE state
+// badge, and no screenshot fallback competing beside it.
+test('one Chrome live view renders exactly one tab, address bar and URL', () => {
+  const currentUrl = 'https://www.youtube.com/results?search_query=alphatekx'
+  const markup = renderToStaticMarkup(React.createElement(BizBrowserPreview, {
+    streamId: 'stream-1',
+    jobId: 'job-1',
+    streamOpen: true,
+    fallbackScreenshot: 'data:image/jpeg;base64,abc',
+    currentUrl,
+    steps: ['Searching YouTube'],
+  }))
+
+  const count = (pattern) => (markup.match(pattern) || []).length
+  assert.equal(count(/aria-label="Biz Computer Live Video"/g), 1, 'exactly one live view')
+  assert.equal(count(/<canvas\b/g), 1, 'exactly one live canvas')
+  assert.equal(count(/aria-label="Biz Computer screenshot"/g), 0, 'no screenshot fallback beside the live view')
+  assert.equal(count(/<img\b/g), 0)
+  // Tab strip shows the hostname; address bar shows the full URL.
+  assert.match(markup, />www\.youtube\.com</)
+  assert.match(markup, /🔒 https:\/\/www\.youtube\.com\/results\?search_query=alphatekx/)
+  assert.match(markup, /Connecting|LIVE/)
+})
+
+// EX-49: after success the preview must not leave a blank box — with
+// no screenshot and no error it renders nothing at all.
+test('BizBrowserPreview renders nothing when there is no screenshot or error', () => {
+  const markup = renderToStaticMarkup(React.createElement(BizBrowserPreview, {
+    streamOpen: false,
+    fallbackScreenshot: null,
+    connectionError: null,
+  }))
+  assert.equal(markup, '')
+})

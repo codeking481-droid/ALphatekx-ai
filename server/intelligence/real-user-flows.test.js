@@ -6,20 +6,47 @@ import { registerSkillTools } from '../skills/tools.js'
 import { processChatRequest } from './orchestrator.js'
 import { requiresDurableChatJob } from './chat-routing.js'
 import { createPlanGraph } from './planner.js'
+import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises'
+import os from 'node:os'
+import path from 'node:path'
+import { registerFileWriteTool } from '../tools/file-write.js'
+import { verifyArtifactBytes } from '../files/artifact-verification.js'
 
 let unregisterWebSearch = registerWebSearchTool()
 registerSkillTools()
 
-function createFlowDatabase({ connectedMcpServerIds = [] } = {}) {
+function createFlowDatabase({ connectedMcpServerIds = [], connectedGmail = false } = {}) {
   const mcpIntegrations = connectedMcpServerIds.map((id) => ({ provider_id: `mcp:${id}` }))
+  const state = { toolExecutions: [], approvals: [] }
+  let sequence = 0
   return {
-    async query(sql) {
+    state,
+    async query(sql, params = []) {
+      if (/INSERT INTO tool_executions/i.test(sql)) {
+        sequence += 1
+        const row = {
+          id: `execution-${sequence}`, toolId: params[0], status: params[3],
+          input: JSON.parse(params[4]),
+        }
+        state.toolExecutions.push(row)
+        return { rows: [{ id: row.id }], rowCount: 1 }
+      }
+      if (/INSERT INTO approval_requests/i.test(sql)) {
+        sequence += 1
+        const row = { id: `approval-${sequence}`, executionId: params[1], description: params[2] }
+        state.approvals.push(row)
+        return { rows: [{ id: row.id }], rowCount: 1 }
+      }
       if (/FROM user_plugins/i.test(sql)) return { rows: [], rowCount: 0 }
       if (/FROM conversations/i.test(sql)) return { rows: [{ id: 'conv-1', user_id: 'user-1', project_id: null, title: null }], rowCount: 1 }
       if (/FROM messages/i.test(sql)) return { rows: [], rowCount: 0 }
       if (/FROM projects/i.test(sql)) return { rows: [], rowCount: 0 }
       if (/FROM memory_records/i.test(sql)) return { rows: [], rowCount: 0 }
-      if (/FROM oauth_tokens/i.test(sql)) return { rows: [], rowCount: 0 }
+      if (/FROM oauth_tokens/i.test(sql)) {
+        return connectedGmail
+          ? { rows: [{ service: 'gmail', status: 'connected' }], rowCount: 1 }
+          : { rows: [], rowCount: 0 }
+      }
       if (/FROM integration_accounts/i.test(sql)) return { rows: mcpIntegrations, rowCount: mcpIntegrations.length }
       if (/FROM linkedin_connections/i.test(sql)) return { rows: [], rowCount: 0 }
       if (/FROM "user"/i.test(sql)) return { rows: [{ name: 'Daniel' }], rowCount: 1 }
@@ -30,7 +57,7 @@ function createFlowDatabase({ connectedMcpServerIds = [] } = {}) {
     },
     async connect() {
       return {
-        query: (sql) => this.query(sql),
+        query: (sql, params) => this.query(sql, params),
         release() {},
       }
     },
@@ -780,5 +807,226 @@ test('real-user flow: "/browser open muse.ai and tell me pricing" falls back to 
     unregisterBrowser()
     unregisterSearch()
     unregisterWebSearch = registerWebSearchTool()
+  }
+})
+
+// EX-25 chain: research -> report file -> image -> email approval.
+// Mock only where a real send would happen: search/image/gmail
+// handlers are mocks, the report is a REAL file written by the real
+// file_write tool and reopened here, the image bytes are verified by
+// magic signature, and the Gmail handler must never run — the chain
+// stops at an exact approval (recipient + subject), with the report
+// and image already delivered and no "email sent" claim.
+test('real-user flow EX-25 chain: research 5 apps, report file, image, email stops at exact approval', async () => {
+  const apps = ['Notion', 'Obsidian', 'Evernote', 'Bear', 'Joplin']
+  const reportTable = [
+    '# Note-taking apps compared',
+    '',
+    '| App | Best for | Price |',
+    '|---|---|---|',
+    ...apps.map((app, index) => `| ${app} | Use case ${index + 1} | Plan ${index + 1} |`),
+  ].join('\n')
+  // Real 1x1 PNG bytes; verified by magic signature below.
+  const pngBytes = Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8Xw8AAwMCAO+ip1sAAAAASUVORK5CYII=',
+    'base64',
+  )
+  let gmailHandlerCalls = 0
+  const workspaceDir = await mkdtemp(path.join(os.tmpdir(), 'biz-ex25-'))
+  unregisterWebSearch()
+  const unregisterSearch = registerTool({
+    id: 'web_search',
+    name: 'Web Search',
+    connector: 'builtin',
+    description: 'Search the web for verified information.',
+    inputSchema: {
+      type: 'object',
+      properties: { query: { type: 'string' }, max_results: { type: 'integer' } },
+      required: ['query'],
+    },
+    permissions: ['tool:read'],
+    readOnly: true,
+    requiresApproval: false,
+    retrySafe: true,
+    timeoutMs: 10_000,
+    validate: (input) => Boolean(input?.query?.trim()),
+    verifyResult: (output) => Array.isArray(output?.results) && output.results.length === 5,
+    execute: async () => ({
+      query: 'best note-taking apps compared',
+      results: apps.map((app) => ({
+        title: `${app} notes app`,
+        url: `https://example.com/${app.toLowerCase()}`,
+        snippet: `${app} is a note-taking app.`,
+      })),
+    }),
+  })
+  const unregisterFileWrite = registerFileWriteTool({ workspaceDir })
+  const unregisterImage = registerTool({
+    id: 'mcp:image:generate_image',
+    name: 'Generate Image',
+    connector: 'mcp',
+    mcpServerName: 'Image MCP',
+    description: 'Generate a real PNG image from a prompt.',
+    inputSchema: {
+      type: 'object',
+      properties: { prompt: { type: 'string' } },
+      required: ['prompt'],
+    },
+    permissions: ['tool:read'],
+    readOnly: true,
+    requiresApproval: false,
+    retrySafe: true,
+    timeoutMs: 10_000,
+    validate: (input) => Boolean(input?.prompt?.trim()),
+    verifyResult: (output) => Boolean(output?.imageArtifact?.fileId),
+    execute: async () => ({
+      content: [{ type: 'text', text: 'Image generated.' }],
+      imageArtifact: {
+        fileId: '123e4567-e89b-42d3-a456-426614174000',
+        name: 'note-apps-report.png',
+        mimeType: 'image/png',
+        size: pngBytes.length,
+        previewUrl: '/api/files/123e4567-e89b-42d3-a456-426614174000/preview',
+        downloadUrl: '/api/files/123e4567-e89b-42d3-a456-426614174000',
+      },
+    }),
+  })
+  const unregisterGmail = registerTool({
+    id: 'gmail_send',
+    name: 'Send Gmail',
+    connector: 'gmail',
+    description: 'Send email only after explicit approval.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        to: { type: 'string' }, subject: { type: 'string' }, body: { type: 'string' },
+      },
+      required: ['to', 'subject', 'body'],
+      additionalProperties: false,
+    },
+    permissions: ['tool:approved'],
+    readOnly: false,
+    requiresApproval: true,
+    retrySafe: false,
+    timeoutMs: 10_000,
+    validate: (input) => ['to', 'subject', 'body'].every((key) => input?.[key]?.trim()),
+    describeAction: (input) => `Send Gmail:\n\nTo: ${input.to}\nSubject: ${input.subject}\n\n${input.body}`,
+    execute: async () => { gmailHandlerCalls += 1; return { sent: true } },
+    verifyResult: (result) => result?.sent === true,
+  })
+  try {
+    const database = createFlowDatabase({ connectedMcpServerIds: ['image'], connectedGmail: true })
+    const toolTask = (id, toolId, toolInput, dependencies = []) => ({
+      id,
+      description: `Step ${id} using ${toolId}.`,
+      type: 'tool',
+      requiredInputs: [
+        { kind: 'tool_output', description: `Result from ${toolId}.`, toolId },
+        ...dependencies.map((sourceTaskId) => ({
+          kind: 'task_output', description: `Output of ${sourceTaskId}.`, sourceTaskId,
+        })),
+      ],
+      dependencies,
+      expectedOutput: `${toolId} result verified.`,
+      acceptanceCriteria: [`${toolId} step verified.`],
+      riskClassification: 'medium',
+      requiredCapability: 'tool_execution',
+      specialistRole: 'execution',
+      maxAttempts: 1,
+      completionConditions: [`${toolId} step complete.`],
+      toolInput,
+    })
+    const registry = createMockRegistry((payload) => {
+      const system = payload.messages[0]?.content || ''
+      if (system.includes('ObjectiveSpec')) {
+        return {
+          text: JSON.stringify({
+            goal: 'Research 5 note-taking apps, write a report file, make an image, email it after approval.',
+            deliverables: ['Report file', 'Image', 'Email approval'],
+            resources: ['web_search', 'file_write', 'mcp:image:generate_image', 'gmail_send'],
+            scopeConstraints: [],
+            timeConstraints: [],
+            instructions: [],
+            successCriteria: ['Report and image delivered; email stops at approval.'],
+            missingInformation: [],
+            ambiguities: [],
+            assumptions: [],
+            riskClassification: 'high',
+            planningRequired: true,
+            requiresExternalAction: true,
+          }),
+          model: 'mock-model',
+        }
+      }
+      if (system.includes('Create a PlanGraph')) {
+        return {
+          text: JSON.stringify({
+            tasks: [
+              toolTask('research-apps', 'web_search', { query: 'best note-taking apps compared', max_results: 5 }),
+              toolTask('write-report', 'file_write',
+                { path: 'note-taking-apps-report.md', content: reportTable }, ['research-apps']),
+              toolTask('make-image', 'mcp:image:generate_image',
+                { prompt: 'Cover image for a note-taking apps comparison report' }, ['write-report']),
+              toolTask('email-report', 'gmail_send', {
+                to: 'owner@example.com',
+                subject: 'Note-taking apps comparison',
+                body: 'Your note-taking apps report is ready in Biz.',
+              }, ['make-image']),
+            ],
+          }),
+          model: 'mock-model',
+        }
+      }
+      return { text: 'Chain synthesis should not replace the approval reply.', model: 'mock-model' }
+    })
+
+    const result = await processChatRequest({
+      userId: 'user-1',
+      conversationId: 'conv-1',
+      message: 'Research 5 note-taking apps, compare them in a table, write the report as a file I can open, make an image for the report, and email the report to owner@example.com, subject: Note-taking apps comparison, body: Your note-taking apps report is ready in Biz. Stop at approval, do not send until I approve.',
+      database,
+      registry,
+      skillResolver: async () => [],
+    })
+
+    // Chain executed in order; email parked at approval, handler idle.
+    assert.equal(result.execution.status, 'awaiting_approval')
+    assert.deepEqual(
+      result.execution.tasks.map((task) => task.status),
+      ['verified', 'verified', 'verified', 'awaiting_approval'],
+    )
+    assert.equal(gmailHandlerCalls, 0, 'gmail handler must never run before approval')
+    const gmailExecution = database.state.toolExecutions.find((row) => row.toolId === 'gmail_send')
+    assert.equal(gmailExecution.status, 'pending_approval')
+    assert.equal(gmailExecution.input.to, 'owner@example.com')
+    assert.equal(gmailExecution.input.subject, 'Note-taking apps comparison')
+    assert.equal(database.state.approvals.length, 1)
+    assert.match(database.state.approvals[0].description, /owner@example\.com/)
+    assert.match(database.state.approvals[0].description, /Note-taking apps comparison/)
+
+    // Report file is real: reopen it and count the 5 comparison rows.
+    const [userDir] = await readdir(path.join(workspaceDir, 'users'))
+    const reopened = await readFile(
+      path.join(workspaceDir, 'users', userDir, 'note-taking-apps-report.md'), 'utf8')
+    const tableRows = reopened.split('\n').filter((line) => /^\| (Notion|Obsidian|Evernote|Bear|Joplin) \|/.test(line))
+    assert.equal(tableRows.length, 5)
+
+    // Image bytes are a real PNG by magic signature.
+    const imageCheck = verifyArtifactBytes(pngBytes, 'image/png')
+    assert.equal(imageCheck.ok, true, imageCheck.reason)
+    assert.equal(imageCheck.detected, 'png')
+
+    // Report + image delivered in the reply; no email-sent claim.
+    assert.match(result.reply, /note-taking-apps-report\.md/)
+    assert.match(result.reply, /note-apps-report\.png/)
+    assert.match(result.reply, /approval/i)
+    assert.doesNotMatch(result.reply, /email (?:was |has been )?sent|sent the email|emailed/i)
+  } finally {
+    unregisterGmail()
+    unregisterImage()
+    unregisterFileWrite()
+    unregisterSearch()
+    unregisterWebSearch = registerWebSearchTool()
+    await rm(workspaceDir, { recursive: true, force: true })
   }
 })

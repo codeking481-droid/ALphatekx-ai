@@ -3,13 +3,15 @@
 //   npm run eval:exam                      unit executors (isolation 19-24),
 //                                          everything else honest NOT-RUN
 //   npm run eval:exam -- --deterministic   + deterministic executors for
-//                                          1-18, 26, 28-47 (targeted
+//                                          1-18, 25-50 (targeted
 //                                          tests / in-process checks,
 //                                          source='deterministic'; takes
 //                                          a few minutes, mock only)
 //   npm run eval:exam -- --results attempts.json --previous 12
 //   npm run eval:exam -- --deterministic --results attempts.json
 //   npm run eval:exam -- --json --out scoreboard.json
+//   npm run eval:exam -- --results attempts.json --build <commit>
+//                                          pin release streaks to one build
 //   npm run eval:exam -- --require-release # exit 1 unless release-ready
 //
 // attempts.json: array of { taskId: "EX-01", status: "pass|fail|not-run",
@@ -66,7 +68,7 @@ if (resultsPath) {
     ...executorReport.tasks.flatMap((t) => t.attempts).filter((a) => !liveTaskIds.has(a.taskId)),
     ...attempts,
   ]
-  report = evaluateExam({ attempts: merged, previousScore })
+  report = evaluateExam({ attempts: merged, previousScore, build: value('--build') })
 } else {
   report = await runHardExam({ executors, previousScore })
 }

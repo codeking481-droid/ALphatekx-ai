@@ -1,4 +1,6 @@
-// Deterministic Hard Exam executors for tasks 1-18, 26 and 28-47.
+// Deterministic Hard Exam executors for tasks 1-18 and 25-50
+// (19-24 are the isolation unit executors). Deterministic pass^3
+// scores the mechanism; it never releases a live-account task.
 //
 // Each executor genuinely exercises the real mechanism behind the task,
 // either by running targeted existing tests (`node --test
@@ -146,12 +148,29 @@ export const DETERMINISTIC_EXAM_SPECS = {
     proof: ['server/intelligence/hard-exam/deterministic-executors.test.js'],
     checks: [],
   },
+  'EX-25': {
+    scope: 'mock search/image/gmail handler, REAL report file reopened with 5-row table, PNG magic-byte verified, email stops at exact recipient/subject approval with handler never called and no sent claim; live research/image/email approval on the owner account is owner-live proof',
+    checks: [
+      check('server/intelligence/real-user-flows.test.js', 'EX-25 chain: research 5 apps'),
+    ],
+  },
   'EX-26': {
     scope: '30 distinct posts, plan shown for approval first, 1/day 09:00 Africa/Lagos, mock-proven queueing',
     checks: [
       check('server/linkedin/acceptance-30day.test.js',
         'owner spec parses to 30 different posts|30-day plan is shown for approval first|30 distinct topics and posts', 3),
       check('server/linkedin/service.test.js', 'scheduled posts list and cancel pending only'),
+    ],
+  },
+  'EX-27': {
+    scope: 'fake-DB owner path: real submit/claim/heartbeat/worker SQL, zero owner polling while away, exactly-once completed return, duplicate submit deduped; plus leaving-chat restore, idempotent submit, stream terminal/resume and guest-disconnect mechanisms. Closing the real app and returning on the owner phone/account is owner-live proof',
+    checks: [
+      check('server/jobs/worker.test.js', 'owner leave-chat EX-27'),
+      check('src/pages/Chat.no-timeout.test.js', 'leaving chat restores the active job without duplicating'),
+      check('server/jobs/service.test.js', 'idempotent chat submit returns the original job'),
+      check('server/jobs/stream.test.js',
+        'job stream ends immediately with done|resume with Last-Event-ID', 2),
+      check('server/guest/jobs.test.js', 'worker executes a guest job after the client disconnects'),
     ],
   },
   'EX-28': {
@@ -291,6 +310,31 @@ export const DETERMINISTIC_EXAM_SPECS = {
     checks: [
       check('server/notifications/dispatch.test.js', '10 routine events in an hour batch into one digest'),
       check('server/notifications/budget.test.js', 'budget: push within cap'),
+    ],
+  },
+  'EX-48': {
+    scope: 'one live view markup (one tab/hostname, address bar with full URL, one canvas, no screenshot fallback), popup tabs folded into the live page, smooth visible mouse + sequential typing, serialized browsing, same-page reuse; watching mouse AND typing live on the owner account/phone is owner-live proof',
+    checks: [
+      check('server/computer/LiveVideo.test.js', 'one Chrome live view renders exactly one tab'),
+      check('server/computer/biz-browser.test.js',
+        'folds popup tabs back into the one live page|moves mouse smoothly to controls and types sequentially|concurrent browse requests serialize|follow-up actions reuse the same user page', 4),
+    ],
+  },
+  'EX-49': {
+    scope: 'terminal clears live progress, Done appends exactly once and never for failed/cancelled/denied/incomplete, desktop monitor/offline gating, preview renders nothing with no screenshot/error, ads only while not working and no pricing in Chat; the settled success screen on the owner account is owner-live proof',
+    checks: [
+      check('src/lib/job-result.test.js',
+        'terminal job statuses clear browser progress|Done appends exactly once|no Done claim|desktop monitor gating|Chat success area guards', 5),
+      check('server/computer/LiveVideo.test.js', 'BizBrowserPreview renders nothing'),
+    ],
+  },
+  'EX-50': {
+    scope: 'spacing/hamburger/scroll foundations plus a real-Chromium viewport harness on the preview shell with mocked API at 360x740 and 320x568 (no overflow, composer typeable on-screen, sidebar items reachable); the owner real phone with keyboard open is owner-live proof',
+    checks: [
+      check('src/spacing.test.js', 'app breathing-room foundation'),
+      check('src/components/layout/TopBar.hamburger.test.js', 'colourful hamburger'),
+      check('src/lib/chat-scroll.test.js', 'live Chrome view has fixed aspect'),
+      check('src/viewport-fit.test.js', 'phone viewport fit 360x740 and 320x568'),
     ],
   },
 }

@@ -6,14 +6,18 @@ import {
   EXAM_PACK_TASKS,
   EXAM_PROOF_KINDS,
   buildAttestationRecord,
+  examPackMinProofs,
+  examPackTask,
   summarizeAttestation,
 } from "@/lib/exam-pack";
 
-// Owner Hard Exam attempt pack: the 15 tasks only the real signed-in
-// owner account can prove. One-tap copy prompts, screenshot
-// checklist, pass/fail criteria, and an attestation recorder that
-// hashes account/job/proof locally — raw identifiers are never
-// stored or shown. Guest/deterministic passes never count here.
+// Owner Hard Exam attempt pack: the PRIORITY 15 owner-live tasks
+// (the other 29 live tasks still need owner pass^3 after these).
+// One-tap copy prompts, screenshot checklist, pass/fail criteria,
+// and an attestation recorder that hashes account/job/proof locally
+// — raw identifiers are never stored or shown. A pass needs the
+// full checklist confirmed plus enough distinct proof files;
+// guest/deterministic passes never count as release proof.
 async function sha256Hex(input) {
   const bytes = typeof input === "string" ? new TextEncoder().encode(input) : input;
   const digest = await crypto.subtle.digest("SHA-256", bytes);
@@ -87,8 +91,9 @@ function AttestationRecorder() {
   const [account, setAccount] = useState("");
   const [job, setJob] = useState("");
   const [proofKind, setProofKind] = useState("screenshot");
-  const [proofRef, setProofRef] = useState("");
-  const [proofFile, setProofFile] = useState(null);
+  const [proofFiles, setProofFiles] = useState([]);
+  const [pinBuild, setPinBuild] = useState("");
+  const [checklist, setChecklist] = useState({});
   const [failureClass, setFailureClass] = useState(EXAM_FAILURE_CLASSES[0]);
   const [notes, setNotes] = useState("");
   const [records, setRecords] = useState([]);
@@ -100,18 +105,26 @@ function AttestationRecorder() {
     try {
       if (!account.trim()) throw new Error("Type your account id/email — it is hashed on this device and never stored raw.");
       if (!job.trim()) throw new Error("Type the job id from the attempt — it is hashed on this device and never stored raw.");
-      const ref = proofFile?.name || proofRef.trim();
-      const proofHash = proofFile
-        ? await sha256Hex(await proofFile.arrayBuffer())
-        : await sha256Hex(`ref:${ref || `${taskId}:${status}`}`);
+      // Real proof bytes only: each file hashed on-device, combined
+      // hash over the per-file hashes. No file = no proof hash —
+      // fail/not-run records an honest null, never a fabricated hash.
+      const perFileHashes = [];
+      for (const file of proofFiles) {
+        perFileHashes.push(await sha256Hex(await file.arrayBuffer()));
+      }
+      const task = examPackTask(taskId);
+      const checklistConfirmed = task.screenshots
+        .filter((_, index) => checklist[`${taskId}-${index}`]).length;
       const record = buildAttestationRecord({
         taskId,
         status,
         build,
+        pinBuild: pinBuild.trim() || null,
         accountHash: await sha256Hex(account.trim().toLowerCase()),
         jobHash: await sha256Hex(job.trim()),
-        proofHash,
-        proof: ref ? [{ kind: proofKind, ref }] : [],
+        proofHash: perFileHashes.length ? await sha256Hex(perFileHashes.join(":")) : null,
+        proof: proofFiles.map((file) => ({ kind: proofKind, ref: file.name })),
+        checklistConfirmed,
         failureClass: status === "fail" ? failureClass : null,
         notes,
       });
@@ -119,8 +132,8 @@ function AttestationRecorder() {
       // Raw identifiers leave the form immediately; only hashes stay.
       setAccount("");
       setJob("");
-      setProofFile(null);
-      setProofRef("");
+      setProofFiles([]);
+      setChecklist({});
       setNotes("");
     } catch (recordError) {
       setError(recordError.message || "That attempt could not be recorded.");
@@ -141,9 +154,11 @@ function AttestationRecorder() {
     <section className="rounded-2xl border border-border bg-card p-4 sm:p-5">
       <h2 className="text-lg font-semibold text-foreground">Record an attempt (attestation)</h2>
       <p className="mt-1 text-sm leading-6 text-muted-foreground">
-        Account, job and proof are hashed on this device. Only hashes, the build and your
-        proof filename are kept — no raw ids are shown or saved. Each task needs 3 passes
-        in a row on the same account and build, each with its own job and proof.
+        Account, job and proof files are hashed on this device. Only hashes, the build and
+        your proof filenames are kept — no raw ids are shown or saved. Each task needs 3
+        passes in a row on the same account and build, each with its own job and proof.
+        A pass needs the full screenshot checklist ticked below plus enough distinct
+        proof files; notes are redacted before saving.
       </p>
       <form className="mt-4 grid gap-3 sm:grid-cols-2" onSubmit={addRecord}>
         <label className="text-sm text-foreground">Task
@@ -161,6 +176,9 @@ function AttestationRecorder() {
         <label className="text-sm text-foreground">Build (deployed commit/version)
           <input className={inputClass} value={build} onChange={(e) => setBuild(e.target.value)} placeholder="e.g. a181bec" autoComplete="off" />
         </label>
+        <label className="text-sm text-foreground">Pinned build (optional — must match build)
+          <input className={inputClass} value={pinBuild} onChange={(e) => setPinBuild(e.target.value)} placeholder="e.g. a181bec" autoComplete="off" />
+        </label>
         <label className="text-sm text-foreground">Your account id/email (hashed, not stored)
           <input className={inputClass} value={account} onChange={(e) => setAccount(e.target.value)} autoComplete="off" />
         </label>
@@ -172,11 +190,9 @@ function AttestationRecorder() {
             {EXAM_PROOF_KINDS.map((kind) => <option key={kind} value={kind}>{kind}</option>)}
           </select>
         </label>
-        <label className="text-sm text-foreground">Proof file (screenshot — hashed on device)
-          <input className={inputClass} type="file" onChange={(e) => setProofFile(e.target.files?.[0] || null)} />
-        </label>
-        <label className="text-sm text-foreground">…or proof filename/label
-          <input className={inputClass} value={proofRef} onChange={(e) => setProofRef(e.target.value)} placeholder="EX01-shot1.png" autoComplete="off" />
+        <label className="text-sm text-foreground">
+          Proof files (hashed on device — pass needs at least {examPackMinProofs(examPackTask(taskId))} distinct for {taskId})
+          <input className={inputClass} type="file" multiple onChange={(e) => setProofFiles(Array.from(e.target.files || []))} />
         </label>
         {status === "fail" && (
           <label className="text-sm text-foreground">Failure class
@@ -188,6 +204,29 @@ function AttestationRecorder() {
         <label className="text-sm text-foreground">Notes
           <input className={inputClass} value={notes} onChange={(e) => setNotes(e.target.value)} autoComplete="off" />
         </label>
+        <fieldset className="sm:col-span-2">
+          <legend className="text-sm font-medium text-foreground">
+            Screenshot checklist for {taskId} — tick every item you actually captured (required for a pass)
+          </legend>
+          <ul className="mt-1.5 space-y-1.5">
+            {examPackTask(taskId).screenshots.map((item, index) => {
+              const key = `${taskId}-${index}`;
+              return (
+                <li key={key}>
+                  <label className="flex cursor-pointer items-start gap-2 text-sm leading-6 text-foreground">
+                    <input
+                      type="checkbox"
+                      className="mt-1.5 h-4 w-4 shrink-0"
+                      checked={Boolean(checklist[key])}
+                      onChange={(event) => setChecklist((prev) => ({ ...prev, [key]: event.target.checked }))}
+                    />
+                    <span>{item}</span>
+                  </label>
+                </li>
+              );
+            })}
+          </ul>
+        </fieldset>
         <div className="sm:col-span-2">
           <button type="submit" className="min-h-11 rounded-lg bg-primary px-4 py-2 text-sm font-medium text-primary-foreground hover:opacity-90">
             Add attempt record
@@ -219,7 +258,7 @@ export default function ExamPack() {
   return (
     <PageContainer
       title="Hard Exam pack"
-      description="The 15 owner-live tasks (EX-01–EX-10, EX-25, EX-27, EX-48–EX-50). Run each on your real signed-in account, 3 times in a row, screenshot the proof, then record the attempt below. Guest or mock passes never count as release proof."
+      description="Priority 15 owner-live tasks (EX-01–EX-10, EX-25, EX-27, EX-48–EX-50) — the other 29 live tasks still need owner pass^3 after these. Run each on your real signed-in account, 3 times in a row, screenshot the proof, then record the attempt below. Guest, mock or deterministic passes never count as release proof."
     >
       <div className="space-y-4">
         <AttestationRecorder />

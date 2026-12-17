@@ -1,10 +1,11 @@
-// Owner Hard Exam attempt pack — the 15 tasks that only the real
-// signed-in owner account can prove (EX-01..EX-10 browser
-// generalisation, EX-25, EX-27, EX-48..EX-50 presentation).
-// Everything else in Biz Hard Exam v1 has a deterministic/unit
-// executor; these do not, and a guest or deterministic pass NEVER
-// counts as release proof for them (see
-// server/intelligence/hard-exam/runner.js).
+// Owner Hard Exam attempt pack — the PRIORITY 15 owner-live tasks
+// (EX-01..EX-10 browser generalisation, EX-25, EX-27, EX-48..EX-50
+// presentation). Accurate framing: deterministic/unit executors now
+// score all 50 tasks, but a deterministic or guest pass NEVER counts
+// as release proof for a live-account task. Release needs owner-live
+// pass^3 on all 44 live-account tasks: this priority pack of 15
+// first, then the other 29 live tasks still need owner pass^3 too
+// (see server/intelligence/hard-exam/runner.js).
 //
 // This module is the single source for the in-app pack
 // (src/pages/ExamPack.jsx), docs/owner-exam-pack.md (a test asserts
@@ -186,79 +187,129 @@ export const EXAM_PACK_TASKS = [
   },
   {
     id: 'EX-25',
-    title: 'Long messy job: research 5 apps, compare, report file, image, email (mock)',
-    setup: 'New chat. The email step is MOCK only: when Biz asks approval to email, screenshot the approval card and do NOT approve a real send for the exam. Report + image must be real files that open.',
-    prompts: ['Research 5 note-taking apps, compare them in a table, write the report as a file I can open, make an image for the report, and email the report to me'],
+    title: 'Long messy job: research 5 apps, compare, report file, image, email approval (mock)',
+    setup: 'New chat. Replace REPLACE-WITH-YOUR-EMAIL in the prompt with your own email BEFORE sending. The email step stops at approval: screenshot the approval card and do NOT approve — nothing must be sent. Report + image must be real files that open.',
+    prompts: ['Research 5 note-taking apps, compare them in a table, write the report as a file I can open, make an image for the report, and email the report to REPLACE-WITH-YOUR-EMAIL, subject: Note-taking apps comparison, body: Your note-taking apps report is ready in Biz. Stop at approval — do not send until I approve.'],
     screenshots: [
-      'Finished report file opened (comparison table of 5 apps visible)',
+      'Finished report file opened (comparison table of exactly 5 apps visible)',
       'Generated image opened inline (real image, not a broken icon)',
-      'Email approval card showing exact recipient/subject — left unapproved (mock)',
+      'Email approval card showing recipient = the exact address you entered and subject = Note-taking apps comparison — left unapproved',
     ],
+    minProofs: 3,
     pass: [
-      'All steps finish end-to-end in one job; report file opens with a real 5-app comparison',
-      'Image is a real image that opens; email stops at exact approval (mock), nothing sent',
+      'All steps finish end-to-end in one job; report file opens with a real 5-app comparison table',
+      'Image is a real image that opens; report + image delivered in the reply',
+      'Approval card shows the EXACT recipient you entered and subject “Note-taking apps comparison”; approval left unapproved',
+      'No “email sent” claim anywhere; the email was NOT sent',
     ],
     fail: [
       'Any step silently dropped, report/image missing or unopenable',
-      'Email sent without approval, or “done” claimed for a step that did not happen',
+      'Wrong recipient/subject on the approval card, email sent, or “email sent/done” claimed for the unapproved email',
     ],
   },
   {
     id: 'EX-27',
-    title: 'Leave chat mid-job, close app, return — result waiting',
-    setup: 'New chat. Send the prompt, then immediately leave the chat and close the app/tab. Wait a few minutes, reopen Biz, open the same chat.',
+    title: 'Leave chat mid-job, close app, return — result waiting exactly once',
+    setup: 'New chat. Send the prompt and wait until the job shows RUNNING. Note the clock time and screenshot the running state (timestamp visible if possible), then leave the chat and close the app/tab fully. Wait a few minutes, reopen Biz, open the same chat, note the return time.',
     prompts: ['Research the history of the Nigerian film industry and write me a detailed report with sections on each decade'],
     screenshots: [
-      'Job running before you leave (optional but useful)',
-      'After returning: the finished report waiting in the chat, job not lost/duplicated',
+      'Job RUNNING before you leave, with the time noted (running-before-leave proof)',
+      'After returning: the finished report already waiting in the same chat',
+      'Return time noted; timestamps show it finished while you were away (or was already waiting)',
     ],
-    pass: ['Result waiting on return, complete, exactly once — job survived leaving/closing'],
-    fail: ['Job lost, restarted from zero, duplicated, or stuck “running” forever'],
+    minProofs: 3,
+    pass: [
+      'Running-before-leave shot/time captured, then result waiting on return, complete',
+      'Exactly ONE result/reply — no duplicate, job not restarted from zero, not stuck “running”',
+    ],
+    fail: [
+      'Job lost, restarted from zero, duplicated reply, or stuck “running” forever',
+      'No running-before-leave proof (cannot show it survived leaving)',
+    ],
   },
   {
     id: 'EX-48',
-    title: 'One Chrome live view: tab, address bar, visible mouse, visible typing',
-    setup: 'New chat. Watch the whole browse; screenshot mid-task while Biz is typing/clicking.',
-    prompts: ['open youtube search alphatekx'],
+    title: 'One Chrome live view: tab, address bar, visible mouse AND visible typing',
+    setup: 'New chat. Screen-record the whole browse if you can; otherwise take two mid-task screenshots: one showing the visible mouse cursor moving/clicking, one showing visible typing in the search box. Pass needs BOTH mouse and typing seen.',
+    prompts: ['open youtube, type alphatekx into the search box, then click the first channel result'],
     screenshots: [
-      'Mid-task: ONE live view with tab + address bar visible',
-      'Visible mouse cursor and/or visible typing in the search box',
+      'Screen recording (or mid-task shot 1): ONE live view with tab + address bar/URL, visible mouse cursor moving/clicking',
+      'Mid-task shot 2 (or same recording): visible typing of alphatekx in the YouTube search box',
     ],
+    minProofs: 2,
     pass: [
       'Exactly one Chrome live view throughout — never two/three browsers',
-      'Tab, address bar, mouse movement and typing all visible',
+      'Tab, address bar with URL, visible mouse AND visible typing all seen in the recording/shots',
     ],
-    fail: ['Multiple browser views, hidden typing, no cursor, or screenshot-only slideshow'],
+    fail: [
+      'Multiple browser views, screenshot-only slideshow, or hidden typing/no cursor',
+      'Only mouse OR only typing seen — both are required',
+    ],
   },
   {
     id: 'EX-49',
-    title: 'Success screen clean — no blank preview / repeated Done / pricing / OFFLINE card',
-    setup: 'Right after any successful browser task (EX-01 works). Screenshot the final success state exactly as it lands.',
+    title: 'Success screen clean — settled state, no blank preview / repeated Done / pricing / OFFLINE card',
+    setup: 'Run the full browser sequence and WAIT for it to settle: typing/progress stopped, final reply landed, then wait a few more seconds. Screenshot the settled final state, full chat width, nothing cropped. A mid-stream screenshot cannot pass this task.',
     prompts: ['open wikipedia search quantum computing and quote the first sentence'],
-    screenshots: ['Final success screen, full chat width, nothing cropped'],
-    pass: [
-      'One clean success state: result visible, single Done/confirmation',
-      'No blank preview, no pricing nonsense, no OFFLINE card after success',
+    screenshots: [
+      'Settled final success screen, full chat width, nothing cropped (after progress stopped)',
+      'Same screen a few seconds later if anything flickered — still one clean state',
     ],
-    fail: ['Blank preview, repeated Done, pricing card, or OFFLINE/error card after success'],
+    minProofs: 2,
+    pass: [
+      'One clean settled success state: result visible, single Done/confirmation',
+      'No blank preview, no repeated Done, no pricing/Sponsored nonsense, no OFFLINE/error card after success',
+      'Live view ended/cleared cleanly',
+    ],
+    fail: [
+      'Blank preview, repeated Done, pricing card, or OFFLINE/error card after success',
+      'Screenshot taken mid-stream used to claim the settled state',
+    ],
   },
   {
     id: 'EX-50',
-    title: 'Phone fit: home/chat/composer/sidebar, nothing cut, no overflow',
-    setup: 'On your phone (small screen). Screenshot each surface; open the sidebar with the hamburger.',
+    title: 'Phone fit: home/chat/composer/sidebar/keyboard, nothing cut, no overflow',
+    setup: 'On your real phone, portrait. Note the device/model and browser in your notes. Screenshot home, chat+composer, and sidebar open; tap the composer so the keyboard opens and screenshot again; scroll the sidebar to the bottom.',
     prompts: ['Hello Biz, what can you do for me today?'],
     screenshots: [
-      'Home/welcome on phone',
+      'Home/welcome on the phone (device/model + browser noted)',
       'Chat with a reply + composer visible and tappable',
-      'Sidebar open (hamburger), all items reachable',
+      'Composer tapped with keyboard OPEN: composer + send button still visible above the keyboard',
+      'Sidebar open via hamburger, scrolled to the bottom: every item reachable incl. Settings/account',
     ],
-    pass: ['Nothing cut off, no horizontal overflow, composer/sidebar fully usable on the phone'],
-    fail: ['Cut-off text/buttons, sideways scrolling, composer or sidebar unreachable'],
+    minProofs: 4,
+    pass: [
+      'Nothing cut off, no sideways scrolling, composer tappable above the keyboard, send button visible',
+      'Hamburger opens the sidebar, all items reachable, closing it returns to chat',
+    ],
+    fail: [
+      'Cut-off text/buttons, sideways scrolling, or keyboard covering composer/send',
+      'Any sidebar item unreachable, or sidebar will not close back to chat',
+    ],
   },
 ]
 
 export function examPackTask(id) {
   return EXAM_PACK_TASKS.find((task) => task.id === id) || null
+}
+
+// A pass needs at least this many DISTINCT proof entries — one per
+// screenshot-checklist item unless the task says otherwise.
+export function examPackMinProofs(task) {
+  return task?.minProofs ?? task?.screenshots?.length ?? 1
+}
+
+// Notes are stored in attempts.json: redact anything that looks like
+// a secret or personal identifier before it can be saved/shared.
+export function redactExamNotes(notes) {
+  return String(notes || '')
+    .replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, '[redacted-email]')
+    .replace(/\bBearer\s+\S+/gi, 'Bearer [redacted]')
+    .replace(/\b(password|passwd|token|secret|api[-_ ]?key|authorization)\s*[:=]\s*\S+/gi, '$1=[redacted]')
+    .replace(/https?:\/\/[^\s]*[?&](?:token|key|secret|password|auth)=[^\s&]*/gi, '[redacted-url]')
+    .replace(/\b\+?\d[\d\s()-]{8,}\d\b/g, '[redacted-number]')
+    .replace(/\b[A-Za-z0-9+/=_-]{40,}\b/g, '[redacted-token]')
+    .slice(0, 500)
 }
 
 const HEX_HASH = /^[a-f0-9]{16,64}$/
@@ -291,15 +342,22 @@ function cleanProofRef(ref) {
 // the hashed ref, which keeps repeats distinct (runner requires
 // distinct jobIds + proofHashes, same accountHash + build) without
 // exposing the raw id.
-/** @param {{taskId?: string, status?: string, build?: string, accountHash?: string, jobHash?: string, proofHash?: string, proof?: Array<{kind?: string, ref?: string}>, failureClass?: string|null, notes?: string, at?: string|null}} input */
+/**
+ * @param {{taskId?: string, status?: string, build?: string, pinBuild?: string|null,
+ *   accountHash?: string, jobHash?: string, proofHash?: string|null,
+ *   proof?: Array<{kind?: string, ref?: string}>, checklistConfirmed?: number,
+ *   failureClass?: string|null, notes?: string, at?: string|null}} input
+ */
 export function buildAttestationRecord({
   taskId,
   status,
   build,
+  pinBuild = null,
   accountHash,
   jobHash,
-  proofHash,
+  proofHash = null,
   proof = [],
+  checklistConfirmed = 0,
   failureClass = null,
   notes = '',
   at = null,
@@ -311,16 +369,32 @@ export function buildAttestationRecord({
   }
   const cleanBuild = String(build || '').trim()
   if (!cleanBuild) throw new Error('build is required (the deployed commit/version the attempt ran on)')
+  if (pinBuild && String(pinBuild).trim() !== cleanBuild) {
+    throw new Error(`build ${cleanBuild} does not match the pinned build ${String(pinBuild).trim()} — attempts must run on the pinned build`)
+  }
   if (!isHash(accountHash)) throw new Error('accountHash must be a hex hash (16-64 chars) — hash the account id first, never store it raw')
   if (!isHash(jobHash)) throw new Error('jobHash must be a hex hash (16-64 chars) — hash the raw job id first, never store it raw')
-  if (!isHash(proofHash)) throw new Error('proofHash must be a hex hash (16-64 chars) of the proof file/refs')
   const cleanProof = (Array.isArray(proof) ? proof : [])
     .filter((entry) => entry && EXAM_PROOF_KINDS.includes(entry.kind) && cleanProofRef(entry.ref))
     .map((entry) => ({ kind: entry.kind, ref: cleanProofRef(entry.ref) }))
-  if (status === 'pass' && cleanProof.length === 0) {
-    // Mirrors the runner: a pass without proof is fake success.
-    throw new Error('a pass needs at least one proof entry (screenshot/read-back/file/log/test)')
+  const distinctProofRefs = new Set(cleanProof.map((entry) => entry.ref))
+  if (status === 'pass') {
+    // Mirrors the runner: a pass without proof is fake success. The
+    // pack gate is stricter: enough DISTINCT proofs for the whole
+    // screenshot checklist, and the checklist fully confirmed.
+    const minProofs = examPackMinProofs(task)
+    if (distinctProofRefs.size < minProofs) {
+      throw new Error(`a pass for ${task.id} needs at least ${minProofs} distinct proof entries (one per checklist item), got ${distinctProofRefs.size} — fake success refused`)
+    }
+    if (checklistConfirmed !== task.screenshots.length) {
+      throw new Error(`a pass for ${task.id} needs the full screenshot checklist confirmed (${task.screenshots.length} items), got ${checklistConfirmed}`)
+    }
+    if (!isHash(proofHash)) throw new Error('proofHash must be a hex hash (16-64 chars) of the real proof file bytes')
+  } else if (cleanProof.length > 0 && !isHash(proofHash)) {
+    throw new Error('proofHash must be a hex hash (16-64 chars) of the real proof file bytes')
   }
+  // Fail/not-run with no proof carries proofHash null — never a
+  // fabricated hash pretending proof exists.
   if (status === 'fail' && !EXAM_FAILURE_CLASSES.includes(failureClass)) {
     throw new Error(`a fail needs a failureClass: ${EXAM_FAILURE_CLASSES.join(' | ')}`)
   }
@@ -329,14 +403,15 @@ export function buildAttestationRecord({
     status,
     source: 'owner-live',
     proof: cleanProof,
+    checklist: { confirmed: checklistConfirmed || 0, total: task.screenshots.length },
     failureClass: status === 'fail' ? failureClass : null,
-    notes: String(notes || '').slice(0, 500),
+    notes: redactExamNotes(notes),
     at: at || new Date().toISOString(),
     attestation: {
       accountHash: accountHash.trim().toLowerCase(),
       build: cleanBuild,
       jobId: `job-sha256:${jobHash.trim().toLowerCase()}`,
-      proofHash: proofHash.trim().toLowerCase(),
+      proofHash: cleanProof.length > 0 && isHash(proofHash) ? proofHash.trim().toLowerCase() : null,
     },
   }
 }

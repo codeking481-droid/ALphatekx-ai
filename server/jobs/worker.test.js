@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createJobWorker } from './worker.js'
-import { recoverStaleJobs } from './service.js'
+import { recoverStaleJobs, submitChatJob, getOwnedJob } from './service.js'
 
 test('job worker runs chat outside the HTTP submitter and passes a durable lease', async () => {
   const calls = []
@@ -161,4 +161,160 @@ test('fault injection: guest job deadline fails plainly with partial, never hang
   assert.equal(failArgs.error.code, 'GUEST_TIMEOUT')
   assert.match(failArgs.error.message, /Tap Retry/)
   assert.equal(failArgs.error.partial.message, 'Working…')
+})
+
+// EX-27 owner path, fake-DB integration: the REAL submit/claim/
+// heartbeat/progress SQL runs against an in-memory jobs table. The
+// owner submits, leaves (zero status polls), the worker completes
+// the job with nobody watching, and the owner returns to exactly one
+// completed result — a duplicate submit never re-executes it.
+test('owner leave-chat EX-27: submit, no polling, worker completes, return exactly once', async () => {
+  const jobs = new Map()
+  const seenSql = []
+  let sequence = 0
+  let ownerPolls = 0
+  const database = {
+    async query(sql, params = []) {
+      seenSql.push(sql)
+      if (/INSERT INTO jobs/i.test(sql)) {
+        const [userId, inputJson, idempotencyKey] = params
+        const duplicate = [...jobs.values()].find(
+          (job) => job.user_id === userId && idempotencyKey && job.idempotency_key === idempotencyKey)
+        if (duplicate) return { rows: [], rowCount: 0 }
+        sequence += 1
+        const job = {
+          id: `job-${sequence}`, user_id: userId, status: 'queued',
+          input: JSON.parse(inputJson), idempotency_key: idempotencyKey,
+          progress: null, result: null, error: null, attempts: 0,
+          conversation_id: null, approval_id: null, lease_owner: null,
+          cancel_requested_at: null, created_at: new Date().toISOString(),
+          updated_at: new Date().toISOString(), started_at: null, completed_at: null,
+        }
+        jobs.set(job.id, job)
+        return { rows: [{ id: job.id, status: job.status, progress: null, created_at: job.created_at }], rowCount: 1 }
+      }
+      if (/SELECT id, status, progress, created_at FROM jobs/i.test(sql)) {
+        const job = [...jobs.values()].find(
+          (item) => item.user_id === params[0] && item.idempotency_key === params[1])
+        return { rows: job ? [{ id: job.id, status: job.status, progress: job.progress, created_at: job.created_at }] : [], rowCount: job ? 1 : 0 }
+      }
+      if (/WITH candidate AS/i.test(sql)) {
+        assert.match(sql, /FOR UPDATE SKIP LOCKED/)
+        const job = [...jobs.values()].find((item) => item.status === 'queued')
+        if (!job) return { rows: [], rowCount: 0 }
+        job.status = 'running'
+        job.lease_owner = params[0]
+        job.attempts += 1
+        job.started_at = new Date().toISOString()
+        job.progress = { stage: 'starting', message: 'Worker claimed the task.' }
+        return { rows: [{ ...job }], rowCount: 1 }
+      }
+      if (/RETURNING cancel_requested_at/i.test(sql)) {
+        const job = jobs.get(params[0])
+        const owned = job && job.lease_owner === params[1] && job.status === 'running'
+        return { rows: owned ? [{ cancel_requested_at: job.cancel_requested_at }] : [], rowCount: owned ? 1 : 0 }
+      }
+      if (/UPDATE jobs SET progress = \$3/i.test(sql)) {
+        const job = jobs.get(params[0])
+        if (job && job.lease_owner === params[1] && job.status === 'running') {
+          job.progress = JSON.parse(params[2])
+          return { rows: [], rowCount: 1 }
+        }
+        return { rows: [], rowCount: 0 }
+      }
+      if (/UPDATE jobs SET status = 'completed'/i.test(sql)) {
+        const job = jobs.get(params[0])
+        const owned = job && job.lease_owner === params[1] && job.status === 'running' && !job.cancel_requested_at
+        if (!owned) return { rows: [], rowCount: 0 }
+        job.status = 'completed'
+        job.conversation_id = params[2]
+        job.result = JSON.parse(params[3])
+        job.progress = JSON.parse(params[4])
+        job.lease_owner = null
+        job.completed_at = new Date().toISOString()
+        return { rows: [], rowCount: 1 }
+      }
+      if (/SELECT id, conversation_id, status, result/i.test(sql)) {
+        ownerPolls += 1
+        const job = jobs.get(params[0])
+        const owned = job && job.user_id === params[1]
+        return { rows: owned ? [{ ...job }] : [], rowCount: owned ? 1 : 0 }
+      }
+      throw new Error(`Unexpected SQL in EX-27 fake DB: ${sql.slice(0, 80)}`)
+    },
+  }
+
+  const submitted = await submitChatJob({
+    userId: 'owner-1',
+    message: 'Research note-taking apps and write the report',
+    conversationId: 'conv-1',
+    idempotencyKey: 'owner-message-1',
+    database,
+  })
+  assert.equal(submitted.status, 'queued')
+  // Double-tap / retry while away returns the same job, no duplicate.
+  const duplicate = await submitChatJob({
+    userId: 'owner-1',
+    message: 'Research note-taking apps and write the report',
+    conversationId: 'conv-1',
+    idempotencyKey: 'owner-message-1',
+    database,
+  })
+  assert.equal(duplicate.id, submitted.id)
+  assert.equal(duplicate.deduplicated, true)
+  assert.equal(jobs.size, 1)
+
+  let processChatCalls = 0
+  const worker = createJobWorker({
+    database,
+    registry: {},
+    workerId: 'worker-ex27',
+    heartbeatMs: 60_000,
+    maxJobDurationMs: 60_000,
+    notifyPush: async () => {},
+    // Mirrors the orchestrator's durable completion write: lease-
+    // guarded UPDATE to completed with the exact result payload.
+    processChat: async (request) => {
+      processChatCalls += 1
+      await request.onProgress({ stage: 'working', message: 'Researching…' })
+      const result = { conversation_id: 'conv-1', reply: 'Report ready: 5 apps compared.' }
+      const updated = await database.query(
+        `UPDATE jobs SET status = 'completed', conversation_id = $3, result = $4::jsonb,
+           progress = $5::jsonb,
+           lease_owner = NULL, lease_expires_at = NULL, heartbeat_at = NULL,
+           completed_at = now(), updated_at = now()
+         WHERE id = $1 AND lease_owner = $2 AND status = 'running'
+           AND cancel_requested_at IS NULL`,
+        [request.jobId, request.workerId, 'conv-1', JSON.stringify(result),
+          JSON.stringify({ stage: 'completed', message: 'Done.' })],
+      )
+      assert.equal(updated.rowCount, 1)
+      return result
+    },
+  })
+
+  // Owner leaves: nobody polls while the worker runs the job.
+  assert.equal(ownerPolls, 0)
+  assert.equal(await worker.runNext(), true)
+  assert.equal(processChatCalls, 1)
+  assert.equal(ownerPolls, 0, 'completion happened with zero owner polling')
+
+  // Owner returns: exactly one completed result waiting.
+  const returned = await getOwnedJob({ userId: 'owner-1', jobId: submitted.id, database })
+  assert.equal(returned.status, 'completed')
+  assert.equal(returned.result.reply, 'Report ready: 5 apps compared.')
+  assert.ok(returned.completed_at)
+
+  // Nothing re-runs: no queued job, duplicate submit stays deduped.
+  assert.equal(await worker.runNext(), false)
+  const afterReturn = await submitChatJob({
+    userId: 'owner-1',
+    message: 'Research note-taking apps and write the report',
+    conversationId: 'conv-1',
+    idempotencyKey: 'owner-message-1',
+    database,
+  })
+  assert.equal(afterReturn.id, submitted.id)
+  assert.equal(processChatCalls, 1, 'job executed exactly once')
+  assert.equal(jobs.size, 1)
 })

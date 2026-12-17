@@ -5,7 +5,9 @@ import {
   EXAM_PACK_TASK_IDS,
   EXAM_PACK_TASKS,
   buildAttestationRecord,
+  examPackMinProofs,
   maskHash,
+  redactExamNotes,
   summarizeAttestation,
 } from './exam-pack.js'
 import { HARD_EXAM_TASKS } from '../../server/intelligence/hard-exam/registry.js'
@@ -40,7 +42,7 @@ test('every pack task has copy prompts, screenshot checklist, pass and fail crit
   assert.equal(EXAM_PACK_TASKS[2].prompts[0], 'open youtube search alphatekx')
   // No-send guards are written into the risky prompts.
   assert.match(EXAM_PACK_TASKS.find((t) => t.id === 'EX-08').prompts[0], /Do not buy/)
-  assert.match(EXAM_PACK_TASKS.find((t) => t.id === 'EX-25').setup, /MOCK/)
+  assert.match(EXAM_PACK_TASKS.find((t) => t.id === 'EX-25').prompts[0], /Stop at approval/)
 })
 
 test('docs/owner-exam-pack.md carries every task and prompt (no drift)', async () => {
@@ -60,7 +62,11 @@ test('attestation record: hashes only, no raw ids, runner accepts pass^3 streak'
     accountHash: hash('a'),
     jobHash: hash(String(repeat)),
     proofHash: hash('b'.charCodeAt(0) + repeat > 122 ? 'c' : String.fromCharCode(98 + repeat)),
-    proof: [{ kind: 'screenshot', ref: `/home/owner/pictures/EX01-shot${repeat}.png` }],
+    proof: [
+      { kind: 'screenshot', ref: `/home/owner/pictures/EX01-shot${repeat}.png` },
+      { kind: 'screenshot', ref: `/home/owner/pictures/EX01-reply${repeat}.png` },
+    ],
+    checklistConfirmed: 2,
     at: `2026-12-17T0${repeat}:00:00.000Z`,
   }))
   for (const record of records) {
@@ -79,7 +85,11 @@ test('attestation record: hashes only, no raw ids, runner accepts pass^3 streak'
   const copies = [1, 2, 3].map(() => buildAttestationRecord({
     taskId: 'EX-03', status: 'pass', build: 'a181bec',
     accountHash: hash('a'), jobHash: hash('d'), proofHash: hash('e'),
-    proof: [{ kind: 'screenshot', ref: 'same.png' }],
+    proof: [
+      { kind: 'screenshot', ref: 'same.png' },
+      { kind: 'screenshot', ref: 'same-reply.png' },
+    ],
+    checklistConfirmed: 2,
   }))
   assert.equal(evaluateExam({ attempts: copies }).tasks.find((t) => t.id === 'EX-03').releasePass, false)
 })
@@ -88,7 +98,11 @@ test('attestation refuses fake success, raw ids, and unclassed fails', () => {
   const base = {
     taskId: 'EX-01', status: 'pass', build: 'a181bec',
     accountHash: hash('a'), jobHash: hash('1'), proofHash: hash('b'),
-    proof: [{ kind: 'screenshot', ref: 'shot.png' }],
+    proof: [
+      { kind: 'screenshot', ref: 'shot.png' },
+      { kind: 'screenshot', ref: 'reply.png' },
+    ],
+    checklistConfirmed: 2,
   }
   assert.throws(() => buildAttestationRecord({ ...base, proof: [] }), /fake|proof/)
   assert.throws(() => buildAttestationRecord({ ...base, accountHash: 'owner@example.com' }), /hash/)
@@ -97,4 +111,56 @@ test('attestation refuses fake success, raw ids, and unclassed fails', () => {
   assert.throws(() => buildAttestationRecord({ ...base, status: 'fail' }), /failureClass/)
   const fail = buildAttestationRecord({ ...base, status: 'fail', failureClass: 'routing' })
   assert.equal(fail.failureClass, 'routing')
+})
+
+test('attestation gates: min distinct proofs, checklist, build pin, no fake proof hash, redacted notes', () => {
+  const base = {
+    taskId: 'EX-25', status: 'pass', build: 'abc1234',
+    accountHash: hash('a'), jobHash: hash('1'), proofHash: hash('b'),
+    proof: [
+      { kind: 'screenshot', ref: 'report.png' },
+      { kind: 'screenshot', ref: 'image.png' },
+      { kind: 'screenshot', ref: 'approval.png' },
+    ],
+    checklistConfirmed: 3,
+  }
+  assert.equal(examPackMinProofs(EXAM_PACK_TASKS.find((t) => t.id === 'EX-25')), 3)
+  assert.equal(examPackMinProofs(EXAM_PACK_TASKS.find((t) => t.id === 'EX-50')), 4)
+  // Too few proofs, duplicate refs, unconfirmed checklist: refused.
+  assert.throws(() => buildAttestationRecord({ ...base, proof: base.proof.slice(0, 2) }), /distinct proof/)
+  assert.throws(() => buildAttestationRecord({
+    ...base,
+    proof: [base.proof[0], base.proof[0], base.proof[1]],
+  }), /distinct proof/)
+  assert.throws(() => buildAttestationRecord({ ...base, checklistConfirmed: 2 }), /checklist/)
+  assert.throws(() => buildAttestationRecord({ ...base, proofHash: null }), /proofHash/)
+  // Build pin must match exactly.
+  assert.equal(buildAttestationRecord({ ...base, pinBuild: 'abc1234' }).attestation.build, 'abc1234')
+  assert.throws(() => buildAttestationRecord({ ...base, pinBuild: 'def5678' }), /pinned build/)
+  // Fail/not-run without proof: honest null proofHash, never fabricated.
+  const fail = buildAttestationRecord({
+    ...base, status: 'fail', failureClass: 'routing', proof: [], proofHash: null, checklistConfirmed: 0,
+  })
+  assert.equal(fail.attestation.proofHash, null)
+  assert.deepEqual(fail.proof, [])
+  const notRun = buildAttestationRecord({
+    ...base, status: 'not-run', proof: [], proofHash: null, checklistConfirmed: 0,
+  })
+  assert.equal(notRun.attestation.proofHash, null)
+  // Notes redaction: email, bearer, token assignment, long token.
+  const redacted = redactExamNotes(
+    'mail owner@example.com Bearer abcdefghij token=supersecretvalue ' + 'x'.repeat(48))
+  assert.doesNotMatch(redacted, /owner@example\.com|abcdefghij|supersecretvalue/)
+  assert.match(redacted, /redacted/)
+  const withNotes = buildAttestationRecord({ ...base, notes: 'sent to owner@example.com' })
+  assert.doesNotMatch(withNotes.notes, /owner@example\.com/)
+})
+
+test('pack framing: priority 15, other 29 live tasks still need owner pass^3', async () => {
+  const source = await readFile(new URL('./exam-pack.js', import.meta.url), 'utf8')
+  assert.match(source, /PRIORITY 15/)
+  assert.match(source, /other 29 live tasks/)
+  const liveTasks = HARD_EXAM_TASKS.filter((task) => task.requiresLiveAccount)
+  assert.equal(liveTasks.length, 44)
+  assert.equal(liveTasks.length - EXAM_PACK_TASK_IDS.length, 29)
 })

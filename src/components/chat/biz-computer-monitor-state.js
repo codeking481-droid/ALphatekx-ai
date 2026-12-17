@@ -20,3 +20,13 @@ export function getBizComputerMonitorState({
   }
   return { phase: "starting", badge: "Starting desktop…", detail: "Connecting to the Oracle desktop…" };
 }
+
+/**
+ * The desktop monitor (and its Offline card) exists only while a
+ * desktop-lane job is actively running. After a terminal success the
+ * active job clears, so no OFFLINE/error card can linger on the
+ * settled screen (EX-49).
+ */
+export function shouldShowBizComputerMonitor(activeJobId, browserProgress) {
+  return Boolean(activeJobId) && browserProgress?.lane === "desktop";
+}

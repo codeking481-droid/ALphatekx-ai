@@ -998,6 +998,28 @@ export async function processChatRequest({
   const webSearchIntent = bizBrowserIntent || googleDriveIntent ? null : parseWebSearchRequest(intentMessage, { context })
   const gmailIntent = webSearchIntent ? null : parseGmailSendRequest(intentMessage)
   const gmailReadIntent = webSearchIntent || gmailIntent ? null : parseGmailReadRequest(intentMessage)
+  // Multi-step chain (EX-25 fountain): a consequential send plus at
+  // least two earlier deliverable categories (research, report/file,
+  // image/media) is ONE job with distinct tools in dependency order.
+  // Single-intent narrowing below must not amputate it to just the
+  // email or just the image; the send still stops at exact approval.
+  const chainCategories = [
+    /\b(?:research|search|compare|investigate|look\s?up)\b/i.test(intentMessage),
+    /\b(?:report|file|document|spreadsheet|presentation)\b/i.test(intentMessage),
+    Boolean(imageGenerationRequest || selectedMediaTools.length),
+  ].filter(Boolean).length
+  const compositeChain = Boolean(
+    gmailIntent?.to && gmailIntent.subject && gmailIntent.body && chainCategories >= 2,
+  )
+  const chainToolIds = compositeChain
+    ? [...new Set([
+        'web_search',
+        'file_write',
+        ...(imageMcpTool ? [imageMcpTool.id] : []),
+        ...selectedMediaTools.map((tool) => tool.id),
+        'gmail_send',
+      ])].filter((id) => registeredTools.some((tool) => tool.id === id))
+    : []
   // Deterministic email clarification: a send request missing the
   // recipient or the message must ask who/what WITHOUT a model call —
   // it works even when every provider lane is down (owner 2026-12-15:
@@ -1218,6 +1240,13 @@ export async function processChatRequest({
     objective.clarificationQuestions = []
     objective.executionQuestions = []
   }
+  if (compositeChain) {
+    objective.clarificationRequired = false
+    objective.clarificationQuestions = []
+    objective.executionQuestions = []
+    objective.planningRequired = true
+    objective.requiresExternalAction = true
+  }
   {
     // Routing fountain guard: planning/chat/writing/clarify can never be
     // an external action, whatever the model objective says. External
@@ -1248,6 +1277,8 @@ export async function processChatRequest({
   }
   if (compositeBizTask) {
     allowedToolIds = ['motion_graphics_create', 'biz_browser_browse', 'linkedin_post']
+  } else if (compositeChain) {
+    allowedToolIds = chainToolIds
   } else if (bizBrowserIntent?.topic) {
     allowedToolIds = ['biz_browser_browse']
   } else if (bizBrowserIntent) {
@@ -1361,6 +1392,8 @@ export async function processChatRequest({
   }
   if (compositeBizTask) {
     allowedToolIds = ['motion_graphics_create', 'biz_browser_browse', 'linkedin_post']
+  } else if (compositeChain) {
+    allowedToolIds = chainToolIds
   } else if (bizBrowserIntent?.topic) {
     allowedToolIds = ['biz_browser_browse']
   } else if (bizBrowserIntent) {
@@ -1531,7 +1564,7 @@ export async function processChatRequest({
               model: activeProvider.model,
               fallbackUsed: false,
             }
-        : imageGenerationRequest && imageMcpTool
+        : imageGenerationRequest && imageMcpTool && !compositeChain
           ? {
               planGraph: createImageMcpPlan(imageMcpTool, imageMcpInput.input, intentMessage),
               provider: activeProvider,
@@ -1904,7 +1937,7 @@ export async function processChatRequest({
   const motionGraphicsReply = generatedAnimationRequest && !compositeBizTask
     ? renderMotionGraphicsResult(planGraph, executionReport)
     : null
-  const imageMcpReply = imageGenerationRequest && imageMcpTool && executionReport?.complete
+  const imageMcpReply = imageGenerationRequest && imageMcpTool && !compositeChain && executionReport?.complete
     ? await renderImageMcpResult({
         tool: imageMcpTool,
         planGraph,
@@ -2933,17 +2966,24 @@ function parseBizBrowserRequest(message) {
   }, cleaned)
 }
 
+function stripEmailAddresses(message) {
+  // An email recipient's domain is not a website to browse: without
+  // this, "write a report file I can open, email it to x@example.com"
+  // hijacks the whole chain into a browser task on example.com.
+  return String(message || '').replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, ' ')
+}
+
 function isPublicWebsiteRequest(message) {
   if (typeof message !== 'string') return false
   const asksForWebsite = /\b(?:open|browse|visit|go\s+to|navigate\s+to|check(?:\s+out)?|fetch|screenshot)\b/i.test(message)
-  const containsDomain = /\b(?:https?:\/\/)?(?:[a-z0-9-]+\.)+[a-z]{2,}(?:\/[^\s,;!?]*)?/i.test(message)
+  const containsDomain = /\b(?:https?:\/\/)?(?:[a-z0-9-]+\.)+[a-z]{2,}(?:\/[^\s,;!?]*)?/i.test(stripEmailAddresses(message))
   const liveInfo = /\b(?:pricing|price|cost|plans?|features?|news|today|current|latest|live\s+data)\b/i.test(message)
   return asksForWebsite && containsDomain || liveInfo && /\b(?:today|current|latest|live|now)\b/i.test(message)
 }
 
 function parsePublicWebsiteDomainRequest(message) {
   if (!isPublicWebsiteRequest(message)) return null
-  const match = /\b((?:https?:\/\/)?(?:[a-z0-9-]+\.)+[a-z]{2,}(?:\/[^\s,;!?]*)?)/i.exec(message)
+  const match = /\b((?:https?:\/\/)?(?:[a-z0-9-]+\.)+[a-z]{2,}(?:\/[^\s,;!?]*)?)/i.exec(stripEmailAddresses(message))
   if (!match) return null
   const topic = match[1].replace(/[).]+$/g, '')
   const url = normalizeBizBrowserUrl(topic)
@@ -3893,6 +3933,28 @@ function preserveActiveTaskAnswers(previous, clarificationAnswers) {
   return { ...previous, answers: [...answersById.values()] }
 }
 
+function renderDeliveredArtifacts(planGraph, report) {
+  const lines = []
+  for (const task of report?.tasks || []) {
+    if (task.status !== 'verified' || !task.output || typeof task.output !== 'object') continue
+    const planned = planGraph?.tasks?.find((item) => item.id === task.taskId)
+    const toolId = planned?.requiredInputs.find((input) => input.kind === 'tool_output')?.toolId
+    const output = task.output
+    if (toolId === 'file_write' && typeof output.path === 'string' && typeof output.url === 'string') {
+      lines.push(`- Report file ready: [${path.basename(output.path)}](${output.url}) (${output.bytes} bytes, verified).`)
+    }
+    const image = output.imageArtifact
+    if (image && typeof image.name === 'string' && typeof image.previewUrl === 'string') {
+      lines.push(`- Image ready: [${image.name}](${image.previewUrl})${typeof image.downloadUrl === 'string' ? ` · [Download](${image.downloadUrl})` : ''} (verified).`)
+    }
+    const media = output.mediaArtifact
+    if (media && typeof media.name === 'string' && typeof media.url === 'string') {
+      lines.push(`- File ready: [${media.name}](${media.url}) (verified).`)
+    }
+  }
+  return lines.length ? `Delivered so far:\n${lines.join('\n')}` : null
+}
+
 function renderIncompleteExecution(report, planGraph, externalActionUnverified) {
   const approvalTask = report.tasks.find((task) => task.status === 'awaiting_approval')
   const plannedApprovalTask = planGraph?.tasks?.find((task) => task.id === approvalTask?.taskId)
@@ -3977,7 +4039,11 @@ function renderIncompleteExecution(report, planGraph, externalActionUnverified) 
   const partial = partialOutputs.length
     ? `\n\nHere is the useful work completed so far:\n${partialOutputs.join('\n\n')}`
     : ''
-  return `${heading}\n${lines.join('\n')}${nextStep}${actionStatus}${partial}`
+  // Verified artifacts from earlier chain steps are delivered even
+  // while a later step waits for approval — never held hostage, and
+  // never used to imply the pending action already happened.
+  const delivered = renderDeliveredArtifacts(planGraph, report)
+  return `${heading}\n${lines.join('\n')}${nextStep}${actionStatus}${partial}${delivered ? `\n\n${delivered}` : ''}`
 }
 
 function hasVerifiedExternalAction(report) {
@@ -4167,7 +4233,8 @@ function dispatchSpecialistTask({
         evidence: [{ kind: 'pre_execution_input', taskId: task.id }],
       }
     }
-    if (['high', 'critical'].includes(objective.riskClassification) && !tool?.requiresApproval) {
+    if (['high', 'critical'].includes(objective.riskClassification) &&
+        !tool?.readOnly && !tool?.requiresApproval) {
       throw new Error(`High-risk tool task "${task.id}" must require approval.`)
     }
   }

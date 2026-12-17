@@ -17,6 +17,8 @@ import { useAuth } from "@/lib/AuthContext";
 import { isUiPreview } from "@/lib/ui-preview";
 import { typeReply } from "@/lib/reply-typewriter";
 import { isScrollUpGesture, nextPinnedState, shouldShowJump } from "@/lib/chat-scroll";
+import { shouldClearBrowserProgress, terminalJobResponse } from "@/lib/job-result";
+import { shouldShowBizComputerMonitor } from "@/components/chat/biz-computer-monitor-state.js";
 
 const PENDING_JOB_KEY = "biz-pending-job-v1";
 
@@ -444,16 +446,9 @@ export default function Chat() {
   }, []);
 
   const applyJobResult = useCallback((messageId, job, decision = null) => {
-    if (["completed", "failed", "cancelled"].includes(job.status)) setBizBrowserProgress(null);
-    let response = job.result?.reply || "";
+    if (shouldClearBrowserProgress(job)) setBizBrowserProgress(null);
     if (job.result?.project_id) setSelectedProjectId(job.result.project_id);
-    if (job.status === "failed") {
-      response = `The task failed: ${job.error?.message || "The worker could not complete it."}`;
-    } else if (job.status === "cancelled" || decision === "denied") {
-      response = "Task cancelled. No further action was taken.";
-    } else if (job.status === "completed" && decision === "approved" && job.result?.execution?.complete && !/\bdone\b/i.test(response)) {
-      response = response ? `${response}\n\nDone ✅` : "Done ✅";
-    }
+    const response = terminalJobResponse(job, decision);
     const assistantMessageId = decision
       ? job.result?.assistant_message_id || `approval-result-${Date.now()}`
       : job.result?.assistant_message_id || messageId;
@@ -1074,7 +1069,7 @@ export default function Chat() {
                   />
                 </div>
               )}
-              <BizComputerMonitor enabled={Boolean(activeJobId) && bizBrowserProgress?.lane === "desktop"} />
+              <BizComputerMonitor enabled={shouldShowBizComputerMonitor(activeJobId, bizBrowserProgress)} />
               {bizBrowserProgress && bizBrowserProgress.lane !== "desktop" && (
                 <BizBrowserPreview
                   streamId={bizBrowserProgress.streamId || bizBrowserProgress.stream_id}

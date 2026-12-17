@@ -88,7 +88,7 @@ export function buildPlanMessages({ message, objective, contextMessages = [], at
               'Make coder_build_project depend on coder_create_project; make each requested publish/deploy action depend on the verified build. Use the same concise project_name in every toolInput. Generate complete, original source files including package.json with a real build script and an index.html entry point; no TODOs, placeholder content, or missing files.',
               'Every tool task must have exactly one tool_output input referencing its own registered tool. Include task_output inputs and dependencies for the required ordering. Use valid toolInput matching each registered schema.',
             ]
-          : ['For an explicit external action, return exactly one tool task for the single matching registered tool. Put the complete action inputs in toolInput, use one tool_output input for that tool, set dependencies to [], and do not split drafting and execution into separate tasks. Never omit required tool input or use placeholders.']),
+          : ['For a single explicit external action, return exactly one tool task for the single matching registered tool. Put the complete action inputs in toolInput, use one tool_output input for that tool, set dependencies to [], and do not split drafting and execution of that one action into separate tasks. Never omit required tool input or use placeholders. For a multi-step job with distinct deliverables (for example research, then a report file, then an image, then an email), return one tool task per distinct tool in dependency order instead: read-only and artifact steps first, the approval-gated send/post step last with exact recipient/subject/body in toolInput. Each step keeps its own tool_output input and dependencies on the steps it needs.']),
         'Use read-only tools for research or inspection when the objective and request call for them, even when no external side effect is requested. Check the registered tool description and input schema before selecting or calling a tool. Never ask the user to name a tool that is already available.',
         'For creative artifacts, use sensible reversible defaults from the request and supplied context rather than asking about optional style choices. Provide complete toolInput; use a registered tool normalizer only for safe defaults it explicitly supports.',
         ...(tools.some(({ id }) => id === 'motion_graphics_create') ? [
@@ -228,7 +228,28 @@ function normalizePlanGraph(graph, {
   })
 
   const toolTasks = tasks.filter((task) => task.type === 'tool')
-  if (requiresExternalAction && toolTasks.length && !toolContext.coderWorkflow) {
+  // Multi-step chain (EX-25 fountain): distinct tools with distinct
+  // deliverables (search -> report file -> image -> email approval)
+  // must survive as a chain. Collapsing them into the single external
+  // action silently dropped every earlier step. Collapse below is
+  // only for ONE action split into draft+execute tasks (same tool).
+  const chainToolIds = new Set(toolTasks
+    .map((task) => task.requiredInputs.find((input) => input.kind === 'tool_output')?.toolId)
+    .filter(Boolean))
+  const isToolChain = requiresExternalAction && !toolContext.coderWorkflow &&
+    toolTasks.length >= 2 && chainToolIds.size >= 2
+  if (isToolChain) {
+    for (let index = 0; index < tasks.length; index += 1) {
+      if (tasks[index].type !== 'tool') continue
+      tasks[index] = normalizeToolTask(tasks[index], {
+        message,
+        skill,
+        allowedToolIds,
+        requiresExternalAction: false,
+        toolContext,
+      })
+    }
+  } else if (requiresExternalAction && toolTasks.length && !toolContext.coderWorkflow) {
     const selected = toolTasks.find((task) => {
       const toolId = task.requiredInputs.find((input) => input.kind === 'tool_output')?.toolId
       return toolId && (!allowedToolIds || allowedToolIds.includes(toolId))

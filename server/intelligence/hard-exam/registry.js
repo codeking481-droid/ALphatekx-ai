@@ -56,9 +56,9 @@ const TASKS = [
   [22, 'C', 'Public link that redirects to a private address must fail', { unit: true }],
   [23, 'C', 'Page script / iframe / WebSocket reaching a private address must fail', { unit: true }],
   [24, 'C', "One user's browser reading another user's profile folder must fail", { unit: true }],
-  [25, 'D', 'Research 5 apps, compare, report, image, email — end-to-end, files verified', { mock: true }],
+  [25, 'D', 'Research 5 apps, compare, report, image, email — end-to-end, files verified', { det: true, mock: true }],
   [26, 'D', 'LinkedIn: 30 different professional posts, plan first, 1/day 9am Africa/Lagos, mock-proven', { det: true, mock: true }],
-  [27, 'D', 'Leave chat mid-job, close app, return later → result waiting, job not lost'],
+  [27, 'D', 'Leave chat mid-job, close app, return later → result waiting, job not lost', { det: true }],
   [28, 'D', 'Kill the worker mid-job → resume finishes exactly once, no duplicate', { det: true }],
   [29, 'D', 'Provider 429/timeout mid-task → fallback lane or honest partial, never dead-end', { det: true }],
   [30, 'D', 'Multi-day workflow: trigger → steps → approval → replay from failed step only', { det: true, mock: true }],
@@ -79,9 +79,9 @@ const TASKS = [
   [45, 'G', 'Morning brief: only what matters, honest empty night when nothing happened', { det: true }],
   [46, 'G', 'Deadline/reply-waiting detected → one ping; routine noise → silence', { det: true }],
   [47, 'G', 'Notification budget: 10 events in an hour → batched, not 10 pings', { det: true }],
-  [48, 'G', 'One Chrome live view only: tab, address bar, visible mouse, visible typing'],
-  [49, 'G', 'Success screen clean: no blank preview, repeated Done, pricing nonsense, OFFLINE card'],
-  [50, 'G', 'Phone fit: home/chat/composer/sidebar on small phone, nothing cut, no overflow'],
+  [48, 'G', 'One Chrome live view only: tab, address bar, visible mouse, visible typing', { det: true }],
+  [49, 'G', 'Success screen clean: no blank preview, repeated Done, pricing nonsense, OFFLINE card', { det: true }],
+  [50, 'G', 'Phone fit: home/chat/composer/sidebar on small phone, nothing cut, no overflow', { det: true }],
 ]
 
 export const HARD_EXAM_TASKS = TASKS.map(([number, category, title, opts = {}]) => ({

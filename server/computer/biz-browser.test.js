@@ -15,6 +15,7 @@ import {
   MAX_BIZ_BROWSER_FRAME_BYTES,
   MAX_BIZ_BROWSER_SCREENSHOT_BYTES,
   normalizeBizBrowserUrl,
+  openBizBrowserAgentSession,
   performBizBrowserAction,
   searchDuckDuckGo,
   startBizBrowserScreencast,
@@ -1014,4 +1015,63 @@ test('bot wall with every road failing is honest failure, never ready', async ()
     }),
     liveSessionDurationMs: 0,
   }), /bot-check wall[\s\S]*Nothing was verified[\s\S]*Roads tried/)
+})
+
+// EX-48 popup folding: one Chrome, one tab. A link opening a new tab
+// is folded back into the live page (extra page closed, main page
+// navigates to the target); a non-HTTPS popup is closed and never
+// navigated to.
+test('Biz Browser folds popup tabs back into the one live page', async () => {
+  const navigations = []
+  let currentUrl = 'about:blank'
+  const mainPage = {
+    on() {},
+    setDefaultNavigationTimeout() {},
+    async goto(url) { navigations.push(url); currentUrl = url },
+    url: () => currentUrl,
+    async waitForLoadState() {},
+  }
+  let pageHandler = null
+  const context = {
+    on(event, handler) { if (event === 'page') pageHandler = handler },
+    async newPage() { return mainPage },
+    async route() {},
+    async close() {},
+  }
+  const session = await openBizBrowserAgentSession({
+    startUrl: 'https://example.com/',
+    resolveHost: publicDns,
+    launchBrowser: async () => ({
+      async newContext() { return context },
+      async close() {},
+    }),
+  })
+  try {
+    assert.equal(session.page, mainPage)
+    assert.deepEqual(navigations, ['https://example.com/'])
+    assert.equal(typeof pageHandler, 'function')
+
+    let popupClosed = false
+    pageHandler({
+      async waitForLoadState() {},
+      url: () => 'https://example.com/popup-target',
+      async close() { popupClosed = true },
+    })
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    assert.equal(popupClosed, true, 'extra tab closed')
+    assert.deepEqual(navigations, ['https://example.com/', 'https://example.com/popup-target'],
+      'main live page folded to the popup target')
+
+    let insecureClosed = false
+    pageHandler({
+      async waitForLoadState() {},
+      url: () => 'http://example.com/insecure',
+      async close() { insecureClosed = true },
+    })
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    assert.equal(insecureClosed, true)
+    assert.equal(navigations.length, 2, 'non-HTTPS popup never navigated to')
+  } finally {
+    await session.close()
+  }
 })
