@@ -16,8 +16,10 @@
 // shared/public deployment. Use BIZ_LIVE_REPEATS=1 there, or wait out the
 // window. A 429 is reported as a failure with that reason, never hidden.
 //
-// Guest payload shape (server/http/app.js + server/guest/service.js):
-//   POST /api/guest/chat { message, timezone } -> { reply, results, blocked? }
+// Guest payload shape (server/http/app.js + server/guest/jobs.js):
+//   POST /api/guest/chat { message, timezone } -> 202 { job_id, guest_token }
+//   GET  /api/guest/jobs/:id (x-guest-token) -> poll until completed/failed,
+//        result: { reply, results, blocked? }
 //   GET  /api/health -> { status: 'ok', database, providers, ... }
 
 const base = (process.env.BIZ_LIVE_BASE || 'http://127.0.0.1:3001').replace(/\/+$/, '')
@@ -130,19 +132,40 @@ for (let repeat = 1; repeat <= repeats; repeat += 1) {
       body: JSON.stringify({ message: prompt.message, timezone: 'Africa/Lagos' }),
     })
     const failures = []
-    const reply = typeof result.data?.reply === 'string' ? result.data.reply : ''
     if (result.error) failures.push(result.error)
     if (result.httpStatus === 429) {
       failures.push('HTTP 429: guest rate limit (5 requests / 10 minutes / IP) — lower BIZ_LIVE_REPEATS or wait out the window')
-    } else if (result.httpStatus !== 200) {
+    } else if (result.httpStatus !== 202 && result.httpStatus !== 200) {
       failures.push(`guest chat returned HTTP ${result.httpStatus}${result.data?.error ? `: ${result.data.error}` : ''}`)
     }
+    // Durable guest job: poll with the guest token until terminal.
+    let jobData = result.data
+    const deadline = Date.now() + timeoutMs
+    while (jobData?.job_id && jobData?.guest_token &&
+      !['completed', 'failed'].includes(jobData.status) && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 2000))
+      const poll = await timedFetch(`/api/guest/jobs/${jobData.job_id}`, {
+        headers: { 'x-guest-token': jobData.guest_token },
+      })
+      if (poll.error || poll.httpStatus !== 200) {
+        failures.push(poll.error || `guest job poll returned HTTP ${poll.httpStatus}`)
+        break
+      }
+      jobData = { ...poll.data, job_id: jobData.job_id, guest_token: jobData.guest_token }
+    }
+    if (jobData?.status === 'failed') {
+      failures.push(`guest job failed: ${jobData.error?.message || JSON.stringify(jobData.error || {})}`)
+    } else if (jobData?.job_id && jobData.status !== 'completed') {
+      failures.push(`guest job did not complete within ${timeoutMs}ms (status ${jobData.status})`)
+    }
+    const payload = jobData?.result && typeof jobData.result === 'object' ? jobData.result : jobData
+    const reply = typeof payload?.reply === 'string' ? payload.reply : ''
     if (!reply.trim()) failures.push('reply is empty or missing')
     if (reply.includes(GENERIC_BANNER) || result.text.includes(GENERIC_BANNER)) {
       failures.push(`generic banner text present: "${GENERIC_BANNER}"`)
     }
     if (RAW_TASK_ID.test(reply)) failures.push('reply leaks a raw task/job ID')
-    if (reply.trim()) failures.push(...prompt.check(reply, result.data))
+    if (reply.trim()) failures.push(...prompt.check(reply, payload))
 
     scoreboard.results.push({
       prompt: prompt.id,
