@@ -145,8 +145,9 @@ test('guest browser-only multi-site task decomposes and runs steps, no exact-URL
   let seenInput = null
   const guest = createGuestService({
     registry: createTestRegistry(),
-    browseTask: async (input) => {
+    browseTask: async (input, onProgress) => {
       seenInput = input
+      await onProgress({ stage: 'biz_browser', message: 'Opening youtube live', streamId: 'stream-guest', jobId: 'job-guest', current_url: 'https://www.youtube.com/', current_title: 'YouTube', agent_state: 'agent' })
       return {
         title: 'GitHub - codeking481-droid/ALphatekx-ai', url: 'https://github.com/codeking481-droid/ALphatekx-ai',
         screenshot: 'data:image/jpeg;base64,dGVzdA==', text: 'JavaScript', partial: false, verified_page: true,
@@ -155,7 +156,10 @@ test('guest browser-only multi-site task decomposes and runs steps, no exact-URL
       }
     },
   })
+  const progress = []
   const result = await guest.processMessage({
+    jobId: 'job-guest',
+    onProgress: (item) => progress.push(item),
     message: 'Use your browser only. Start on YouTube, search alphatekx, tell me the subscriber count. Then open Wikipedia, search Nigeria, scroll to Economy. Then open GitHub, search alphatekx-ai, tell me its main language. Do not log in, do not buy anything, do not submit any form.',
     timezone: 'Africa/Lagos',
   })
@@ -163,6 +167,7 @@ test('guest browser-only multi-site task decomposes and runs steps, no exact-URL
   assert.equal(result.results.browser.status, 'ready')
   assert.match(result.reply, /3K subscribers/)
   assert.doesNotMatch(result.reply, /exact public HTTPS/)
+  assert.ok(progress.some((item) => item.stage === 'biz_browser' && item.streamId === 'stream-guest' && item.current_title === 'YouTube'))
 })
 
 test('guest browser reports a wrong host instead of presenting it as the requested site', async () => {

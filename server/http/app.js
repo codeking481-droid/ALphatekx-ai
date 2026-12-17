@@ -183,6 +183,7 @@ import {
   createGuestToken,
   getGuestArtifactDb,
   getGuestJob,
+  hashGuestToken,
   isValidGuestToken,
   submitGuestJob,
 } from '../guest/jobs.js'
@@ -843,7 +844,37 @@ app.post('/api/biz-computer/find-text', requireUser, bizComputerRateLimit, requi
   }
 })
 
-app.get('/api/computer/live/:streamId', requireUser, async (req, res, next) => {
+
+// Live-view viewer auth: signed-in owner OR the guest token holder of
+// the exact guest job that produced the stream. Nobody else.
+async function optionalLiveViewer(req, _res, next) {
+  try {
+    const session = await auth.api.getSession({ headers: fromNodeHeaders(req.headers) })
+    if (session?.user?.id) req.user = session.user
+  } catch { /* guest path below */ }
+  next()
+}
+
+async function liveStreamOwnedByRequest(req, stream) {
+  if (stream.userId === `guest-job:${stream.jobId}`) {
+    const cookieToken = /(?:^|;\s*)biz_guest_token=([^;]+)/.exec(String(req.headers.cookie || ''))?.[1]
+    const token = req.get('x-guest-token') || (cookieToken ? decodeURIComponent(cookieToken) : '')
+    if (!isValidGuestToken(token)) return false
+    const ownership = await pool.query(
+      'SELECT 1 FROM guest_jobs WHERE id = $1 AND token_hash = $2 AND expires_at > now()',
+      [stream.jobId, hashGuestToken(token)],
+    )
+    return ownership.rowCount > 0
+  }
+  if (!req.user?.id || stream.userId !== req.user.id) return false
+  const ownership = await pool.query(
+    'SELECT 1 FROM jobs WHERE id = $1 AND user_id = $2',
+    [stream.jobId, req.user.id],
+  )
+  return ownership.rowCount > 0
+}
+
+app.get('/api/computer/live/:streamId', optionalLiveViewer, async (req, res, next) => {
   try {
     if (!isUuid(req.params.streamId)) return res.status(400).json({ error: 'The live video stream ID is invalid.' })
     if (!isUuid(req.query.jobId)) return res.status(400).json({ error: 'The chat job ID is invalid.' })
@@ -871,11 +902,9 @@ app.get('/api/computer/live/:streamId', requireUser, async (req, res, next) => {
     if (stream.jobId !== req.query.jobId) {
       return res.status(404).json({ error: 'The live stream is not associated with this chat job.' })
     }
-    const ownership = await pool.query(
-      'SELECT 1 FROM jobs WHERE id = $1 AND user_id = $2',
-      [stream.jobId, req.user.id],
-    )
-    if (!ownership.rowCount) return res.status(404).json({ error: 'Live video stream not found.' })
+    if (!(await liveStreamOwnedByRequest(req, stream))) {
+      return res.status(404).json({ error: 'Live video stream not found.' })
+    }
     res.json({
       active: true,
       streamUrl: `/api/computer/live/${req.params.streamId}`,
@@ -888,7 +917,7 @@ app.get('/api/computer/live/:streamId', requireUser, async (req, res, next) => {
   }
 })
 
-app.get('/api/computer/live/:streamId/frame', requireUser, async (req, res, next) => {
+app.get('/api/computer/live/:streamId/frame', optionalLiveViewer, async (req, res, next) => {
   try {
     if (!isUuid(req.params.streamId)) return res.status(400).json({ error: 'The live video stream ID is invalid.' })
     if (!isUuid(req.query.jobId)) return res.status(400).json({ error: 'The chat job ID is invalid.' })
@@ -917,11 +946,9 @@ app.get('/api/computer/live/:streamId/frame', requireUser, async (req, res, next
     if (stream.jobId !== req.query.jobId) {
       return res.status(404).json({ error: 'The live stream is not associated with this chat job.' })
     }
-    const ownership = await pool.query(
-      'SELECT 1 FROM jobs WHERE id = $1 AND user_id = $2',
-      [stream.jobId, req.user.id],
-    )
-    if (!ownership.rowCount) return res.status(404).json({ error: 'Live video stream not found.' })
+    if (!(await liveStreamOwnedByRequest(req, stream))) {
+      return res.status(404).json({ error: 'Live video stream not found.' })
+    }
     res.set({
       'Cache-Control': 'private, no-store, max-age=0',
       'X-Content-Type-Options': 'nosniff',

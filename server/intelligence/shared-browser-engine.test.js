@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { runSharedBrowserEngine, sharedBrowserIntent } from './shared-browser-engine.js'
+import { forwardSharedBrowserProgress, renderSharedBrowserReply, runSharedBrowserEngine, sharedBrowserIntent } from './shared-browser-engine.js'
 
 const EXACT = 'Use your browser only. Start on YouTube, search alphatekx, open the channel, tell me the subscriber count and the title of the most viewed video you can see. Then open Wikipedia, search Nigeria, open the page, scroll to Economy, and tell me one fact from that section. Then open GitHub, search alphatekx-ai, open the first matching repository, and tell me its main language. Show me each page in your browser as you go, and give me the three answers with the page titles. Do not log in, do not buy anything, do not submit any form.'
 
@@ -42,4 +42,31 @@ test('shared engine failure is never a generic dead end', async () => {
   assert.doesNotMatch(result.reply, /^The task failed/)
   assert.match(result.reply, /Reason:/)
   assert.match(result.reply, /Next step:/)
+})
+
+test('live-view progress forwards stream metadata intact for guest and signed-in', async () => {
+  const seen = []
+  await forwardSharedBrowserProgress({
+    stage: 'biz_browser', message: 'Typing "alphatekx"',
+    streamId: 'stream-1', stream_id: 'stream-1', jobId: 'job-1',
+    liveFrameUrl: '/api/computer/live/stream-1/frame?jobId=job-1',
+    agent_state: 'agent', current_url: 'https://www.youtube.com/',
+    current_title: 'YouTube', current_action: 'Typing "alphatekx"',
+  }, async (item) => seen.push(item))
+  assert.equal(seen[0].stage, 'biz_browser')
+  assert.equal(seen[0].streamId, 'stream-1')
+  assert.equal(seen[0].current_title, 'YouTube')
+  assert.equal(seen[0].agent_state, 'agent')
+})
+
+test('step answers do not collide with outer numbering (GitHub 1. typo)', () => {
+  const reply = renderSharedBrowserReply({
+    step_results: [
+      { topic: 'youtube', title: 'Alphatekxai - YouTube', url: 'https://youtube.com', verified: true, answer: '3K subscribers' },
+      { topic: 'wikipedia', title: 'Nigeria - Wikipedia', url: 'https://en.wikipedia.org/wiki/Nigeria', verified: true, answer: 'Economy fact' },
+      { topic: 'github', title: 'GitHub - codeking481-droid/ALphatekx-ai · GitHub', url: 'https://github.com/x', verified: true, answer: '1. github — page: GitHub - codeking481-droid/ALphatekx-ai · GitHub\nJavaScript (98.8%)' },
+    ],
+  })
+  assert.match(reply, /3\. github — page:/)
+  assert.doesNotMatch(reply, /\n1\. github/)
 })

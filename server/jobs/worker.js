@@ -73,11 +73,11 @@ export function createJobWorker({
     }, heartbeatMs)
     timer.unref?.()
     try {
-      const run = processGuest || (({ message, timezone, requestId, onProgress, signal }) =>
+      const run = processGuest || (({ message, timezone, requestId, onProgress, signal, jobId }) =>
         createGuestService({
           registry,
           artifactStore: (artifact) => storeGuestArtifactDb({ ...artifact, database }),
-        }).processMessage({ message, timezone, requestId, onProgress, signal }))
+        }).processMessage({ message, timezone, requestId, onProgress, signal, jobId }))
       let result
       for (let attempt = 1; ; attempt += 1) {
        try {
@@ -86,6 +86,7 @@ export function createJobWorker({
         message: input.message,
         timezone: input.timezone || 'UTC',
         requestId: input.request_id || job.id,
+        jobId: job.id,
         signal: guestController.signal,
         onProgress: (progress) => {
           lastGuestProgress = progress

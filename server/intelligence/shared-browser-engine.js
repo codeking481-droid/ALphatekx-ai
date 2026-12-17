@@ -29,10 +29,34 @@ export function sharedBrowserIntent(message, options = {}) {
   return { intent, input }
 }
 
+// Live-view progress must survive the guest/signed-in wrappers intact:
+// stream id, frame URL, current page/action, agent state and controls
+// are what mount the one Chrome view. Stripping them to a text message
+// was why Biz browsed invisibly after the guest-engine swap.
+export function forwardSharedBrowserProgress(item, onProgress) {
+  if (!item || typeof item !== 'object') {
+    return onProgress({ stage: 'biz_browser', message: 'Biz is browsing live…' })
+  }
+  return onProgress({
+    ...item,
+    stage: 'biz_browser',
+    message: item.message || 'Biz is browsing live…',
+  })
+}
+
+export function normalizeStepAnswer(step) {
+  let answer = String(step?.answer || '').trim()
+  // A step answer may carry its own list number (the GitHub step
+  // arrived as "1. github — page: …"), which then collided with the
+  // outer 1/2/3 numbering. The outer number is authoritative.
+  answer = answer.replace(/^\d+\.\s+(?=[^\n]{0,120}—\s*page:)/i, '')
+  return answer || 'No verified answer was returned for this step.'
+}
+
 export function renderSharedBrowserReply(page) {
   if (Array.isArray(page?.step_results) && page.step_results.length > 1) {
     const lines = page.step_results.map((step, index) =>
-      `${index + 1}. ${step.topic} — page: ${step.title || step.url}\n${String(step.answer || '').trim() || 'No verified answer was returned for this step.'}`)
+      `${index + 1}. ${step.topic} — page: ${step.title || step.url}\n${normalizeStepAnswer(step)}`)
     const allVerified = page.step_results.every((step) => step.verified)
     return `${allVerified ? '' : 'Partial — some steps could not be fully verified live.\n\n'}${lines.join('\n\n')}`
   }

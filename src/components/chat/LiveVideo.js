@@ -43,8 +43,8 @@ export function getLiveVideoUrl(streamId, jobId, origin = window.location.origin
   return url.toString();
 }
 
-export function fetchBizBrowserFrame(streamId, requestFrame = api.computer.liveFrame, liveFrameUrl, jobId) {
-  return requestFrame(streamId, undefined, liveFrameUrl, jobId);
+export function fetchBizBrowserFrame(streamId, requestFrame = api.computer.liveFrame, liveFrameUrl, jobId, guestToken = null) {
+  return requestFrame(streamId, undefined, liveFrameUrl, jobId, guestToken);
 }
 
 export function mergeBizBrowserProgress(current, update) {
@@ -60,6 +60,10 @@ export function mergeBizBrowserProgress(current, update) {
     ...(liveFrameUrl ? { liveFrameUrl, live_frame_url: liveFrameUrl } : {}),
     screenshot: update.screenshot || current?.screenshot,
     steps: update.steps || current?.steps,
+    current_url: update.current_url || update.currentUrl || current?.current_url || current?.currentUrl,
+    current_title: update.current_title || update.currentTitle || current?.current_title || current?.currentTitle,
+    current_action: update.current_action || update.currentAction || current?.current_action || current?.currentAction,
+    agent_state: update.agent_state || update.agentState || current?.agent_state || current?.agentState,
   };
   if (update.live_stream_unavailable === false) delete merged.live_video_error;
   return merged;
@@ -98,6 +102,8 @@ export default function LiveVideo({
   pendingAction = null,
   currentAction = null,
   currentUrl = "",
+  currentTitle = "",
+  guestToken = null,
 }) {
   const canvasRef = useRef(null);
   const socketRef = useRef(null);
@@ -215,7 +221,7 @@ export default function LiveVideo({
       if (!active || pollInFlight || streamEnded) return;
       pollInFlight = true;
       try {
-        const frame = await fetchBizBrowserFrame(streamId, api.computer.liveFrame, liveFrameUrl, jobId);
+        const frame = await fetchBizBrowserFrame(streamId, api.computer.liveFrame, liveFrameUrl, jobId, guestToken);
         if (frame) await drawFrame(frame, { fromPolling: true });
       } catch (error) {
         if (active && !streamEnded && !hasFrame) {
@@ -234,6 +240,11 @@ export default function LiveVideo({
 
     const connect = () => {
       if (!active) return;
+      // Guest viewer auth rides a path-scoped cookie (never the URL):
+      // the API checks it against the guest job that owns this stream.
+      if (guestToken && typeof document !== "undefined") {
+        document.cookie = `biz_guest_token=${encodeURIComponent(guestToken)}; Path=/api/computer/live; SameSite=Lax${window.location.protocol === "https:" ? "; Secure" : ""}`;
+      }
       setStateOnce(hasFrame ? "reconnecting" : "connecting");
       try {
         socket = new WebSocket(getLiveVideoUrl(streamId, jobId));
@@ -305,7 +316,7 @@ export default function LiveVideo({
       stopPolling();
       socket?.close();
     };
-  }, [jobId, liveFrameUrl, onStreamEnded, streamId, retryVersion]);
+  }, [guestToken, jobId, liveFrameUrl, onStreamEnded, streamId, retryVersion]);
 
   const retryLive = useCallback(() => {
     setConnectionState("connecting");
@@ -345,7 +356,7 @@ export default function LiveVideo({
       h("div", { className: "flex h-8 items-end gap-2 overflow-hidden" },
         h("div", { className: "flex min-w-0 max-w-[70%] items-center gap-2 rounded-t-lg bg-[#35363a] px-3 py-1.5 text-[11px] text-white" },
           h("span", { className: "h-2 w-2 shrink-0 rounded-full bg-primary" }),
-          h("span", { className: "truncate" }, (() => { try { return new URL(currentUrl).hostname } catch { return "Biz Computer" } })()),
+          h("span", { className: "truncate" }, currentTitle || (() => { try { return new URL(currentUrl).hostname } catch { return "Biz Computer" } })()),
           h("span", { className: "shrink-0 text-white/60" }, "×"),
         ),
         h("span", { className: "ml-auto pb-1.5 text-[10px] font-semibold uppercase tracking-wide text-primary" },
@@ -478,11 +489,13 @@ export function BizBrowserPreview({
   pendingAction = null,
   currentAction = null,
   currentUrl = "",
+  currentTitle = "",
+  guestToken = null,
 }) {
   if (streamId && streamOpen && jobId && !liveStreamUnavailable) {
     return h(LiveVideo, {
       streamId, jobId, liveFrameUrl, steps, onStreamEnded,
-      agentState, pendingAction, currentAction, currentUrl,
+      agentState, pendingAction, currentAction, currentUrl, currentTitle, guestToken,
     });
   }
   const fallbackError = connectionError || (streamId && streamOpen && !jobId

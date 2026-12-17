@@ -31,6 +31,7 @@ const [
 ])
 try {
   const { syncAllUsersMcpToolBooks } = await import('./mcp/registry.js')
+  const { hashGuestToken, isValidGuestToken } = await import('./guest/jobs.js')
   const server = createServer(app)
   const bizBrowserStreamServer = attachBizBrowserStreamServer(server, {
     secret: config.authSecret,
@@ -38,12 +39,24 @@ try {
     authorizeViewer: async (request, jobId) => {
       const session = await auth.api.getSession({ headers: fromNodeHeaders(request.headers) })
       const userId = session?.user?.id
-      if (!userId) return null
+      if (userId) {
+        const ownership = await pool.query(
+          'SELECT 1 FROM jobs WHERE id = $1 AND user_id = $2',
+          [jobId, userId],
+        )
+        if (ownership.rowCount) return userId
+      }
+      // Guest live view: token arrives in a path-scoped cookie, never
+      // the URL; only the guest job's token holder may watch/control.
+      const cookie = String(request.headers.cookie || '')
+      const guestToken = /(?:^|;\s*)biz_guest_token=([^;]+)/.exec(cookie)?.[1]
+      const decoded = guestToken ? decodeURIComponent(guestToken) : ''
+      if (!isValidGuestToken(decoded)) return null
       const ownership = await pool.query(
-        'SELECT 1 FROM jobs WHERE id = $1 AND user_id = $2',
-        [jobId, userId],
+        'SELECT 1 FROM guest_jobs WHERE id = $1 AND token_hash = $2 AND expires_at > now()',
+        [jobId, hashGuestToken(decoded)],
       )
-      return ownership.rowCount ? userId : null
+      return ownership.rowCount ? `guest-job:${jobId}` : null
     },
   })
   const mcpRunnerGateway = attachMcpRunnerGateway(server)

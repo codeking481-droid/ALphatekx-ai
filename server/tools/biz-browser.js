@@ -400,6 +400,8 @@ async function executeAgentTask({ input, userId, database, signal, onProgress, j
     message: `Biz Computer is starting your task live: ${input.goal}`,
     ...streamMeta,
     agent_state: 'agent',
+    current_url: startUrl,
+    current_action: `Opening ${new URL(startUrl).hostname} live`,
     steps: [`Opening ${new URL(startUrl).hostname}`, `Goal: ${input.goal}`],
   })
   let framePublisher = null
@@ -457,6 +459,9 @@ async function executeAgentTask({ input, userId, database, signal, onProgress, j
       if (index > 0 && session.navigate) {
         await sendProgress({
           stage: 'biz_browser', lane: 'browser', ...streamMeta,
+          agent_state: 'agent',
+          current_url: stepUrl,
+          current_action: `Opening ${step.topic || new URL(stepUrl).hostname} live`,
           message: `Step ${index + 1} of ${taskSteps.length}: opening ${step.topic || new URL(stepUrl).hostname} live.`,
           steps: [`Opening ${step.topic || stepUrl}`],
         })
@@ -509,8 +514,11 @@ async function executeAgentTask({ input, userId, database, signal, onProgress, j
       })
       await sendProgress({
         stage: 'biz_browser', lane: 'browser', ...streamMeta,
+        agent_state: 'agent',
         message: `Step ${index + 1} of ${taskSteps.length} done: ${stepObservation.title || step.topic || stepUrl}`,
         current_url: stepObservation.url || stepUrl,
+        current_title: stepObservation.title || '',
+        current_action: `Step ${index + 1} of ${taskSteps.length} verified live`,
         ...(stepScreenshot ? { screenshot: `data:image/jpeg;base64,${stepScreenshot.toString('base64')}` } : {}),
         steps: stepResult.steps || [],
       })
@@ -524,7 +532,7 @@ async function executeAgentTask({ input, userId, database, signal, onProgress, j
         state: anyPartial ? 'partial' : 'done',
         verified: !anyPartial,
         answer: stepResults.map((s, i) =>
-          `${i + 1}. ${s.topic} — page: ${s.title || s.url}\n${String(s.answer || '').trim() || 'No verified answer was returned for this step.'}`,
+          `${i + 1}. ${s.topic} — page: ${s.title || s.url}\n${String(s.answer || '').trim().replace(/^\d+\.\s+(?=[^\n]{0,120}—\s*page:)/i, '') || 'No verified answer was returned for this step.'}`,
         ).join('\n\n'),
         steps: stepResults.flatMap((s, i) => [`Step ${i + 1}: ${s.topic} — ${s.title || s.url}`]),
         stepResults,
@@ -584,6 +592,8 @@ async function executeAgentTask({ input, userId, database, signal, onProgress, j
       agent_state: result.state,
       ...(screenshotMeaningful ? { screenshot: `data:image/jpeg;base64,${screenshot.toString('base64')}` } : {}),
       current_url: observation.url,
+      current_title: observation.title || '',
+      current_action: result.state === 'done' ? 'Verified live' : 'Finished with partial evidence',
       steps: result.steps,
     })
     // A saved-recipe replay can finish before the owner's viewer has

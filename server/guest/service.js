@@ -22,7 +22,7 @@ import {
 } from '../intelligence/week-plan-personalization.js'
 import { extractLinkedInTopic } from '../intelligence/linkedin-post-intent.js'
 import { parseNaturalBrowserRequest } from '../intelligence/browser-intent.js'
-import { runSharedBrowserEngine } from '../intelligence/shared-browser-engine.js'
+import { forwardSharedBrowserProgress, runSharedBrowserEngine } from '../intelligence/shared-browser-engine.js'
 import { failureEnvelope } from '../observability/never-dead-end.js'
 
 export const GUEST_ARTIFACT_TTL_MS = 15 * 60 * 1000
@@ -92,8 +92,11 @@ export function createGuestService({
     return artifacts.get(id) || null
   }
 
-  async function processMessage({ message, timezone = 'UTC', requestId = null, onProgress = null } = {}) {
-    const progress = (stage, message) => { try { onProgress?.({ stage, message }) } catch {} }
+  async function processMessage({ message, timezone = 'UTC', requestId = null, onProgress = null, jobId = null, signal = null } = {}) {
+    const progress = (stage, message, extra = {}) => { try { onProgress?.({ stage, message, ...extra }) } catch {} }
+    const browserProgress = async (item) => forwardSharedBrowserProgress(item, async (update) => {
+      try { onProgress?.(update) } catch {}
+    })
     if (typeof message !== 'string' || !message.trim() || message.length > MAX_GUEST_MESSAGE_CHARS) {
       throw Object.assign(new Error(`Enter a message of 1–${MAX_GUEST_MESSAGE_CHARS} characters.`), { status: 400 })
     }
@@ -200,17 +203,20 @@ export function createGuestService({
     }
 
     if (wantsBrowser && guestBrowserIntent?.action === 'task') {
-      progress('browsing', 'Biz is browsing live for you…')
+      progress('biz_browser', 'Biz is browsing live for you…')
       try {
         // Guest runs the shared engine that signed-in Biz now inherits
         // (owner swap decision); guest stays ephemeral/public: no
-        // database, no account tools, fresh guest id per task.
+        // database, no account tools. The stream identity is scoped to
+        // this one guest job so only its token holder can watch/control.
         const shared = await runSharedBrowserEngine({
           intent: guestBrowserIntent,
-          userId: `guest-${createId()}`,
+          userId: jobId ? `guest-job:${jobId}` : `guest-${createId()}`,
           database: null,
-          onProgress: async (item) => progress('browsing', item?.message || 'Biz is browsing live…'),
-          ...(browseTask ? { execute: (input) => browseTask(input, async (item) => progress('browsing', item?.message || 'Biz is browsing live…')) } : {}),
+          jobId,
+          signal,
+          onProgress: browserProgress,
+          ...(browseTask ? { execute: (input) => browseTask(input, browserProgress) } : {}),
         })
         if (!shared?.page) {
           throw new Error(shared?.reply || 'Biz Browser returned an incomplete page result.')

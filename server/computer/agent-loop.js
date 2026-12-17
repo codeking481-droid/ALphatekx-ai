@@ -645,6 +645,7 @@ export async function runAgentLoop({
         message,
         agent_state: control.stopped ? 'stopped' : control.mode,
         current_url: typeof page.url === 'function' ? page.url() : undefined,
+        current_title: typeof page.title === 'function' ? await page.title().catch(() => '') : '',
         steps: [...steps],
         ...extra,
       })

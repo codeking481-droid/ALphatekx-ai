@@ -56,7 +56,7 @@ import { parseCalendarRequest } from '../tools/calendar.js'
 import { parseWebSearchRequest, renderWebSearchResults } from '../tools/web-search.js'
 import { normalizeBizBrowserUrl } from '../computer/biz-browser.js'
 import { parseNaturalBrowserRequest } from './browser-intent.js'
-import { runSharedBrowserEngine, sharedBrowserIntent } from './shared-browser-engine.js'
+import { forwardSharedBrowserProgress, runSharedBrowserEngine, sharedBrowserIntent } from './shared-browser-engine.js'
 import { formatRecentMessages, parseRecentMessagesRequest } from './conversation-history.js'
 import { BIZ_CORE_SYSTEM_PROMPT, generateBizCoreResponse } from './biz-core.js'
 import { getConnectedToolContext, getUnavailableConnectorReply } from './connected-tools.js'
@@ -313,17 +313,14 @@ export async function processChatRequest({
     /\b(?:schedule|every\s+(?:day|week|morning|hour)|watch\s+(?:the|this|for))\b/i.test(intentMessage)
   if (earlyBrowserIntent && !compositeDeliverable &&
       sharedBrowserIntent(intentMessage, { history: context.messages || [] })) {
-    await onProgress({ stage: 'browsing', message: 'Biz is browsing live for you…' })
+    await onProgress({ stage: 'biz_browser', message: 'Biz is browsing live for you…' })
     const shared = await runSharedBrowserEngine({
       intent: earlyBrowserIntent,
       userId,
       database,
       jobId,
       signal,
-      onProgress: async (item) => onProgress({
-        stage: 'browsing',
-        message: item?.message || 'Biz is browsing live…',
-      }),
+      onProgress: async (item) => forwardSharedBrowserProgress(item, onProgress),
     })
     if (shared) {
       log('info', 'routing.shared_browser_engine', {

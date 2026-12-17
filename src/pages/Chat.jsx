@@ -1105,6 +1105,7 @@ export default function Chat() {
                   pendingAction={bizBrowserProgress.pending_action}
                   currentAction={bizBrowserProgress.current_action}
                   currentUrl={bizBrowserProgress.current_url || bizBrowserProgress.currentUrl || ""}
+                  currentTitle={bizBrowserProgress.current_title || bizBrowserProgress.currentTitle || ""}
                 />
               )}
               {coderBuildProgress && (

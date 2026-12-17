@@ -188,7 +188,7 @@ export function attachBizBrowserStreamServer(server, {
     getFrame(streamId) {
       const stream = streams.get(streamId)
       return stream
-        ? { frame: stream.latestFrame, jobId: stream.jobId, timestamp: stream.lastFrameAt }
+        ? { frame: stream.latestFrame, jobId: stream.jobId, userId: stream.userId, timestamp: stream.lastFrameAt }
         : null
     },
     getActiveStreamCount() {

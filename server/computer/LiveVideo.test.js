@@ -89,6 +89,7 @@ test('Biz Browser stream metadata flows from progress into the Chat viewer', asy
     undefined,
     '/api/computer/live/stream-123/frame?jobId=job-456',
     'job-456',
+    null,
   ])
 })
 
@@ -251,4 +252,19 @@ test('fitFrameRect contain-fits frames into the fixed canvas', async () => {
   assert.deepEqual(fitFrameRect(1280, 800, 640, 800), { x: 320, y: 0, width: 640, height: 800 })
   assert.ok(LIVE_VIDEO_STALE_MS > LIVE_VIDEO_FRAME_TIMEOUT_MS,
     'reconnecting state needs a long gap, short gaps poll silently')
+})
+
+test('one Chrome tab shows the real page title while browsing', () => {
+  const markup = renderToStaticMarkup(React.createElement(BizBrowserPreview, {
+    streamId: 'stream-1', jobId: 'job-1', streamOpen: true,
+    currentUrl: 'https://www.youtube.com/@RisewithAlphatekx/videos',
+    currentTitle: 'Alphatekxai - YouTube',
+    currentAction: 'Typing "alphatekx"',
+    agentState: 'agent',
+  }))
+  assert.match(markup, /Alphatekxai - YouTube/)
+  assert.match(markup, /Typing &quot;alphatekx&quot;|Typing "alphatekx"/)
+  assert.match(markup, /Take over/)
+  assert.match(markup, /Stop/)
+  assert.match(markup, /Redirect/)
 })

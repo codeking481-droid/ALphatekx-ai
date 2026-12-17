@@ -440,7 +440,7 @@ export const api = {
     }),
   },
   computer: {
-    liveFrame: async (streamId, fetchImpl = fetch, liveFrameUrl = null, jobId = null) => {
+    liveFrame: async (streamId, fetchImpl = fetch, liveFrameUrl = null, jobId = null, guestToken = null) => {
       const expectedPath = `/api/computer/live/${encodeURIComponent(streamId)}/frame${
         jobId ? `?jobId=${encodeURIComponent(jobId)}` : ''
       }`
@@ -451,7 +451,7 @@ export const api = {
           cache: 'no-store',
           credentials: 'include',
           signal: withRequestTimeout(null, 15_000),
-          headers: { accept: 'image/jpeg' },
+          headers: { accept: 'image/jpeg', ...(guestToken ? { 'x-guest-token': guestToken } : {}) },
         },
       )
       if (response.status === 204) return null

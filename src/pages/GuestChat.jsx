@@ -16,6 +16,7 @@ import { TypingIndicator } from '@/components/chat/JobProgress'
 import BizAnimatedAvatar from '@/components/chat/BizAnimatedAvatar'
 import SponsoredCard from '@/components/chat/SponsoredCard'
 import { isScrollUpGesture, nextPinnedState, shouldShowJump } from '@/lib/chat-scroll'
+import { BizBrowserPreview, mergeBizBrowserProgress } from '@/components/chat/LiveVideo.js'
 
 const examplePrompt = 'Make a motion graphics intro for Biz, create 7 different LinkedIn drafts for one week at 9am daily, and browse muse.ai and tell me what it does.'
 
@@ -212,6 +213,7 @@ export default function GuestChat() {
   const [draft, setDraft] = useState('')
   const [busy, setBusy] = useState(false)
   const [progress, setProgress] = useState('')
+  const [browserProgress, setBrowserProgress] = useState(null)
   const sessionRef = useRef(loadGuestSession() || {})
   const pollRef = useRef(null)
   const [ageConfirmed18, setAgeConfirmed18] = useState(() => { try { return localStorage.getItem('biz-age-18') === 'yes' } catch { return false } })
@@ -297,10 +299,18 @@ export default function GuestChat() {
     try {
       const job = await boundedPoll({
         signal: controller.signal,
-        intervalMs: 2000,
+        intervalMs: 500,
         fetchOnce: () => api.guest.job(jobId, sessionRef.current.token, controller.signal),
         isTerminal: (value) => ['completed', 'failed', 'cancelled'].includes(value.status),
-        onUpdate: (value) => { if (value?.progress?.message) setProgress(value.progress.message) },
+        onUpdate: (value) => {
+          if (value?.progress?.message) setProgress(value.progress.message)
+          if (value?.progress?.stage === 'biz_browser') {
+            setBrowserProgress((current) => mergeBizBrowserProgress(current, {
+              ...value.progress,
+              jobId: value.progress.jobId || value.progress.job_id || jobId,
+            }))
+          }
+        },
       })
       if (job.status === 'completed') {
         setMessages((current) => current.map((item) =>
@@ -330,6 +340,7 @@ export default function GuestChat() {
       if (pollRef.current === controller) pollRef.current = null
       setBusy(false)
       setProgress('')
+      setBrowserProgress(null)
     }
   }
 
@@ -434,6 +445,25 @@ export default function GuestChat() {
                         <>
                           <TypingIndicator label="Biz is working on your guest test" showAvatar={false} />
                           {progress && <p className="mt-1 text-xs text-muted-foreground" role="status">{progress}</p>}
+                          {browserProgress && (
+                            <BizBrowserPreview
+                              streamId={browserProgress.streamId || browserProgress.stream_id}
+                              jobId={browserProgress.jobId || browserProgress.job_id}
+                              liveFrameUrl={browserProgress.liveFrameUrl || browserProgress.live_frame_url}
+                              streamOpen={browserProgress.stream_open !== false}
+                              liveStreamUnavailable={Boolean(browserProgress.live_stream_unavailable)}
+                              fallbackScreenshot={browserProgress.screenshot}
+                              connectionError={browserProgress.live_video_error}
+                              steps={browserProgress.steps}
+                              onStreamEnded={() => setBrowserProgress((current) => current ? { ...current, stream_open: false } : current)}
+                              agentState={browserProgress.agent_state}
+                              pendingAction={browserProgress.pending_action}
+                              currentAction={browserProgress.current_action}
+                              currentUrl={browserProgress.current_url || browserProgress.currentUrl || ''}
+                              currentTitle={browserProgress.current_title || browserProgress.currentTitle || ''}
+                              guestToken={sessionRef.current.token || null}
+                            />
+                          )}
                         </>
                       ) : (
                         <>
