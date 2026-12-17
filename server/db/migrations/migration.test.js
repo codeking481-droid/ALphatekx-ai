@@ -265,3 +265,10 @@ test('workflow migration adds versioned DAG tables additively with idempotency i
   assert.match(migration, /REFERENCES approval_requests\(id\)/)
   assert.doesNotMatch(migration, /\bDROP\s+(?:TABLE|COLUMN)|\bDELETE\s+FROM|\bTRUNCATE\b/i)
 })
+
+test('workflow condition-skip migration only widens the step status check', async () => {
+  const migration = await readFile(new URL('./031_workflow_condition_skip.sql', import.meta.url), 'utf8')
+  assert.match(migration, /'skipped_condition'/)
+  assert.match(migration, /ADD CONSTRAINT workflow_step_runs_status_check/)
+  assert.doesNotMatch(migration, /\bDROP\s+(?:TABLE|COLUMN)|\bDELETE\s+FROM|\bTRUNCATE\b/i)
+})

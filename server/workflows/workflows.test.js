@@ -234,3 +234,201 @@ test('terminal failure dead-letters; replay skips proven steps; stop cancels', a
   })
   assert.equal(stopped.status, 'cancelled')
 })
+
+test('compiler: unseen NL variants via proposer (schedule, webhook, multi-step, conditional)', async () => {
+  const variants = [
+    {
+      message: 'Create a workflow that every weekday at 7:30am reads the time and emails it to me',
+      graph: {
+        name: 'Weekday time email',
+        trigger: { type: 'schedule', schedule: { kind: 'cron', expression: '30 7 * * 1-5' }, timezone: 'Africa/Lagos' },
+        steps: baseGraph().steps,
+      },
+      check: (g) => g.trigger.schedule.expression === '30 7 * * 1-5',
+    },
+    {
+      message: 'Make a workflow: when a webhook sends name and amount, only email me if amount is over 5000',
+      graph: {
+        name: 'Big payment alert',
+        trigger: { type: 'webhook' },
+        triggerInputSchema: {
+          type: 'object',
+          properties: { name: { type: 'string' }, amount: { type: 'number' } },
+          required: ['name', 'amount'], additionalProperties: false,
+        },
+        steps: [{
+          id: 'alert', kind: 'tool', toolId: 'gmail_send', description: 'Email the owner about a big payment',
+          dependsOn: [],
+          input: { to: 'owner@example.com', subject: 'Big payment', body: '{{trigger.name}} paid {{trigger.amount}}' },
+          approval: 'required',
+          when: { source: 'trigger.amount', op: 'gt', value: 5000 },
+          acceptanceCriteria: ['Email approved then sent only above threshold'],
+        }],
+      },
+      check: (g) => g.steps[0].when.op === 'gt',
+    },
+    {
+      message: 'Build a workflow with three steps: time, summary, then email the summary',
+      graph: {
+        name: 'Three step',
+        trigger: { type: 'manual' },
+        steps: [
+          baseGraph().steps[0],
+          {
+            id: 'shape', kind: 'transform', description: 'Shape summary', dependsOn: ['now'],
+            input: { text: 'Time is {{steps.now.output.local}}' }, acceptanceCriteria: ['Shaped'],
+          },
+          {
+            id: 'send', kind: 'tool', toolId: 'gmail_send', description: 'Email summary',
+            dependsOn: ['shape'],
+            input: { to: 'a@example.com', subject: 'Summary', body: '{{steps.shape.output.text}}' },
+            approval: 'required', acceptanceCriteria: ['Approved then sent'],
+          },
+        ],
+      },
+      check: (g) => g.steps.length === 3,
+    },
+  ]
+  for (const variant of variants) {
+    const compiled = await compileWorkflow({
+      message: variant.message, timezone: 'Africa/Lagos', toolLookup,
+      allowedToolIds: ['time_now', 'gmail_send'],
+      proposeGraph: async () => JSON.stringify(variant.graph),
+    })
+    assert.equal(compiled.source, 'llm', variant.message)
+    assert.ok(variant.check(compiled.graph), variant.message)
+    assert.match(compiled.preview.text, /Graph hash: [a-f0-9]{64}/)
+  }
+  // Webhook taint is surfaced in the preview.
+  const webhook = await compileWorkflow({
+    message: variants[1].message, toolLookup, allowedToolIds: ['gmail_send'],
+    proposeGraph: async () => variants[1].graph,
+  })
+  assert.equal(webhook.preview.steps[0].untrustedInput, true)
+  assert.match(webhook.preview.text, /untrusted trigger data/)
+  assert.match(webhook.preview.text, /only if trigger\.amount gt 5000/)
+})
+
+test('compiler: repair loop feeds validator errors back, bounded, then honest failure', async () => {
+  const seen = []
+  const repaired = await compileWorkflow({
+    message: 'email me the time workflow', toolLookup, allowedToolIds: ['time_now', 'gmail_send'],
+    proposeGraph: async ({ repairErrors, previousGraph, attempt }) => {
+      seen.push({ repairErrors, attempt, hadPrevious: Boolean(previousGraph) })
+      const graph = baseGraph()
+      if (attempt === 0) { graph.steps[1].approval = 'none'; graph.steps[1].toolId = 'gmail_send' }
+      if (attempt === 1) graph.steps[0].toolId = 'not_a_tool'
+      return graph
+    },
+  })
+  assert.equal(repaired.source, 'llm_repaired')
+  assert.equal(repaired.attempts, 3)
+  assert.match(seen[1].repairErrors.join(' '), /state-changing/)
+  assert.equal(seen[1].hadPrevious, true)
+  assert.match(seen[2].repairErrors.join(' '), /unknown tool/)
+
+  let calls = 0
+  await assert.rejects(
+    compileWorkflow({
+      message: 'broken workflow', toolLookup,
+      proposeGraph: async () => { calls += 1; return '{"name": broken json' },
+    }),
+    /still failed validation after 3 attempt.*Nothing was stored/,
+  )
+  assert.equal(calls, 3, 'repair loop is bounded at 3 attempts')
+
+  // Missing-input honesty: no repair burn, reason surfaced.
+  calls = 0
+  await assert.rejects(
+    compileWorkflow({
+      message: 'workflow to email the report', toolLookup,
+      proposeGraph: async () => { calls += 1; return { error: 'missing: recipient email address' } },
+    }),
+    /missing: recipient email address.*Nothing was stored/,
+  )
+  assert.equal(calls, 1)
+
+  // Provider failure is honest, never a fake compile.
+  await assert.rejects(
+    compileWorkflow({
+      message: 'workflow to do a thing', toolLookup,
+      proposeGraph: async () => { throw new Error('lane timeout') },
+    }),
+    /proposer could not run: lane timeout.*Nothing was compiled/,
+  )
+  // A tool outside the allowed catalog cannot be compiled in.
+  await assert.rejects(
+    compileWorkflow({
+      message: 'workflow', toolLookup, allowedToolIds: ['time_now'],
+      proposeGraph: async () => baseGraph(),
+    }),
+    /not in the allowed tool set/,
+  )
+})
+
+test('deterministic templates: webhook fields and scheduled search, no LLM', async () => {
+  const webhook = await compileWorkflow({
+    message: 'When a webhook arrives with fields name, email then summarise it',
+    timezone: 'Africa/Lagos', toolLookup,
+  })
+  assert.equal(webhook.source, 'deterministic')
+  assert.equal(webhook.graph.trigger.type, 'webhook')
+  assert.equal(webhook.graph.triggerInputSchema.additionalProperties, false)
+  assert.deepEqual(webhook.graph.triggerInputSchema.required, ['name', 'email'])
+
+  const searchTools = { web_search: { id: 'web_search', name: 'Search', readOnly: true, requiresApproval: false,
+    inputSchema: { type: 'object', properties: { query: { type: 'string' } }, required: ['query'], additionalProperties: false },
+    validate: (i) => Boolean(i.query) } }
+  const search = await compileWorkflow({
+    message: 'Every day 9am search the web for diesel price in Lagos then summarise',
+    timezone: 'Africa/Lagos', toolLookup: (id) => searchTools[id],
+  })
+  assert.equal(search.source, 'deterministic')
+  assert.equal(search.graph.trigger.type, 'schedule')
+  assert.equal(search.graph.steps[0].input.query, 'diesel price in Lagos')
+})
+
+test('conditional steps: when gate skips with proof, dependents cascade, match runs', async () => {
+  const graph = {
+    name: 'Conditional alert',
+    trigger: { type: 'webhook' },
+    triggerInputSchema: {
+      type: 'object', properties: { amount: { type: 'number' } },
+      required: ['amount'], additionalProperties: false,
+    },
+    steps: [
+      {
+        id: 'alert', kind: 'tool', toolId: 'gmail_send', description: 'Alert owner',
+        dependsOn: [], input: { to: 'a@example.com', subject: 'Big', body: 'Amount {{trigger.amount}}' },
+        approval: 'required', when: { source: 'trigger.amount', op: 'gt', value: 5000 },
+        acceptanceCriteria: ['Approved then sent'],
+      },
+      {
+        id: 'note', kind: 'transform', description: 'Note the alert', dependsOn: ['alert'],
+        input: { text: 'alerted: {{steps.alert.output.sent}}' }, acceptanceCriteria: ['Noted'],
+      },
+    ],
+  }
+  let dispatched = 0
+  const skippedRun = await executeWorkflowGraph({
+    graph, toolLookup, triggerInput: { amount: 100 },
+    dispatchTool: async () => { dispatched += 1; return { status: 'verified', output: { sent: true } } },
+  })
+  assert.equal(skippedRun.status, 'completed')
+  assert.equal(dispatched, 0, 'conditional consequential step must not dispatch below threshold')
+  assert.deepEqual(skippedRun.steps.map((s) => s.status), ['skipped_condition', 'skipped_condition'])
+
+  const matchedRun = await executeWorkflowGraph({
+    graph, toolLookup, triggerInput: { amount: 9000 }, dryRun: true,
+    dispatchTool: async () => { dispatched += 1; return { status: 'verified', output: {} } },
+  })
+  assert.equal(matchedRun.status, 'dry_run')
+  assert.equal(matchedRun.steps[0].status, 'mocked')
+  assert.equal(matchedRun.steps[0].output.wouldInput.body, 'Amount 9000')
+
+  const badWhen = structuredClone(graph)
+  badWhen.steps[0].when = { source: 'trigger.amount', op: 'maybe', value: 1 }
+  assert.throws(() => validateWorkflowGraph(badWhen, { toolLookup }), /when\.op/)
+  const badSchedule = { ...baseGraph(), trigger: { type: 'schedule', schedule: { kind: 'daily', hour: 99 } } }
+  assert.throws(() => validateWorkflowGraph(badSchedule, { toolLookup }), /hour must be 0-23/)
+})

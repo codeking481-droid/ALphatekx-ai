@@ -17,6 +17,8 @@ const STEP_ID = /^[a-z][a-z0-9_-]{0,63}$/i
 const REF = /\{\{\s*(steps\.([a-z][a-z0-9_-]{0,63})\.output((?:\.[A-Za-z0-9_-]+)*)|trigger((?:\.[A-Za-z0-9_-]+)*))\s*\}\}/gi
 const WHOLE_REF = /^\{\{\s*(steps\.([a-z][a-z0-9_-]{0,63})\.output((?:\.[A-Za-z0-9_-]+)*)|trigger((?:\.[A-Za-z0-9_-]+)*))\s*\}\}$/i
 const OPAQUE_TOOLS = new Set(['biz_chat_task', 'linkedin_series_draft', 'automation_create', 'workflow_create'])
+export const WORKFLOW_CONDITION_OPS = ['eq', 'neq', 'gt', 'gte', 'lt', 'lte', 'contains', 'exists', 'truthy', 'falsy']
+const CONDITION_SOURCE = /^(?:trigger((?:\.[A-Za-z0-9_-]+)+)|steps\.([a-z][a-z0-9_-]{0,63})\.output((?:\.[A-Za-z0-9_-]+)*))$/i
 
 export function canonicalJson(value) {
   if (Array.isArray(value)) return `[${value.map(canonicalJson).join(',')}]`
@@ -45,6 +47,7 @@ function normalizeGraphShape(graph) {
       dependsOn: [...(step.dependsOn || [])].sort(),
       input: step.input ?? {},
       approval: step.approval || null,
+      when: step.when || null,
       retry: step.retry || null,
       acceptanceCriteria: step.acceptanceCriteria || [],
     })),
@@ -78,8 +81,26 @@ export function validateWorkflowGraph(graph, { toolLookup = getTool, allowedTool
   if (!['manual', 'schedule', 'webhook'].includes(trigger.type)) {
     errors.push('Trigger type must be manual, schedule, or webhook.')
   }
-  if (trigger.type === 'schedule' && (!trigger.schedule || typeof trigger.schedule !== 'object')) {
-    errors.push('A schedule trigger needs a schedule object.')
+  if (trigger.type === 'schedule') {
+    if (!trigger.schedule || typeof trigger.schedule !== 'object') {
+      errors.push('A schedule trigger needs a schedule object.')
+    } else {
+      const sch = trigger.schedule
+      const kinds = ['daily', 'weekly', 'cron', 'once']
+      if (!kinds.includes(sch.kind)) errors.push(`Schedule kind must be one of ${kinds.join(', ')}.`)
+      if (['daily', 'weekly'].includes(sch.kind)) {
+        if (!Number.isInteger(sch.hour) || sch.hour < 0 || sch.hour > 23) errors.push('Schedule hour must be 0-23.')
+        if (sch.minute !== undefined && (!Number.isInteger(sch.minute) || sch.minute < 0 || sch.minute > 59)) errors.push('Schedule minute must be 0-59.')
+      }
+      if (sch.kind === 'weekly' && (!Number.isInteger(sch.weekday) || sch.weekday < 0 || sch.weekday > 6)) {
+        errors.push('Weekly schedule weekday must be 0-6 (0=Sunday).')
+      }
+      if (sch.kind === 'cron' && (typeof sch.expression !== 'string' || sch.expression.trim().split(/\s+/).length !== 5)) {
+        errors.push('Cron schedule needs a five-field expression.')
+      }
+      if (sch.kind === 'once' && typeof sch.at !== 'string') errors.push('One-time schedule needs an "at" local date-time string.')
+    }
+    if (trigger.timezone !== undefined && typeof trigger.timezone !== 'string') errors.push('Schedule timezone must be a string.')
   }
   if (graph.triggerInputSchema !== undefined) {
     const schemaErrors = validateTriggerSchemaShape(graph.triggerInputSchema)
@@ -113,6 +134,24 @@ export function validateWorkflowGraph(graph, { toolLookup = getTool, allowedTool
       }
       if (backoffMs !== undefined && (!Number.isInteger(backoffMs) || backoffMs < 0 || backoffMs > 60_000)) {
         errors.push(`Step "${step.id}" retry.backoffMs must be 0-60000.`)
+      }
+    }
+    if (step.when !== undefined && step.when !== null) {
+      const when = step.when
+      if (!when || typeof when !== 'object' || Array.isArray(when)) errors.push(`Step "${step.id}" when must be an object.`)
+      else {
+        if (typeof when.source !== 'string' || !CONDITION_SOURCE.test(when.source)) {
+          errors.push(`Step "${step.id}" when.source must be trigger.<path> or steps.<id>.output.<path>.`)
+        }
+        if (!WORKFLOW_CONDITION_OPS.includes(when.op)) {
+          errors.push(`Step "${step.id}" when.op must be one of ${WORKFLOW_CONDITION_OPS.join(', ')}.`)
+        }
+        if (!['exists', 'truthy', 'falsy'].includes(when.op) && !Object.hasOwn(when, 'value')) {
+          errors.push(`Step "${step.id}" when needs a value for op "${when.op}".`)
+        }
+        if (Object.hasOwn(when, 'value') && JSON.stringify(when.value ?? null).length > 1000) {
+          errors.push(`Step "${step.id}" when.value is too large.`)
+        }
       }
     }
     if (step.kind === 'tool') {
@@ -153,6 +192,13 @@ export function validateWorkflowGraph(graph, { toolLookup = getTool, allowedTool
     for (const dep of step.dependsOn || []) {
       if (!ids.has(dep)) errors.push(`Step "${step.id}" depends on missing step "${dep}".`)
       if (dep === step.id) errors.push(`Step "${step.id}" cannot depend on itself.`)
+    }
+    const whenMatch = typeof step.when?.source === 'string' ? CONDITION_SOURCE.exec(step.when.source) : null
+    if (whenMatch?.[2]) {
+      if (!ids.has(whenMatch[2])) errors.push(`Step "${step.id}" condition references missing step "${whenMatch[2]}".`)
+      else if (!(step.dependsOn || []).includes(whenMatch[2])) {
+        errors.push(`Step "${step.id}" condition references "${whenMatch[2]}" but does not depend on it.`)
+      }
     }
     for (const ref of collectReferences(step.input)) {
       if (ref.stepId) {
@@ -323,6 +369,50 @@ export function classifyStepError(error, { step = null, tool = null } = {}) {
   return { class: 'terminal', retryable: false, message }
 }
 
+// Typed condition gate. Missing data is a non-match (except falsy/exists
+// semantics), never an invented truth: a conditional consequential step
+// simply does not run, and the skip is recorded as proof.
+export function evaluateCondition(when, { stepOutputs = {}, triggerInput = {} } = {}) {
+  if (!when) return { matched: true, actual: undefined }
+  const match = CONDITION_SOURCE.exec(String(when.source || ''))
+  if (!match) return { matched: false, actual: undefined }
+  const actual = match[2]
+    ? readPath(stepOutputs[match[2]], splitPath(match[3]))
+    : readPath(triggerInput, splitPath(match[1]))
+  const value = when.value
+  let matched = false
+  switch (when.op) {
+    case 'exists': matched = actual !== undefined && actual !== null; break
+    case 'truthy': matched = Boolean(actual); break
+    case 'falsy': matched = !actual; break
+    case 'eq': matched = canonicalJson(actual ?? null) === canonicalJson(value ?? null); break
+    case 'neq': matched = actual !== undefined && canonicalJson(actual) !== canonicalJson(value ?? null); break
+    case 'gt': matched = comparable(actual, value) && actual > value; break
+    case 'gte': matched = comparable(actual, value) && actual >= value; break
+    case 'lt': matched = comparable(actual, value) && actual < value; break
+    case 'lte': matched = comparable(actual, value) && actual <= value; break
+    case 'contains':
+      matched = (typeof actual === 'string' && typeof value === 'string' && actual.includes(value)) ||
+        (Array.isArray(actual) && actual.some((item) => canonicalJson(item) === canonicalJson(value)))
+      break
+    default: matched = false
+  }
+  return { matched, actual }
+}
+function comparable(a, b) {
+  return (typeof a === 'number' && typeof b === 'number' && Number.isFinite(a) && Number.isFinite(b)) ||
+    (typeof a === 'string' && typeof b === 'string')
+}
+
+// Taint: trigger (webhook/schedule payload) values are untrusted data.
+// A step consuming them is flagged in the preview; state-changing steps
+// already require per-run approval showing the exact resolved input, so
+// tainted data can never silently become an unapproved action.
+export function stepConsumesUntrustedInput(step) {
+  if (typeof step?.when?.source === 'string' && step.when.source.startsWith('trigger.')) return true
+  return collectReferences(step?.input).some((ref) => ref.trigger)
+}
+
 export function approvalPreview(graph, { toolLookup = getTool } = {}) {
   const steps = topologicalSteps(graph).map((step, index) => {
     const tool = step.kind === 'tool' ? toolLookup(step.toolId) : null
@@ -336,6 +426,8 @@ export function approvalPreview(graph, { toolLookup = getTool } = {}) {
       dependsOn: step.dependsOn || [],
       readOnly: step.kind === 'transform' ? true : tool?.readOnly === true,
       approval: step.approval || 'none',
+      when: step.when || null,
+      untrustedInput: stepConsumesUntrustedInput(step),
       input: step.input ?? {},
       acceptanceCriteria: step.acceptanceCriteria,
     }
@@ -353,7 +445,9 @@ export function approvalPreview(graph, { toolLookup = getTool } = {}) {
       'Steps (exact graph, in dependency order):',
       ...steps.map((s) => `${s.order}. [${s.id}] ${s.description}` +
         ` (${s.kind}${s.toolId ? `: ${s.toolId}` : ''}, ${s.readOnly ? 'read-only' : 'state-changing'}, approval: ${s.approval}` +
-        `${s.dependsOn.length ? `, after: ${s.dependsOn.join(', ')}` : ''})` +
+        `${s.dependsOn.length ? `, after: ${s.dependsOn.join(', ')}` : ''}` +
+        `${s.when ? `, only if ${s.when.source} ${s.when.op}${Object.hasOwn(s.when, 'value') ? ` ${JSON.stringify(s.when.value)}` : ''}` : ''}` +
+        `${s.untrustedInput ? ', consumes untrusted trigger data' : ''})` +
         `\n   input: ${JSON.stringify(s.input)}`),
       'State-changing steps pause for your approval on every run with the exact resolved input. Nothing runs until you approve this exact graph hash.',
     ].join('\n'),

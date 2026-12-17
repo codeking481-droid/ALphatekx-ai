@@ -24,7 +24,8 @@ import { accountAccess } from '../auth/account.js'
 import { adEligibility, classifyAdContext } from '../ads/service.js'
 import { validateWorkflowGraph, classifyStepError, graphHash } from '../workflows/graph.js'
 import { executeWorkflowGraph } from '../workflows/executor.js'
-import { compileDeterministic } from '../workflows/compiler.js'
+import { compileDeterministic, compileWorkflow } from '../workflows/compiler.js'
+import { createWorkflowProposer } from '../workflows/proposer.js'
 import { decideNotification } from '../notifications/budget.js'
 
 const intentCase = (name, klass, message, expected) => ({
@@ -423,6 +424,58 @@ export const GAUNTLET_CASES = [
       })
       return result.status === 'completed' && dispatched === 0 &&
         result.steps[0].status === 'skipped_proven' && result.steps[1].output.text === 'proven'
+    },
+  },
+  {
+    name: 'workflow NL compile: proposer repairs invalid graph, conditional webhook dry-run mocks send', klass: 'workflow',
+    run: async () => {
+      const tools = [
+        { id: 'gmail_send', name: 'Send email', description: 'Send email', readOnly: false, requiresApproval: true,
+          inputSchema: { type: 'object', properties: { to: { type: 'string' }, subject: { type: 'string' }, body: { type: 'string' } },
+            required: ['to', 'subject', 'body'], additionalProperties: false },
+          validate: (i) => Boolean(i.to && i.subject && i.body) },
+      ]
+      const graph = {
+        name: 'Big payment alert', trigger: { type: 'webhook' },
+        triggerInputSchema: { type: 'object', properties: { amount: { type: 'number' } },
+          required: ['amount'], additionalProperties: false },
+        steps: [{ id: 'alert', kind: 'tool', toolId: 'gmail_send', description: 'Alert owner',
+          dependsOn: [], input: { to: 'owner@example.com', subject: 'Big', body: 'Amount {{trigger.amount}}' },
+          approval: 'required', when: { source: 'trigger.amount', op: 'gt', value: 5000 },
+          acceptanceCriteria: ['Approved then sent only above threshold'] }],
+      }
+      let calls = 0
+      const provider = { id: 'requesty', model: 'google/gemma-4-31b-it' }
+      const proposer = createWorkflowProposer({
+        registry: { list: () => [{ id: 'requesty', available: true, capabilities: { textGeneration: true } }],
+          get: () => provider },
+        tools,
+        invoke: async () => {
+          calls += 1
+          const candidate = structuredClone(graph)
+          if (calls === 1) candidate.steps[0].approval = 'none'
+          return { provider, result: { text: JSON.stringify(candidate), model: provider.model } }
+        },
+      })
+      const compiled = await compileWorkflow({
+        message: 'Create a workflow: when a webhook sends amount, email me only if it is over 5000',
+        timezone: 'Africa/Lagos', toolLookup: (id) => tools.find((t) => t.id === id),
+        proposeGraph: proposer.proposeGraph, allowedToolIds: ['gmail_send'],
+      })
+      if (compiled.source !== 'llm_repaired' || compiled.preview.steps[0].untrustedInput !== true) return false
+      let dispatched = 0
+      const dry = await executeWorkflowGraph({
+        graph: compiled.graph, toolLookup: (id) => tools.find((t) => t.id === id),
+        triggerInput: { amount: 9000 }, dryRun: true,
+        dispatchTool: async () => { dispatched += 1; return { status: 'verified', output: {} } },
+      })
+      const below = await executeWorkflowGraph({
+        graph: compiled.graph, toolLookup: (id) => tools.find((t) => t.id === id),
+        triggerInput: { amount: 10 },
+        dispatchTool: async () => { dispatched += 1; return { status: 'verified', output: {} } },
+      })
+      return dry.status === 'dry_run' && dry.steps[0].status === 'mocked' &&
+        below.steps[0].status === 'skipped_condition' && dispatched === 0
     },
   },
   {

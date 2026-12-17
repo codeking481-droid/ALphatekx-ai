@@ -6,6 +6,7 @@ import { getTool } from '../tools/registry.js'
 import { validateJsonSchema } from '../tools/schema-validation.js'
 import {
   topologicalSteps, resolveTemplate, classifyStepError, validateWorkflowGraph,
+  evaluateCondition, collectReferences,
 } from './graph.js'
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
@@ -25,6 +26,7 @@ export async function executeWorkflowGraph({
   const validated = validateWorkflowGraph(graph, { toolLookup })
   if (typeof dispatchTool !== 'function') throw new TypeError('Workflow execution requires a tool dispatcher.')
   const stepOutputs = { ...structuredClone(provenOutputs) }
+  const skipped = new Set()
   const results = []
 
   for (const step of topologicalSteps(validated)) {
@@ -50,6 +52,30 @@ export async function executeWorkflowGraph({
       return finishRun('cancelled', results, stepOutputs)
     }
 
+    // Conditional gate + cascade: a step whose condition does not match is
+    // skipped with proof; a step that needs a skipped step's output (input
+    // reference or condition source) skips too instead of inventing data.
+    const referencedSkipped = collectReferences(step.input).find((ref) => ref.stepId && skipped.has(ref.stepId))?.stepId ||
+      (typeof step.when?.source === 'string'
+        ? [...skipped].find((id) => step.when.source.startsWith(`steps.${id}.output`))
+        : null)
+    const condition = referencedSkipped ? null : evaluateCondition(step.when, { stepOutputs, triggerInput })
+    if (referencedSkipped || (step.when && !condition.matched)) {
+      skipped.add(step.id)
+      const record = {
+        stepId: step.id, status: 'skipped_condition', attempts: 0, input: null,
+        output: { skipped: true, reason: referencedSkipped ? `needs output of skipped step ${referencedSkipped}` : 'condition did not match' },
+        evidence: [{
+          kind: 'condition', matched: false,
+          ...(step.when ? { when: step.when, actual: condition?.actual ?? null } : {}),
+          ...(referencedSkipped ? { skippedDependency: referencedSkipped } : {}),
+          note: 'Step did not run; condition/data gate held. Nothing was sent, posted, or written by this step.',
+        }],
+      }
+      results.push(record)
+      await onStep(record)
+      continue
+    }
     const tool = step.kind === 'tool' ? toolLookup(step.toolId) : null
     const stateChanging = step.kind === 'tool' && (tool.readOnly !== true || tool.requiresApproval === true)
     let input
@@ -65,6 +91,21 @@ export async function executeWorkflowGraph({
         }
       }
     } catch (error) {
+      if (dryRun) {
+        // A downstream step reading a mocked step's (nonexistent) output
+        // fields cannot resolve in dry-run; mock it too so the dry-run
+        // proves the full graph shape instead of dead-lettering on proof
+        // data that was never real.
+        const output = { mocked: true, toolId: step.toolId || null, unresolvedInDryRun: error.message }
+        stepOutputs[step.id] = output
+        const record = {
+          stepId: step.id, status: 'mocked', attempts: 0, input: null, output,
+          evidence: [{ kind: 'dry_run', note: 'Input depends on a mocked upstream output; step mocked, nothing executed.' }],
+        }
+        results.push(record)
+        await onStep(record)
+        continue
+      }
       const record = {
         stepId: step.id, status: 'dead_letter', attempts: 0, input: null, output: null,
         evidence: [{ kind: 'validation', message: error.message }],

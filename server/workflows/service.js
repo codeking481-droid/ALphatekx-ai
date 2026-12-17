@@ -277,7 +277,7 @@ async function upsertStepRun(database, { runId, userId, record }) {
         approval_id, error, error_class, started_at, completed_at)
      VALUES ($1,$2,$3,$4,$5,$6::jsonb,$7::jsonb,$8::jsonb,$9,$10,$11,
              CASE WHEN $4 IN ('running','awaiting_approval') THEN now() ELSE NULL END,
-             CASE WHEN $4 IN ('verified','mocked','skipped_proven','failed','uncertain','dead_letter','cancelled','blocked')
+             CASE WHEN $4 IN ('verified','mocked','skipped_proven','skipped_condition','failed','uncertain','dead_letter','cancelled','blocked')
                   THEN now() ELSE NULL END)
      ON CONFLICT (workflow_run_id, step_id) DO UPDATE SET
        status=EXCLUDED.status, attempts=EXCLUDED.attempts, input=EXCLUDED.input,

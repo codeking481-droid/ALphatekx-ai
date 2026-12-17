@@ -47,7 +47,8 @@ import {
 import { isTimeNowRequest } from '../tools/time-now.js'
 import { isPipedreamTimeRequest } from '../tools/time-now.js'
 import { parseAutomationRequest } from '../automations/service.js'
-import { compileDeterministic } from '../workflows/compiler.js'
+import { compileWorkflow } from '../workflows/compiler.js'
+import { createWorkflowProposer } from '../workflows/proposer.js'
 import { parseGmailReadRequest, parseGmailSendRequest, isValidEmail } from '../tools/gmail.js'
 import { parseSheetsRequest } from '../tools/sheets.js'
 import { parseCalendarRequest } from '../tools/calendar.js'
@@ -591,13 +592,58 @@ export async function processChatRequest({
     !explicitAutomationRequest
     ? null
     : parsedAutomationIntent
-  // Explicit workflow requests compile to an exact versioned DAG when a
-  // deterministic shape matches; otherwise the planner may propose a graph
-  // for the approval-gated workflow_create tool (validator-gated there).
-  const explicitWorkflowRequest = /\bworkflow\b/i.test(intentMessage)
-  const compiledWorkflowGraph = explicitWorkflowRequest
-    ? compileDeterministic(intentMessage, timezone || 'UTC')
-    : null
+  // Explicit workflow-creation requests compile to an exact versioned DAG:
+  // deterministic templates first, then the LLM proposer on the existing
+  // provider lanes (Gemma primary), validator-gated with bounded repair.
+  // The compiled graph goes to the approval-gated workflow_create tool, so
+  // the owner approves the exact graph hash before anything is stored as
+  // active. Compile failure is an honest reply with the reason — the
+  // planner never invents a graph. Informational workflow questions
+  // ("what is a workflow?") do not trigger compilation.
+  const explicitWorkflowRequest = /\bworkflow\b/i.test(intentMessage) &&
+    (/\b(?:create|make|build|set ?up|design|compile|automate)\b[^.?!]*\bworkflow\b/i.test(intentMessage) ||
+     /\bworkflow\b[^.?!]*\b(?:that|to|when|every|which)\b/i.test(intentMessage))
+  let compiledWorkflowGraph = null
+  if (explicitWorkflowRequest) {
+    await onProgress({ stage: 'planning', message: 'Compiling your workflow into exact steps.' })
+    try {
+      const proposer = createWorkflowProposer({
+        registry, provider, tools: registeredTools, userId, requestId, database, signal,
+      })
+      const compiled = await compileWorkflow({
+        message: intentMessage,
+        timezone: timezone || 'UTC',
+        proposeGraph: proposer.proposeGraph,
+        allowedToolIds: proposer.catalogFor(intentMessage).map((tool) => tool.id),
+      })
+      compiledWorkflowGraph = compiled.graph
+      log('info', 'workflow.chat.compiled', {
+        requestId, source: compiled.source, attempts: compiled.attempts || 1,
+        provider: compiled.provider || null, steps: compiled.graph.steps.length,
+        trigger: compiled.graph.trigger?.type || 'manual',
+      })
+    } catch (error) {
+      if (signal?.aborted) throw error
+      return persistRecentHistoryReply({
+        userId,
+        requestId,
+        conversationId,
+        projectId: context.projectId || projectId,
+        message,
+        reply: `${error.message} Tell me the exact tools, inputs, and timing (for example the recipient, spreadsheet ID, or schedule), and I will compile it again. I will not store a vague prompt as a workflow.`,
+        count: 0,
+        attachments,
+        activeTask: context.activeTask,
+        database,
+        signal,
+        jobId,
+        workerId,
+        auditEvent: 'conversation.workflow.compile_failed',
+        auditDetails: { request_id: requestId, code: error.code || null },
+        progressMessage: 'Workflow compile failed honestly; nothing was stored.',
+      })
+    }
+  }
   const workflowCreateRequest = Boolean(compiledWorkflowGraph)
   const automationCreateRequest = Boolean(automationIntent) && !workflowCreateRequest
   let scheduleIntent = parseScheduleIntent(scheduleRequest, {

@@ -31,7 +31,7 @@ import { audit } from '../observability/audit.js'
 import { log } from '../observability/logger.js'
 import { requestContext } from '../observability/request-context.js'
 import { decideApproval, deleteResolvedApproval, editPendingApproval } from '../tools/executor.js'
-import { getTool, parseApprovalDescription } from '../tools/registry.js'
+import { getTool, getAllTools, parseApprovalDescription } from '../tools/registry.js'
 import {
   getWebPushConfiguration,
   hasWebPushSubscription,
@@ -49,6 +49,8 @@ import {
   enableWorkflowWebhook, handleWorkflowWebhook,
 } from '../workflows/service.js'
 import { compileWorkflow } from '../workflows/compiler.js'
+import { createWorkflowProposer } from '../workflows/proposer.js'
+import { getConnectedToolContext } from '../intelligence/connected-tools.js'
 import { validateWorkflowGraph, approvalPreview } from '../workflows/graph.js'
 import { registerGmailTools } from '../tools/gmail.js'
 import { registerSheetsTools } from '../tools/sheets.js'
@@ -2308,6 +2310,26 @@ app.post('/api/automations/:automationId/webhook', async (req, res, next) => {
 // Workflow Compiler v1: exact versioned DAGs. Creating/editing stores a
 // draft version; nothing real runs until the owner approves the exact
 // graph hash. Dry-run mocks state-changing steps.
+
+// Natural-language workflow compile for the API: deterministic templates
+// first, then the LLM proposer on the existing provider lanes (Gemma
+// primary), validator-gated with bounded repair. Only the account's
+// connected tools are offered to the proposer, and the validator enforces
+// that same allowed set. Must run inside withUserMcpTools so scoped MCP
+// tools resolve.
+async function compileNaturalLanguageWorkflow({ userId, message, timezone }) {
+  const { tools } = await getConnectedToolContext({ userId, database: pool, tools: getAllTools() })
+  const proposer = createWorkflowProposer({
+    registry: providerRegistry, tools, userId, database: pool,
+  })
+  return compileWorkflow({
+    message,
+    timezone,
+    proposeGraph: proposer.proposeGraph,
+    allowedToolIds: proposer.catalogFor(typeof message === 'string' ? message : '').map((tool) => tool.id),
+  })
+}
+
 app.post('/api/workflows/compile', requireUser, requireObjectBody, async (req, res, next) => {
   try {
     await withUserMcpTools({ userId: req.user.id, database: pool }, async () => {
@@ -2315,7 +2337,8 @@ app.post('/api/workflows/compile', requireUser, requireObjectBody, async (req, r
         const graph = validateWorkflowGraph(req.body.graph)
         return res.json({ graph, preview: approvalPreview(graph), source: 'graph' })
       }
-      const compiled = await compileWorkflow({
+      const compiled = await compileNaturalLanguageWorkflow({
+        userId: req.user.id,
         message: req.body.message,
         timezone: typeof req.body.timezone === 'string' ? req.body.timezone : 'UTC',
       })
@@ -2335,7 +2358,8 @@ app.get('/api/workflows', requireUser, async (req, res, next) => {
 app.post('/api/workflows', requireUser, requireObjectBody, async (req, res, next) => {
   try {
     await withUserMcpTools({ userId: req.user.id, database: pool }, async () => {
-      const graph = req.body.graph || (await compileWorkflow({
+      const graph = req.body.graph || (await compileNaturalLanguageWorkflow({
+        userId: req.user.id,
         message: req.body.message,
         timezone: typeof req.body.timezone === 'string' ? req.body.timezone : 'UTC',
       })).graph
@@ -2366,9 +2390,14 @@ app.patch('/api/workflows/:workflowId', requireUser, requireObjectBody, async (r
   try {
     if (!isUuid(req.params.workflowId)) return res.status(400).json({ error: 'Workflow ID is invalid.' })
     await withUserMcpTools({ userId: req.user.id, database: pool }, async () => {
-      if (req.body.graph) {
+      if (req.body.graph || typeof req.body.message === 'string') {
+        const graph = req.body.graph || (await compileNaturalLanguageWorkflow({
+          userId: req.user.id,
+          message: req.body.message,
+          timezone: typeof req.body.timezone === 'string' ? req.body.timezone : 'UTC',
+        })).graph
         return res.json(await createWorkflowVersion({
-          userId: req.user.id, workflowId: req.params.workflowId, graph: req.body.graph, createdBy: 'api',
+          userId: req.user.id, workflowId: req.params.workflowId, graph, createdBy: 'api',
         }))
       }
       res.json(await setWorkflowStatus({
