@@ -208,6 +208,31 @@ export function validateWorkflowGraph(graph, { toolLookup = getTool, allowedTool
         }
       }
     }
+    // Static typed check: a whole-reference into a schema-typed field must
+    // be able to hold that type. Transform outputs are known objects
+    // (same keys as their input template), so referencing the whole
+    // object into a string/number/boolean field, or a key the transform
+    // never produces, is a compile error the repair loop can fix — not a
+    // dead-letter at run time.
+    if (step.kind === 'tool' && step.input && typeof step.input === 'object') {
+      const tool = toolLookup(step.toolId)
+      const properties = tool?.inputSchema?.properties || {}
+      for (const [field, value] of Object.entries(step.input)) {
+        const fieldType = properties[field]?.type
+        if (!fieldType || typeof value !== 'string') continue
+        const whole = WHOLE_REF.exec(value.trim())
+        if (!whole?.[2]) continue
+        const source = graph.steps.find((candidate) => candidate.id === whole[2])
+        if (source?.kind !== 'transform') continue
+        const path = splitPath(whole[3])
+        if (!path.length && fieldType !== 'object') {
+          errors.push(`Step "${step.id}" input.${field} expects ${fieldType} but references the whole output object of transform "${source.id}"; reference {{steps.${source.id}.output.<key>}} instead.`)
+        } else if (path.length && source.input && typeof source.input === 'object' &&
+          !Array.isArray(source.input) && !Object.hasOwn(source.input, path[0])) {
+          errors.push(`Step "${step.id}" input.${field} references {{steps.${source.id}.output.${path[0]}}} but transform "${source.id}" only produces keys: ${Object.keys(source.input).join(', ')}.`)
+        }
+      }
+    }
     // Any leftover {{...}} that is not a well-formed reference is a bug, not data.
     const leftover = JSON.stringify(step.input ?? null).replace(REF, '')
     if (leftover.includes('{{')) errors.push(`Step "${step.id}" input contains a malformed {{reference}}.`)

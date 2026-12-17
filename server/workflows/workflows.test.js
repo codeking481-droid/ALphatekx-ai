@@ -441,3 +441,21 @@ test('deterministic templates never drop conditions or extra actions', () => {
     'Every day 9am tell me the time and email it to me', 'Africa/Lagos', toolLookup), null)
   assert.ok(compileDeterministic('Every day 9am tell me the time', 'Africa/Lagos', toolLookup))
 })
+
+test('validator catches whole transform object into a string field (repair-able)', () => {
+  const graph = {
+    name: 'Typed', trigger: { type: 'manual' },
+    steps: [
+      { id: 'shape', kind: 'transform', description: 'Shape', dependsOn: [],
+        input: { text: 'hello' }, acceptanceCriteria: ['Shaped'] },
+      { id: 'send', kind: 'tool', toolId: 'gmail_send', description: 'Send', dependsOn: ['shape'],
+        input: { to: 'a@example.com', subject: 'Hi', body: '{{steps.shape.output}}' },
+        approval: 'required', acceptanceCriteria: ['Approved then sent'] },
+    ],
+  }
+  assert.throws(() => validateWorkflowGraph(graph, { toolLookup }), /whole output object/)
+  graph.steps[1].input.body = '{{steps.shape.output.missing}}'
+  assert.throws(() => validateWorkflowGraph(graph, { toolLookup }), /only produces keys: text/)
+  graph.steps[1].input.body = '{{steps.shape.output.text}}'
+  assert.ok(validateWorkflowGraph(graph, { toolLookup }))
+})
