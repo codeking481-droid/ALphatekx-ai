@@ -56,32 +56,77 @@ function WeekPlanCard({ plan, fullContent }) {
 }
 
 const THUMB_HOSTS = new Set(["i.ytimg.com", "yt3.ggpht.com", "yt3.googleusercontent.com"]);
+// One Chrome surface for browser results. When the live page stayed
+// blank (bot/consent wall), Biz renders the real public-road results
+// inside the same Chrome frame, labelled Partial — never a blank
+// screenshot, never cards promised but missing below a huge gap.
 function BrowserResultCards({ presentation }) {
   const results = Array.isArray(presentation?.results) ? presentation.results : [];
-  if (!results.length && presentation?.status !== "partial") return null;
+  if (!results.length) return null;
+  const partial = presentation.status === "partial";
+  let host = "Biz Browser";
+  let query = presentation.query || "";
+  try {
+    const url = new URL(presentation.pageUrl);
+    host = url.hostname.replace(/^www\./, "");
+    if (!query) query = url.searchParams.get("search_query") || url.searchParams.get("q") || "";
+  } catch { /* keep defaults */ }
   return (
-    <section aria-label="Browser results" className="mt-3 space-y-2">
-      {presentation.status === "partial" && (
-        <span className="inline-flex rounded-full border border-amber-400/40 bg-amber-400/10 px-2.5 py-1 text-[11px] font-semibold text-amber-300">
-          Partial — not verified live
-        </span>
-      )}
-      {results.map((item) => {
-        let thumb = null;
-        try { if (THUMB_HOSTS.has(new URL(item.thumbnailUrl).hostname)) thumb = item.thumbnailUrl; } catch { /* no thumb */ }
-        return (
-          <a key={item.url} href={item.url} target="_blank" rel="noreferrer"
-            className="flex gap-3 rounded-2xl border border-border/70 bg-card/60 p-2.5 transition-colors hover:bg-accent">
-            {thumb && <img src={thumb} alt="" loading="lazy" className="h-14 w-24 shrink-0 rounded-lg object-cover" />}
-            <span className="min-w-0">
-              <span className="block truncate text-[14px] font-semibold text-foreground">{item.title}</span>
-              <span className="block truncate text-[12px] text-muted-foreground">
-                {[item.kind === "channel" ? "Channel" : item.channel, item.meta].filter(Boolean).join(" · ")}
-              </span>
+    <section aria-label="Biz Browser results" className="mt-3 overflow-hidden rounded-2xl border border-primary/25 bg-card/80">
+      <div className="bg-[#202124] px-2.5 pt-2">
+        <div className="flex h-8 items-end gap-2 overflow-hidden">
+          <div className="flex min-w-0 max-w-[72%] items-center gap-2 rounded-t-lg bg-[#35363a] px-3 py-1.5 text-[11px] text-white">
+            <span className={`h-2 w-2 shrink-0 rounded-full ${partial ? "bg-amber-400" : "bg-primary"}`} />
+            <span className="truncate">{presentation.pageTitle || host}</span>
+            <span className="shrink-0 text-white/60">×</span>
+          </div>
+          {partial && (
+            <span className="mb-1 ml-auto shrink-0 rounded-full border border-amber-400/40 bg-amber-400/10 px-2 py-0.5 text-[10px] font-semibold text-amber-300">
+              Partial
             </span>
-          </a>
-        );
-      })}
+          )}
+        </div>
+        <div className="flex h-9 items-center gap-2 overflow-hidden bg-[#35363a] px-2.5">
+          <span className="shrink-0 text-xs text-white/60">‹ › ⟳</span>
+          <div className="min-w-0 flex-1 truncate rounded-full bg-[#202124] px-3 py-1 text-[11px] text-white/90">
+            {presentation.pageUrl ? `🔒 ${presentation.pageUrl}` : host}
+          </div>
+        </div>
+      </div>
+      {query && (
+        <div className="relative flex items-center gap-2 border-b border-border/60 px-3 py-2" aria-label={`Biz searched for ${query}`}>
+          <span className="biz-browser-cursor" aria-hidden="true" />
+          <span className="min-w-0 truncate text-[13px] text-foreground">
+            {query}<span className="biz-browser-caret" aria-hidden="true" />
+          </span>
+          <span className="ml-auto shrink-0 text-[10px] font-medium uppercase tracking-wide text-muted-foreground">
+            {partial ? "public results road" : "Biz Browser"}
+          </span>
+        </div>
+      )}
+      <div className="max-h-[34dvh] space-y-2 overflow-y-auto p-2.5">
+        {results.map((item) => {
+          let thumb = null;
+          try { if (THUMB_HOSTS.has(new URL(item.thumbnailUrl).hostname)) thumb = item.thumbnailUrl; } catch { /* no thumb */ }
+          return (
+            <a key={item.url} href={item.url} target="_blank" rel="noreferrer"
+              className="flex gap-3 rounded-xl border border-border/70 bg-background/40 p-2 transition-colors hover:bg-accent">
+              {thumb && <img src={thumb} alt="" loading="lazy" className="h-14 w-24 shrink-0 rounded-lg object-cover" />}
+              <span className="min-w-0 self-center">
+                <span className="block truncate text-[14px] font-semibold text-foreground">{item.title}</span>
+                <span className="block truncate text-[12px] text-muted-foreground">
+                  {[item.kind === "channel" ? "Channel" : item.channel, item.meta].filter(Boolean).join(" · ")}
+                </span>
+              </span>
+            </a>
+          );
+        })}
+      </div>
+      {partial && (
+        <p className="border-t border-border/60 px-3 py-1.5 text-[11px] text-muted-foreground">
+          Page stayed blank in Biz Browser — real results via the public road, not verified live.
+        </p>
+      )}
     </section>
   );
 }

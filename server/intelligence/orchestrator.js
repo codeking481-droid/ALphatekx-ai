@@ -3337,10 +3337,18 @@ export function buildBrowserPresentation(output, executionReport) {
     .slice(0, 10)
   const partial = output.partial === true || output.verified_page === false ||
     output.agent?.verified === false || executionReport?.complete === false
+  let query = null
+  try {
+    const params = new URL(output.url).searchParams
+    query = params.get('search_query') || params.get('q') || params.get('query') || null
+  } catch { /* no query */ }
   return {
     status: partial ? 'partial' : 'done',
     verifiedPage: output.verified_page !== false && output.agent?.verified !== false,
     notice: output.fallback_notice || null,
+    road: output.fallback_road || null,
+    wallKind: output.wall_kind || null,
+    query: query ? String(query).slice(0, 120) : null,
     pageUrl: typeof output.url === 'string' ? output.url : null,
     pageTitle: typeof output.title === 'string' ? output.title.slice(0, 200) : null,
     results,
@@ -3517,12 +3525,14 @@ function renderBizBrowserResult(result, request = '') {
     const cards = buildBrowserPresentation(result, null)?.results || []
     // Cards below carry titles/thumbnails/views — the reply text stays a
     // concise summary, never a duplicate numbered list of the same results.
+    // One line only: the Chrome results surface below carries the
+    // Partial label, road, and cards. No long blank-page explanation.
+    if (cards.length) {
+      return `Found ${cards.length} real result${cards.length === 1 ? '' : 's'} in Biz Browser — tap a card to open it.`
+    }
     return [
-      cards.length
-        ? `Found ${cards.length} real result${cards.length === 1 ? '' : 's'} — tap a card below to open it.`
-        : 'Partial — real results found, but the page was not verified live in Biz Browser.',
-      result.fallback_notice || '',
-      cards.length ? '' : (result.agent?.answer || result.text || '').trim().slice(0, 1500),
+      'Partial — real results found, but the page was not verified live in Biz Browser.',
+      (result.agent?.answer || result.text || '').trim().slice(0, 1500),
     ].filter(Boolean).join('\n\n')
   }
   if (result.agent && typeof result.agent.answer === 'string' && result.agent.answer.trim()) {

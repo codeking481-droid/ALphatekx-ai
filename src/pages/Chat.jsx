@@ -476,7 +476,6 @@ export default function Chat() {
           isTyping: false,
           ...(typeof job.result?.screenshot === "string" ? { screenshot: job.result.screenshot } : {}),
           ...(job.result?.presentation ? { presentation: job.result.presentation } : {}),
-          ...(job.result?.presentation ? { presentation: job.result.presentation } : {}),
           skill: job.result?.skill || null,
           approvalId: job.result?.pending_approval_id || null,
         };
@@ -493,6 +492,7 @@ export default function Chat() {
               content: "",
               isTyping: false,
               ...(typeof job.result?.screenshot === "string" ? { screenshot: job.result.screenshot } : {}),
+              ...(job.result?.presentation ? { presentation: job.result.presentation } : {}),
               skill: job.result?.skill || null,
               approvalId: job.result?.pending_approval_id || null,
               approval: null,
