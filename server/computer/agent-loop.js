@@ -797,6 +797,10 @@ export async function runAgentLoop({
       history.push({ action: 'type', label: element.name, verified: false, note: `element ${action.index} is a ${element.kind || element.role}, not typable; type only into searchbox/textbox/date, select dropdowns, click checkbox/radio` })
       continue
     }
+    if (action.action === 'navigate' && banned().includes(`navigate:${action.url || ''}`)) {
+      history.push({ action: 'navigate', verified: false, note: `navigate to ${action.url} already failed twice; banned, finish from page evidence or choose another road` })
+      continue
+    }
     if (['click', 'type', 'select'].includes(action.action) && banned().includes(`${action.action}:${action.index}`)) {
       history.push({ action: action.action, label: element?.name, verified: false, note: `element ${action.index} already failed twice for ${action.action}; banned, choose another` })
       continue
@@ -859,6 +863,13 @@ export async function runAgentLoop({
     if (!verified && ['click', 'type', 'select'].includes(action.action)) {
       const key = `${action.action}:${action.index}`
       failures.set(key, (failures.get(key) || 0) + 1)
+    }
+    if (!verified && action.action === 'navigate') {
+      const key = `navigate:${action.url || ''}`
+      failures.set(key, (failures.get(key) || 0) + 1)
+    }
+    if (action.action === 'navigate' && failures.get(`navigate:${action.url || ''}`) >= 2) {
+      history.push({ action: 'navigate', verified: false, note: 'same URL already failed twice; banned, finish from page evidence or choose another road' })
     }
     history.push({ action: action.action, label: element?.name, verified, note: verified ? '' : 'no visible change' })
     recipeSteps.push({

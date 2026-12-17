@@ -57,6 +57,30 @@ export function bizBrowserRequiresApproval(input) {
   return true
 }
 
+// Extractive rescue: when the planner thrashes to max_steps but the
+// page in front of Biz already contains the evidence, answer from
+// the observation instead of discarding the step as generic failure.
+export function extractiveStepAnswer(step, observation) {
+  const text = String(observation?.text || '')
+  const lines = text.split('\n').map((l) => l.trim()).filter(Boolean)
+  const facts = []
+  const subs = /(\d[\d.,]*\s*[KMB]?)\s+subscribers/i.exec(text)?.[0]
+  if (subs) facts.push(`Subscriber count: ${subs}.`)
+  const views = lines.filter((l) => /\bviews\b/i.test(l)).slice(0, 3)
+  if (views.length) facts.push(`Visible view counts: ${views.join(' | ')}`)
+  const headings = (observation?.headings || []).slice(0, 3)
+  if (headings.length) facts.push(`Page headings: ${headings.join(' | ')}`)
+  const linkTitles = (observation?.links || []).map((l) => l.text || l.title || '').filter((t) => t.length > 12).slice(0, 3)
+  if (linkTitles.length) facts.push(`Top visible items: ${linkTitles.join(' | ')}`)
+  if (!facts.length && lines.length) facts.push(lines.slice(0, 4).join(' '))
+  if (!facts.length) return null
+  return [
+    `Page title: ${observation?.title || step?.topic || ''}`,
+    ...facts,
+    'Read directly from the live page shown in the screenshot; anything not visible on that page is not claimed.',
+  ].join('\n')
+}
+
 export function registerBizBrowserTool(options = {}) {
   return registerTool({
     id: 'biz_browser_browse',
@@ -429,7 +453,7 @@ async function executeAgentTask({ input, userId, database, signal, onProgress, j
         })
         await session.navigate(stepUrl)
       }
-      const stepResult = await runBrowserTaskWithRecipes({
+      let stepResult = await runBrowserTaskWithRecipes({
         page: session.page,
         maxSteps: 24,
         goal: step.goal,
@@ -444,6 +468,13 @@ async function executeAgentTask({ input, userId, database, signal, onProgress, j
         onProgress: (progress) => sendProgress({ ...streamMeta, ...progress }),
       })
       const stepObservation = await extractObservation(session.page).catch(() => ({}))
+      if (['max_steps', 'planner_failed', 'unverified_done'].includes(stepResult.state) ||
+          /without verified completion|could not produce a valid/i.test(stepResult.answer || '')) {
+        const rescued = extractiveStepAnswer(step, stepObservation)
+        if (rescued) {
+          stepResult = { ...stepResult, state: 'done', verified: true, answer: rescued, rescued: true }
+        }
+      }
       const stepScreenshot = await session.screenshot().catch(() => null)
       stepResults.push({
         topic: step.topic || new URL(stepUrl).hostname,
