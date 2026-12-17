@@ -482,6 +482,8 @@ async function executeAgentTask({ input, userId, database, signal, onProgress, j
         showCursor: showBizCursor,
         onProgress: (progress) => {
           if (progress?.message) stepEvidence.push(String(progress.message))
+          if (progress?.current_action) stepEvidence.push(String(progress.current_action))
+          if (progress?.current_title) stepEvidence.push(String(progress.current_title))
           return sendProgress({ ...streamMeta, ...progress })
         },
       })
@@ -495,7 +497,13 @@ async function executeAgentTask({ input, userId, database, signal, onProgress, j
       }
       // Preserve facts seen live mid-step (e.g. "3K subscribers" on the
       // channel card) even when the final page no longer shows them.
-      const evidenceText = stepEvidence.join('\n')
+      const evidenceText = [
+        ...stepEvidence,
+        stepObservation.text || '',
+        ...(stepObservation.headings || []),
+        ...(stepObservation.links || []).map((link) => link.text || link.title || ''),
+        ...(stepObservation.elements || []).map((element) => element.name || ''),
+      ].join('\n')
       const seenSubs = /(\d[\d.,]*\s*[KMB]?)\s+subscribers/i.exec(evidenceText)?.[0]
       if (seenSubs && /subscriber/i.test(step.goal || '') &&
           !new RegExp(seenSubs.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i').test(stepResult.answer || '')) {
