@@ -38,9 +38,15 @@ async function extract(page, kind, arg = {}) {
     if (k === 'youtubePopular') {
       const chips = [...document.querySelectorAll('yt-chip-cloud-chip-renderer, button, [role="tab"]')]
       const popular = chips.find((el) => /^popular$/i.test(text(el)))
+      const holder = popular?.closest('yt-chip-cloud-chip-renderer') || popular
       const selected = Boolean(popular && (popular.hasAttribute('selected') ||
+        holder?.hasAttribute('selected') ||
         popular.getAttribute('aria-selected') === 'true' ||
-        popular.classList.contains('iron-selected') ||
+        holder?.getAttribute('aria-selected') === 'true' ||
+        popular.getAttribute('aria-pressed') === 'true' ||
+        holder?.getAttribute('aria-pressed') === 'true' ||
+        popular.className.includes('selected') ||
+        holder?.className.includes('selected') ||
         popular.closest('[selected]')))
       const videos = [...document.querySelectorAll('ytd-rich-item-renderer, ytd-grid-video-renderer, ytd-video-renderer')]
       const first = videos.map((el) => ({
@@ -54,6 +60,12 @@ async function extract(page, kind, arg = {}) {
         views: /([\d.,]+\s*[KMB]?\s+views)/i.exec(`${first?.meta || ''} ${first?.all || ''}`)?.[1] || '',
         text: document.body?.innerText || '',
       }
+    }
+    if (k === 'clickPopular') {
+      const chip = [...document.querySelectorAll('yt-chip-cloud-chip-renderer, button, [role="tab"]')]
+        .find((el) => /^popular$/i.test(text(el)))
+      if (chip) { chip.scrollIntoView({ block: 'center' }); chip.click() }
+      return { clicked: Boolean(chip), url: location.href }
     }
     if (k === 'wikiSection') {
       const wanted = String(a.section || '').toLowerCase()
@@ -117,12 +129,23 @@ export async function runDeterministicStep({ step, session, onProgress = async (
         /^https:\/\/www\.youtube\.com\/(@[^/?#]+|channel\/[^/?#]+)\/?$/.test(l.href))
       const channel = channels.find((l) => norm(`${l.text} ${l.href}`).includes(norm(plan.term))) || channels[0]
       if (!channel) return partial(`YouTube search for ${plan.term} showed no channel link to open; no subscriber or most-viewed claim is made.`, steps)
-      const channelPage = await go(channel.href, `Opening the ${plan.term} channel`)
-      const subs = /(\d[\d.,]*\s*[KMB]?)\s+subscribers/i.exec(channelPage.text || '')?.[0]
+      let channelPage = await go(channel.href, `Opening the ${plan.term} channel`)
+      let subs = /(\d[\d.,]*\s*[KMB]?)\s+subscribers/i.exec(channelPage.text || '')?.[0]
+      for (let attempt = 0; !subs && attempt < 4; attempt += 1) {
+        await session.page.waitForTimeout?.(1500).catch(() => {})
+        channelPage = await extract(session.page, 'page').catch(() => channelPage)
+        subs = /(\d[\d.,]*\s*[KMB]?)\s+subscribers/i.exec(channelPage.text || '')?.[0]
+      }
       const base = new URL(channel.href).pathname.replace(/\/$/, '')
       const popularUrl = `https://www.youtube.com${base}/videos?view=0&sort=p&flow=grid`
       await go(popularUrl, 'Opening Videos sorted by Popular')
-      const popular = await extract(session.page, 'youtubePopular')
+      await extract(session.page, 'clickPopular').catch(() => {})
+      await session.page.waitForTimeout?.(2000).catch(() => {})
+      let popular = await extract(session.page, 'youtubePopular')
+      for (let attempt = 0; (!popular.firstTitle || !popular.views) && attempt < 3; attempt += 1) {
+        await session.page.waitForTimeout?.(1500).catch(() => {})
+        popular = await extract(session.page, 'youtubePopular')
+      }
       const sortVerified = popular.selected || /[?&]sort=p(?:&|$)/.test(popular.url || '')
       if (!subs || !sortVerified || !popular.firstTitle || !popular.views) {
         return partial([
