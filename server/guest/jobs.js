@@ -113,8 +113,15 @@ export async function failGuestJob({ jobId, workerId, error, database = pool }) 
          lease_owner = NULL, lease_expires_at = NULL, heartbeat_at = NULL,
          completed_at = now(), updated_at = now()
      WHERE id = $1 AND lease_owner = $2 AND status = 'running'`,
-    [jobId, workerId, JSON.stringify({ message }),
-      JSON.stringify({ stage: 'failed', message })],
+    [jobId, workerId, JSON.stringify({
+        message, retryable: error?.retryable !== false,
+        next: 'Tap Retry to run it again.',
+        ...(error?.partial ? { partial: error.partial } : {}),
+      }),
+      JSON.stringify({
+        stage: 'failed', message, retryable: true,
+        ...(error?.partial ? { partial: error.partial } : {}),
+      })],
   )
   return rowCount > 0
 }

@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { randomBytes } from 'node:crypto'
 import { encryptLinkedInToken } from './crypto.js'
-import { createLinkedInPost, replyToLinkedInComment, scheduleLinkedInPosts, validatePostSchedule } from './service.js'
+import { cancelScheduledLinkedInPosts, createLinkedInPost, listScheduledLinkedInPosts, replyToLinkedInComment, scheduleLinkedInPosts, validatePostSchedule } from './service.js'
 
 const userId = 'linkedin-test-user'
 const encryptionKey = randomBytes(32).toString('base64')
@@ -285,4 +285,34 @@ test('LinkedIn 7-day different-text schedules accept seven distinct texts', () =
   })
   assert.equal(normalized.texts.length, 7)
   assert.equal(new Set(normalized.texts).size, 7)
+})
+
+test('scheduled posts list and cancel pending only', async () => {
+  const rows = [
+    { id: 'post-1', batch_id: 'batch-1', post_text: 'One', scheduled_for: '2026-12-18T08:00:00Z', timezone: 'Africa/Lagos', status: 'pending', post_id: null, error_message: null, attempts: 0 },
+    { id: 'post-2', batch_id: 'batch-1', post_text: 'Two', scheduled_for: '2026-12-19T08:00:00Z', timezone: 'Africa/Lagos', status: 'published', post_id: 'urn:li:share:1', error_message: null, attempts: 1 },
+  ]
+  const database = {
+    async query(sql, values = []) {
+      if (sql.includes('FROM scheduled_linkedin_posts')) return { rows, rowCount: rows.length }
+      if (sql.includes("SET status = 'cancelled'")) {
+        assert.match(sql, /status = 'pending'/)
+        const matched = rows.filter((row) => row.status === 'pending' &&
+          (!values[1] || row.id === values[1]) && (!values[2] || row.batch_id === values[2]))
+        matched.forEach((row) => { row.status = 'cancelled' })
+        return { rows: matched.map((row) => ({ id: row.id, batch_id: row.batch_id, scheduled_for: row.scheduled_for })), rowCount: matched.length }
+      }
+      assert.fail(`Unexpected query: ${sql}`)
+    },
+  }
+  const listed = await listScheduledLinkedInPosts({ userId: 'user-1', database })
+  assert.equal(listed.length, 2)
+  assert.equal(listed[0].cancellable, true)
+  assert.equal(listed[1].cancellable, false)
+  const cancelled = await cancelScheduledLinkedInPosts({ userId: 'user-1', batchId: 'batch-1', database })
+  assert.equal(cancelled.cancelled, 1)
+  assert.equal(rows[1].status, 'published')
+  await assert.rejects(
+    cancelScheduledLinkedInPosts({ userId: 'user-1', postId: 'post-2', database }),
+    /No pending scheduled post matched/)
 })

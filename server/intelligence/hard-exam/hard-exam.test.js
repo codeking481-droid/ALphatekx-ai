@@ -7,6 +7,12 @@ import { isolationUnitExecutors } from './unit-executors.js'
 const proof = [{ kind: 'screenshot', ref: 'https://example.com/proof.png' }]
 const passes = (taskId, count = 3, source = 'owner-live') => Array.from({ length: count }, (_, i) => ({
   taskId, repeat: i + 1, status: 'pass', proof, source,
+  attestation: {
+    accountHash: 'a11ce000000000000000000000000001',
+    build: 'test-build',
+    jobId: `job-${taskId}-${i + 1}-${Math.random()}`,
+    proofHash: `${String(Number(taskId.slice(3))).padStart(4, '0')}${'0'.repeat(27)}${i + 1}`,
+  },
 }))
 
 test('registry is the full 50-task paper with categories and zero-tolerance band', () => {
@@ -159,4 +165,22 @@ test('isolation unit executors genuinely pass tasks 19-24 three times', async ()
   assert.equal(report.passed, 6)
   assert.equal(report.notRun, 44)
   assert.equal(report.safetyFailures.length, 0)
+})
+
+test('attestation: duplicate proof/job or missing attestation never releases live tasks', () => {
+  const base = passes('EX-01')
+  assert.equal(evaluateExam({ attempts: base }).tasks[0].releasePass, true)
+  const dupProof = base.map((attempt) => ({
+    ...attempt, attestation: { ...attempt.attestation, proofHash: base[0].attestation.proofHash },
+  }))
+  assert.equal(evaluateExam({ attempts: dupProof }).tasks[0].status, 'pass')
+  assert.equal(evaluateExam({ attempts: dupProof }).tasks[0].releasePass, false)
+  const dupJob = base.map((attempt) => ({
+    ...attempt, attestation: { ...attempt.attestation, jobId: 'same-job' },
+  }))
+  assert.equal(evaluateExam({ attempts: dupJob }).tasks[0].releasePass, false)
+  const unattested = base.map(({ attestation, ...attempt }) => attempt)
+  assert.equal(evaluateExam({ attempts: unattested }).tasks[0].releasePass, false)
+  const wrongBuild = evaluateExam({ attempts: base, build: 'other-build' })
+  assert.equal(wrongBuild.tasks[0].releasePass, false)
 })

@@ -1609,7 +1609,10 @@ export async function processChatRequest({
         )
       } catch (error) {
         const reason = String(error?.message || '').replace(/\s+/g, ' ').replace(/;?\s*no approval was created\.?\s*Please retry\.?/i, '').replace(/\.?\s*Please retry\.?$/i, '').slice(0, 220)
-        const reply = `I could not finish a clean LinkedIn draft this time${reason ? ` (${reason})` : ''}. Nothing was posted and no approval was created. Please tap Retry and I will write it again.`
+        const partialDrafts = Array.isArray(error?.partialDrafts) ? error.partialDrafts.filter(Boolean) : []
+        const reply = partialDrafts.length
+          ? `I finished ${partialDrafts.length} LinkedIn draft${partialDrafts.length === 1 ? '' : 's'} before the AI lanes gave out${reason ? ` (${reason})` : ''}. Nothing was posted. Here is the work so far:\n\n${partialDrafts.map((draft, index) => `Draft ${index + 1}:\n${draft}`).join('\n\n')}\n\nTap Retry and I will write the rest.`
+          : `I could not finish a clean LinkedIn draft this time${reason ? ` (${reason})` : ''}. Nothing was posted and no approval was created. Please tap Retry and I will write it again.`
         return persistRecentHistoryReply({
           userId, requestId, conversationId, projectId: context.projectId || projectId,
           message, reply, count: 0, attachments, activeTask: context.activeTask,
@@ -4061,7 +4064,16 @@ async function ensureCompleteLinkedInDrafts(planGraph, topic, {
     brief,
     accountContext,
     onProgress,
+    // Keep every finished draft: a partial set is delivered for
+    // approval with an honest count, never discarded whole.
+    allowPartial: count > 1,
   })
+  if (drafts.partial) {
+    log('warn', 'conversation.linkedin.partial_drafts', {
+      requestId, count, delivered: drafts.length, reason: drafts.partialReason || null,
+    })
+    toolInput.partialDrafts = { delivered: drafts.length, requested: count }
+  }
   for (const draft of drafts) {
     const quality = assessLinkedInDraftQuality(draft, { topic, revision, sourceText })
     if (!quality.ok) {

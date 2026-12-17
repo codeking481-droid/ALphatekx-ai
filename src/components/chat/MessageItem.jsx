@@ -5,6 +5,7 @@ import InlineApprovalCard from "@/components/chat/InlineApprovalCard";
 import { BizBrowserScreenshot } from "./LiveVideo.js";
 import { displayContent, getImageArtifacts, getMotionGraphicId, getVerifiedMediaArtifacts, stripArtifactLines } from "./media-artifact.js";
 import { parseWeekPlan } from "@/lib/week-plan";
+import { isRetryableReply } from "@/api/client.js";
 
 function AttachmentChip({ file }) {
   return (
@@ -150,7 +151,7 @@ export default function MessageItem({ message, onApprovalDecision, onApprovalEdi
             </div>
           </div>
         ))}
-        {!isUser && /AI service unavailable|Image generation is unavailable|Motion generation is unavailable/i.test(content) && onRetry && (
+        {!isUser && (message.failed || isRetryableReply(content)) && onRetry && (
           <button
             type="button"
             onClick={() => onRetry(message.id)}

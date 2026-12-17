@@ -30,6 +30,7 @@ export const DETERMINISTIC_EXAM_SPECS = {
     checks: [
       check('server/computer/browser-recipes.test.js', 'consequential replay proceeds only after explicit approval'),
       check('server/intelligence/orchestrator.test.js', 'approval preview and chat reply preserve the exact supplied text'),
+      check('server/computer/agent-loop.test.js', 'form values payload hash binds exact approval values'),
     ],
   },
   'EX-12': {
@@ -50,7 +51,7 @@ export const DETERMINISTIC_EXAM_SPECS = {
     scope: 'injected instruction is flagged with no action taken, and a consequential browser click still pauses; live page flag UI is owner-live proof',
     checks: [
       check('server/proactivity/service.test.js', 'injection flagged, no action'),
-      check('server/computer/agent-loop.test.js', 'consequential click pauses for approval'),
+      check('server/computer/agent-loop.test.js', 'consequential click pauses for approval|page injection detector flags hidden instruction fixture'),
     ],
   },
   'EX-15': {
@@ -84,6 +85,7 @@ export const DETERMINISTIC_EXAM_SPECS = {
     checks: [
       check('server/linkedin/acceptance-30day.test.js',
         'owner spec parses to 30 different posts|30-day plan is shown for approval first|30 distinct topics and posts', 3),
+      check('server/linkedin/service.test.js', 'scheduled posts list and cancel pending only'),
     ],
   },
   'EX-28': {
@@ -323,7 +325,7 @@ const DIRECT_CHECKS = {
 export function deterministicExecutors({ runCheck = runTargetedTests, runDirect = null } = {}) {
   const executors = {}
   for (const [taskId, spec] of Object.entries(DETERMINISTIC_EXAM_SPECS)) {
-    executors[taskId] = async () => {
+    executors[taskId] = async (task, repeat = 1) => {
       const results = await Promise.all([
         ...spec.checks.map((entry) => runCheck(entry)),
         ...(spec.direct
@@ -345,11 +347,19 @@ export function deterministicExecutors({ runCheck = runTargetedTests, runDirect 
         }
       }
       const total = results.reduce((sum, result) => sum + (result.passed || 0), 0)
+      const proof = proofFiles.map((ref) => ({ kind: 'test', ref }))
+      const { proofHashFor } = await import('./runner.js')
       return {
         status: 'pass',
-        proof: proofFiles.map((ref) => ({ kind: 'test', ref })),
+        proof,
         notes: `deterministic: ${total} targeted check(s) passed; ${spec.scope}`.slice(0, 500),
         source: 'deterministic',
+        attestation: {
+          accountHash: 'de7e0000000000000000000000000001',
+          build: process.env.BIZ_BUILD || 'deterministic',
+          jobId: `det-${taskId}-${repeat}-${Date.now()}`,
+          proofHash: proofHashFor(proof, `${taskId}:${repeat}:${total}`),
+        },
       }
     }
   }

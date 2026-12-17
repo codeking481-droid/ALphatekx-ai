@@ -1,7 +1,9 @@
 // Workflow service: versioned storage, runs, per-step proof, triggers,
 // replay, stop/redirect, approval resume, stale-run recovery.
 // Existing automations are untouched; this is additive.
-import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
+import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
+
+export const WORKFLOW_LEASE_MS = 60_000
 import { pool } from '../db/pool.js'
 import { log } from '../observability/logger.js'
 import { getTool, registerTool } from '../tools/registry.js'
@@ -411,12 +413,36 @@ export async function executeWorkflowRun({
     }
   }
 
-  await database.query(
-    `UPDATE workflow_runs SET status='running', started_at=COALESCE(started_at, now()), updated_at=now()
-     WHERE id=$1 AND user_id=$2`,
-    [runId, userId],
+  // Lease claim: exactly one executor per run. A second caller (HTTP
+  // resume racing the worker, duplicate webhook) sees the live lease
+  // and returns the in-flight run instead of double-executing steps.
+  const leaseOwner = `wf-${randomUUID()}`
+  const claimed = await database.query(
+    `UPDATE workflow_runs
+     SET status='running', started_at=COALESCE(started_at, now()), updated_at=now(),
+         lease_owner=$3, lease_expires_at=now() + ($4 * interval '1 millisecond'), heartbeat_at=now()
+     WHERE id=$1 AND user_id=$2
+       AND (status IN ('queued', 'awaiting_approval', 'failed', 'uncertain', 'dead_letter')
+            OR lease_expires_at IS NULL OR lease_expires_at <= now())
+     RETURNING id`,
+    [runId, userId, leaseOwner, WORKFLOW_LEASE_MS],
   )
-  const result = await executeWorkflowGraph({
+  if (!claimed.rowCount) {
+    log('warn', 'workflow.run.lease_held', { runId, userId })
+    return { ...(await getWorkflowRun({ userId, runId, database })), leaseHeld: true }
+  }
+  const heartbeat = setInterval(() => {
+    database.query(
+      `UPDATE workflow_runs
+       SET lease_expires_at=now() + ($3 * interval '1 millisecond'), heartbeat_at=now(), updated_at=now()
+       WHERE id=$1 AND user_id=$2 AND lease_owner=$4 AND status='running'`,
+      [runId, userId, WORKFLOW_LEASE_MS, leaseOwner],
+    ).catch(() => {})
+  }, WORKFLOW_LEASE_MS / 3)
+  heartbeat.unref?.()
+  let result
+  try {
+    result = await executeWorkflowGraph({
     graph,
     triggerInput: run.trigger_input || {},
     dryRun: run.dry_run === true,
@@ -430,7 +456,10 @@ export async function executeWorkflowRun({
       )
       return rows[0]?.control || {}
     },
-  })
+    })
+  } finally {
+    clearInterval(heartbeat)
+  }
   await finishRunRow(database, runId, userId, result.status,
     result.steps.find((s) => s.error)?.error || null)
   log('info', 'workflow.run.finished', { runId, userId, status: result.status })
@@ -439,7 +468,7 @@ export async function executeWorkflowRun({
 
 async function finishRunRow(database, runId, userId, status, error) {
   await database.query(
-    `UPDATE workflow_runs SET status=$3, error=$4,
+    `UPDATE workflow_runs SET status=$3, error=$4, lease_owner=NULL, lease_expires_at=NULL,
        completed_at=CASE WHEN $3 IN ('completed','dry_run','failed','cancelled','uncertain','dead_letter')
                          THEN now() ELSE completed_at END,
        updated_at=now()
@@ -462,6 +491,50 @@ export async function runWorkflowNow({
   })
   if (duplicate) return { ...(await getWorkflowRun({ userId, runId: run.id, database })), duplicate: true }
   return executeWorkflowRun({ userId, runId: run.id, database, dispatchTool, toolLookup })
+}
+
+// Async entry: create the run queued and return immediately (202).
+// The worker drains queued runs under lease; HTTP never blocks on a
+// multi-step graph again.
+export async function queueWorkflowNow({
+  userId, workflowId, triggerInput = {}, idempotencyKey = null, dryRun = false,
+  database = pool, toolLookup = getTool,
+}) {
+  const workflow = await getWorkflow({ userId, workflowId, database, toolLookup })
+  if (!workflow) throw notFound()
+  if (!dryRun && (workflow.status !== 'active' || workflow.version?.approvalStatus !== 'approved')) {
+    throw bad('Approve the exact graph and activate the workflow before a real run. Dry-run is available now.', 409)
+  }
+  const { run, duplicate } = await createWorkflowRun({
+    userId, workflow, triggerKind: dryRun ? 'dry_run' : 'manual',
+    triggerInput, idempotencyKey, dryRun, database,
+  })
+  const current = await getWorkflowRun({ userId, runId: run.id, database })
+  return { ...current, duplicate, queued: current.status === 'queued' }
+}
+
+export async function processQueuedWorkflowRuns({
+  database = pool, dispatchTool = null, toolLookup = getTool, wrapUser = null, limit = 10,
+} = {}) {
+  const { rows } = await database.query(
+    `SELECT id, user_id FROM workflow_runs
+     WHERE status='queued' ORDER BY created_at LIMIT $1`,
+    [limit],
+  )
+  const results = []
+  for (const row of rows) {
+    const runOne = () => executeWorkflowRun({
+      userId: row.user_id, runId: row.id, database, dispatchTool, toolLookup,
+    })
+    try {
+      const finished = wrapUser ? await wrapUser(row.user_id, runOne) : await runOne()
+      results.push({ id: row.id, status: finished.status })
+    } catch (error) {
+      log('error', 'workflow.queued.failed', { runId: row.id, message: error.message })
+      results.push({ id: row.id, status: 'failed', error: error.message })
+    }
+  }
+  return results
 }
 
 export async function replayWorkflowRun({
@@ -558,10 +631,8 @@ export async function handleWorkflowWebhook({
   if (duplicate) {
     return { accepted: true, duplicate: true, runId: run.id, status: run.status }
   }
-  const finished = await executeWorkflowRun({
-    userId: row.user_id, runId: run.id, database, dispatchTool, toolLookup,
-  })
-  return { accepted: true, duplicate: false, runId: run.id, status: finished.status }
+  // Async: webhook returns fast; worker executes under lease.
+  return { accepted: true, duplicate: false, runId: run.id, status: 'queued' }
 }
 
 export async function processDueWorkflows({
@@ -621,7 +692,7 @@ export async function recoverWorkflowRuns({
   const { rows } = await database.query(
     `SELECT id, user_id, status FROM workflow_runs
      WHERE status IN ('queued','awaiting_approval')
-        OR (status='running' AND updated_at < $1)
+        OR (status='running' AND (updated_at < $1 OR lease_expires_at IS NULL OR lease_expires_at <= now()))
      ORDER BY updated_at LIMIT 20`,
     [staleBefore],
   )

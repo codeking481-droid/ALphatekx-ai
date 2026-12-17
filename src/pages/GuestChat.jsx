@@ -10,7 +10,7 @@ import {
   Linkedin,
   LoaderCircle,
 } from 'lucide-react'
-import { api } from '@/api/client'
+import { api, boundedPoll } from '@/api/client'
 import Brand from '@/components/Brand'
 import { TypingIndicator } from '@/components/chat/JobProgress'
 import BizAnimatedAvatar from '@/components/chat/BizAnimatedAvatar'
@@ -283,35 +283,37 @@ export default function GuestChat() {
     pollRef.current = controller
     setBusy(true)
     try {
-      for (;;) {
-        const job = await api.guest.job(jobId, sessionRef.current.token, controller.signal)
-        if (job.progress?.message) setProgress(job.progress.message)
-        if (job.status === 'completed') {
-          setMessages((current) => current.map((item) =>
-            item.id === assistantId
-              ? { ...item, content: job.result?.reply || '', results: job.result?.results, loading: false }
-              : item))
-          saveSession({ pending: null })
-          if (document.visibilityState === 'hidden' && globalThis.Notification?.permission === 'granted') {
-            try { new Notification('Biz finished', { body: 'Your guest task is ready.' }) } catch {}
-          }
-          return
+      const job = await boundedPoll({
+        signal: controller.signal,
+        intervalMs: 2000,
+        fetchOnce: () => api.guest.job(jobId, sessionRef.current.token, controller.signal),
+        isTerminal: (value) => ['completed', 'failed', 'cancelled'].includes(value.status),
+        onUpdate: (value) => { if (value?.progress?.message) setProgress(value.progress.message) },
+      })
+      if (job.status === 'completed') {
+        setMessages((current) => current.map((item) =>
+          item.id === assistantId
+            ? { ...item, content: job.result?.reply || '', results: job.result?.results, loading: false }
+            : item))
+        saveSession({ pending: null })
+        if (document.visibilityState === 'hidden' && globalThis.Notification?.permission === 'granted') {
+          try { new Notification('Biz finished', { body: 'Your guest task is ready.' }) } catch {}
         }
-        if (job.status === 'failed' || job.status === 'cancelled') {
-          setMessages((current) => current.map((item) =>
-            item.id === assistantId
-              ? { ...item, content: job.error?.message || 'Guest task failed.', loading: false, failed: true }
-              : item))
-          saveSession({ pending: null })
-          return
-        }
-        await new Promise((resolve) => setTimeout(resolve, 2000))
-        if (controller.signal.aborted) return
+        return
       }
+      setMessages((current) => current.map((item) =>
+        item.id === assistantId
+          ? { ...item, content: `${job.error?.message || 'Guest task failed.'} Tap Retry to send it again.`, loading: false, failed: true, retryJobId: jobId }
+          : item))
+      saveSession({ pending: null })
     } catch (error) {
       if (error.name === 'AbortError') return
-      // Keep pending saved: returning to the page resumes polling.
-      setProgress('Connection lost — Biz is still working. Reopen this page to see the result.')
+      // Bounded poll gave up checking, not the task: keep pending saved
+      // and offer Retry (re-checks the same job, never resubmits).
+      setMessages((current) => current.map((item) =>
+        item.id === assistantId
+          ? { ...item, content: error.message, loading: false, failed: true, retryJobId: jobId }
+          : item))
     } finally {
       if (pollRef.current === controller) pollRef.current = null
       setBusy(false)
@@ -427,6 +429,13 @@ export default function GuestChat() {
                             <ReactMarkdown>{message.content}</ReactMarkdown>
                           </div>
                           <ResultCards results={message.results} />
+                          {message.failed && message.retryJobId && !busy && (
+                            <button type="button" className="mt-2 rounded-lg border border-border/70 px-2.5 py-1.5 text-xs text-muted-foreground hover:bg-accent"
+                              onClick={() => {
+                                setMessages((current) => current.map((item) => item.id === message.id ? { ...item, content: '', loading: true, failed: false } : item))
+                                void pollGuestJob(message.retryJobId, message.id)
+                              }}>Retry</button>
+                          )}
                         </>
                       )}
                     </div>

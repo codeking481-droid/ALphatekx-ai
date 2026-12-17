@@ -131,7 +131,11 @@ export async function setJobProgress({ jobId, workerId, progress, database = poo
   )
 }
 
-export async function failJob({ jobId, workerId, error, database = pool }) {
+export async function failJob({ jobId, workerId, error, partial = null, database = pool }) {
+  // Checkpoint: the last progress + any partial work survive the
+  // failure instead of being overwritten by a bare failed stage.
+  const checkpoint = partial ?? error?.partial ?? null
+  const partialDrafts = Array.isArray(error?.partialDrafts) ? error.partialDrafts : null
   const { rowCount } = await database.query(
     `UPDATE jobs
      SET status = 'failed', error = $3::jsonb,
@@ -142,8 +146,18 @@ export async function failJob({ jobId, workerId, error, database = pool }) {
     [
       jobId,
       workerId,
-      JSON.stringify({ message: safeErrorMessage(error) }),
-      JSON.stringify({ stage: 'failed', message: safeErrorMessage(error) }),
+      JSON.stringify({
+        message: safeErrorMessage(error),
+        retryable: error?.retryable !== false,
+        next: 'Tap Retry — Biz resumes from the checkpoint below instead of starting blind.',
+        ...(partialDrafts?.length ? { partialDrafts } : {}),
+      }),
+      JSON.stringify({
+        stage: 'failed', message: safeErrorMessage(error),
+        retryable: true,
+        ...(checkpoint ? { partial: checkpoint } : {}),
+        ...(partialDrafts?.length ? { partialDrafts } : {}),
+      }),
     ],
   )
   if (rowCount) {

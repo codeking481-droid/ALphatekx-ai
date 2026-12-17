@@ -11,7 +11,7 @@ import { registerGmailTools } from './tools/gmail.js'
 import { registerSheetsTools } from './tools/sheets.js'
 import { registerCalendarTools } from './tools/calendar.js'
 import { processDueAutomations } from './automations/service.js'
-import { registerWorkflowTool, processDueWorkflows, recoverWorkflowRuns } from './workflows/service.js'
+import { registerWorkflowTool, processDueWorkflows, processQueuedWorkflowRuns, recoverWorkflowRuns } from './workflows/service.js'
 import { registerFileTools } from './tools/file-tools.js'
 import { registerMotionGraphicsTool } from './tools/motion-graphics.js'
 import { registerMorningBriefTool } from './briefing/service.js'
@@ -125,10 +125,11 @@ const processWorkflows = async () => {
   workflowsBusy = true
   try {
     const wrapUser = (userId, operation) => withUserMcpTools({ userId, database: pool }, operation)
+    const queued = await processQueuedWorkflowRuns({ database: pool, wrapUser })
     const due = await processDueWorkflows({ database: pool, wrapUser })
     const recovered = await recoverWorkflowRuns({ database: pool, wrapUser })
-    if (due.length || recovered.length) {
-      log('info', 'workflows.processed', { due: due.length, recovered: recovered.length })
+    if (queued.length || due.length || recovered.length) {
+      log('info', 'workflows.processed', { queued: queued.length, due: due.length, recovered: recovered.length })
     }
   } catch (error) {
     log('error', 'workflows.failed', { message: error.message })
@@ -161,6 +162,14 @@ const processStaleRecovery = async () => {
     const recovered = await recoverStaleJobs({ database: pool })
     if (recovered.cancelled || recovered.requeued || recovered.failed) {
       log('info', 'job.recovery.completed', recovered)
+    }
+    const guestRecovered = await recoverStaleGuestJobs({ database: pool })
+    if (guestRecovered.requeued || guestRecovered.failed) {
+      log('info', 'guest.job.recovery.completed', guestRecovered)
+    }
+    const executionsRecovered = await recoverStaleExecutions({ database: pool })
+    if (executionsRecovered.uncertainTools || executionsRecovered.interruptedAgents || executionsRecovered.uncertainAgents) {
+      log('info', 'execution.recovery.completed', executionsRecovered)
     }
   } catch (error) {
     log('error', 'job.recovery.failed', { error: { name: error.name, message: error.message } })

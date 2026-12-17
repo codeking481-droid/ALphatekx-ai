@@ -795,3 +795,38 @@ test('free-lane 429 backs off and retries instead of circuit poisoning', async (
   assert.equal(result.result.text, 'recovered')
   assert.equal(call, 2)
 })
+
+test('fault injection: empty provider response advances to next lane, never a blank success', async () => {
+  const registry = mockRegistry([
+    mockProvider('requesty', 'Requesty', async () => ({ text: '   ', toolCalls: [] })),
+    mockProvider('groq', 'Groq', async () => ({ text: 'real answer', toolCalls: [] })),
+  ])
+  const outcome = await invokeFallbackChain(registry, registry.get('requesty'),
+    [{ role: 'user', content: 'Explain gravity simply please' }], { deadlineMs: 10_000 })
+  assert.equal(outcome.result.text, 'real answer')
+  assert.ok(outcome.fallbackTrace.some((item) => item.code === 'empty_response'))
+})
+
+test('fault injection: global provider budget caps in-flight attempts across chains', async () => {
+  const { globalProviderBudgetSnapshot, GLOBAL_PROVIDER_BUDGET } = await import('./fallback-chain.js')
+  let releaseAll
+  const gate = new Promise((resolve) => { releaseAll = resolve })
+  let started = 0
+  const lanes = ['requesty', 'groq', 'openrouter', 'gemini', 'ollama', 'worker1', 'worker2']
+  const chains = Array.from({ length: GLOBAL_PROVIDER_BUDGET + 3 }, (_, index) => {
+    const lane = lanes[index]
+    const registry = mockRegistry([
+      mockProvider(lane, lane, async () => { started += 1; await gate; return { text: 'ok answer', toolCalls: [] } }),
+    ])
+    return invokeFallbackChain(registry, registry.get(lane),
+      [{ role: 'user', content: 'Explain gravity simply please' }], { deadlineMs: 20_000 })
+  })
+  await new Promise((resolve) => setTimeout(resolve, 150))
+  const snapshot = globalProviderBudgetSnapshot()
+  assert.ok(snapshot.inFlight <= GLOBAL_PROVIDER_BUDGET, JSON.stringify(snapshot))
+  assert.equal(started, GLOBAL_PROVIDER_BUDGET)
+  releaseAll()
+  const outcomes = await Promise.all(chains)
+  assert.ok(outcomes.every((outcome) => outcome.result.text === 'ok answer'))
+  assert.equal(globalProviderBudgetSnapshot().inFlight, 0)
+})

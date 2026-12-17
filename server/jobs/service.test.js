@@ -104,7 +104,7 @@ test('a failed scheduled chat job marks its automation run failed', async () => 
 
   assert.equal(failed, true)
   assert.match(statements[0], /progress = \$4::jsonb/)
-  assert.deepEqual(JSON.parse(parameters[0][3]), { stage: 'failed', message: 'Provider unavailable' })
+  assert.deepEqual(JSON.parse(parameters[0][3]), { stage: 'failed', message: 'Provider unavailable', retryable: true })
   assert.match(statements[1], /UPDATE automation_runs/)
   assert.match(statements[1], /automation_run_id/)
 })

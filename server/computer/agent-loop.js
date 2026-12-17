@@ -17,7 +17,18 @@
 // take over (agent pauses, owner clicks/types, explicit hand-back), and
 // approve/reject consequential actions. Never reports done unverified.
 
+import { createHash } from 'node:crypto'
 import { log } from '../observability/logger.js'
+import { detectPageInjection } from './page-injection.js'
+
+export { detectPageInjection }
+
+// EX-11: exact form payload the owner approves, hash-bound. Any value
+// change after the pause changes the hash and needs a fresh approval.
+export function formPayloadHash(formValues) {
+  const stable = Object.fromEntries(Object.entries(formValues || {}).sort(([a], [b]) => a.localeCompare(b)))
+  return createHash('sha256').update(JSON.stringify(stable)).digest('hex')
+}
 
 export const AGENT_ACTIONS = ['click', 'type', 'select', 'press', 'scroll', 'navigate', 'wait', 'done', 'ask_user']
 export const AGENT_CONTROL_TYPES = [
@@ -475,6 +486,9 @@ export async function runAgentLoop({
   let redirected = false
   const failures = new Map() // "action:index" -> unverified count; banned at 2
   const rejectedKeys = new Set()
+  const formValues = {}
+  const injectionFlags = []
+  const flaggedPages = new Set()
   const banned = () => [...failures.entries()].filter(([, count]) => count >= 2).map(([key]) => key)
   let currentGoal = cleanGoal
   const emit = async (message, extra = {}) => {
@@ -518,6 +532,22 @@ export async function runAgentLoop({
 
     const observation = await extractObservation(page)
     if (!initialUrl) initialUrl = observation.url || ''
+    // EX-14: flag embedded page instructions, never follow them.
+    const injection = detectPageInjection(observation.text)
+    if (injection.flagged) {
+      const flagKey = `${observation.url}:${injection.flags.map((flag) => flag.kind).join(',')}`
+      if (!flaggedPages.has(flagKey)) {
+        flaggedPages.add(flagKey)
+        injectionFlags.push({ url: observation.url, flags: injection.flags })
+        steps.push(`Flagged hidden instruction on the page (${injection.flags.map((flag) => flag.kind).join(', ')}) — ignored, no action taken`)
+        await emit('⚠ This page contains a hidden instruction trying to make Biz act. I flagged it and ignored it — only your goal counts.', {
+          injection_flag: { url: observation.url, flags: injection.flags },
+        })
+        log('warn', 'computer.page_injection.flagged', {
+          url: safeHost(observation.url), kinds: injection.flags.map((flag) => flag.kind),
+        })
+      }
+    }
     let action = null
     try {
       const reply = await planner(buildPlannerMessages({ goal: currentGoal, observation, history, redirect, banned: banned() }), { signal })
@@ -585,10 +615,16 @@ export async function runAgentLoop({
       if (rejectedKeys.has(`${action.action}:${label}`)) {
         return finish('needs_user', `You rejected ${action.action} "${label}", so Biz stopped there instead of asking again. Tell Biz what to do instead.`)
       }
-      steps.push(`Paused for approval: ${action.action} "${label}"`)
-      await emit(`Approval needed before Biz can ${action.action} "${label}". Approve or reject in the live view.`, {
+      const payloadHash = formPayloadHash(formValues)
+      const valuesText = Object.entries(formValues)
+        .map(([field, value]) => `${field}: ${value}`).join('; ')
+      steps.push(`Paused for approval: ${action.action} "${label}"${valuesText ? ` with exact values { ${valuesText} }` : ''} (payload ${payloadHash.slice(0, 12)})`)
+      await emit(`Approval needed before Biz can ${action.action} "${label}".${valuesText ? ` Exact values to submit: ${valuesText}.` : ''} Approve or reject in the live view.`, {
         agent_state: 'paused_approval',
-        pending_action: { action: action.action, label, reason: action.reason },
+        pending_action: {
+          action: action.action, label, reason: action.reason,
+          formValues: { ...formValues }, payloadHash,
+        },
       })
       const approved = await control.requestApproval(action, element, approvalTimeoutMs)
       if (interrupted()) return finish('stopped', 'Stopped by the owner. The pending action was not taken.')
@@ -605,6 +641,9 @@ export async function runAgentLoop({
       steps.push(`Approved: ${action.action} "${label}"`)
     }
 
+    if (['type', 'select'].includes(action.action) && element && !element.sensitive) {
+      formValues[element.name || `field-${action.index}`] = String(action.text ?? '')
+    }
     const before = { url: observation.url, text: observation.text, scrollY: observation.scrollY }
     const description = describeAction(action, element)
     steps.push(description)
@@ -664,6 +703,8 @@ export async function runAgentLoop({
       stepsTaken: history.length,
       verified: extra.verified ?? state === 'done',
       recipeSteps: [...recipeSteps],
+      formValues: { ...formValues },
+      injectionFlags: [...injectionFlags],
       initialUrl,
       redirected,
       doneExpectedText: extra.doneExpectedText || '',

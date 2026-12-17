@@ -303,6 +303,58 @@ export async function recoverStaleExecutions({ database = pool } = {}) {
   }
 }
 
+// Expired approval is not a dead end: the exact same action (same
+// fingerprint, same input) can be reissued for a fresh decision
+// window. Nothing executes on reissue; approval is still required.
+export async function reissueExpiredApproval({ userId, approvalId, database = pool }) {
+  const client = await database.connect()
+  try {
+    await client.query('BEGIN')
+    const { rows } = await client.query(
+      `SELECT a.id, a.status, a.expires_at, a.description, e.status AS tool_status,
+              e.tool_id, e.input, r.status AS agent_status
+       FROM approval_requests a
+       JOIN tool_executions e ON e.id = a.tool_execution_id
+       JOIN agent_runs r ON r.id = e.agent_run_id AND r.user_id = a.user_id
+       WHERE a.id = $1 AND a.user_id = $2
+       FOR UPDATE OF a, e, r`,
+      [approvalId, userId],
+    )
+    const approval = rows[0]
+    if (!approval) throw Object.assign(new Error('Approval request not found.'), { status: 404 })
+    const expired = approval.status === 'expired' ||
+      (approval.status === 'pending' && new Date(approval.expires_at) <= new Date())
+    if (!expired || approval.tool_status !== 'pending_approval' ||
+        !['waiting_approval', 'running'].includes(approval.agent_status)) {
+      throw Object.assign(new Error(
+        'This approval cannot be reissued — it was already decided or its task ended. Ask Biz again and a fresh approval will be created.'),
+        { status: 409 })
+    }
+    const tool = getTool(approval.tool_id)
+    const storedAction = parseApprovalDescription(approval.description)
+    if (!tool || (storedAction && storedAction.fingerprint !== getToolActionFingerprint(tool, approval.input))) {
+      throw Object.assign(new Error('The approved action changed; ask Biz again for a fresh approval.'), { status: 409 })
+    }
+    const updated = await client.query(
+      `UPDATE approval_requests
+       SET status = 'pending', decided_at = NULL, expires_at = now() + interval '30 minutes'
+       WHERE id = $1 RETURNING id, status, expires_at`,
+      [approvalId],
+    )
+    await audit({
+      userId, event: 'tool.approval.reissued', resourceType: 'approval_request',
+      resourceId: approvalId, details: { tool_id: approval.tool_id },
+    }, client)
+    await client.query('COMMIT')
+    return { ...updated.rows[0], reissued: true }
+  } catch (error) {
+    await client.query('ROLLBACK')
+    throw error
+  } finally {
+    client.release()
+  }
+}
+
 export async function decideApproval({
   userId,
   approvalId,
@@ -899,15 +951,31 @@ async function runTool(tool, {
       error.name = 'AbortError'
       throw error
     }
-    operation = Promise.resolve().then(() => tool.execute({
-      userId,
-      input,
-      signal: controller.signal,
-      executionId,
-      database,
-      jobId,
-      onProgress,
-    }))
+    // Read-only + retry-safe tools retry transient failures with
+    // backoff inside the same execution record. Consequential tools
+    // never auto-retry: a timeout there stays uncertain.
+    const maxAttempts = tool.readOnly && tool.retrySafe ? 3 : 1
+    operation = (async () => {
+      let lastError
+      for (let attemptNumber = 1; attemptNumber <= maxAttempts; attemptNumber += 1) {
+        try {
+          return await tool.execute({
+            userId, input, signal: controller.signal, executionId,
+            database, jobId, onProgress,
+          })
+        } catch (error) {
+          lastError = error
+          const transient = error?.retryable !== false && error?.uncertain !== true &&
+            (error?.status === undefined || error.status >= 500 || error.status === 429 || error.status === 408)
+          if (attemptNumber >= maxAttempts || !transient || controller.signal.aborted) throw error
+          log('warn', 'tool.execution.readonly_retry', {
+            toolId: tool.id, executionId, attempt: attemptNumber,
+          })
+          await new Promise((resolve) => setTimeout(resolve, 250 * 2 ** (attemptNumber - 1)))
+        }
+      }
+      throw lastError
+    })()
     const timeoutPromise = new Promise((resolve, reject) => {
       timeout = setTimeout(() => {
         const error = Object.assign(
@@ -959,8 +1027,9 @@ async function runTool(tool, {
     })
     return { status: 'completed', executionId, result }
   } catch (error) {
-    const uncertain = error.uncertain === true || resultReceived ||
-      ['TOOL_TIMEOUT', 'TOOL_INTERRUPTED'].includes(error.code)
+    const readOnlySafe = tool.readOnly && tool.retrySafe && !resultReceived
+    const uncertain = !readOnlySafe && (error.uncertain === true || resultReceived ||
+      ['TOOL_TIMEOUT', 'TOOL_INTERRUPTED'].includes(error.code))
     await database.query(
       'UPDATE tool_executions SET status = $2, error = $3::jsonb, completed_at = now() WHERE id = $1',
       [executionId, 'failed', JSON.stringify({ message: error.message, uncertain })],
@@ -975,7 +1044,7 @@ async function runTool(tool, {
     }
     const failure = new Error(error.message || 'Tool execution failed.', { cause: error })
     failure.toolExecution = { id: executionId, status: 'failed', uncertain }
-    failure.retryable = tool.retrySafe && !uncertain
+    failure.retryable = (tool.retrySafe || readOnlySafe) && !uncertain
     throw failure
   } finally {
     clearTimeout(timeout)

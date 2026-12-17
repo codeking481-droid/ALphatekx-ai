@@ -14,7 +14,49 @@ import {
 
 export { FALLBACK_PROVIDER_IDS, PRIMARY_PROVIDER_IDS }
 
-const MAX_RATE_LIMIT_RETRY_WAIT_MS = 15_000
+const MAX_RATE_LIMIT_RETRY_WAIT_MS = 120_000
+// Global provider budget: cap total in-flight provider attempts across
+// ALL chains/users so parallel jobs cannot burst every free lane into
+// 429 at once (per-lane gates alone still allowed 3 jobs x 7 lanes).
+export const GLOBAL_PROVIDER_BUDGET = 4
+let globalInFlight = 0
+const globalWaiters = []
+export function globalProviderBudgetSnapshot() {
+  return { limit: GLOBAL_PROVIDER_BUDGET, inFlight: globalInFlight, waiting: globalWaiters.length }
+}
+function acquireGlobalBudget(timeoutMs, signal) {
+  return new Promise((resolve) => {
+    let settled = false
+    const grant = () => {
+      if (settled) return
+      settled = true
+      globalInFlight += 1
+      resolve(() => {
+        globalInFlight -= 1
+        const next = globalWaiters.shift()
+        if (next) next()
+      })
+    }
+    if (globalInFlight < GLOBAL_PROVIDER_BUDGET && globalWaiters.length === 0) return grant()
+    const timer = setTimeout(() => {
+      if (settled) return
+      settled = true
+      const index = globalWaiters.indexOf(queuedGrant)
+      if (index >= 0) globalWaiters.splice(index, 1)
+      resolve(null)
+    }, Math.max(0, timeoutMs))
+    const queuedGrant = () => { clearTimeout(timer); grant() }
+    globalWaiters.push(queuedGrant)
+    signal?.addEventListener?.('abort', () => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      const index = globalWaiters.indexOf(queuedGrant)
+      if (index >= 0) globalWaiters.splice(index, 1)
+      resolve(null)
+    }, { once: true })
+  })
+}
 const DEFAULT_DEADLINE_MS = 60_000
 const MAX_ATTEMPT_TIMEOUT_MS = 20_000
 // Gemma reasoning lanes need a longer slice than speed lanes; a flat 20s
@@ -305,8 +347,16 @@ export async function invokeFallbackChain(registry, preferredProvider, messages,
         }
         break
       }
-      const releaseLane = await acquireLane(provider.id, Math.max(0, remaining - minRemaining), options.signal)
+      const releaseGlobal = await acquireGlobalBudget(Math.max(0, remaining - minRemaining), options.signal)
+      if (!releaseGlobal) {
+        trace.push({ name: provider.name, provider: provider.id, status: 'skipped', reason: 'global_budget_deadline' })
+        log('warn', 'ai.provider.global_budget_skip', { provider: provider.id, ...globalProviderBudgetSnapshot() })
+        break
+      }
+      const laneRelease = await acquireLane(provider.id, Math.max(0, remainingMs() - minRemaining), options.signal)
+      const releaseLane = laneRelease ? () => { laneRelease(); releaseGlobal() } : null
       if (!releaseLane) {
+        releaseGlobal()
         trace.push({ name: provider.name, provider: provider.id, status: 'skipped', reason: 'lane_queue_deadline' })
         log('warn', 'ai.provider.lane_queue_skip', { provider: provider.id, remainingMs: Math.max(0, Math.round(remainingMs())) })
         break
@@ -324,6 +374,14 @@ export async function invokeFallbackChain(registry, preferredProvider, messages,
           signal,
           capability: options.capability || 'textGeneration',
         }, attemptTimeoutMs)
+        const resultText = typeof result?.text === 'string' ? result.text : ''
+        const hasToolCalls = Array.isArray(result?.toolCalls) && result.toolCalls.length > 0
+        if (!resultText.trim() && !hasToolCalls) {
+          throw new ProviderError(`${provider.name || provider.id} returned an empty response.`, {
+            provider: provider.id, status: 503, retryable: true,
+            code: 'empty_response', upstreamStatus: 503,
+          })
+        }
         if (requiresJson) {
           try {
             JSON.parse(result.text)

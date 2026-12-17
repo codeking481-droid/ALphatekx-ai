@@ -50,6 +50,8 @@ export function createProviderHealth({ now = () => Date.now() } = {}) {
       return [...state.entries()].map(([id, item]) => ({
         provider: id,
         circuitOpen: item.openUntil > now(),
+        available: item.openUntil <= now(),
+        lastFailureAt: item.lastFailureAt,
         cooldownRemainingMs: Math.max(0, item.openUntil - now()),
         failures: item.failures,
         successes: item.successes,

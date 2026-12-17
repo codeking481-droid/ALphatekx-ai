@@ -2,7 +2,21 @@ const API_BASE_URL = import.meta.env?.PROD
   ? ''
   : (import.meta.env?.VITE_API_URL || '').replace(/\/+$/, '')
 
+// Every generic string any Biz server lane has ever emitted. The app
+// error handler says 'The server could not complete the request.' —
+// matching only one spelling let that banner through verbatim.
+export const GENERIC_SERVER_MESSAGES = new Set([
+  'The request could not be completed.',
+  'The server could not complete the request.',
+  'The guest task could not be completed.',
+  'Something went wrong.',
+  'Internal server error',
+  'Internal Server Error',
+])
 const GENERIC_SERVER_MESSAGE = 'The request could not be completed.'
+export const DEFAULT_REQUEST_TIMEOUT_MS = 30_000
+export const POLL_MAX_MS = 16 * 60_000
+export const POLL_MAX_CONSECUTIVE_FAILURES = 12
 const RETRYABLE_STATUSES = new Set([408, 425, 429, 500, 502, 503, 504, 524])
 
 // Plain-language error for the UI: what happened (reason), what Biz tried,
@@ -12,7 +26,7 @@ const RETRYABLE_STATUSES = new Set([408, 425, 429, 500, 502, 503, 504, 524])
 export function describeApiError({ status = null, serverMessage = null, code = null } = {}) {
   const cleanServerMessage = typeof serverMessage === 'string' ? serverMessage.trim() : ''
   const retryable = status === null ? true : RETRYABLE_STATUSES.has(status)
-  if (cleanServerMessage && cleanServerMessage !== GENERIC_SERVER_MESSAGE) {
+  if (cleanServerMessage && !GENERIC_SERVER_MESSAGES.has(cleanServerMessage)) {
     return { message: cleanServerMessage, code: code || (status ? `http_${status}` : 'request_failed'), retryable }
   }
   const busy = (detail) => ({
@@ -104,14 +118,91 @@ function toApiError(described, extra = {}) {
   })
 }
 
+// Bounded fetch: every API call gets a deadline (caller signal still
+// wins). A hung socket becomes a plain retryable timeout, never an
+// infinite spinner. Long work runs as durable jobs polled separately.
+export function withRequestTimeout(signal, timeoutMs = DEFAULT_REQUEST_TIMEOUT_MS) {
+  const timeoutSignal = AbortSignal.timeout(timeoutMs)
+  if (!signal) return timeoutSignal
+  if (typeof AbortSignal.any === 'function') return AbortSignal.any([signal, timeoutSignal])
+  const combined = new AbortController()
+  for (const source of [signal, timeoutSignal]) {
+    if (source.aborted) combined.abort(source.reason)
+    else source.addEventListener('abort', () => combined.abort(source.reason), { once: true })
+  }
+  return combined.signal
+}
+
+// Bounded polling: stops at a wall-clock cap or after too many
+// consecutive status failures, throwing a plain retryable error that
+// says the job is kept server-side. Never loops forever.
+/**
+ * @param {{ fetchOnce: () => Promise<any>, isTerminal: (value: any) => boolean,
+ *   onUpdate?: (value: any) => void, signal?: AbortSignal | null,
+ *   intervalMs?: number | ((value: any) => number), maxMs?: number,
+ *   maxConsecutiveFailures?: number, now?: () => number,
+ *   sleep?: (ms: number) => Promise<void> }} options
+ */
+export async function boundedPoll({
+  fetchOnce, isTerminal, onUpdate = () => {}, signal = null,
+  intervalMs = 1000, maxMs = POLL_MAX_MS,
+  maxConsecutiveFailures = POLL_MAX_CONSECUTIVE_FAILURES,
+  now = () => Date.now(),
+  sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+}) {
+  const startedAt = now()
+  let failures = 0
+  let delay = typeof intervalMs === 'function' ? 1000 : intervalMs
+  for (;;) {
+    if (signal?.aborted) throw signal.reason || new DOMException('Polling was cancelled.', 'AbortError')
+    if (now() - startedAt > maxMs) {
+      throw toApiError({
+        message: 'Biz is still working on this in the background, but it has taken longer than expected. I tried checking its status and it has not finished yet. Your task is kept — tap Retry to check again, or leave and come back; the result will be waiting.',
+        code: 'poll_deadline', retryable: true,
+      }, { status: null })
+    }
+    try {
+      const value = await fetchOnce()
+      failures = 0
+      delay = typeof intervalMs === 'function' ? 1000 : intervalMs
+      onUpdate(value)
+      if (isTerminal(value)) return value
+      const wait = typeof intervalMs === 'function' ? intervalMs(value) : intervalMs
+      await sleep(Math.max(0, wait))
+    } catch (error) {
+      if (signal?.aborted || error?.name === 'AbortError') throw error
+      if (error?.status && error.status < 500 && error.status !== 429) throw error
+      failures += 1
+      if (failures >= maxConsecutiveFailures) {
+        throw toApiError({
+          message: `I lost contact with Biz while checking your task (${error?.message || 'connection failed'}). I tried ${failures} times. Your task is kept on the server — check your connection, then tap Retry to check again.`,
+          code: 'poll_unreachable', retryable: true,
+        }, { status: error?.status ?? null, cause: error })
+      }
+      onUpdate({ progress: { message: 'Waiting for job status; retrying…' } })
+      await sleep(delay)
+      delay = Math.min(5000, delay * 2)
+    }
+  }
+}
+
+// Retry is offered for every failure-shaped assistant reply, not only
+// the old 'unavailable' wording.
+export function isRetryableReply(content) {
+  return typeof content === 'string' && content.length > 0 && content.length < 4000 &&
+    /(?:unavailable|timed? ?out|rate[- ]limited|too many requests|busy or restarting|connection (?:dropped|lost)|could not (?:be completed|complete|finish|reach)|failed|failure|error \d{3}|tap retry|please retry|try again in)/i.test(content)
+}
+
 async function request(path, options = {}) {
   const headers = new Headers(options.headers || {})
   if (options.body && !(options.body instanceof FormData)) headers.set('Content-Type', 'application/json')
+  const { timeoutMs = DEFAULT_REQUEST_TIMEOUT_MS, signal: callerSignal, ...rest } = options
   let response
   try {
     response = await fetch(`${API_BASE_URL}${path}`, {
       credentials: 'include',
-      ...options,
+      ...rest,
+      signal: withRequestTimeout(callerSignal, timeoutMs),
       headers,
       body: options.body && !(options.body instanceof FormData) ? JSON.stringify(options.body) : options.body,
     })
@@ -167,6 +258,10 @@ export const api = {
   },
   linkedin: {
     status: () => request('/api/linkedin/status'),
+    scheduled: () => request('/api/linkedin/scheduled'),
+    cancelScheduled: ({ postId, batchId }) => request('/api/linkedin/scheduled/cancel', {
+      method: 'POST', body: { postId, batchId },
+    }),
     disconnect: () => request('/api/linkedin/disconnect', { method: 'DELETE' }),
     post: ({ text, approved, approvalId = undefined }) => request('/api/linkedin/post', {
       method: 'POST',
@@ -273,6 +368,7 @@ export const api = {
       const response = await fetch(`${API_BASE_URL}${path}`, {
         credentials: 'omit',
         cache: 'no-store',
+        signal: withRequestTimeout(null, 60_000),
       })
       if (!response.ok) {
         const data = await response.json().catch(() => ({}))
@@ -312,6 +408,7 @@ export const api = {
         {
           cache: 'no-store',
           credentials: 'include',
+          signal: withRequestTimeout(null, 15_000),
           headers: { accept: 'image/jpeg' },
         },
       )
@@ -340,7 +437,7 @@ export const api = {
         const response = await fetch(`${API_BASE_URL}/api/biz-computer/screenshot`, {
           credentials: 'include',
           cache: 'no-store',
-          signal,
+          signal: withRequestTimeout(signal, 20_000),
           headers: { accept: 'image/png' },
         })
         if (!response.ok) {
@@ -382,6 +479,7 @@ export const api = {
   },
   approvals: {
     list: () => request('/api/approvals'),
+    reissue: (id) => request(`/api/approvals/${encodeURIComponent(id)}/reissue`, { method: 'POST', body: {} }),
     remove: (id) => request(`/api/approvals/${encodeURIComponent(id)}`, { method: 'DELETE' }),
     edit: (id, input) => request(`/api/approvals/${encodeURIComponent(id)}`, {
       method: 'PATCH',

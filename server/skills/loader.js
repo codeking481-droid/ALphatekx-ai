@@ -5,6 +5,8 @@ import { config } from '../config.js'
 import { getTool, getAllTools } from '../tools/registry.js'
 import { log } from '../observability/logger.js'
 
+const loggedInvalidSkills = new Set()
+
 export const MAX_SKILL_BYTES = 256 * 1024
 const VALID_PERMISSIONS = new Set(['tool:read', 'tool:approved'])
 const DANGEROUS_TOOLS = new Set(['file_write', 'skill_create', 'run_code', 'shell'])
@@ -567,10 +569,16 @@ export async function scanDirectory(directory, {
       })
     } catch (error) {
       invalid += 1
-      log('error', 'skills.loader.invalid_skill', {
-        path: path.relative(skillsDir, folder),
-        error: { name: error.name, message: error.message },
-      })
+      // One log per broken skill per process: rescans (api+worker,
+      // every user context) must not spam the same invalid skill.
+      const spamKey = `${entry.name}:${error.message}`
+      if (!loggedInvalidSkills.has(spamKey)) {
+        loggedInvalidSkills.add(spamKey)
+        log('error', 'skills.loader.invalid_skill', {
+          path: path.relative(skillsDir, folder),
+          error: { name: error.name, message: error.message },
+        })
+      }
     }
   }
   return { skills, valid: skills.length, invalid }

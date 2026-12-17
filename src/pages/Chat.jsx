@@ -11,7 +11,7 @@ import VoiceMode from "@/components/voice/VoiceMode";
 import { BizBrowserPreview, mergeBizBrowserProgress } from "@/components/chat/LiveVideo.js";
 import BizComputerMonitor from "@/components/chat/BizComputerMonitor.jsx";
 import { useComputerAgent } from "@/components/computer/ComputerAgentContext";
-import { api } from "@/api/client";
+import { api, boundedPoll } from "@/api/client";
 import { useAuth } from "@/lib/AuthContext";
 import { isUiPreview } from "@/lib/ui-preview";
 import { typeReply } from "@/lib/reply-typewriter";
@@ -1162,23 +1162,11 @@ export default function Chat() {
 const TERMINAL_JOB_STATES = new Set(["completed", "failed", "cancelled", "waiting_approval"]);
 
 async function pollJob(jobId, signal, onUpdate) {
-  let retryDelay = 1000;
-  let pollInterval = 1000;
-  while (true) {
-    if (signal.aborted) throw signal.reason || new DOMException("Polling was cancelled.", "AbortError");
-    try {
-      const job = await api.jobs.get(jobId, signal);
-      onUpdate(job);
-      if (TERMINAL_JOB_STATES.has(job.status)) return job;
-      retryDelay = 1000;
-      pollInterval = ["biz_browser", "tool_call"].includes(job.progress?.stage) ? 250 : 1000;
-      await new Promise((resolve) => setTimeout(resolve, pollInterval));
-    } catch (error) {
-      if (signal.aborted || error.name === "AbortError") throw error;
-      if (error.status && error.status < 500) throw error;
-      onUpdate({ progress: { message: "Waiting for job status; retrying…" } });
-      await new Promise((resolve) => setTimeout(resolve, retryDelay));
-      retryDelay = Math.min(5000, retryDelay * 2);
-    }
-  }
+  return boundedPoll({
+    signal,
+    fetchOnce: () => api.jobs.get(jobId, signal),
+    isTerminal: (job) => TERMINAL_JOB_STATES.has(job.status),
+    onUpdate,
+    intervalMs: (job) => (["biz_browser", "tool_call"].includes(job?.progress?.stage) ? 250 : 1000),
+  });
 }

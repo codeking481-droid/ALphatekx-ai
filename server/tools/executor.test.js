@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { decideApproval, deleteResolvedApproval, editPendingApproval, executeTool } from './executor.js'
+import { decideApproval, deleteResolvedApproval, editPendingApproval, executeTool, reissueExpiredApproval } from './executor.js'
 import { getTool, registerTool, serializeApprovalDescription, withScopedTools } from './registry.js'
 import { registerLinkedInTools } from '../linkedin/tools.js'
 import { registerGmailTools } from './gmail.js'
@@ -886,4 +886,110 @@ test('scoped tool with no approval flag defaults to approval-required and handle
   assert.equal(execution.status, 'pending_approval')
   assert.equal(executions, 0)
   assert.equal(database.state.approvalCreated, true)
+})
+
+function createReadOnlyDatabase() {
+  const state = { toolStatus: 'queued', result: null, error: null }
+  const handle = async (sql, values = []) => {
+    if (['BEGIN', 'COMMIT', 'ROLLBACK'].includes(sql)) return { rowCount: 0, rows: [] }
+    if (sql.includes('FROM agent_runs r JOIN agent_definitions')) {
+      return { rowCount: 1, rows: [{ status: 'running', permissions: ['tool:read'] }] }
+    }
+    if (sql.includes('SELECT id, status FROM tool_executions')) return { rowCount: 0, rows: [] }
+    if (sql.includes('INSERT INTO tool_executions')) return { rowCount: 1, rows: [{ id: 'exec-ro' }] }
+    if (sql.includes('INSERT INTO audit_logs')) return { rowCount: 1, rows: [] }
+    if (sql.includes('UPDATE tool_executions SET status') && sql.includes('started_at')) {
+      state.toolStatus = 'running'; return { rowCount: 1, rows: [{ id: 'exec-ro' }] }
+    }
+    if (sql.includes('UPDATE tool_executions SET status') && sql.includes('result =')) {
+      state.toolStatus = 'completed'; state.result = JSON.parse(values[2]); return { rowCount: 1, rows: [] }
+    }
+    if (sql.includes('UPDATE tool_executions SET status') && sql.includes('error =')) {
+      state.toolStatus = 'failed'; state.error = JSON.parse(values[2]); return { rowCount: 1, rows: [] }
+    }
+    assert.fail(`Unexpected query: ${sql}`)
+  }
+  return { state, query: handle, async connect() { return { query: handle, release() {} } } }
+}
+
+test('fault injection: read-only tool retries transient failures with backoff', async () => {
+  let calls = 0
+  const unregister = createTool('test-readonly-retry', {
+    permissions: ['tool:read'], requiresApproval: false, readOnly: true, retrySafe: true,
+    execute: async () => {
+      calls += 1
+      if (calls < 3) throw Object.assign(new Error('upstream 503'), { status: 503 })
+      return { completed: true, calls }
+    },
+  })
+  try {
+    const database = createReadOnlyDatabase()
+    const outcome = await executeTool({
+      toolId: 'test-readonly-retry', userId: 'user-1', input: { value: 'x' },
+      agentRunId: 'run-ro', database,
+    })
+    assert.equal(outcome.status, 'completed')
+    assert.equal(calls, 3)
+    assert.equal(database.state.toolStatus, 'completed')
+  } finally { unregister() }
+})
+
+test('fault injection: read-only timeout is retryable, never uncertain', async () => {
+  const unregister = createTool('test-readonly-timeout', {
+    permissions: ['tool:read'], requiresApproval: false, readOnly: true, retrySafe: true,
+    timeoutMs: 30,
+    execute: async () => { await new Promise((resolve) => setTimeout(resolve, 5_000)); return { completed: true } },
+  })
+  try {
+    const database = createReadOnlyDatabase()
+    await assert.rejects(executeTool({
+      toolId: 'test-readonly-timeout', userId: 'user-1', input: { value: 'x' },
+      agentRunId: 'run-ro', database,
+    }), (error) => {
+      assert.equal(error.retryable, true)
+      assert.equal(error.toolExecution.uncertain, false)
+      return true
+    })
+    assert.equal(database.state.error.uncertain, false)
+  } finally { unregister() }
+})
+
+test('expired approval reissues the exact action; decided approval cannot', async () => {
+  const unregister = createTool('test-reissue-tool')
+  try {
+    const tool = getTool('test-reissue-tool')
+    const makeDb = (approvalStatus, expiresAt) => ({
+      async connect() {
+        return {
+          async query(sql) {
+            if (['BEGIN', 'COMMIT', 'ROLLBACK'].includes(sql)) return { rowCount: 0, rows: [] }
+            if (sql.includes('FROM approval_requests a')) {
+              return { rowCount: 1, rows: [{
+                id: 'approval-exp', status: approvalStatus, expires_at: expiresAt,
+                description: serializeApprovalDescription(tool, { value: 'exact' }),
+                tool_status: 'pending_approval', tool_id: tool.id,
+                input: { value: 'exact' }, agent_status: 'waiting_approval',
+              }] }
+            }
+            if (sql.includes('UPDATE approval_requests')) {
+              return { rowCount: 1, rows: [{ id: 'approval-exp', status: 'pending', expires_at: new Date(Date.now() + 1800_000) }] }
+            }
+            if (sql.includes('INSERT INTO audit_logs')) return { rowCount: 1, rows: [] }
+            assert.fail(`Unexpected query: ${sql}`)
+          },
+          release() {},
+        }
+      },
+    })
+    const reissued = await reissueExpiredApproval({
+      userId: 'user-1', approvalId: 'approval-exp',
+      database: makeDb('pending', new Date(Date.now() - 60_000)),
+    })
+    assert.equal(reissued.reissued, true)
+    assert.equal(reissued.status, 'pending')
+    await assert.rejects(reissueExpiredApproval({
+      userId: 'user-1', approvalId: 'approval-exp',
+      database: makeDb('approved', new Date(Date.now() - 60_000)),
+    }), /cannot be reissued/)
+  } finally { unregister() }
 })

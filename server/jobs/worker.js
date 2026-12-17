@@ -47,6 +47,7 @@ export function createJobWorker({
   completeGuest = completeGuestJob,
   failGuest = failGuestJob,
   processGuest = null,
+  maxGuestDurationMs = 10 * 60_000,
 }) {
   let stopped = false
 
@@ -56,35 +57,53 @@ export function createJobWorker({
     if (!job) return false
     const input = typeof job.input === 'string' ? JSON.parse(job.input) : job.input
     let leaseLost = false
+    let lastGuestProgress = null
+    const guestController = new AbortController()
+    const guestDeadline = setTimeout(() => {
+      guestController.abort(Object.assign(
+        new Error('The guest task exceeded its time limit. I tried for as long as guest tasks are allowed; nothing was sent or posted. Tap Retry to run it again.'),
+        { name: 'AbortError', code: 'GUEST_TIMEOUT', retryable: true }))
+    }, maxGuestDurationMs)
+    guestDeadline.unref?.()
     const timer = setInterval(async () => {
       const ok = await heartbeatGuest({ jobId: job.id, workerId: laneId, leaseMs, database }).catch(() => false)
       if (!ok) leaseLost = true
     }, heartbeatMs)
     timer.unref?.()
     try {
-      const run = processGuest || (({ message, timezone, requestId, onProgress }) =>
+      const run = processGuest || (({ message, timezone, requestId, onProgress, signal }) =>
         createGuestService({
           registry,
           artifactStore: (artifact) => storeGuestArtifactDb({ ...artifact, database }),
-        }).processMessage({ message, timezone, requestId, onProgress }))
-      const result = await run({
+        }).processMessage({ message, timezone, requestId, onProgress, signal }))
+      const result = await Promise.race([
+        run({
         message: input.message,
         timezone: input.timezone || 'UTC',
         requestId: input.request_id || job.id,
+        signal: guestController.signal,
         onProgress: (progress) => {
+          lastGuestProgress = progress
           void heartbeatGuest({ jobId: job.id, workerId: laneId, leaseMs, progress, database }).catch(() => {})
         },
-      })
+        }),
+        new Promise((_, reject) => {
+          guestController.signal.addEventListener('abort', () => reject(guestController.signal.reason), { once: true })
+        }),
+      ])
       if (!leaseLost) await completeGuest({ jobId: job.id, workerId: laneId, result, database })
     } catch (error) {
       if (!leaseLost) {
-        await failGuest({ jobId: job.id, workerId: laneId, error, database }).catch(() => {})
+        const enriched = lastGuestProgress && !error.partial
+          ? Object.assign(error, { partial: lastGuestProgress }) : error
+        await failGuest({ jobId: job.id, workerId: laneId, error: enriched, database }).catch(() => {})
       }
       log('error', 'guest.job.execution.failed', {
         jobId: job.id, error: { name: error.name || 'Error', message: error.message || 'Guest task failed.' },
       })
     } finally {
       clearInterval(timer)
+      clearTimeout(guestDeadline)
     }
     return true
   }
@@ -113,7 +132,9 @@ export function createJobWorker({
         })
       }
     }
+    let lastProgress = null
     const update = (progress) => {
+      if (progress && typeof progress === 'object') lastProgress = progress
       if (progress?.stage === 'biz_browser') {
         const streamId = progress.streamId || progress.stream_id
         if (streamId) {
@@ -250,7 +271,7 @@ export function createJobWorker({
         })
         await notifyTerminalState()
       } else if (!leaseLost) {
-        await fail({ jobId: job.id, workerId: laneId, error, database }).catch((failError) => {
+        await fail({ jobId: job.id, workerId: laneId, error, partial: lastProgress, database }).catch((failError) => {
           log('error', 'job.fail_record.failed', {
             jobId: job.id, workerId: laneId,
             error: { name: failError.name || 'Error', message: failError.message || 'Fail record failed.' },

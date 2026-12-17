@@ -11,6 +11,7 @@
 //     (unit/deterministic passes count toward release only for the
 //     isolation set, which needs no live account);
 //   - score below the previous release score blocks deploy.
+import { createHash } from 'node:crypto'
 import {
   EXAM_REPEATS,
   EXAM_VERSION,
@@ -46,6 +47,45 @@ function hasPassStreak(attempts, repeats, sources = null) {
   return false
 }
 
+// Attestation: a release-counting pass must name WHICH account ran it
+// (hashed, never the raw id), WHICH build, WHICH job, and a proof hash
+// distinct from the other repeats — three copies of one screenshot
+// are one attempt, not pass^3.
+export function normalizeAttestation(raw) {
+  if (!raw || typeof raw !== 'object') return null
+  const accountHash = typeof raw.accountHash === 'string' ? raw.accountHash.trim() : ''
+  const build = typeof raw.build === 'string' ? raw.build.trim() : ''
+  const jobId = typeof raw.jobId === 'string' ? raw.jobId.trim() : ''
+  const proofHash = typeof raw.proofHash === 'string' ? raw.proofHash.trim().toLowerCase() : ''
+  if (!/^[a-f0-9]{16,64}$/i.test(accountHash) || !build || !jobId ||
+      !/^[a-f0-9]{16,64}$/.test(proofHash)) return null
+  return { accountHash: accountHash.toLowerCase(), build, jobId, proofHash }
+}
+
+export function proofHashFor(proof, salt = '') {
+  return createHash('sha256')
+    .update(JSON.stringify((proof || []).map((entry) => `${entry.kind}:${entry.ref}`)) + salt)
+    .digest('hex')
+}
+
+function hasAttestedStreak(attempts, repeats, sources, build = null) {
+  let streak = []
+  for (const attempt of attempts) {
+    const counts = attempt.status === 'pass' && sources.includes(attempt.source) &&
+      attempt.attestation && (!build || attempt.attestation.build === build)
+    streak = counts ? [...streak, attempt] : []
+    if (streak.length >= repeats) {
+      const window = streak.slice(-repeats)
+      const distinctProof = new Set(window.map((a) => a.attestation.proofHash)).size === repeats
+      const distinctJobs = new Set(window.map((a) => a.attestation.jobId)).size === repeats
+      const sameAccount = new Set(window.map((a) => a.attestation.accountHash)).size === 1
+      const sameBuild = new Set(window.map((a) => a.attestation.build)).size === 1
+      if (distinctProof && distinctJobs && sameAccount && sameBuild) return true
+    }
+  }
+  return false
+}
+
 export function normalizeAttempt(raw, fallbackTaskId = null) {
   const task = examTaskById(raw?.taskId ?? raw?.task ?? fallbackTaskId)
   if (!task) throw new Error(`Hard Exam attempt references unknown task: ${raw?.taskId ?? raw?.task}`)
@@ -70,10 +110,11 @@ export function normalizeAttempt(raw, fallbackTaskId = null) {
     notes: typeof raw.notes === 'string' ? raw.notes.slice(0, 500) : '',
     at: raw.at || null,
     source: normalizeSource(raw.source),
+    attestation: normalizeAttestation(raw.attestation),
   }
 }
 
-export function evaluateExam({ attempts = [], previousScore = null, repeats = EXAM_REPEATS } = {}) {
+export function evaluateExam({ attempts = [], previousScore = null, repeats = EXAM_REPEATS, build = null } = {}) {
   const normalized = attempts.map((attempt) => normalizeAttempt(attempt))
   const byTask = new Map(HARD_EXAM_TASKS.map((task) => [task.id, []]))
   for (const attempt of normalized) byTask.get(attempt.taskId).push(attempt)
@@ -92,8 +133,11 @@ export function evaluateExam({ attempts = [], previousScore = null, repeats = EX
     // Release pass: currently passing, with a pass^k streak from a
     // release-qualifying source. A later deterministic pass does not
     // erase an owner-live streak; a later failure breaks status.
-    const releasePass = status === 'pass' &&
-      hasPassStreak(taskAttempts, repeats, releaseSourcesFor(task))
+    // Live-account release needs an attested streak; the isolation
+    // set (no account) may release on unit/deterministic proof.
+    const releasePass = status === 'pass' && (task.requiresLiveAccount
+      ? hasAttestedStreak(taskAttempts, repeats, releaseSourcesFor(task), build)
+      : hasPassStreak(taskAttempts, repeats, releaseSourcesFor(task)))
     return {
       ...task,
       status,

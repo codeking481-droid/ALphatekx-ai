@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { Bell, Check, LogOut, Loader2, Monitor, Moon, Sun, Trash2 } from "lucide-react";
 import { Link } from "react-router-dom";
-import { api } from "@/api/client";
+import { api, GENERIC_SERVER_MESSAGES } from "@/api/client";
 
 import PageContainer from "@/components/layout/PageContainer";
 import Section from "@/components/settings/Section";
@@ -285,7 +285,7 @@ export default function Settings() {
       const result = await api.providers.test(provider.id);
       setProviderStatus((current) => ({ ...current, [provider.id]: result }));
     } catch (requestError) {
-      const errorMessage = requestError.message === "The request could not be completed."
+      const errorMessage = GENERIC_SERVER_MESSAGES.has(requestError.message)
         ? `Provider test failed${requestError.status ? ` (HTTP ${requestError.status})` : ""}.`
         : requestError.message;
       setProviderStatus((current) => ({

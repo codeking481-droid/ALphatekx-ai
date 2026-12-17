@@ -30,7 +30,7 @@ import {
 import { audit } from '../observability/audit.js'
 import { log } from '../observability/logger.js'
 import { requestContext } from '../observability/request-context.js'
-import { decideApproval, deleteResolvedApproval, editPendingApproval } from '../tools/executor.js'
+import { decideApproval, deleteResolvedApproval, editPendingApproval, reissueExpiredApproval } from '../tools/executor.js'
 import { getTool, getAllTools, parseApprovalDescription } from '../tools/registry.js'
 import {
   getWebPushConfiguration,
@@ -44,7 +44,7 @@ import { registerAutomationTool } from '../automations/service.js'
 import {
   registerWorkflowTool, createWorkflow, listWorkflows, getWorkflow,
   createWorkflowVersion, listWorkflowVersions, approveWorkflow, setWorkflowStatus,
-  deleteWorkflow, listWorkflowRuns, getWorkflowRun, runWorkflowNow,
+  deleteWorkflow, listWorkflowRuns, getWorkflowRun, queueWorkflowNow,
   replayWorkflowRun, controlWorkflowRun, executeWorkflowRun,
   enableWorkflowWebhook, handleWorkflowWebhook,
 } from '../workflows/service.js'
@@ -119,6 +119,8 @@ import { createRateLimiter } from './rate-limit.js'
 import { createChatSubmissionRateLimiter, hasChatSubmissionContent } from './chat-rate-limit.js'
 import {
   beginLinkedInConnect,
+  cancelScheduledLinkedInPosts,
+  listScheduledLinkedInPosts,
   completeLinkedInConnect,
   createLinkedInPost,
   disconnectLinkedIn,
@@ -907,14 +909,17 @@ app.get('/api/health', async (_req, res, next) => {
     await pool.query('SELECT 1')
     const providers = providerRegistry.list()
     const circuits = healthForRegistry(providerRegistry).snapshot()
+    const openCircuits = new Set(circuits.filter((item) => item.circuitOpen).map((item) => item.provider))
+    const availableCount = providers.filter(
+      (provider) => provider.available && !openCircuits.has(provider.id)).length
     res.json({
-      status: 'ok',
+      status: availableCount > 0 ? 'ok' : 'degraded',
       database: 'ok',
       uptimeSeconds: Math.round(process.uptime()),
       email: mailConfiguration(),
       providers: {
         configured: providers.filter((provider) => provider.configured).length,
-        available: providers.filter((provider) => provider.available).length,
+        available: availableCount,
         circuitOpen: circuits.filter((item) => item.circuitOpen).map((item) => item.provider),
         lanes: ['gemini', 'requesty', 'openrouter_gemma', 'groq', 'openrouter', 'ollama'].map((id) => {
           const provider = providers.find((item) => item.id === id)
@@ -1188,6 +1193,21 @@ app.post('/api/linkedin/post', requireUser, requireObjectBody, async (req, res, 
   } catch (error) {
     next(error)
   }
+})
+
+app.get('/api/linkedin/scheduled', requireUser, async (req, res, next) => {
+  try {
+    res.json({ items: await listScheduledLinkedInPosts({ userId: req.user.id }) })
+  } catch (error) { next(error) }
+})
+
+app.post('/api/linkedin/scheduled/cancel', requireUser, requireObjectBody, async (req, res, next) => {
+  try {
+    const postId = typeof req.body.postId === 'string' && isUuid(req.body.postId) ? req.body.postId : null
+    const batchId = typeof req.body.batchId === 'string' && isUuid(req.body.batchId) ? req.body.batchId : null
+    if (!postId && !batchId) return res.status(400).json({ error: 'Provide a valid postId or batchId to cancel.' })
+    res.json(await cancelScheduledLinkedInPosts({ userId: req.user.id, postId, batchId }))
+  } catch (error) { next(error) }
 })
 
 app.get('/api/linkedin/comments', requireUser, async (req, res, next) => {
@@ -2524,13 +2544,14 @@ async function workflowRunHandler(req, res, next, dryRun) {
   try {
     if (!isUuid(req.params.workflowId)) return res.status(400).json({ error: 'Workflow ID is invalid.' })
     await withUserMcpTools({ userId: req.user.id, database: pool }, async () => {
-      const run = await runWorkflowNow({
+      // Async: queue under lease, worker executes; poll the run.
+      const run = await queueWorkflowNow({
         userId: req.user.id, workflowId: req.params.workflowId,
         triggerInput: req.body?.triggerInput || {},
         idempotencyKey: req.headers['idempotency-key'] || req.body?.idempotencyKey || null,
         dryRun,
       })
-      res.status(run.status === 'awaiting_approval' ? 202 : 200).json(run)
+      res.status(202).json(run)
     })
   } catch (error) { next(error) }
 }
@@ -2872,6 +2893,15 @@ app.post('/api/skills/approvals/:approvalId', requireUser, requireObjectBody, as
   }
 })
 
+app.post('/api/approvals/:approvalId/reissue', requireUser, async (req, res, next) => {
+  try {
+    if (!isUuid(req.params.approvalId)) return res.status(400).json({ error: 'The approval ID is invalid.' })
+    const approval = await withUserMcpTools({ userId: req.user.id, database: pool }, () =>
+      reissueExpiredApproval({ userId: req.user.id, approvalId: req.params.approvalId, database: pool }))
+    res.json({ approval })
+  } catch (error) { next(error) }
+})
+
 app.patch('/api/approvals/:approvalId', requireUser, requireObjectBody, async (req, res, next) => {
   try {
     if (!isUuid(req.params.approvalId)) return res.status(400).json({ error: 'The approval ID is invalid.' })
@@ -3044,8 +3074,20 @@ app.use((error, _req, res, _next) => {
       },
     })
   }
+  // Never a generic dead-end banner: plain reason + what Biz tried +
+  // next step + Retry signal, for 5xx exactly as for 4xx. Provider
+  // errors keep their real lane/status detail.
+  const retryAfterSeconds = Number.isFinite(error.retryAfterSeconds)
+    ? error.retryAfterSeconds
+    : (typeof error.retryAfter === 'string' && Number.isFinite(Number(error.retryAfter))
+      ? Number(error.retryAfter) : null)
   res.status(status).json({
-    error: status < 500 ? error.message : 'The server could not complete the request.',
+    error: status < 500
+      ? error.message
+      : `Biz hit a server problem${error.upstreamStatus ? ` (upstream HTTP ${error.upstreamStatus})` : ` (error ${status})`}. I tried to complete your request and the server failed partway — nothing was sent or posted. Wait a moment, then tap Retry; your message is kept.`,
+    code: typeof error.code === 'string' ? error.code : `http_${status}`,
+    retryable: status >= 500 || status === 429 || status === 408,
+    ...(retryAfterSeconds !== null ? { retryAfterSeconds } : {}),
     requestId: _req.requestId,
   })
 })

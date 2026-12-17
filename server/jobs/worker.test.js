@@ -120,3 +120,45 @@ test('slow provider job completes in the worker with real progress, directMode p
   assert.deepEqual(progress.map((item) => item.message),
     ['Draft 1 of 7 written…', 'Draft 7 of 7 written…'])
 })
+
+test('fault injection: chat throw keeps checkpoint partial in fail record', async () => {
+  let failArgs = null
+  const worker = createJobWorker({
+    database: {}, registry: {}, workerId: 'worker-checkpoint', heartbeatMs: 60_000,
+    claim: async () => ({ id: 'job-cp', user_id: 'user-1', input: { message: 'Draft 7 posts', attachments: [] } }),
+    heartbeat: async () => ({ cancelRequested: false }),
+    updateProgress: async () => {},
+    processChat: async (request) => {
+      await request.onProgress({ stage: 'drafting', message: '3 of 7 drafts ready…', draftsCompleted: 3 })
+      throw Object.assign(new Error('provider lanes exhausted'), { retryable: true })
+    },
+    fail: async (args) => { failArgs = args; return true },
+    notifyPush: async () => {},
+  })
+  assert.equal(await worker.runNext(), true)
+  assert.equal(failArgs.partial.draftsCompleted, 3)
+  assert.match(failArgs.error.message, /provider lanes/)
+})
+
+test('fault injection: guest job deadline fails plainly with partial, never hangs', async () => {
+  let failArgs = null
+  const worker = createJobWorker({
+    database: {}, registry: {}, workerId: 'worker-guest', heartbeatMs: 60_000,
+    maxGuestDurationMs: 60,
+    claimGuest: async () => ({ id: 'guest-1', input: { message: 'hello', timezone: 'UTC' } }),
+    heartbeatGuest: async () => true,
+    processGuest: async ({ onProgress }) => {
+      onProgress({ stage: 'drafting', message: 'Working…' })
+      await new Promise((resolve) => setTimeout(resolve, 5_000))
+      return { reply: 'late' }
+    },
+    failGuest: async (args) => { failArgs = args; return true },
+    completeGuest: async () => { throw new Error('must not complete after deadline') },
+  })
+  const started = Date.now()
+  assert.equal(await worker.runNextGuest(), true)
+  assert.ok(Date.now() - started < 2_000)
+  assert.equal(failArgs.error.code, 'GUEST_TIMEOUT')
+  assert.match(failArgs.error.message, /Tap Retry/)
+  assert.equal(failArgs.error.partial.message, 'Working…')
+})

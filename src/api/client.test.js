@@ -121,3 +121,66 @@ test('caller AbortError passes through untouched for job polling', async () => {
     await assert.rejects(api.jobs.get('job-1'), (error) => error === abort)
   })
 })
+
+test('server generic spelling is replaced, never shown verbatim', async () => {
+  const { describeApiError: describe } = await import('./client.js')
+  for (const generic of ['The server could not complete the request.', 'The guest task could not be completed.']) {
+    const described = describe({ status: 500, serverMessage: generic })
+    assert.notEqual(described.message, generic)
+    assert.match(described.message, /I tried/)
+    assert.match(described.message, /Retry/)
+    assert.equal(described.retryable, true)
+  }
+})
+
+test('fetch is bounded: a hung request times out as retryable', async () => {
+  await withFetch((url, options) => new Promise((resolve, reject) => {
+    options.signal.addEventListener('abort', () => reject(options.signal.reason))
+  }), async () => {
+    await assert.rejects(api.request('/api/health', { timeoutMs: 20 }), (error) => {
+      assert.equal(error.code, 'timeout')
+      assert.equal(error.retryable, true)
+      assert.match(error.message, /Retry/)
+      return true
+    })
+  })
+})
+
+test('boundedPoll stops after consecutive failures with plain retry error', async () => {
+  const { boundedPoll } = await import('./client.js')
+  let calls = 0
+  await assert.rejects(boundedPoll({
+    fetchOnce: async () => { calls += 1; throw Object.assign(new Error('down'), { status: 503 }) },
+    isTerminal: () => false, intervalMs: 1, maxConsecutiveFailures: 3,
+    sleep: async () => {},
+  }), (error) => {
+    assert.equal(error.code, 'poll_unreachable')
+    assert.equal(error.retryable, true)
+    assert.match(error.message, /kept on the server/)
+    return true
+  })
+  assert.equal(calls, 3)
+})
+
+test('boundedPoll wall-clock cap returns kept-task retry, not infinite loop', async () => {
+  const { boundedPoll } = await import('./client.js')
+  let clock = 0
+  await assert.rejects(boundedPoll({
+    fetchOnce: async () => ({ status: 'running' }),
+    isTerminal: (job) => job.status === 'completed',
+    intervalMs: 10, maxMs: 25, now: () => clock,
+    sleep: async () => { clock += 10 },
+  }), (error) => error.code === 'poll_deadline' && error.retryable === true)
+})
+
+test('Retry predicate covers every failure wording, not only unavailable', async () => {
+  const { isRetryableReply } = await import('./client.js')
+  for (const text of [
+    'AI service unavailable: Groq HTTP 429. Please retry in 1 minute.',
+    'Biz took too long and timed out. Tap Retry.',
+    'The connection dropped. Try again in a moment.',
+    'Only 3 of 7 drafts could be generated; no approval was created. Please retry.',
+    'Server lanes are busy or restarting (error 503).',
+  ]) assert.equal(isRetryableReply(text), true, text)
+  assert.equal(isRetryableReply('Here is your week plan for Monday to Friday.'), false)
+})

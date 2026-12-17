@@ -259,6 +259,46 @@ export async function scheduleLinkedInPosts({ userId, text, schedule, executionI
   }
 }
 
+export async function listScheduledLinkedInPosts({ userId, database = pool, limit = 100 }) {
+  const { rows } = await database.query(
+    `SELECT id, batch_id, post_text, scheduled_for, timezone, status, post_id, error_message, attempts
+     FROM scheduled_linkedin_posts
+     WHERE user_id = $1
+     ORDER BY scheduled_for ASC
+     LIMIT $2`,
+    [userId, Math.max(1, Math.min(200, limit))],
+  )
+  return rows.map((row) => ({
+    id: row.id, batchId: row.batch_id, text: row.post_text,
+    scheduledFor: row.scheduled_for, timezone: row.timezone,
+    status: row.status, postId: row.post_id,
+    error: row.error_message, attempts: row.attempts,
+    cancellable: row.status === 'pending',
+  }))
+}
+
+// Cancel one pending post, or a whole batch. Publishing/published
+// posts are never silently cancelled — reported honestly.
+export async function cancelScheduledLinkedInPosts({ userId, postId = null, batchId = null, database = pool }) {
+  if (!postId && !batchId) throw httpError('Provide a scheduled post ID or batch ID to cancel.', 400)
+  const { rows } = await database.query(
+    `UPDATE scheduled_linkedin_posts
+     SET status = 'cancelled', updated_at = now()
+     WHERE user_id = $1 AND status = 'pending'
+       AND ($2::uuid IS NULL OR id = $2)
+       AND ($3::uuid IS NULL OR batch_id = $3)
+     RETURNING id, batch_id, scheduled_for`,
+    [userId, postId, batchId],
+  )
+  if (!rows.length) {
+    throw httpError('No pending scheduled post matched — it may already be publishing, published, or cancelled. Nothing was changed.', 409)
+  }
+  return {
+    cancelled: rows.length,
+    posts: rows.map((row) => ({ id: row.id, batchId: row.batch_id, scheduledFor: row.scheduled_for })),
+  }
+}
+
 export function validatePostSchedule(schedule) {
   if (!schedule || typeof schedule !== 'object' || Array.isArray(schedule) ||
     !['scheduled', 'recurring'].includes(schedule.mode) ||

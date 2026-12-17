@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { Check, Loader2, ShieldCheck, Trash2, X } from "lucide-react";
 
-import { api } from "@/api/client";
+import { api, boundedPoll } from "@/api/client";
 import { cleanLabel, humanStatus } from "@/lib/clean-label";
 import { useComputerAgent } from "@/components/computer/ComputerAgentContext";
 
@@ -88,21 +88,20 @@ export default function Approvals() {
   }, [computerAgentStatus, computerPreviews, items, previewBusy, refreshComputerPreview]);
 
   const monitorJob = useCallback(async (approvalId, jobId, signal) => {
-    while (true) {
-      await new Promise((resolve) => setTimeout(resolve, 1200));
+    try {
+      const job = await boundedPoll({
+        signal,
+        intervalMs: 1200,
+        fetchOnce: () => api.jobs.get(jobId, signal),
+        isTerminal: (value) => TERMINAL_JOB_STATES.has(value.status),
+        onUpdate: (value) => {
+          if (value?.status) setJobs((previous) => ({ ...previous, [approvalId]: value }));
+        },
+      });
+      if (job.status === "waiting_approval") await refresh();
+    } catch (requestError) {
       if (signal.aborted) return;
-      try {
-        const job = await api.jobs.get(jobId, signal);
-        setJobs((previous) => ({ ...previous, [approvalId]: job }));
-        if (TERMINAL_JOB_STATES.has(job.status)) {
-          if (job.status === "waiting_approval") await refresh();
-          return;
-        }
-      } catch (requestError) {
-        if (signal.aborted) return;
-        setError(requestError.message || "The approved task status couldn't be refreshed.");
-        return;
-      }
+      setError(requestError.message || "The approved task status couldn't be refreshed. Tap Retry to check again.");
     }
   }, [refresh]);
 
@@ -138,6 +137,19 @@ export default function Approvals() {
     window.addEventListener("biz-computer-command-result", onComputerResult);
     return () => window.removeEventListener("biz-computer-command-result", onComputerResult);
   }, [jobs, monitorJob]);
+
+  const reissue = async (approval) => {
+    setBusyId(approval.id);
+    setError("");
+    try {
+      await api.approvals.reissue(approval.id);
+      await refresh();
+    } catch (requestError) {
+      setError(requestError.message || "This approval could not be reissued. Ask Biz again for a fresh one.");
+    } finally {
+      setBusyId(null);
+    }
+  };
 
   const decide = async (approval, decision) => {
     setBusyId(approval.id);
@@ -443,6 +455,16 @@ export default function Approvals() {
                 )}
                 {decision && !job && <p className="mt-3 text-xs text-muted-foreground">Decision recorded: {decision}.</p>}
 
+                {!decision && !pending && (approval.status === "expired" || approval.status === "pending") && approval.execution_status === "pending_approval" && (
+                  <div className="mt-4">
+                    <p className="mb-2 text-xs text-muted-foreground">This approval expired before you decided. Nothing ran. Reissue the exact same action for a fresh decision window.</p>
+                    <button type="button" disabled={busyId === approval.id} onClick={() => reissue(approval)}
+                      className="inline-flex items-center gap-1.5 rounded-xl bg-primary px-3 py-2 text-xs font-semibold text-white disabled:opacity-50">
+                      {busyId === approval.id ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : null}
+                      Reissue approval
+                    </button>
+                  </div>
+                )}
                 {!decision && pending && (
                   <div className="mt-4">
                     {approval.tool_id === "file_write" && (
