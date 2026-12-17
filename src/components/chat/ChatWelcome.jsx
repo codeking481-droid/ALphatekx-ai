@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useEffect, useState } from "react";
 import { CalendarDays, Linkedin, Search } from "lucide-react";
 import BizAnimatedAvatar from "./BizAnimatedAvatar";
 
@@ -50,11 +50,9 @@ export function greetingForTimezone(date = new Date(), timeZone = DEFAULT_GREETI
   try {
     hour = hourIn(timeZone);
   } catch {
-    try {
-      hour = hourIn(Intl.DateTimeFormat().resolvedOptions().timeZone);
-    } catch {
-      hour = hourIn(DEFAULT_GREETING_TIME_ZONE);
-    }
+    // Never fall back to the device timezone: a wrong device zone is
+    // exactly how the owner got greeted with the wrong daypart.
+    hour = (date.getUTCHours() + 1) % 24;
   }
   if (hour < 12) return "Good morning";
   if (hour < 18) return "Good afternoon";
@@ -76,7 +74,37 @@ export function firstNameOf(name) {
 
 export default function ChatWelcome({ onPick, userName = "", active = false }) {
   const firstName = firstNameOf(userName);
-  const greeting = greetingForTimezone();
+  // Live greeting: recompute on a timer and whenever the page resumes,
+  // anchored to server time so a stale overnight page or a wrong
+  // device clock can never greet with the wrong daypart (owner exam
+  // 2026-12-17 11:29 WAT: "Good evening").
+  const [now, setNow] = useState(() => new Date());
+  useEffect(() => {
+    let alive = true;
+    let offsetMs = 0;
+    const tick = () => { if (alive) setNow(new Date(Date.now() + offsetMs)); };
+    fetch("/api/time", { credentials: "include", cache: "no-store" })
+      .then((response) => (response.ok ? response.json() : null))
+      .then((data) => {
+        if (!alive || !data || !Number.isFinite(data.epochMs)) return;
+        offsetMs = data.epochMs - Date.now();
+        tick();
+      })
+      .catch(() => {});
+    const timer = window.setInterval(tick, 30_000);
+    const onVisible = () => { if (document.visibilityState === "visible") tick(); };
+    document.addEventListener("visibilitychange", onVisible);
+    window.addEventListener("pageshow", tick);
+    window.addEventListener("focus", tick);
+    return () => {
+      alive = false;
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisible);
+      window.removeEventListener("pageshow", tick);
+      window.removeEventListener("focus", tick);
+    };
+  }, []);
+  const greeting = greetingForTimezone(now);
 
   return (
     <div className="biz-welcome">

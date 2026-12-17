@@ -184,3 +184,41 @@ test('Retry predicate covers every failure wording, not only unavailable', async
   ]) assert.equal(isRetryableReply(text), true, text)
   assert.equal(isRetryableReply('Here is your week plan for Monday to Friday.'), false)
 })
+
+test('idempotent chat submit auto-retries a 500 then succeeds, no banner', async () => {
+  let calls = 0
+  const retries = []
+  await withFetch(async () => {
+    calls += 1
+    return calls < 3
+      ? jsonResponse(500, { error: 'Biz hit a server problem (error 500).' })
+      : jsonResponse(202, { job_id: 'job-1', status: 'queued' })
+  }, async () => {
+    const data = await api.chat(
+      { message: 'open youtube search mr beast', client_message_id: 'msg-12345678' },
+      { retryDelays: [1, 1, 1], onRetry: (info) => retries.push(info) },
+    )
+    assert.equal(data.job_id, 'job-1')
+  })
+  assert.equal(calls, 3)
+  assert.equal(retries.length, 2)
+})
+
+test('auto-retry exhausts then surfaces the plain error; non-retryable never retries', async () => {
+  let calls = 0
+  await withFetch(async () => { calls += 1; return jsonResponse(500, {}) }, async () => {
+    await assert.rejects(
+      api.chat({ message: 'hi', client_message_id: 'msg-12345678' }, { retryDelays: [1, 1] }),
+      (error) => error.status === 500 && error.retryable === true,
+    )
+  })
+  assert.equal(calls, 3)
+  calls = 0
+  await withFetch(async () => { calls += 1; return jsonResponse(401, {}) }, async () => {
+    await assert.rejects(
+      api.chat({ message: 'hi', client_message_id: 'msg-12345678' }, { retryDelays: [1, 1] }),
+      (error) => error.status === 401,
+    )
+  })
+  assert.equal(calls, 1)
+})

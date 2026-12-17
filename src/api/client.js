@@ -232,8 +232,44 @@ async function request(path, options = {}) {
   return data
 }
 
+// Idempotent-submit auto-retry: chat submits carry a client_message_id
+// the server dedupes on, so replaying after a 5xx/network drop can
+// never duplicate the job. The user sees a neutral reconnecting state,
+// not a red 500 banner, unless every attempt fails (owner exam
+// 2026-12-17: first 500 went straight to the banner, no retry).
+export const SUBMIT_RETRY_DELAYS_MS = [700, 1800, 4000]
+export async function submitWithAutoRetry(submit, {
+  delays = SUBMIT_RETRY_DELAYS_MS,
+  onRetry = null,
+  sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+} = {}) {
+  let lastError
+  for (let attempt = 0; attempt <= delays.length; attempt += 1) {
+    try {
+      return await submit()
+    } catch (error) {
+      lastError = error
+      const status = error?.status ?? null
+      const retryable = error?.retryable === true && error?.name !== 'AbortError'
+      // A long server-mandated wait (rate limit) is shown with its
+      // countdown instead of silently blocking the composer.
+      const longWait = Number.isFinite(error?.retryAfterSeconds) && error.retryAfterSeconds > 10
+      if (!retryable || longWait || attempt === delays.length) throw error
+      const wait = Number.isFinite(error?.retryAfterSeconds) && error.retryAfterSeconds > 0
+        ? Math.min(10_000, error.retryAfterSeconds * 1000)
+        : delays[attempt]
+      if (onRetry) {
+        try { onRetry({ attempt: attempt + 1, status, waitMs: wait }) } catch {}
+      }
+      await sleep(wait)
+    }
+  }
+  throw lastError
+}
+
 export const api = {
   request,
+  time: () => request('/api/time', { timeoutMs: 5000 }),
   auth: {
     getSession: () => request('/api/auth/get-session', { credentials: 'include' }),
     me: async () => {
@@ -344,9 +380,14 @@ export const api = {
     schedule: ({ timezone }) => request('/api/proactivity/schedule', { method: 'POST', body: { timezone } }),
     scheduleMorningBrief: ({ timezone }) => request('/api/briefing/morning/schedule', { method: 'POST', body: { timezone } }),
   },
-  chat: (body) => request('/api/chat', { method: 'POST', body }),
+  chat: (body, { onRetry = null, retryDelays = undefined } = {}) => (
+    body?.client_message_id
+      ? submitWithAutoRetry(() => request('/api/chat', { method: 'POST', body }),
+        { onRetry, ...(retryDelays ? { delays: retryDelays } : {}) })
+      : request('/api/chat', { method: 'POST', body })
+  ),
   guest: {
-    chat: ({ message, timezone, guestToken, clientMessageId }) => request('/api/guest/chat', {
+    chat: ({ message, timezone, guestToken, clientMessageId, onRetry = null, retryDelays = undefined }) => submitWithAutoRetry(() => request('/api/guest/chat', {
       method: 'POST',
       credentials: 'omit',
       body: {
@@ -355,7 +396,7 @@ export const api = {
         ...(guestToken ? { guest_token: guestToken } : {}),
         ...(clientMessageId ? { client_message_id: clientMessageId } : {}),
       },
-    }),
+    }), { onRetry, delays: clientMessageId ? (retryDelays || SUBMIT_RETRY_DELAYS_MS) : [] }),
     job: (id, guestToken, signal) => request(`/api/guest/jobs/${encodeURIComponent(id)}`, {
       credentials: 'omit',
       signal,

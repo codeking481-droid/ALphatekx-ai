@@ -550,6 +550,9 @@ export default function Chat() {
           timezone: userTimezone(),
           attachments: attachments.map((file) => ({ name: file.name, url: file.url })),
           ...(clarificationAnswers.length ? { clarification_answers: clarificationAnswers } : {}),
+        }, {
+          // Auto-retry is invisible recovery, not a red banner.
+          onRetry: () => setJobProgress("Reconnecting — your message is kept…"),
         });
         if (data.project_id) {
           setSelectedProjectId(data.project_id);
@@ -741,8 +744,13 @@ export default function Chat() {
           conversation_id: conversationId || null,
           project_id: selectedProjectId || null,
           message: text,
+          client_message_id: globalThis.crypto?.randomUUID
+            ? globalThis.crypto.randomUUID()
+            : `voice-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`,
           timezone: userTimezone(),
           attachments: [],
+        }, {
+          onRetry: () => setJobProgress("Reconnecting — your message is kept…"),
         });
         const assistantId = `voice-reply-${Date.now()}`;
         setMessages((previous) => [...previous, { id: assistantId, role: "assistant", content: "" }]);

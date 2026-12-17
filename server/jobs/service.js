@@ -1,5 +1,13 @@
 import { pool } from '../db/pool.js'
 
+// jobs.progress is JSONB NOT NULL with a queued default. An explicit
+// NULL insert overrides that default and Postgres rejects the whole
+// submit (23502) — every normal signed-in chat 500'd that way when
+// quota queueing passed initialProgress=null (owner exam 2026-12-17
+// 11:28 WAT). Progress is therefore always a real object here, and
+// the SQL COALESCEs as a second belt.
+export const DEFAULT_JOB_PROGRESS = Object.freeze({ stage: 'queued', message: 'Waiting for a worker.' })
+
 export async function submitChatJob({ userId, message, conversationId = null, projectId = null, attachments = [], clarificationAnswers = [], requestId = null, timezone = null, automationRunId = null, computerMode = 'laptop', idempotencyKey = null, directMode = false, notBefore = null, initialProgress = null, database = pool }) {
   const input = {
     message,
@@ -18,11 +26,13 @@ export async function submitChatJob({ userId, message, conversationId = null, pr
   // message, job, or approval draft.
   const { rows } = await database.query(
     `INSERT INTO jobs (user_id, status, input, idempotency_key, not_before, progress)
-     VALUES ($1, 'queued', $2::jsonb, $3, $4, $5::jsonb)
+     VALUES ($1, 'queued', $2::jsonb, $3, $4, COALESCE($5::jsonb, '{"stage":"queued","message":"Waiting for a worker."}'::jsonb))
      ON CONFLICT (user_id, idempotency_key) WHERE idempotency_key IS NOT NULL
      DO NOTHING
      RETURNING id, status, progress, not_before, created_at`,
-    [userId, JSON.stringify(input), idempotencyKey || null, notBefore, initialProgress ? JSON.stringify(initialProgress) : null],
+    [userId, JSON.stringify(input), idempotencyKey || null, notBefore, JSON.stringify(
+      initialProgress && typeof initialProgress === 'object' && !Array.isArray(initialProgress)
+        ? initialProgress : DEFAULT_JOB_PROGRESS)],
   )
   if (rows[0]) return rows[0]
   const existing = await database.query(

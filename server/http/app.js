@@ -937,6 +937,16 @@ app.get('/api/computer/live/:streamId/frame', requireUser, async (req, res, next
   }
 })
 
+// Server-authoritative clock: the home greeting must not depend on a
+// stale page render or a wrong device clock/timezone (owner exam
+// 2026-12-17 11:29 WAT showed "Good evening"). The client anchors its
+// greeting to this instant plus elapsed time, in Africa/Lagos.
+app.get('/api/time', (_req, res) => {
+  const now = new Date()
+  res.set('Cache-Control', 'no-store')
+  res.json({ now: now.toISOString(), epochMs: now.getTime(), timezone: 'Africa/Lagos' })
+})
+
 app.get('/api/health', async (_req, res, next) => {
   try {
     await pool.query('SELECT 1')

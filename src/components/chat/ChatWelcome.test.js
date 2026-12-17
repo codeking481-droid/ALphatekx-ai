@@ -37,14 +37,22 @@ test('explicit timezone is honoured and boundaries are 12:00 / 18:00', () => {
   assert.equal(greetingForTimezone(new Date('2026-12-15T17:00:00Z'), 'Africa/Lagos'), 'Good evening')
 })
 
-test('invalid timezone falls back to the browser timezone instead of throwing', () => {
-  const date = new Date('2026-12-15T11:30:00Z')
-  const browserZone = Intl.DateTimeFormat().resolvedOptions().timeZone
-  assert.equal(
-    greetingForTimezone(date, 'Not/AZone'),
-    greetingForTimezone(date, browserZone),
-  )
-  assert.match(greetingForTimezone(date, ''), /^Good (morning|afternoon|evening)$/)
+test('invalid timezone falls back to Africa/Lagos, never the device zone', () => {
+  const date = new Date('2026-12-15T11:30:00Z') // 12:30 Lagos
+  assert.equal(greetingForTimezone(date, 'Not/AZone'), 'Good afternoon')
+  assert.equal(greetingForTimezone(date, ''), 'Good afternoon')
+  assert.equal(greetingForTimezone(date, null), 'Good afternoon')
+})
+
+test('owner exam regression: 11:29 Lagos is morning; greeting is live + server-anchored', () => {
+  // 2026-12-17 11:29 WAT = 10:29Z; screenshot said "Good evening".
+  assert.equal(greetingForTimezone(new Date('2026-12-17T10:29:00Z')), 'Good morning')
+  assert.equal(greetingForTimezone(new Date('2026-12-17T10:29:00Z'), 'Africa/Lagos'), 'Good morning')
+  // Stale-page class killed in source: timer + resume recompute + server anchor.
+  assert.match(source, /\/api\/time/)
+  assert.match(source, /visibilitychange/)
+  assert.match(source, /pageshow/)
+  assert.match(source, /setInterval/)
 })
 
 test('evening in Lagos greets evening even if device timezone is wrong', () => {

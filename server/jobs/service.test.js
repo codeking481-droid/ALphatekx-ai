@@ -8,6 +8,7 @@ import {
   getRecentJobNotifications,
   markRunningJobCancelled,
   submitChatJob,
+  DEFAULT_JOB_PROGRESS,
 } from './service.js'
 
 test('chat submission persists the input and structured clarification answers in a queued job', async () => {
@@ -170,4 +171,28 @@ test('idempotent chat submit returns the original job on retry, never a duplicat
   assert.equal(job.id, 'job-original')
   assert.equal(job.deduplicated, true)
   assert.equal(queries.length, 2)
+})
+
+test('submit without initialProgress never inserts NULL progress (owner exam 23502 regression)', async () => {
+  let params
+  let sqlText
+  const database = {
+    async query(sql, p) {
+      sqlText = sql
+      params = p
+      // Emulate Postgres NOT NULL: explicit null progress is rejected.
+      if (p[4] === null) {
+        throw Object.assign(new Error('null value in column "progress" of relation "jobs" violates not-null constraint'), { code: '23502' })
+      }
+      return { rows: [{ id: 'job-1', status: 'queued', progress: JSON.parse(p[4]) }] }
+    },
+  }
+  const job = await submitChatJob({ userId: 'user-1', message: 'open youtube search mr beast', database })
+  assert.equal(job.id, 'job-1')
+  assert.deepEqual(JSON.parse(params[4]), { ...DEFAULT_JOB_PROGRESS })
+  assert.match(sqlText, /COALESCE\(\$5::jsonb/)
+  // Quota-queued progress is preserved verbatim.
+  const queued = { stage: 'queued', message: 'Queued by quota.' }
+  await submitChatJob({ userId: 'user-1', message: 'hi', initialProgress: queued, database })
+  assert.deepEqual(JSON.parse(params[4]), queued)
 })
