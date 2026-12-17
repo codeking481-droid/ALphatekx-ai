@@ -31,7 +31,8 @@
     "eval:exam": "node scripts/hard-exam.mjs",
     "fault:staging": "node scripts/fault-injection.mjs",
     "exam:attest": "node scripts/exam-attest.mjs",
-    "exam:guest-proof": "node scripts/guest-browser-proof.mjs"
+    "exam:guest-proof": "node scripts/guest-browser-proof.mjs",
+    "benchmark:coder": "node scripts/coder-benchmark.mjs"
   },
   "dependencies": {
     "@hello-pangea/dnd": "^17.0.0",

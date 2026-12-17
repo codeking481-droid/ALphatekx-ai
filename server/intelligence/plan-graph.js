@@ -284,10 +284,10 @@ function normalizePlanGraph(graph, {
       task.requiredInputs = [{ kind: 'user_request', description: 'The current user request.' }]
     }
   }
-  const normalizedTasks = toolContext.coderWorkflow
+  const normalizedTasks = toolContext.coderWorkflow && !toolContext.coderWorkflow.edit
     ? normalizeCoderWorkflow(tasks, coderWorkflow, { message, allowedToolIds })
     : tasks
-  if (toolContext.coderWorkflow) validateCoderWorkflow(normalizedTasks, coderWorkflow)
+  if (toolContext.coderWorkflow && !toolContext.coderWorkflow.edit) validateCoderWorkflow(normalizedTasks, coderWorkflow)
   return { tasks: normalizedTasks }
 }
 

@@ -986,7 +986,9 @@ export async function processChatRequest({
     : []
   const mcpTimeUnavailable = pipedreamTimeRequest && pipedreamTimeTools.length === 0
   const coderWorkflow = parseCoderWorkflowRequest(intentMessage)
-  const coderToolIds = coderWorkflow
+  const coderToolIds = coderWorkflow?.edit
+    ? ['coder_explore','coder_search','coder_read','coder_prepare_patch','coder_apply_patch','coder_run_checks']
+    : coderWorkflow
     ? [
         'coder_create_project',
         'coder_build_project',
@@ -1220,7 +1222,7 @@ export async function processChatRequest({
     contextMessages.push({
       role: 'system',
       content: [
-        'The current request is to build a real website or application. Use the coder tools, not prose-only instructions or placeholder files.',
+        coderWorkflow.edit ? 'The current request edits existing code. Explore/search/read first, prepare a staged patch with coder_prepare_patch (include test/lint/typecheck checks that exist), show the diff, and apply only via coder_apply_patch after approval. Never claim fixed before checks pass.' : 'The current request is to build a real website or application. Use the coder tools, not prose-only instructions or placeholder files.',
         'Generate complete project files with a package.json build script, create them with coder_create_project, then run coder_build_project only after project creation is verified.',
         coderWorkflow.pushToGithub
           ? 'The user explicitly requested GitHub publishing; prepare github_push only after the build is verified, and require its own Approve click.'
@@ -3095,6 +3097,8 @@ function cleanBrowserTarget(value) {
 }
 function parseCoderWorkflowRequest(message) {
   if (typeof message !== 'string') return false
+  if (/\b(?:fix|debug|refactor|edit|update|change|add|run)\b[\s\S]{0,80}\b(?:bug|code|project|app|website|site|repo|tests?|lint|typecheck|feature|function|file)\b/i.test(message) &&
+      !/^\s*(?:build|create|make|develop|code)\b/i.test(message)) return { edit: true, pushToGithub: false, deployToCloudflare: false }
   const targetsProject = /\b(?:website|web\s+app|app|application|project|site)\b/i.test(message)
   const directRequest = /^\s*(?:(?:please|kindly)\s+)?(?:(?:can|could|would)\s+you\s+|i\s+(?:want|need)\s+to\s+|i\s+need\s+you\s+to\s+|i\s+want\s+you\s+to\s+|i(?:'d| would)\s+like\s+you\s+to\s+)?(?:build|create|make|develop|code)\b/i.test(message)
   const passiveRequest = /^\s*i\s+(?:want|need|(?:'d|would like))\b.{0,80}\b(?:website|web\s+app|app|application|project|site)\b.{0,30}\b(?:built|created|made|developed|coded)\b/i.test(message)
@@ -4016,6 +4020,9 @@ function renderDeliveredArtifacts(planGraph, report) {
     const output = task.output
     if (toolId === 'file_write' && typeof output.path === 'string' && typeof output.url === 'string') {
       lines.push(`- Report file ready: [${path.basename(output.path)}](${output.url}) (${output.bytes} bytes, verified).`)
+    }
+    if ((toolId === 'coder_prepare_patch' || toolId === 'coder_apply_patch') && Array.isArray(output.files)) {
+      lines.push(`- Code patch ${toolId === 'coder_apply_patch' ? 'applied' : 'prepared'}: ${output.files.map((f) => f.path).join(', ')} (diff hash ${String(output.patch_sha256 || '').slice(0, 12)}, checks ${output.checks?.passed ? 'passed' : 'see report'}).`)
     }
     const image = output.imageArtifact
     if (image && typeof image.name === 'string' && typeof image.previewUrl === 'string') {

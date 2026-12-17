@@ -7,7 +7,7 @@ export const MAX_WORKSPACE_LIST_ENTRIES = 200
 
 const secretName = /(?:^|[._-])(?:secret|secrets|credential|credentials|token|password|private[_-]?key|api[_-]?keys?)(?:$|[._-])/i
 const secretExtension = /\.(?:pem|key|p12|pfx|jks|keystore)$/i
-const blockedNames = new Set(['.git', '.aws', '.ssh', '.npmrc', '.pypirc', 'id_rsa', 'id_ecdsa', 'id_ed25519'])
+const blockedNames = new Set(['.git', '.aws', '.ssh', '.npmrc', '.pypirc', '.docker', '.kube', '.gnupg', '.coder-sessions', 'auth.json', 'id_rsa', 'id_ecdsa', 'id_ed25519'])
 
 export function getWorkspaceApprovalScope(workspaceDir) {
   const resolved = path.resolve(workspaceDir)
@@ -127,7 +127,7 @@ export function createWorkspaceTemporaryPath(parent) {
   return path.join(parent, `.alphatekx-${randomUUID()}.tmp`)
 }
 
-async function getUserWorkspaceRoot(workspaceDir, userId) {
+export async function getUserWorkspaceRoot(workspaceDir, userId) {
   if (typeof userId !== 'string' || !userId.trim()) {
     throw workspaceError('A user identity is required for workspace access.', 403)
   }
