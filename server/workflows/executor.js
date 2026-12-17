@@ -3,6 +3,7 @@
 // the illusory-sequencing bug this fixes). Every transition is reported via
 // onStep so the service can persist per-step proof rows.
 import { getTool } from '../tools/registry.js'
+import { guardClaimedCompletion, hasStrongEvidence } from '../intelligence/semantic-verification.js'
 import { validateJsonSchema } from '../tools/schema-validation.js'
 import {
   topologicalSteps, resolveTemplate, classifyStepError, validateWorkflowGraph,
@@ -158,10 +159,44 @@ export async function executeWorkflowGraph({
           break
         }
         const output = dispatched?.output ?? dispatched?.result ?? null
+        // Semantic gate: never fabricate "completed" evidence. A
+        // state-changing step is verified only with typed proof
+        // (tool output id, readback, artifact hash/size, URL/title);
+        // a bare { sent: true } parks uncertain — it may have happened,
+        // but Biz cannot prove it and must not claim Done or resend.
+        const dispatchedEvidence = Array.isArray(dispatched?.evidence) ? dispatched.evidence : []
+        const outputText = typeof output === 'string' ? output
+          : [output?.text, output?.message, output?.summary].find((v) => typeof v === 'string') || ''
+        const guard = guardClaimedCompletion({
+          status: 'verified', text: outputText, evidence: dispatchedEvidence, result: output,
+          corpus: stateChanging ? [dispatchedEvidence] : [dispatchedEvidence, output],
+          downgradeStatus: 'uncertain',
+        })
+        const proofMissing = stateChanging && !hasStrongEvidence(dispatchedEvidence, output)
+        const outputMissing = output === null || output === undefined ||
+          (typeof output === 'object' && !Object.keys(output).length)
+        if (dispatched?.status === 'failed' || guard.blocked || proofMissing || outputMissing) {
+          const reason = dispatched?.status === 'failed'
+            ? 'The tool dispatcher reported this step failed.'
+            : guard.blocked ? guard.plain
+            : proofMissing
+              ? `Partial — not fully done. Step "${step.id}" returned without typed proof (tool output id, readback, artifact hash/size, or URL/title), so Biz cannot verify it happened. Next: read the result back from the service before claiming done; do not resend blindly.`
+              : `Partial — not fully done. Step "${step.id}" returned no output to verify. Next: read the result back from the service; do not resend blindly.`
+          settled = {
+            stepId: step.id, status: 'uncertain', attempts: attempt, input, output,
+            evidence: [...dispatchedEvidence, {
+              kind: 'semantic_verification', verdict: guard.verification.verdict,
+              unsupported: guard.verification.unsupported.map((c) => c.text), reason,
+            }],
+            error: reason, errorClass: 'uncertain',
+          }
+          break
+        }
         stepOutputs[step.id] = output
         settled = {
           stepId: step.id, status: 'verified', attempts: attempt, input, output,
-          evidence: dispatched?.evidence || [{ kind: 'tool_execution', toolId: step.toolId, status: 'completed' }],
+          evidence: dispatchedEvidence.length ? dispatchedEvidence
+            : [{ kind: 'readback', value: JSON.stringify(output).slice(0, 500), toolId: step.toolId }],
         }
         break
       } catch (error) {

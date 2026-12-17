@@ -5,9 +5,20 @@ export function adminEmails(env = process.env) {
 }
 
 export function isAdminUser(user, env = process.env) {
-  if (!user) return false
-  if (user.role === 'admin') return true
-  return Boolean(user.emailVerified && adminEmails(env).has(String(user.email || '').toLowerCase()))
+  // Env/claim only, no default admin: a verified email listed in
+  // ADMIN_EMAILS, or a verified user with an active admin_grants row
+  // from the env-secret-gated first-admin claim (hasAdminGrant, joined
+  // in getAccountState). A bare role='admin' grants nothing, so a
+  // stray role value can never silently mint an admin once
+  // ADMIN_EMAILS is configured. Migration path: while ADMIN_EMAILS is
+  // still empty (current prod), a pre-existing verified role='admin'
+  // is grandfathered so deploying this cannot lock the owner out;
+  // setting ADMIN_EMAILS switches to strict env/claim-only.
+  if (!user || !user.emailVerified) return false
+  if (user.hasAdminGrant === true) return true
+  const emails = adminEmails(env)
+  if (emails.size === 0) return user.role === 'admin'
+  return emails.has(String(user.email || '').toLowerCase())
 }
 
 export async function getAccountState(userId, database = pool) {
@@ -15,9 +26,11 @@ export async function getAccountState(userId, database = pool) {
     `SELECT u.id, u.name, u.email, u."emailVerified" AS "emailVerified", u.role,
             u."authGrandfatheredAt" AS "authGrandfatheredAt",
             u."ageConfirmed18At" AS "ageConfirmed18At",
-            COALESCE(p.plan, 'free') AS plan
+            COALESCE(p.plan, 'free') AS plan,
+            (g.user_id IS NOT NULL) AS "hasAdminGrant"
        FROM "user" u
        LEFT JOIN user_plans p ON p.user_id = u.id
+       LEFT JOIN admin_grants g ON g.user_id = u.id AND g.revoked_at IS NULL
       WHERE u.id = $1`,
     [userId],
   )

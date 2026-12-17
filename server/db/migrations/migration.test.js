@@ -293,3 +293,11 @@ test('proactivity migration adds notification log and feedback additively', asyn
   assert.match(migration, /REFERENCES "user"\("id"\) ON DELETE CASCADE/)
   assert.doesNotMatch(migration, /\bDROP\s+(?:TABLE|COLUMN)|\bDELETE\s+FROM|\bTRUNCATE\b/i)
 })
+
+test('quota/admin migration is additive: not_before queueing and admin grants, no seeded admin', async () => {
+  const migration = await readFile(new URL('./035_quotas_admin_bootstrap.sql', import.meta.url), 'utf8')
+  assert.match(migration, /ADD COLUMN IF NOT EXISTS not_before TIMESTAMPTZ/)
+  assert.match(migration, /CREATE TABLE IF NOT EXISTS admin_grants/)
+  assert.doesNotMatch(migration, /INSERT INTO admin_grants/i)
+  assert.doesNotMatch(migration, /\bDROP\s+(?:TABLE|COLUMN)|\bDELETE\s+FROM|\bTRUNCATE\b/i)
+})

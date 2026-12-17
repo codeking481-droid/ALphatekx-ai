@@ -288,8 +288,8 @@ export function registerBizBrowserTool(options = {}) {
         typeof result.fallback_notice === 'string' && result.fallback_notice.length > 0 &&
         Array.isArray(result.results) && result.results.length > 0 &&
         typeof result.text === 'string' && result.text.length > 0) ||
-      (typeof result.url === 'string' &&
-      typeof result.title === 'string' &&
+      (typeof result.url === 'string' && /^https?:\/\/[^\s]+$/i.test(result.url) &&
+      typeof result.title === 'string' && result.title.trim().length > 0 &&
       typeof result.text === 'string' &&
       typeof result.screenshot === 'string' &&
       isScreenshot(result.screenshot) &&

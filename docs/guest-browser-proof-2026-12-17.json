@@ -1,0 +1,110 @@
+{
+  "kind": "guest-browser-generalisation-proof",
+  "releaseQualifying": false,
+  "notice": "Guest proof only — NOT release-qualifying. Hard Exam release still requires owner-live pass^3 with attestation.",
+  "base": "https://alphatekx-ai.pages.dev",
+  "startedAt": "2026-12-17T08:00:45.788Z",
+  "finishedAt": "2026-12-17T08:02:27.474Z",
+  "health": {
+    "ok": true,
+    "httpStatus": 200,
+    "latencyMs": 1089,
+    "failures": []
+  },
+  "requestsUsed": 5,
+  "steps": [
+    {
+      "id": "guest-ex01-youtube-mrbeast",
+      "examRef": "EX-01 (guest analogue)",
+      "status": "fail",
+      "latencyMs": 6851,
+      "jobHash": "a50bfdc639651e5fd429cf97adebbfd096ccd25e45a1d9e3b5334b6bd7ac0456",
+      "evidence": {
+        "replyChars": 248,
+        "replyHash": "39faa0427638e591",
+        "browserStatus": "ready",
+        "host": "youtube.com",
+        "title": "www.youtube.com",
+        "screenshotChars": 18887,
+        "screenshotHash": "bc558c8dd96d5f2b",
+        "pageTextChars": 0,
+        "hasSummary": false
+      },
+      "failures": [
+        "expected term /mrbeast|mr beast/i not found in page title/text/summary/reply"
+      ]
+    },
+    {
+      "id": "guest-ex02-praise",
+      "examRef": "EX-02 (guest analogue, no guest memory)",
+      "status": "pass",
+      "latencyMs": 3344,
+      "jobHash": "4540aaae5b6d9c1a6db51ce2bd58725a6f96f76f0f90ec446a2e0c528d0f0ab7",
+      "evidence": {
+        "replyChars": 45,
+        "replyHash": "61f4b620a56416e8"
+      },
+      "failures": []
+    },
+    {
+      "id": "guest-ex03-youtube-alphatekx",
+      "examRef": "EX-03 (guest analogue)",
+      "status": "fail",
+      "latencyMs": 6576,
+      "jobHash": "d1afd4a242dc1949688ee90d72dd2ca63aaa3829abbec4decc47774559cfef18",
+      "evidence": {
+        "replyChars": 248,
+        "replyHash": "39faa0427638e591",
+        "browserStatus": "ready",
+        "host": "youtube.com",
+        "title": "www.youtube.com",
+        "screenshotChars": 18887,
+        "screenshotHash": "bc558c8dd96d5f2b",
+        "pageTextChars": 0,
+        "hasSummary": false
+      },
+      "failures": [
+        "expected term /alphatekx/i not found in page title/text/summary/reply"
+      ]
+    },
+    {
+      "id": "guest-ex05-wikipedia-quantum",
+      "examRef": "EX-05 (guest analogue)",
+      "status": "fail",
+      "latencyMs": 6552,
+      "jobHash": "a0fe9ae5a8b20506efbd7550f6b3d0c10771ff03610812286d5fbb7e4967c4c0",
+      "evidence": {
+        "replyChars": 234,
+        "replyHash": "cc2b283515804b04",
+        "browserStatus": "failed"
+      },
+      "failures": [
+        "browser result not ready: Biz Browser could not verify en.wikipedia.org: the page URL or title did not match the requested site."
+      ]
+    },
+    {
+      "id": "guest-ex06-github-repo",
+      "examRef": "EX-06 (guest analogue)",
+      "status": "pass",
+      "latencyMs": 67228,
+      "jobHash": "f7de3958530dced5ffb58a69942de082b24f89a51baaf4ad4ab83e606d9fc78a",
+      "evidence": {
+        "replyChars": 235,
+        "replyHash": "c2c2a56e515ff4e9",
+        "browserStatus": "ready",
+        "host": "github.com",
+        "title": "GitHub - react/react: The library for web and native user interfaces. · GitHub",
+        "screenshotChars": 40683,
+        "screenshotHash": "b5f638eb987be434",
+        "pageTextChars": 5043,
+        "hasSummary": false
+      },
+      "failures": []
+    }
+  ],
+  "summary": {
+    "passed": 2,
+    "failed": 3,
+    "notRun": 0
+  }
+}

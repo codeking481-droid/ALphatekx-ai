@@ -1,6 +1,6 @@
 import { pool } from '../db/pool.js'
 
-export async function submitChatJob({ userId, message, conversationId = null, projectId = null, attachments = [], clarificationAnswers = [], requestId = null, timezone = null, automationRunId = null, computerMode = 'laptop', idempotencyKey = null, directMode = false, database = pool }) {
+export async function submitChatJob({ userId, message, conversationId = null, projectId = null, attachments = [], clarificationAnswers = [], requestId = null, timezone = null, automationRunId = null, computerMode = 'laptop', idempotencyKey = null, directMode = false, notBefore = null, initialProgress = null, database = pool }) {
   const input = {
     message,
     conversation_id: conversationId,
@@ -17,12 +17,12 @@ export async function submitChatJob({ userId, message, conversationId = null, pr
   // tap, network replay) returns the original job — never a duplicate
   // message, job, or approval draft.
   const { rows } = await database.query(
-    `INSERT INTO jobs (user_id, status, input, idempotency_key)
-     VALUES ($1, 'queued', $2::jsonb, $3)
+    `INSERT INTO jobs (user_id, status, input, idempotency_key, not_before, progress)
+     VALUES ($1, 'queued', $2::jsonb, $3, $4, $5::jsonb)
      ON CONFLICT (user_id, idempotency_key) WHERE idempotency_key IS NOT NULL
      DO NOTHING
-     RETURNING id, status, progress, created_at`,
-    [userId, JSON.stringify(input), idempotencyKey || null],
+     RETURNING id, status, progress, not_before, created_at`,
+    [userId, JSON.stringify(input), idempotencyKey || null, notBefore, initialProgress ? JSON.stringify(initialProgress) : null],
   )
   if (rows[0]) return rows[0]
   const existing = await database.query(
@@ -79,7 +79,7 @@ export async function claimNextJob({ workerId, leaseMs = 30_000, database = pool
   const { rows } = await database.query(
     `WITH candidate AS (
        SELECT id FROM jobs
-       WHERE status = 'queued'
+       WHERE (status = 'queued' AND (not_before IS NULL OR not_before <= now()))
           OR (status = 'running' AND cancel_requested_at IS NULL AND attempts < 3
               AND (lease_expires_at IS NULL OR lease_expires_at <= now()))
        ORDER BY CASE WHEN status = 'queued' THEN 0 ELSE 1 END, created_at
@@ -93,7 +93,11 @@ export async function claimNextJob({ workerId, leaseMs = 30_000, database = pool
          heartbeat_at = now(),
          started_at = COALESCE(job.started_at, now()),
          attempts = job.attempts + 1,
-         progress = '{"stage":"starting","message":"Worker claimed the task."}'::jsonb,
+         progress = jsonb_build_object(
+           'stage', 'starting',
+           'message', 'Worker claimed the task.',
+           'checkpoint', COALESCE(job.progress->'checkpoint', job.progress)
+         ),
          updated_at = now()
      FROM candidate
      WHERE job.id = candidate.id
@@ -201,8 +205,8 @@ export async function recoverStaleJobs({ database = pool } = {}) {
            THEN '{"message":"The worker stopped repeatedly before completing this task."}'::jsonb
            ELSE NULL END,
          progress = CASE WHEN attempts >= 3
-           THEN '{"stage":"failed","message":"The worker stopped repeatedly before completing this task."}'::jsonb
-           ELSE '{"stage":"queued","message":"Recovered after a worker restart."}'::jsonb END,
+           THEN jsonb_build_object('stage', 'failed', 'message', 'The worker stopped repeatedly before completing this task.', 'checkpoint', COALESCE(progress->'checkpoint', progress))
+           ELSE jsonb_build_object('stage', 'queued', 'message', 'Recovered after a worker restart. Resuming from the last checkpoint.', 'checkpoint', COALESCE(progress->'checkpoint', progress)) END,
          lease_owner = NULL, lease_expires_at = NULL, heartbeat_at = NULL,
          completed_at = CASE WHEN attempts >= 3 THEN now() ELSE NULL END,
          updated_at = now()

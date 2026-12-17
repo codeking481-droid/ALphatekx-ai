@@ -18,6 +18,7 @@ import {
   storeGuestArtifactDb,
 } from '../guest/jobs.js'
 import { createGuestService } from '../guest/service.js'
+import { guardClaimedCompletion } from '../intelligence/semantic-verification.js'
 
 const LEASE_MS = 30_000
 const HEARTBEAT_MS = 5_000
@@ -91,7 +92,22 @@ export function createJobWorker({
           guestController.signal.addEventListener('abort', () => reject(guestController.signal.reason), { once: true })
         }),
       ])
-      if (!leaseLost) await completeGuest({ jobId: job.id, workerId: laneId, result, database })
+      // Semantic gate: guest mode cannot send/post, so any completion
+      // claim in the reply that its own results do not prove is
+      // surfaced as plain Partial instead of a fake Done.
+      const guestGuard = guardClaimedCompletion({
+        status: 'completed',
+        text: typeof result?.reply === 'string' ? result.reply : '',
+        evidence: [],
+        result: result?.results || null,
+        corpus: [result?.results || {}, input.message || ''],
+        downgradeStatus: 'partial',
+        externalOnly: true,
+      })
+      const guardedResult = guestGuard.blocked
+        ? { ...result, reply: `${result.reply}\n\n${guestGuard.plain}`, semanticVerification: guestGuard.verification }
+        : result
+      if (!leaseLost) await completeGuest({ jobId: job.id, workerId: laneId, result: guardedResult, database })
     } catch (error) {
       if (!leaseLost) {
         const enriched = lastGuestProgress && !error.partial
@@ -239,6 +255,10 @@ export function createJobWorker({
             jobId: job.id,
             workerId: laneId,
             directMode: input.direct_mode === true,
+            // Resume context after a worker kill / stale-lease
+            // recovery: the last durable progress, preserved by
+            // claim/recover SQL instead of overwritten.
+            checkpoint: job.progress?.checkpoint ?? job.progress?.partial ?? null,
             onProgress: update,
           })
         }

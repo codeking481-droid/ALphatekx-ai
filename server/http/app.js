@@ -7,6 +7,8 @@ import { auth } from '../auth/auth.js'
 import { requireAdmin, requireSession, requireUser, requireVerifiedUser } from '../auth/session.js'
 import { createAuthGuard } from '../auth/auth-guard.js'
 import { publicAccountStatus } from '../auth/account.js'
+import { claimFirstAdmin } from '../auth/admin-bootstrap.js'
+import { getProviderUsageSummary, getQuotaDecision } from '../quotas/quota.js'
 import { mailConfiguration } from '../auth/mail.js'
 import { recordAdClick, serveSponsoredAd, validateCampaignInput } from '../ads/service.js'
 import { randomUUID } from 'node:crypto'
@@ -264,6 +266,37 @@ app.use('/mcp', createMcpRouter({
 
 app.get('/api/account/status', requireSession, (req, res) => {
   res.json(publicAccountStatus(req.user))
+})
+
+// First-admin bootstrap claim: disabled unless ADMIN_BOOTSTRAP_SECRET
+// is set in env and no admin exists yet; every attempt audit-logged.
+// Rate-limited hard; the secret is never echoed or logged.
+const adminClaimRateLimit = createRateLimiter({
+  limit: 5,
+  windowMs: 15 * 60_000,
+  key: (req) => req.user?.id || req.ip,
+  errorMessage: 'Admin claim limit reached. Wait before trying again.',
+})
+app.post('/api/admin/claim', requireUser, requireVerifiedUser, adminClaimRateLimit, requireObjectBody, async (req, res, next) => {
+  try {
+    const result = await claimFirstAdmin({
+      user: req.user,
+      secret: typeof req.body.secret === 'string' ? req.body.secret : '',
+      database: pool,
+    })
+    if (!result.ok) return res.status(result.status).json({ error: result.error, code: result.code })
+    return res.status(result.status).json({ ok: true, isAdmin: true, grantedAt: result.grantedAt })
+  } catch (error) { next(error) }
+})
+
+app.get('/api/quotas/me', requireUser, async (req, res, next) => {
+  try {
+    const [decision, summary] = await Promise.all([
+      getQuotaDecision({ userId: req.user.id, database: pool }),
+      getProviderUsageSummary({ userId: req.user.id, database: pool }),
+    ])
+    res.json({ decision, ...summary })
+  } catch (error) { next(error) }
 })
 
 app.post('/api/account/age-confirmation', requireSession, requireObjectBody, async (req, res, next) => {
@@ -1638,6 +1671,10 @@ app.post('/api/chat', requireUser, requireObjectBody, requireChatContent, chatSu
     // 2026-12-15 12:56 WAT: "About python" -> 7-draft generation).
     // Routing telemetry is kept; it no longer decides sync vs async.
     requiresDurableChatJob({ message, computerMode })
+    // Soft quota cap: over the limit the job is still accepted and
+    // really queued (jobs.not_before), with the honest reason in its
+    // progress — never rejected, never fake-queued.
+    const quota = await getQuotaDecision({ userId: req.user.id, database: pool })
     const job = await submitChatJob({
       userId: req.user.id,
       conversationId,
@@ -1650,6 +1687,10 @@ app.post('/api/chat', requireUser, requireObjectBody, requireChatContent, chatSu
       computerMode,
       idempotencyKey: clientMessageId,
       directMode: true,
+      notBefore: quota.decision === 'queue' ? quota.startAt : null,
+      initialProgress: quota.decision === 'queue'
+        ? { stage: 'queued', message: quota.message, quota: { cappedBy: quota.cappedBy, retryAfterMs: quota.retryAfterMs, startAt: quota.startAt } }
+        : null,
     })
     return res.status(202).json({
       job_id: job.id,
@@ -1657,6 +1698,14 @@ app.post('/api/chat', requireUser, requireObjectBody, requireChatContent, chatSu
       progress: job.progress,
       project_id: projectId,
       deduplicated: job.deduplicated === true,
+      quota: {
+        decision: quota.decision,
+        cappedBy: quota.cappedBy,
+        retryAfterMs: quota.retryAfterMs,
+        startAt: quota.startAt,
+        message: quota.message,
+        degraded: quota.degraded === true,
+      },
     })
   } catch (error) {
     next(error)
@@ -1834,6 +1883,7 @@ app.get('/api/jobs/:jobId/stream', requireUser, async (req, res, next) => {
         jobId: req.params.jobId,
         database: pool,
         signal: controller.signal,
+        lastEventId: req.get('last-event-id') || (typeof req.query.last_event_id === 'string' ? req.query.last_event_id : null),
       })) {
         res.write(formatSseEvent(event))
       }

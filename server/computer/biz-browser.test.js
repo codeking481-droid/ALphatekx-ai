@@ -6,6 +6,9 @@ import {
   assertPublicHttpsUrl,
   browsePublicPage,
   closeBizBrowserSession,
+  expectedSiteLabel,
+  isBlankInterstitial,
+  titleMatchesSite,
   getBizChromiumExecutablePath,
   getBizBrowserHealth,
   launchBizChromium,
@@ -867,4 +870,16 @@ test('Chromium launch args include memory-limiting flags', async () => {
   assert.ok(launchOptions.args.includes('--disable-dev-shm-usage'))
   assert.ok(launchOptions.args.includes('--renderer-process-limit=1'))
   assert.ok(launchOptions.args.includes('--js-flags=--max-old-space-size=128'))
+})
+
+test('site label uses registrable label, not subdomain', () => {
+  assert.equal(expectedSiteLabel('en.wikipedia.org'), 'wikipedia')
+  assert.equal(expectedSiteLabel('www.youtube.com'), 'youtube')
+  assert.equal(titleMatchesSite('Quantum computing - Wikipedia', 'en.wikipedia.org'), true)
+  assert.equal(titleMatchesSite('www.youtube.com', 'www.youtube.com'), true) // blank check catches it with no text
+})
+test('blank interstitial never ready', () => {
+  assert.equal(isBlankInterstitial({ title: 'www.youtube.com', text: '', url: 'https://www.youtube.com/results?search_query=mr+beast' }), true)
+  assert.equal(isBlankInterstitial({ title: 'MrBeast - YouTube', text: 'x'.repeat(100), url: 'https://www.youtube.com/results?search_query=mr+beast' }), false)
+  assert.equal(isBlankInterstitial({ title: 'Quantum computing - Wikipedia', text: 'Quantum computing is a type of computation whose operations can harness quantum mechanics.', url: 'https://en.wikipedia.org/wiki/Quantum_computing' }), false)
 })

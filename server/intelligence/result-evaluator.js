@@ -1,3 +1,5 @@
+import { guardClaimedCompletion } from './semantic-verification.js'
+
 export function evaluateProviderResult(result) {
   if (!result || typeof result.text !== 'string' || !result.text.trim()) {
     return { accepted: false, reason: 'empty_response' }
@@ -14,9 +16,32 @@ export function evaluateToolResult(tool, result) {
     if (typeof accepted !== 'boolean') {
       return { accepted: false, reason: 'The registered tool verifier must return a boolean synchronously.' }
     }
-    return accepted
-      ? { accepted: true, method: 'registered_tool_verifier' }
-      : { accepted: false, reason: 'The registered tool verifier did not confirm the result.' }
+    if (!accepted) {
+      return { accepted: false, reason: 'The registered tool verifier did not confirm the result.' }
+    }
+    // Semantic gate on top of the shape verifier: a mocked/dry-run or
+    // self-reported-failure result, or words claiming an action/number
+    // no typed evidence in the result proves, is not verified.
+    if (result && typeof result === 'object' &&
+        (result.mocked === true || result.dryRun === true || result.mock === true)) {
+      return { accepted: false, reason: 'The result is marked mocked/dry-run; nothing was actually executed.' }
+    }
+    if (result && typeof result === 'object' && (result.success === false || result.ok === false)) {
+      return { accepted: false, reason: 'The tool result reports failure, so it cannot be verified as done.' }
+    }
+    const claimText = result && typeof result === 'object'
+      ? [result.message, result.summary].find((v) => typeof v === 'string') || '' : ''
+    const isBrowserReadback = Boolean(result && typeof result === 'object' &&
+      typeof result.url === 'string' && typeof result.title === 'string' && typeof result.text === 'string')
+    if (claimText && !isBrowserReadback) {
+      const { message, summary, text, ...corpusResult } = result
+      const guard = guardClaimedCompletion({
+        status: 'verified', text: claimText, evidence: [], result, corpus: [corpusResult],
+        downgradeStatus: 'executed',
+      })
+      if (guard.blocked) return { accepted: false, reason: guard.plain, semanticVerification: guard.verification }
+    }
+    return { accepted: true, method: 'registered_tool_verifier' }
   } catch (error) {
     return {
       accepted: false,

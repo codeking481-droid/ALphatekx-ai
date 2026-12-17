@@ -382,6 +382,7 @@ export const api = {
   },
   jobs: {
     get: (id, signal) => request(`/api/jobs/${encodeURIComponent(id)}`, { signal }),
+    streamUrl: (id) => `${API_BASE_URL}/api/jobs/${encodeURIComponent(id)}/stream`,
     cancel: (id) => request(`/api/jobs/${encodeURIComponent(id)}/cancel`, { method: 'POST', body: {} }),
     recentNotifications: () => request('/api/jobs/recent-notifications'),
     active: () => request('/api/jobs/active'),

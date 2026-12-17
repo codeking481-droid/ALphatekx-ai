@@ -28,7 +28,10 @@
     "preview": "vite preview",
     "eval:gauntlet": "node scripts/eval-gauntlet.mjs",
     "eval:live": "node scripts/live-gauntlet.mjs",
-    "eval:exam": "node scripts/hard-exam.mjs"
+    "eval:exam": "node scripts/hard-exam.mjs",
+    "fault:staging": "node scripts/fault-injection.mjs",
+    "exam:attest": "node scripts/exam-attest.mjs",
+    "exam:guest-proof": "node scripts/guest-browser-proof.mjs"
   },
   "dependencies": {
     "@hello-pangea/dnd": "^17.0.0",

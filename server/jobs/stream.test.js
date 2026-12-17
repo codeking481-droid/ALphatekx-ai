@@ -35,7 +35,8 @@ test('job stream emits ordered snapshot/progress events and a final done event',
   assert.deepEqual(events.map((event) => event.sequence), [1, 2, 3, 4])
   assert.deepEqual(events.map((event) => event.status), ['queued', 'running', 'running', 'completed'])
   assert.equal(events[3].result.reply, 'All done.')
-  assert.match(formatSseEvent(events[3]), /^id: 4\nevent: done\ndata: \{.*\}\n\n$/)
+  assert.ok(events[3].eventId)
+  assert.match(formatSseEvent(events[3]), new RegExp(`^id: ${events[3].eventId}\\nevent: done\\ndata: \\{.*\\}\\n\\n$`))
 })
 
 test('job stream ends immediately with done for an already-terminal job', async () => {
@@ -174,4 +175,42 @@ test('cancelling a running job requests cancellation; cancelling a queued job ca
 test('cancelling a job owned by someone else returns null', async () => {
   const database = fakeCancelDatabase(null)
   assert.equal(await cancelOwnedJob({ userId: 'user-2', jobId: 'job-1', database }), null)
+})
+
+test('resume with Last-Event-ID suppresses the already-seen snapshot', async () => {
+  const { jobEventId } = await import('./stream.js')
+  const running = { id: 'job-3', status: 'running', progress: { stage: 'writing' }, updated_at: '2026-12-17T08:00:00.000Z' }
+  const states = [running, running, { ...running, status: 'completed', progress: { stage: 'done' }, result: { reply: 'ok' } }]
+  let index = 0
+  const events = []
+  for await (const event of streamJobEvents({
+    userId: 'user-1',
+    jobId: 'job-3',
+    database: {},
+    getJob: async () => states[Math.min(index++, states.length - 1)],
+    lastEventId: jobEventId(running),
+    sleep: noSleep,
+  })) {
+    events.push(event)
+  }
+  assert.equal(events.length, 1)
+  assert.equal(events[0].type, 'done')
+  assert.equal(events[0].resumed, true)
+})
+
+test('resume still delivers a terminal state the client has not seen', async () => {
+  const events = []
+  for await (const event of streamJobEvents({
+    userId: 'user-1',
+    jobId: 'job-4',
+    database: {},
+    getJob: async () => ({ id: 'job-4', status: 'failed', progress: { stage: 'failed', partial: { draft: 'kept' } }, error: { message: 'Boom.' } }),
+    lastEventId: 'some-older-event',
+    sleep: noSleep,
+  })) {
+    events.push(event)
+  }
+  assert.equal(events.length, 1)
+  assert.equal(events[0].type, 'done')
+  assert.equal(events[0].progress.partial.draft, 'kept')
 })

@@ -12,6 +12,7 @@ import { BizBrowserPreview, mergeBizBrowserProgress } from "@/components/chat/Li
 import BizComputerMonitor from "@/components/chat/BizComputerMonitor.jsx";
 import { useComputerAgent } from "@/components/computer/ComputerAgentContext";
 import { api, boundedPoll } from "@/api/client";
+import { watchJobStream } from "@/api/job-stream";
 import { useAuth } from "@/lib/AuthContext";
 import { isUiPreview } from "@/lib/ui-preview";
 import { typeReply } from "@/lib/reply-typewriter";
@@ -1162,11 +1163,20 @@ export default function Chat() {
 const TERMINAL_JOB_STATES = new Set(["completed", "failed", "cancelled", "waiting_approval"]);
 
 async function pollJob(jobId, signal, onUpdate) {
-  return boundedPoll({
+  // Resumable progress streaming first (Last-Event-ID resume on
+  // drops); bounded polling is the fallback if streaming cannot be
+  // established. The durable job is the source of truth either way.
+  return watchJobStream({
+    jobId,
     signal,
-    fetchOnce: () => api.jobs.get(jobId, signal),
-    isTerminal: (job) => TERMINAL_JOB_STATES.has(job.status),
     onUpdate,
-    intervalMs: (job) => (["biz_browser", "tool_call"].includes(job?.progress?.stage) ? 250 : 1000),
+    streamUrl: (id) => api.jobs.streamUrl(id),
+    fallbackPoll: () => boundedPoll({
+      signal,
+      fetchOnce: () => api.jobs.get(jobId, signal),
+      isTerminal: (job) => TERMINAL_JOB_STATES.has(job.status),
+      onUpdate,
+      intervalMs: (job) => (["biz_browser", "tool_call"].includes(job?.progress?.stage) ? 250 : 1000),
+    }),
   });
 }

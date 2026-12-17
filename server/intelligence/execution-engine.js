@@ -1,4 +1,5 @@
 import { validatePlanGraph } from './plan-graph.js'
+import { guardClaimedCompletion } from './semantic-verification.js'
 
 const TASK_STATES = ['proposed', 'authorized', 'executed', 'verified', 'incomplete', 'failed', 'uncertain', 'interrupted', 'awaiting_approval', 'awaiting_input', 'blocked', 'cancelled']
 const MAX_PARALLEL_TASKS = 3
@@ -79,9 +80,16 @@ export async function executePlanGraph({
     } else {
       transition(state, 'authorized')
       transition(state, 'executed')
-      if (approvedTaskResult.status === 'verified') {
+      const approvedGuard = approvedTaskResult.status === 'verified'
+        ? semanticGuard({ text: outputText(state.output), evidence: state.evidence, result: state.output, corpus: [state.evidence] })
+        : null
+      if (approvedTaskResult.status === 'verified' && !approvedGuard.blocked) {
         transition(state, 'verified')
         outputs.set(state.taskId, state.output)
+      } else if (approvedTaskResult.status === 'verified') {
+        state.semanticVerification = approvedGuard.verification
+        state.verificationFailure = approvedGuard.plain
+        transition(state, 'incomplete')
       } else if (approvedTaskResult.status === 'failed') {
         state.error = approvedTaskResult.error || 'The approved tool execution failed.'
         transition(state, 'failed')
@@ -108,7 +116,7 @@ export async function executePlanGraph({
       state.attempts = attempt
       const dependencyOutputs = Object.fromEntries(task.dependencies.map((id) => [id, outputs.get(id)]))
       try {
-        const result = await dispatch(task, {
+        let result = await dispatch(task, {
           attempt,
           dependencyOutputs,
           signal,
@@ -119,6 +127,27 @@ export async function executePlanGraph({
           },
         })
         validateDispatchResult(task.id, result)
+        // Semantic gate: a dispatcher may not report "verified" while its
+        // own output words claim an external action / number / date that
+        // no typed evidence proves. Downgrade to incomplete, plainly.
+        let effectiveStatus = result.status
+        if (result.status === 'verified') {
+          const guard = semanticGuard({
+            text: outputText(result.output),
+            evidence: result.evidence,
+            result: result.output,
+            corpus: [result.evidence, dependencyOutputs],
+            includeNumeric: task.type === 'tool',
+            includeDates: task.type === 'tool',
+            externalOnly: task.type !== 'tool',
+          })
+          if (guard.blocked) {
+            effectiveStatus = 'incomplete'
+            result = { ...result, verificationFailure: guard.plain, semanticVerification: guard.verification }
+          } else if (guard.verification.claims.length) {
+            result = { ...result, semanticVerification: guard.verification }
+          }
+        }
         state.evidence = result.evidence
         state.output = result.output
         state.verification = result.verification || null
@@ -137,9 +166,10 @@ export async function executePlanGraph({
           inputPending = true
           return
         }
+        if (result.semanticVerification) state.semanticVerification = result.semanticVerification
         if (result.status === 'verified') transition(state, 'executed')
-        transition(state, result.status)
-        if (result.status === 'failed') {
+        transition(state, effectiveStatus)
+        if (effectiveStatus === 'failed') {
           state.error = result.error || result.verificationFailure || 'Task result failed validation.'
         } else {
           delete state.error
@@ -269,6 +299,23 @@ function transition(state, next) {
   }
   state.status = next
   state.transitions.push(next)
+}
+
+function outputText(output) {
+  if (typeof output === 'string') return output
+  if (output && typeof output === 'object') {
+    for (const key of ['text', 'message', 'summary', 'reply']) {
+      if (typeof output[key] === 'string') return output[key]
+    }
+  }
+  return ''
+}
+
+function semanticGuard({ text, evidence, result, corpus, includeNumeric = true, includeDates = true, externalOnly = false }) {
+  return guardClaimedCompletion({
+    status: 'verified', text, evidence, result, corpus,
+    downgradeStatus: 'incomplete', includeNumeric, includeDates, externalOnly,
+  })
 }
 
 export { TASK_STATES }

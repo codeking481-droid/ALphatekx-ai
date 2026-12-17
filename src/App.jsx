@@ -33,6 +33,7 @@ import PairComputer from '@/pages/PairComputer';
 import GuestChat from '@/pages/GuestChat';
 import VerifyEmail from '@/pages/VerifyEmail';
 import Advertise from '@/pages/Advertise';
+import ExamPack from '@/pages/ExamPack';
 
 applyTheme(getTheme(), getAccent(), getDesign());
 
@@ -158,6 +159,7 @@ const AuthenticatedApp = () => {
           <Route path="/projects" element={<Projects />} />
           <Route path="/automations" element={<Automations />} />
           <Route path="/advertise" element={<Advertise />} />
+          <Route path="/exam-pack" element={<ExamPack />} />
         </Route>
       </Route>
 

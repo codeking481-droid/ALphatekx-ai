@@ -136,7 +136,7 @@ test('executor awaits steps and passes typed output into the next step', async (
     dispatchTool: async ({ step, input }) => {
       seen.push([step.id, input])
       if (step.id === 'now') return { status: 'verified', output: { local: '09:00', timezone: 'Africa/Lagos' } }
-      return { status: 'verified', output: { sent: true } }
+      return { status: 'verified', output: { sent: true, messageId: 'msg-1' }, evidence: [{ kind: 'tool_execution', toolId: 'gmail_send', executionId: 'exec-1', status: 'completed' }] }
     },
   })
   assert.equal(result.status, 'completed')
@@ -220,7 +220,7 @@ test('terminal failure dead-letters; replay skips proven steps; stop cancels', a
     provenOutputs: { now: { local: '08:00' } },
     dispatchTool: async ({ step, input }) => {
       dispatched.push([step.id, input.body])
-      return { status: 'verified', output: { sent: true } }
+      return { status: 'verified', output: { sent: true, messageId: 'msg-1' }, evidence: [{ kind: 'tool_execution', toolId: 'gmail_send', executionId: 'exec-1', status: 'completed' }] }
     },
   })
   assert.equal(replayed.status, 'completed')

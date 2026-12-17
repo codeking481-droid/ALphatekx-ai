@@ -16,6 +16,10 @@ import { providerRegistry } from '../providers/registry.js'
 import { BIZ_IDENTITY_REPLY, isBizIdentityQuestion } from '../intelligence/identity.js'
 import { BIZ_CORE_SYSTEM_PROMPT, generateBizCoreResponse } from '../intelligence/biz-core.js'
 import { generateLinkedInDrafts } from '../intelligence/linkedin-draft-generation.js'
+import {
+  buildWeekPlanPersonalization,
+  isWeekOrDayPlanRequest,
+} from '../intelligence/week-plan-personalization.js'
 import { extractLinkedInTopic } from '../intelligence/linkedin-post-intent.js'
 
 export const GUEST_ARTIFACT_TTL_MS = 15 * 60 * 1000
@@ -110,6 +114,11 @@ export function createGuestService({
     // must produce BOTH the plan and the drafts, not LinkedIn only.
     const wantsPlan = /\bplan\b/i.test(cleanMessage) &&
       /\b(?:week|business|grow|growth|work|day|month|strategy|am for me|for me)\b/i.test(cleanMessage)
+    // Guests never get personal planning context: no account query runs and
+    // the plan must honestly say it is general (see week-plan module).
+    const guestPlanBlock = isWeekOrDayPlanRequest(cleanMessage)
+      ? (await buildWeekPlanPersonalization({ userId: null, message: cleanMessage })).promptBlock
+      : ''
     const results = {}
 
     if (wantsPlan && wantsLinkedIn) {
@@ -120,7 +129,7 @@ export function createGuestService({
           registry,
           provider,
           messages: [
-            { role: 'system', content: `${BIZ_CORE_SYSTEM_PROMPT}\nGuest runtime limitations: no account data or tools. Produce ONLY the planning part of this multi-part request as a clear structured plan. Do not write the LinkedIn drafts; they are generated separately. Professional English.` },
+            { role: 'system', content: `${BIZ_CORE_SYSTEM_PROMPT}\nGuest runtime limitations: no account data or tools. Produce ONLY the planning part of this multi-part request as a clear structured plan. Do not write the LinkedIn drafts; they are generated separately. Professional English.${guestPlanBlock ? `\n${guestPlanBlock}` : ''}` },
             { role: 'user', content: cleanMessage },
           ],
           userId: null,
@@ -252,7 +261,7 @@ export function createGuestService({
           messages: [
             {
               role: 'system',
-              content: `${BIZ_CORE_SYSTEM_PROMPT}\nGuest runtime limitations: no account data or registered tools are available. Do not claim to post, schedule, send, deploy, delete, or otherwise act externally. This guest service can create a motion HTML preview, prepare LinkedIn draft previews, and browse public HTTPS pages; those actions are available only when this endpoint returns their verified result. Answer other requests from the user message and general knowledge.`,
+              content: `${BIZ_CORE_SYSTEM_PROMPT}\nGuest runtime limitations: no account data or registered tools are available. Do not claim to post, schedule, send, deploy, delete, or otherwise act externally. This guest service can create a motion HTML preview, prepare LinkedIn draft previews, and browse public HTTPS pages; those actions are available only when this endpoint returns their verified result. Answer other requests from the user message and general knowledge.${guestPlanBlock ? `\n${guestPlanBlock}` : ''}`,
             },
             { role: 'user', content: cleanMessage },
           ],

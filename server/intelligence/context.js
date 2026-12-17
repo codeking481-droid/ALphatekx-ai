@@ -1,7 +1,31 @@
 import { pool } from '../db/pool.js'
 import { containsSensitiveMemoryData, normalizeMemoryKind } from '../memory/service.js'
+import {
+  buildWeekPlanPersonalization,
+  isWeekOrDayPlanRequest,
+} from './week-plan-personalization.js'
 
 export async function retrieveContext({ userId, conversationId, projectId = null, message = '', limit = 20, database = pool }) {
+  // Guests never receive personal context: no account query runs at all,
+  // and a guest week/day plan gets the honest generic fallback.
+  if (typeof userId !== 'string' || !userId.trim()) {
+    return {
+      messages: [],
+      pendingQuestion: null,
+      activeTask: null,
+      project: null,
+      memories: [],
+      profileName: null,
+      preferredName: null,
+      languageStyle: 'professional',
+      globalMemories: [],
+      projectMemories: [],
+      projectId: null,
+      weekPlanPersonalization: isWeekOrDayPlanRequest(message)
+        ? await buildWeekPlanPersonalization({ userId: null, message, database })
+        : null,
+    }
+  }
   let contextProjectId = projectId
   let projectName = ''
   let projectDescription = ''
@@ -120,6 +144,20 @@ export async function retrieveContext({ userId, conversationId, projectId = null
   const profileName = normalizeProfileName(profileResult.rows?.[0]?.name)
   const preferences = settingsResult.rows?.[0]?.preferences || {}
   const languageStyle = preferences.language_style === 'pidgin' ? 'pidgin' : 'professional'
+  // Week/day plans may draw on the signed-in user's own projects, goals,
+  // memory and recent conversations across projects (per-user scoped,
+  // relevance/recency ranked, sensitive items excluded). Every other
+  // request keeps the existing selected-project/global scope above.
+  const weekPlanPersonalization = isWeekOrDayPlanRequest(message)
+    ? await buildWeekPlanPersonalization({
+        userId,
+        message,
+        preferences,
+        selectedProjectId: contextProjectId,
+        currentConversationId: conversationId,
+        database,
+      })
+    : null
   return {
     messages,
     pendingQuestion: findPendingQuestion(messages),
@@ -140,6 +178,7 @@ export async function retrieveContext({ userId, conversationId, projectId = null
       ? memories.filter((item) => item.project_id === contextProjectId)
       : [],
     projectId: contextProjectId,
+    weekPlanPersonalization,
   }
 }
 

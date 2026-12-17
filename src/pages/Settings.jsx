@@ -1500,6 +1500,12 @@ export default function Settings() {
         </Link>
       </Section>
 
+      <Section title="Hard Exam pack" description="Owner-live attempt pack for the 15 release-gate tasks only your signed-in account can prove: copy prompts, screenshot checklist, attestation recorder.">
+        <Link to="/exam-pack" className="text-[13px] font-medium text-primary hover:underline">
+          Open Hard Exam pack
+        </Link>
+      </Section>
+
       <Section title="Security" description="Biz full accounts use a Google-verified email only.">
         <p className="text-[13px] text-muted-foreground">Signed in securely with Google. No Biz password to remember or leak.</p>
       </Section>

@@ -349,7 +349,7 @@ async function browsePublicPageInternal({
         const expectedHost = new URL(result.url).hostname
         let pageTitle = await getPageTitle(page, result.title || finalUrl)
         const matchesExpected = matchesExpectedHost(finalUrl, expectedHost) &&
-          (!directUrl || String(pageTitle).toLowerCase().includes(expectedHost.replace(/^www\./i, '').split('.')[0]))
+          (!directUrl || titleMatchesSite(pageTitle, expectedHost))
         if (directUrl && !matchesExpected) {
           await emitProgress({
             stage: 'biz_browser',
@@ -369,7 +369,7 @@ async function browsePublicPageInternal({
           await assertPublicHttpsUrl(finalUrl, resolveHost)
           pageTitle = await getPageTitle(page, result.title || finalUrl)
           if (!matchesExpectedHost(finalUrl, expectedHost) ||
-            !String(pageTitle).toLowerCase().includes(expectedHost.replace(/^www\./i, '').split('.')[0])) {
+            !titleMatchesSite(pageTitle, expectedHost)) {
             throw new Error(`Biz Browser could not verify ${expectedHost}: the page URL or title did not match the requested site.`)
           }
         } else if (!matchesExpectedHost(finalUrl, expectedHost)) {
@@ -394,7 +394,21 @@ async function browsePublicPageInternal({
           if (signal?.aborted) throw signal.reason || error
           throw new Error(`Could not read the public page: ${error.message}`)
         })
-        const boundedText = redactPageText(text).slice(0, MAX_BIZ_BROWSER_TEXT_CHARS)
+        let boundedText = redactPageText(text).slice(0, MAX_BIZ_BROWSER_TEXT_CHARS)
+        if (isBlankInterstitial({ title: pageTitle, text: boundedText, url: finalUrl })) {
+          // Host matched but no content (consent/blank interstitial, e.g.
+          // YouTube www title + 0 chars): never call that ready. One
+          // recovery: dismiss a generic consent, wait, re-read.
+          steps.push('Page looked blank; dismissing consent and re-reading')
+          await dismissGenericConsent(page).catch(() => {})
+          if (typeof page.waitForTimeout === 'function') await page.waitForTimeout(3_000).catch(() => {})
+          const retryText = await page.locator('body').innerText({ timeout: 5_000 }).catch(() => '')
+          boundedText = redactPageText(retryText).slice(0, MAX_BIZ_BROWSER_TEXT_CHARS)
+          pageTitle = await getPageTitle(page, pageTitle)
+          if (isBlankInterstitial({ title: pageTitle, text: boundedText, url: finalUrl })) {
+            throw new Error(`Biz Browser opened ${expectedHost} but the page stayed blank (consent or bot-check interstitial, no readable content). Nothing was verified from it; retry, or open it in your own browser and tell Biz what you see.`)
+          }
+        }
         const freeEvidence = getFreeEvidence(boundedText)
         const screenshot = latestScreenshot
         steps.push(freeEvidence.status === 'unclear'
@@ -852,6 +866,48 @@ function getSiteTokens(value) {
 function getPageTitle(page, fallback) {
   if (typeof page.title !== 'function') return fallback
   return Promise.resolve(page.title()).then((title) => String(title || '').trim() || fallback)
+}
+
+// Registrable site label: en.wikipedia.org -> wikipedia, www.youtube.com
+// -> youtube. The old first-label check demanded "en" in the title.
+export function expectedSiteLabel(host) {
+  const parts = String(host || '').toLowerCase().replace(/^www\./, '').split('.').filter(Boolean)
+  if (parts.length <= 2) return parts[0] || ''
+  return parts[parts.length - 2]
+}
+export function titleMatchesSite(title, host) {
+  const label = expectedSiteLabel(host)
+  const t = String(title || '').toLowerCase()
+  if (!label || !t) return false
+  // Host is verified separately; hostname-as-title passes here and is
+  // caught by isBlankInterstitial when there is no readable content.
+  return t.includes(label)
+}
+// Blank/consent interstitial: matching host, generic/hostname title,
+// essentially no readable text. Must never be reported ready.
+export function isBlankInterstitial({ title, text, url } = {}) {
+  const clean = String(text || '').replace(/\s+/g, ' ').trim()
+  if (clean.length >= 10) return false
+  const t = String(title || '').trim().toLowerCase()
+  let host = ''
+  try { host = new URL(url).hostname.toLowerCase() } catch { /* ignore */ }
+  const genericTitle = !t || t === host || t === host.replace(/^www\./, '') ||
+    /^[a-z0-9.-]+\.[a-z]{2,}$/.test(t) ||
+    /^(just a moment|attention required|access denied|verify|consent|before you continue)/.test(t)
+  return genericTitle || clean.length === 0
+}
+async function dismissGenericConsent(page) {
+  if (typeof page.getByRole !== 'function') return
+  for (const name of [/accept all/i, /accept/i, /agree/i, /reject all/i, /continue/i]) {
+    const btn = page.getByRole('button', { name })
+    if (btn && typeof btn.first === 'function') {
+      const first = btn.first()
+      if (first && typeof first.click === 'function') {
+        await first.click({ timeout: 1_500 })
+        return
+      }
+    }
+  }
 }
 
 function matchesExpectedHost(urlValue, expectedHost) {
