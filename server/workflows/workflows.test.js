@@ -432,3 +432,12 @@ test('conditional steps: when gate skips with proof, dependents cascade, match r
   const badSchedule = { ...baseGraph(), trigger: { type: 'schedule', schedule: { kind: 'daily', hour: 99 } } }
   assert.throws(() => validateWorkflowGraph(badSchedule, { toolLookup }), /hour must be 0-23/)
 })
+
+test('deterministic templates never drop conditions or extra actions', () => {
+  assert.equal(compileDeterministic(
+    'When a webhook arrives with fields amount then summarise it only if amount is over 5000',
+    'Africa/Lagos', toolLookup), null)
+  assert.equal(compileDeterministic(
+    'Every day 9am tell me the time and email it to me', 'Africa/Lagos', toolLookup), null)
+  assert.ok(compileDeterministic('Every day 9am tell me the time', 'Africa/Lagos', toolLookup))
+})

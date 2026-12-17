@@ -122,8 +122,14 @@ export function compileDeterministic(message, timezone = 'UTC', toolLookup = get
   const trigger = schedule ? { type: 'schedule', schedule, timezone: parsed.timezone || timezone } : { type: 'manual' }
   const zone = parsed?.timezone || timezone
 
+  // A template may only fire when it covers the WHOLE request: extra
+  // actions or conditions go to the proposer instead of being silently
+  // dropped (a dropped "only if" or "and email it" is a fake compile).
+  const hasCondition = /\bonly if\b|\bif\b[^.]*\b(?:over|above|below|under|more than|less than|equals?)\b/i.test(text)
+  const hasExtraAction = /\b(?:email|send|post|delete|pay|save|write|create|update|append|search|look up)\b/i.test(text)
+
   // "Every day 9am tell me the time (then summarise it)" -> time_now -> transform.
-  if (/\btell (?:me )?(?:the )?time\b/i.test(text) && toolLookup('time_now')) {
+  if (/\btell (?:me )?(?:the )?time\b/i.test(text) && toolLookup('time_now') && !hasCondition && !hasExtraAction) {
     return {
       name: (parsed?.name || 'Tell me the time').slice(0, 120),
       trigger,
@@ -149,7 +155,7 @@ export function compileDeterministic(message, timezone = 'UTC', toolLookup = get
   // "Every day 9am search the web for <query> then summarise" -> web_search
   // -> transform. Only with an explicit query; nothing invented.
   const search = /\b(?:search(?: the web)? for|look up)\s+(.+?)(?:\s+then\b|\s+and summar|\s*\(workflow\)|\s+workflow\b|[.!?]*$)/i.exec(text)
-  if (search && toolLookup('web_search') && !/\b(?:send|post|email|delete|pay)\b/i.test(text)) {
+  if (search && toolLookup('web_search') && !hasCondition && !/\b(?:send|post|email|delete|pay|save|write|create|update|append)\b/i.test(text)) {
     const query = search[1].replace(/\b(?:every day|daily|every monday|at \d{1,2}(?::\d{2})?\s*(?:am|pm))\b/gi, '').trim().slice(0, 400)
     if (query.length >= 2) {
       return {
@@ -179,7 +185,7 @@ export function compileDeterministic(message, timezone = 'UTC', toolLookup = get
   // typed webhook trigger (additionalProperties:false) -> transform. Only
   // when the fields are named explicitly and no consequential verb needs a
   // real tool choice (that goes to the proposer).
-  if (/\bwebhook\b/i.test(text) && !/\b(?:send|post|delete|pay|create|update|append)\b/i.test(text)) {
+  if (/\bwebhook\b/i.test(text) && !hasCondition && !/\b(?:send|post|delete|pay|create|update|append)\b/i.test(text)) {
     const fieldsMatch = /\b(?:with fields?|receives?|payload(?: with)?|fields?)\s*:?\s*([a-z][a-z0-9_]*(?:\s*(?:,|and)\s*[a-z][a-z0-9_]*)+|[a-z][a-z0-9_]*)/i.exec(text)
     const fields = fieldsMatch
       ? [...new Set(fieldsMatch[1].split(/\s*(?:,|and)\s*/i).map((f) => f.trim().toLowerCase())
