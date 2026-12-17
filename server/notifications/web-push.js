@@ -3,6 +3,7 @@ import { createRequire } from 'node:module'
 import { pool } from '../db/pool.js'
 import { config } from '../config.js'
 import { decryptCredential, encryptCredential } from '../integrations/credential-vault.js'
+import { classifyJobNotification, dispatchNotification } from './dispatch.js'
 
 const require = createRequire(import.meta.url)
 const webPush = require('web-push')
@@ -139,18 +140,28 @@ export async function sendUserPushNotification({
   return counts
 }
 
-export async function notifyJobPush({ userId, jobId, database = pool, send = sendUserPushNotification }) {
-  if (!getWebPushConfiguration().configured) return { configured: false, sent: 0, removed: 0, failed: 0 }
-
+export async function notifyJobPush({
+  userId,
+  jobId,
+  database = pool,
+  send = sendUserPushNotification,
+  dispatch = dispatchNotification,
+  now = new Date(),
+}) {
   const { rows } = await database.query(
-    `SELECT status, conversation_id
+    `SELECT status, conversation_id, input->>'timezone' AS timezone
      FROM jobs
      WHERE id = $1 AND user_id = $2
        AND status IN ('completed', 'failed', 'cancelled', 'waiting_approval')`,
     [jobId, userId],
   )
   const job = rows[0]
-  if (!job) return { configured: true, sent: 0, removed: 0, failed: 0 }
+  if (!job) {
+    return {
+      configured: getWebPushConfiguration().configured,
+      sent: 0, removed: 0, failed: 0, action: 'store_only',
+    }
+  }
 
   const notifications = {
     completed: { title: 'Biz finished a task', body: 'Your requested task is complete. Open Biz to see the result.' },
@@ -162,15 +173,35 @@ export async function notifyJobPush({ userId, jobId, database = pool, send = sen
     /^[a-f0-9-]{36}$/i.test(job.conversation_id)
     ? job.conversation_id
     : null
-  return send({
+  // Budget wiring: routine completions batch into the digest, approval /
+  // failure interrupt immediately (approval is urgent, bypassing quiet
+  // hours), cancellations stay quiet in-app. Dedupe is per job+status so
+  // a worker retry cannot double-ping.
+  const { klass, urgent } = classifyJobNotification(job.status)
+  return dispatch({
     userId,
+    klass,
+    urgent,
+    dedupeKey: `job:${jobId}:${job.status}`,
+    ...notifications[job.status],
+    url: conversationId ? `/c/${conversationId}` : '/',
+    jobId,
+    payload: { jobId, status: job.status },
+    timezone: validTimezone(job.timezone) || 'UTC',
+    now,
     database,
-    notification: {
-      ...notifications[job.status],
-      jobId,
-      url: conversationId ? `/c/${conversationId}` : '/',
-    },
+    sendPush: send,
   })
+}
+
+function validTimezone(value) {
+  if (typeof value !== 'string' || !value || value.length > 100) return null
+  try {
+    new Intl.DateTimeFormat('en', { timeZone: value })
+    return value
+  } catch {
+    return null
+  }
 }
 
 function hashEndpoint(endpoint) {

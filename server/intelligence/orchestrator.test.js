@@ -5285,3 +5285,88 @@ test('same-chat sequence: praise never cancels, next YouTube query generalises, 
     unregisterBrowser()
   }
 })
+
+test('100 connected tools: planner prompt loads the searched subset, approval still gates', async () => {
+  const disposers = []
+  let executions = 0
+  for (let i = 0; i < 99; i += 1) {
+    disposers.push(registerTool({
+      id: `mcp_filler_tool_${i}`,
+      name: `Filler Tool ${i}`,
+      connector: 'mcp',
+      mcpServerName: 'Filler',
+      mcpToolName: `filler_${i}`,
+      description: `Gardening logistics capability ${i}.`,
+      inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+      permissions: ['tool:read'],
+      readOnly: true,
+      requiresApproval: false,
+      validate: () => true,
+      execute: async () => ({ ok: true }),
+    }))
+  }
+  disposers.push(registerTool({
+    id: 'mcp_invoice_reconcile',
+    name: 'Reconcile Invoices',
+    connector: 'mcp',
+    mcpServerName: 'Billing',
+    mcpToolName: 'reconcile_invoices',
+    description: 'Reconcile invoice payments against bank records.',
+    inputSchema: {
+      type: 'object',
+      properties: { target: { type: 'string' } },
+      required: ['target'],
+      additionalProperties: false,
+    },
+    permissions: ['tool:approved'],
+    readOnly: false,
+    requiresApproval: true,
+    validate: (input) => typeof input?.target === 'string',
+    execute: async () => { executions += 1; return { accepted: true } },
+    verifyResult: (result) => result?.accepted === true,
+  }))
+  try {
+    const database = createDatabase()
+    let planningCatalog = ''
+    let understandingCatalog = ''
+    const { registry } = createRegistry({
+      handlers: {
+        'mock-primary': {
+          understanding: ({ messages }) => {
+            understandingCatalog = messages.map(({ content }) => content).join('\n')
+            return {
+              text: JSON.stringify(objective({
+                planningRequired: true,
+                requiresExternalAction: true,
+                riskClassification: 'medium',
+              })),
+            }
+          },
+          planning: ({ messages }) => {
+            planningCatalog = messages.map(({ content }) => content).join('\n')
+            return { text: JSON.stringify(toolGraph('mcp_invoice_reconcile')) }
+          },
+        },
+      },
+    })
+    const result = await request({
+      database,
+      registry,
+      message: 'Use MCP to reconcile invoice payments for this month.',
+      skillResolver: async () => [],
+    })
+    // Correct tool is loaded in both prompts; the 99 fillers are deferred,
+    // not dumped into the planner context.
+    assert.match(understandingCatalog, /mcp_invoice_reconcile/)
+    assert.match(planningCatalog, /Reconcile Invoices/)
+    assert.match(planningCatalog, /needs approval: true/)
+    const fillerMentions = (planningCatalog.match(/Filler Tool/g) || []).length
+    assert.ok(fillerMentions <= 16, `filler mentions in planner prompt: ${fillerMentions}`)
+    assert.match(planningCatalog, /more connected tools are deferred/)
+    // Approval classification survived selection: nothing executed yet.
+    assert.equal(result.execution.status, 'awaiting_approval')
+    assert.equal(executions, 0)
+  } finally {
+    for (const dispose of disposers.reverse()) dispose()
+  }
+})

@@ -15,6 +15,8 @@ import { registerWorkflowTool, processDueWorkflows, recoverWorkflowRuns } from '
 import { registerFileTools } from './tools/file-tools.js'
 import { registerMotionGraphicsTool } from './tools/motion-graphics.js'
 import { registerMorningBriefTool } from './briefing/service.js'
+import { registerProactivityTool } from './proactivity/service.js'
+import { flushNotificationDigest } from './notifications/dispatch.js'
 import { registerMusicTool } from './music/service.js'
 import { registerSkillCreateTool } from './skills/skill-create.js'
 import { registerSkillTools } from './skills/tools.js'
@@ -46,6 +48,7 @@ registerLinkedInTools()
 registerFileTools()
 registerMotionGraphicsTool()
 registerMorningBriefTool()
+registerProactivityTool()
 registerMusicTool()
 registerSkillCreateTool()
 registerSkillTools()
@@ -165,6 +168,23 @@ const processStaleRecovery = async () => {
     staleRecoveryBusy = false
   }
 }
+let digestFlushBusy = false
+const processDigestFlush = async () => {
+  if (digestFlushBusy || stopping) return
+  digestFlushBusy = true
+  try {
+    // Batched routine notifications: one summary push, budget-checked,
+    // after a 10-minute coalescing window (exam 47).
+    const result = await flushNotificationDigest({ database: pool })
+    if (result.flushed) log('info', 'notifications.digest_flushed', result)
+  } catch (error) {
+    log('error', 'notifications.digest_flush_failed', { message: error.message })
+  } finally {
+    digestFlushBusy = false
+  }
+}
+const digestFlushTimer = setInterval(processDigestFlush, 60_000)
+digestFlushTimer.unref()
 const staleRecoveryTimer = setInterval(processStaleRecovery, 60_000)
 staleRecoveryTimer.unref()
 const scheduledPostsTimer = setInterval(processScheduledPosts, 30_000)
@@ -184,6 +204,7 @@ const shutdown = () => {
   clearInterval(workflowsTimer)
   clearInterval(computerCommandsTimer)
   clearInterval(staleRecoveryTimer)
+  clearInterval(digestFlushTimer)
   // Stop claiming new jobs; the in-flight job gets a grace window to
   // finish. If it cannot, we exit anyway and its lease expires, so
   // stale-job recovery requeues it for the next worker (resume, not

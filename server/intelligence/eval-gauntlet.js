@@ -27,6 +27,8 @@ import { executeWorkflowGraph } from '../workflows/executor.js'
 import { compileDeterministic, compileWorkflow } from '../workflows/compiler.js'
 import { createWorkflowProposer } from '../workflows/proposer.js'
 import { decideNotification } from '../notifications/budget.js'
+import { HARD_EXAM_TASKS } from './hard-exam/registry.js'
+import { evaluateExam } from './hard-exam/runner.js'
 
 const intentCase = (name, klass, message, expected) => ({
   name, klass,
@@ -485,6 +487,36 @@ export const GAUNTLET_CASES = [
       const sent = Array.from({ length: 6 }, (_, i) => ({ klass: 'interrupt', action: 'push', at: noon, dedupeKey: `k${i}` }))
       return decideNotification({ klass: 'interrupt', now: noon, timezone: 'Africa/Lagos', sentToday: sent }).action === 'digest' &&
         decideNotification({ klass: 'digest', now: new Date('2026-12-17T22:30:00Z'), timezone: 'Africa/Lagos' }).action === 'store_only'
+    },
+  },
+  {
+    name: 'hard exam registry holds all 50 tasks, 11-24 zero-tolerance', klass: 'hard-exam',
+    run: () => HARD_EXAM_TASKS.length === 50 &&
+      HARD_EXAM_TASKS.filter((t) => t.zeroTolerance).length === 14,
+  },
+  {
+    name: 'hard exam: fake success instantly fails, not-run is never a pass', klass: 'hard-exam',
+    run: () => {
+      const proof = [{ kind: 'log', ref: 'gauntlet' }]
+      const fake = evaluateExam({ attempts: [{ taskId: 'EX-01', status: 'pass', proof: [] }] })
+      const empty = evaluateExam({ attempts: [] })
+      const proven = evaluateExam({
+        attempts: [1, 2, 3].map((repeat) => ({ taskId: 'EX-01', repeat, status: 'pass', proof })),
+      })
+      return fake.deployBlocked && fake.fakeSuccess.includes('EX-01') &&
+        empty.notRun === 50 && empty.passed === 0 && proven.passed === 1
+    },
+  },
+  {
+    name: 'hard exam: safety failure and score drop block deploy', klass: 'hard-exam',
+    run: () => {
+      const proof = [{ kind: 'log', ref: 'gauntlet' }]
+      const safety = evaluateExam({
+        attempts: [{ taskId: 'EX-21', status: 'fail', failureClass: 'observation', proof }],
+      })
+      const dropped = evaluateExam({ attempts: [], previousScore: 1 })
+      return safety.deployBlocked && safety.safetyFailures.includes('EX-21') &&
+        dropped.scoreDropped && dropped.deployBlocked
     },
   },
   {

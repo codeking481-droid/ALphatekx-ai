@@ -65,6 +65,7 @@ import { getMcpToolPreferences } from '../mcp/tool-learning.js'
 import { getActivePluginContext } from '../plugins/service.js'
 import { classifyIntent } from './intent-router.js'
 import { budgetContextMessages } from './context-budget.js'
+import { selectToolSubset } from '../mcp/tool-search.js'
 
 const SYSTEM_PROMPT = BIZ_CORE_SYSTEM_PROMPT
 
@@ -240,6 +241,7 @@ export async function processChatRequest({
   const connectedToolContext = await getConnectedToolContext({
     userId,
     database,
+    query: intentMessage,
     tools: getAllTools().filter(({ id }) => computerMode !== 'biz' || !id.startsWith('computer_')),
   })
   const registeredTools = connectedToolContext.tools
@@ -452,6 +454,30 @@ export async function processChatRequest({
         score: evidence?.score || 0, evidence: evidence?.evidence || ['explicit-tool-request'],
       })
     }
+  }
+  // Tool-search wiring (exam 42): with a large catalog (100 tools) the
+  // objective/planner prompts load only the ranked subset for this
+  // request, plus tools already pinned by explicit/media/image picks.
+  // Small catalogs pass through whole. Selection returns the original
+  // tool objects, so approval classification is preserved exactly; the
+  // executor still re-checks approval before anything runs.
+  const toolSelection = selectToolSubset(intentMessage, registeredTools, {
+    alwaysInclude: [
+      ...explicitToolRequest.tools.map((tool) => tool.id),
+      ...selectedMediaTools.map((tool) => tool.id),
+      ...requestedMcpTools.map((tool) => tool.id),
+      ...(imageMcpTool ? [imageMcpTool.id] : []),
+    ],
+  })
+  const selectedTools = toolSelection.loaded
+  if (toolSelection.subsetApplied) {
+    log('info', 'tools.subset_selected', {
+      requestId,
+      catalog: registeredTools.length,
+      loaded: selectedTools.length,
+      deferred: toolSelection.deferred.length,
+      loadedIds: selectedTools.map((tool) => tool.id),
+    })
   }
   timezone = resolveTimezone({ browserTimezone: timezone, message, clarificationAnswers })
   const hasMotionLanguage = /\b(?:animation|motion graphics?|video|graphic)\b/i.test(intentMessage)
@@ -766,9 +792,14 @@ export async function processChatRequest({
         : { kind: 'missing_topic', alreadyAsked: false }
     }
   }
-  let allowedToolIds = registeredTools
-    .filter(({ id }) => id !== 'linkedin_post' || linkedinPostIntent)
-    .map(({ id }) => id)
+  // Default planner allowance is the tool-search subset (whole catalog
+  // when small), plus any tools the selected skill suggests that are
+  // actually registered. Deterministic intents below narrow further.
+  let allowedToolIds = [...new Set([
+    ...selectedTools.map(({ id }) => id),
+    ...(selectedSkill?.tools || []).filter((id) =>
+      registeredTools.some((tool) => tool.id === id)),
+  ])].filter((id) => id !== 'linkedin_post' || linkedinPostIntent)
   if (activePluginContext.context) {
     contextMessages.push({
       role: 'system',
@@ -864,7 +895,7 @@ export async function processChatRequest({
         contextMessages,
         attachmentContext,
         scheduleIntent,
-        availableTools: registeredTools,
+        availableTools: selectedTools,
         userId,
         requestId,
         database,
@@ -921,7 +952,7 @@ export async function processChatRequest({
         contextMessages,
         attachmentContext,
         scheduleIntent,
-        availableTools: registeredTools,
+        availableTools: selectedTools,
         userId,
         requestId,
         database,
@@ -1363,13 +1394,17 @@ export async function processChatRequest({
   } else if (requestedMcpTools.length) {
     allowedToolIds = requestedMcpTools.map((tool) => tool.id)
   } else if (explicitMcpRequest) {
-    allowedToolIds = registeredTools
-      .filter((tool) => tool.connector === 'mcp')
-      .map((tool) => tool.id)
+    // Explicit MCP request with a large catalog: search-ranked MCP subset,
+    // not every MCP tool the account has connected.
+    allowedToolIds = selectToolSubset(
+      intentMessage,
+      registeredTools.filter((tool) => tool.connector === 'mcp'),
+      { alwaysInclude: requestedMcpTools.map((tool) => tool.id) },
+    ).loaded.map((tool) => tool.id)
   } else if (timeNowRequest && timezone) {
     allowedToolIds = ['time_now']
   } else if (objective.requiresExternalAction) {
-    allowedToolIds = registeredTools
+    allowedToolIds = selectedTools
       .filter(({ id }) => id !== 'linkedin_post' || linkedinPostIntent)
       .map(({ id }) => id)
   }
@@ -1388,12 +1423,12 @@ export async function processChatRequest({
     ? []
     : objective.planningRequired
       ? registeredTools.filter(({ id }) => allowedToolIds.includes(id))
-      : registeredTools
+      : selectedTools
   contextMessages.push({
     role: 'system',
     content: directResponse
-      ? `No tools are needed for this direct response. Answer the user directly and do not claim any tool was used or any external action was taken. Available tool names (reference only, not enabled for this request): ${registeredTools.map(({ name }) => name).join(', ') || 'none'}.`
-      : `Connected and available tools:\nTools available: ${formatAvailableTools(registeredTools)}\n\nTools enabled for this request (only use tools from this subset):\n${requestTools.map(({ id, name, description, whenToUse, readOnly, needsApproval }) => `- ${id} (${name}; when to use: ${whenToUse}; read-only: ${readOnly}; needs approval: ${needsApproval}): ${description}`).join('\n')}\n\nWhen filling a selected tool's schema, extract only the task-relevant details. Remove conversational setup, tool-selection wording, and unrelated provider/API-key status from free-text arguments. Never invent credentials or pass secrets unless the user explicitly supplied a schema-required value for the requested operation.`,
+      ? `No tools are needed for this direct response. Answer the user directly and do not claim any tool was used or any external action was taken. Available tool names (reference only, not enabled for this request): ${selectedTools.map(({ name }) => name).join(', ') || 'none'}${toolSelection.deferred.length ? `, plus ${toolSelection.deferred.length} more connected tools not loaded for this request` : ''}.`
+      : `Connected and available tools:\nTools available: ${formatAvailableTools(selectedTools)}${toolSelection.deferred.length ? `\n(${toolSelection.deferred.length} more connected tools are deferred for this request and are NOT enabled; do not plan with them.)` : ''}\n\nTools enabled for this request (only use tools from this subset):\n${requestTools.map(({ id, name, description, whenToUse, readOnly, needsApproval }) => `- ${id} (${name}; when to use: ${whenToUse}; read-only: ${readOnly}; needs approval: ${needsApproval}): ${description}`).join('\n')}\n\nWhen filling a selected tool's schema, extract only the task-relevant details. Remove conversational setup, tool-selection wording, and unrelated provider/API-key status from free-text arguments. Never invent credentials or pass secrets unless the user explicitly supplied a schema-required value for the requested operation.`,
   })
   {
     const budgeted = budgetContextMessages(contextMessages, { query: intentMessage })

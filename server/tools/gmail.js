@@ -240,7 +240,12 @@ export async function readGmail({
         })
         const headers = result?.data?.payload?.headers || []
         const header = (name) => headers.find((item) => item.name?.toLowerCase() === name.toLowerCase())?.value || ''
+        const labelIds = Array.isArray(result?.data?.labelIds) ? result.data.labelIds : []
         return {
+          id,
+          threadId: typeof result?.data?.threadId === 'string' ? result.data.threadId : null,
+          labelIds,
+          unread: labelIds.includes('UNREAD'),
           from: header('From'),
           subject: header('Subject'),
           date: header('Date'),
@@ -328,6 +333,9 @@ function normalizeGmailRead(response) {
     response?.content?.map((item) => item.text ? { snippet: item.text } : item) ||
     []
   const items = candidates.slice(0, 50).map((item) => ({
+    ...(typeof item.id === 'string' ? { id: item.id } : {}),
+    ...(typeof item.threadId === 'string' ? { threadId: item.threadId } : {}),
+    ...(Array.isArray(item.labelIds) ? { labelIds: item.labelIds, unread: item.labelIds.includes('UNREAD') } : {}),
     from: typeof item.from === 'string' ? item.from : '',
     subject: typeof item.subject === 'string' ? item.subject : '',
     date: typeof item.date === 'string' ? item.date : '',

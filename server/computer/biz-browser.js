@@ -1,7 +1,6 @@
 import { execFile } from 'node:child_process'
 import { lookup } from 'node:dns/promises'
 import { access } from 'node:fs/promises'
-import { isIP } from 'node:net'
 import { chromium as playwrightChromium } from 'playwright-core'
 import Jimp from 'jimp'
 import { promisify } from 'node:util'
@@ -10,9 +9,19 @@ import { log } from '../observability/logger.js'
 import {
   bizBrowserLaunchArgs,
   createBrowserTaskQueue,
+  ensureBizBrowserProfileDir,
   getBizBrowserLimits,
   resolveBizBrowserProfileDir,
 } from './browser-runtime.js'
+import {
+  assertPublicHttpsUrl,
+  egressProxyLaunchArgs,
+  ensureEgressProxy,
+  guardWebSockets,
+  installEgressRouteGuard,
+} from './egress-guard.js'
+
+export { assertPublicHttpsUrl, guardWebSockets } from './egress-guard.js'
 
 export { bizBrowserLaunchArgs, getBizBrowserLimits, resolveBizBrowserProfileDir }
 
@@ -224,20 +233,9 @@ async function browsePublicPageInternal({
     })
     try {
       const page = await context.newPage()
-      let requestCount = 0
-      await (context.route ? context : page).route('**/*', async (route) => {
-        requestCount += 1
-        if (requestCount > MAX_PAGE_REQUESTS || getRedirectCount(route.request()) > MAX_REDIRECTS) {
-          return route.abort('blockedbyclient')
-        }
-        const request = route.request()
-        if (!['GET', 'HEAD'].includes(request.method())) return route.abort('blockedbyclient')
-        try {
-          await assertPublicHttpsUrl(request.url(), resolveHost)
-          await route.continue()
-        } catch {
-          await route.abort('blockedbyclient')
-        }
+      await installEgressRouteGuard(context.route ? context : page, {
+        resolveHost, maxRequests: MAX_PAGE_REQUESTS, maxRedirects: MAX_REDIRECTS,
+        allowedMethods: ['GET', 'HEAD'],
       })
       await guardWebSockets(context, resolveHost)
       page.setDefaultNavigationTimeout(PAGE_TIMEOUT_MS)
@@ -650,20 +648,9 @@ export async function openBizBrowserAgentSession({
   })
   // Native dialogs (alert/confirm/beforeunload) must never hang the loop.
   page.on?.('dialog', (dialog) => { void dialog.dismiss().catch(() => {}) })
-  let requestCount = 0
-  await (context.route ? context : page).route('**/*', async (route) => {
-    requestCount += 1
-    if (requestCount > 600 || getRedirectCount(route.request()) > MAX_REDIRECTS) {
-      return route.abort('blockedbyclient')
-    }
-    const request = route.request()
-    if (!['GET', 'HEAD', 'POST'].includes(request.method())) return route.abort('blockedbyclient')
-    try {
-      await assertPublicHttpsUrl(request.url(), resolveHost)
-      await route.continue()
-    } catch {
-      await route.abort('blockedbyclient')
-    }
+  await installEgressRouteGuard(context.route ? context : page, {
+    resolveHost, maxRequests: 600, maxRedirects: MAX_REDIRECTS,
+    allowedMethods: ['GET', 'HEAD', 'POST'],
   })
   await guardWebSockets(context, resolveHost)
   page.setDefaultNavigationTimeout(PAGE_TIMEOUT_MS)
@@ -1016,53 +1003,6 @@ export async function startBizBrowserScreencast(page, framePublisher, onFailure 
   }
 }
 
-// WebSocket egress guard: page.route does not cover WebSockets, so a
-// hostile page could otherwise open ws://127.0.0.1:11434 (Ollama) or
-// the metadata service. Only public wss:// endpoints that pass the
-// same public-HTTPS check are connected through; everything else is
-// closed before any bytes flow.
-export async function guardWebSockets(context, resolveHost = lookup) {
-  if (!context || typeof context.routeWebSocket !== 'function') return false
-  await context.routeWebSocket('**/*', async (ws) => {
-    try {
-      const url = new URL(ws.url())
-      if (url.protocol !== 'wss:') throw new Error('only wss')
-      await assertPublicHttpsUrl(`https://${url.host}${url.pathname}`, resolveHost)
-      ws.connectToServer()
-    } catch {
-      await ws.close({ code: 1008, reason: 'Blocked by Biz Browser network isolation.' }).catch(() => {})
-    }
-  })
-  return true
-}
-
-export async function assertPublicHttpsUrl(value, resolveHost = lookup) {
-  let url
-  try {
-    url = new URL(value)
-  } catch {
-    throw new Error('Biz Browser received an invalid URL.')
-  }
-  const hostname = url.hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '')
-  if (url.protocol !== 'https:' || url.username || url.password || isIP(hostname)) {
-    throw new Error('Biz Browser only opens public HTTPS websites.')
-  }
-  if (!hostname || hostname === 'localhost' || hostname.endsWith('.localhost') ||
-    hostname.endsWith('.local') || hostname.endsWith('.internal')) {
-    throw new Error('Biz Browser cannot open local or private network addresses.')
-  }
-  let addresses
-  try {
-    addresses = await resolveHost(hostname, { all: true, verbatim: true })
-  } catch (cause) {
-    throw new Error(`Could not verify the public address for ${hostname}: ${cause.message}`)
-  }
-  if (!Array.isArray(addresses) || addresses.length === 0 || addresses.some(({ address }) => !isPublicAddress(address))) {
-    throw new Error('Biz Browser blocked a website that resolves to a private or reserved network address.')
-  }
-  return url
-}
-
 export async function captureBizBrowserPreview(launchBrowser = launchBizChromium) {
   return runQueuedBrowserTask(async () => {
   const browser = await launchBrowser()
@@ -1074,47 +1014,6 @@ export async function captureBizBrowserPreview(launchBrowser = launchBizChromium
     await browser.close().catch(() => {})
   }
   })
-}
-
-function isPublicAddress(address) {
-  const version = isIP(address)
-  if (version === 4) {
-    const octets = address.split('.').map(Number)
-    const [a, b, c] = octets
-    return !(a === 0 || a === 10 || a === 127 || a >= 224 ||
-      (a === 100 && b >= 64 && b <= 127) ||
-      (a === 169 && b === 254) ||
-      (a === 172 && b >= 16 && b <= 31) ||
-      (a === 192 && (b === 0 && (c === 0 || c === 2) || b === 88 && c === 99 || b === 168)) ||
-      (a === 198 && (b === 18 || b === 19 || b === 51 && c === 100)) ||
-      (a === 203 && b === 0 && c === 113))
-  }
-  if (version === 6) {
-    const groups = expandIpv6Address(address)
-    if (!groups) return false
-    const value = groups.reduce((result, group) => (result << 16n) | BigInt(`0x${group}`), 0n)
-    const inPrefix = (prefix, bits) => value >> BigInt(128 - bits) === prefix
-    return inPrefix(1n, 3) &&
-      !inPrefix(0x100080n, 23) &&
-      !inPrefix(0x20010db8n, 32) &&
-      !inPrefix(0x2002n, 16) &&
-      !inPrefix(0x3fff0n, 20)
-  }
-  return false
-}
-
-function expandIpv6Address(address) {
-  const [left, right, ...extra] = String(address).toLowerCase().split('::')
-  if (extra.length) return null
-  const leftGroups = left ? left.split(':') : []
-  const rightGroups = right ? right.split(':') : []
-  const zeroCount = 8 - leftGroups.length - rightGroups.length
-  if (zeroCount < 0 || (address.includes('::') && zeroCount < 1) ||
-    (!address.includes('::') && zeroCount !== 0)) return null
-  const groups = [...leftGroups, ...Array(zeroCount).fill('0'), ...rightGroups]
-  return groups.length === 8 && groups.every((group) => /^[0-9a-f]{1,4}$/.test(group))
-    ? groups
-    : null
 }
 
 export async function captureSmallScreenshot(page) {
@@ -1154,11 +1053,6 @@ function redactPageText(text) {
     .replace(/\b(api[_-]?key|access[_-]?token|password|secret)\s*[:=]\s*["']?[^,\s"']+/gi, '$1=[redacted]')
 }
 
-function getRedirectCount(request) {
-  let count = 0
-  for (let previous = request.redirectedFrom(); previous; previous = previous.redirectedFrom()) count += 1
-  return count
-}
 
 export function getBizChromiumExecutablePath({
   chromium = playwrightChromium,
@@ -1173,6 +1067,7 @@ export async function launchBizChromium({
   reportError = log,
   inspectExecutable = inspectChromiumExecutable,
   findSystemExecutable = findInstalledChromiumExecutable,
+  ensureProxy = ensureEgressProxy,
 } = {}) {
   const launchOutput = []
   let executablePath = null
@@ -1203,10 +1098,14 @@ export async function launchBizChromium({
     if (executableDiagnostics.stderr?.trim()) {
       launchOutput.push(`Chromium stderr: ${executableDiagnostics.stderr.trim()}`)
     }
+    // Fail closed: no egress proxy, no launch (unless operator set
+    // BIZ_BROWSER_EGRESS_PROXY=off). Chromium must never resolve or
+    // dial targets itself — see egress-guard.js.
+    const proxyAddress = await ensureProxy({ env })
     return await chromium.launch({
       ...(useExplicitExecutable ? { executablePath } : {}),
       headless: true,
-      args: bizBrowserLaunchArgs(env),
+      args: [...bizBrowserLaunchArgs(env), ...egressProxyLaunchArgs(proxyAddress)],
       logger,
     })
   } catch (error) {
@@ -1232,12 +1131,15 @@ export async function launchBizChromium({
 export async function launchBizPersistentContext(profileDir, contextOptions = {}, {
   chromium = playwrightChromium,
   env = process.env,
+  ensureProxy = ensureEgressProxy,
 } = {}) {
   const overridePath = env.PLAYWRIGHT_CHROMIUM_PATH?.trim()
+  await ensureBizBrowserProfileDir(profileDir)
+  const proxyAddress = await ensureProxy({ env })
   return chromium.launchPersistentContext(profileDir, {
     ...(overridePath ? { executablePath: overridePath } : {}),
     headless: true,
-    args: bizBrowserLaunchArgs(env),
+    args: [...bizBrowserLaunchArgs(env), ...egressProxyLaunchArgs(proxyAddress)],
     ...contextOptions,
   })
 }

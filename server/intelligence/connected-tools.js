@@ -1,3 +1,5 @@
+import { selectToolSubset } from '../mcp/tool-search.js'
+
 const CONNECTOR_TOOL_MAP = Object.freeze({
   gmail: 'gmail',
   'google-calendar': 'calendar',
@@ -32,7 +34,7 @@ const BUILTIN_LABELS = Object.freeze({
   skill_use: 'Skills',
 })
 
-export async function getConnectedToolContext({ userId, database, tools = [] }) {
+export async function getConnectedToolContext({ userId, database, tools = [], query = '' }) {
   const [oauthResult, integrationResult, linkedinResult] = await Promise.all([
     database.query(
       'SELECT service, status FROM oauth_tokens WHERE user_id = $1',
@@ -87,8 +89,13 @@ export async function getConnectedToolContext({ userId, database, tools = [] }) 
   }
   if (mcpConnected) {
     connectedLabels.add('MCP')
-    for (const tool of mcpTools) {
-      if (filteredTools.includes(tool)) connectedLabels.add(tool.name)
+    // Name only the tool-search subset for this request; listing every
+    // MCP tool name would re-bloat the prompt the subset just trimmed.
+    const visibleMcp = filteredTools.filter((tool) => tool.connector === 'mcp')
+    const { loaded, deferred } = selectToolSubset(query, visibleMcp, { limit: 12 })
+    for (const tool of loaded) connectedLabels.add(tool.name)
+    if (deferred.length) {
+      connectedLabels.add(`+${deferred.length} more MCP tools (deferred for this request)`)
     }
   }
   const notConnected = Object.entries(CONNECTOR_LABELS)

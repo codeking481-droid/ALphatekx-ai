@@ -114,32 +114,48 @@ test('push send uses encrypted subscriptions and removes expired endpoints', asy
   assert.ok(calls.some(({ sql }) => sql?.startsWith('DELETE FROM web_push_subscriptions')))
 })
 
-test('job push notifications contain a safe deep link and no private task text', async () => {
-  const previous = config.webPush
-  config.webPush = { publicKey: 'public', privateKey: 'private', subject: 'mailto:admin@example.com' }
-  let delivered
-  const database = {
-    async query(_sql, values) {
+test('job notifications go through the budget: routine batches, approval interrupts', async () => {
+  const dispatches = []
+  const dispatch = async (request) => {
+    dispatches.push(request)
+    return { action: request.klass === 'interrupt' ? 'push' : 'digest', sent: 0, removed: 0, failed: 0 }
+  }
+  const makeDb = (status) => ({
+    async query(sql, values) {
+      assert.match(sql, /FROM jobs/)
       assert.deepEqual(values, ['job-1', 'user-1'])
-      return { rows: [{ status: 'completed', conversation_id: 'a0b1c2d3-e4f5-6789-abcd-ef0123456789' }] }
+      return {
+        rows: [{
+          status,
+          conversation_id: 'a0b1c2d3-e4f5-6789-abcd-ef0123456789',
+          timezone: 'Africa/Lagos',
+        }],
+      }
     },
-  }
-  try {
-    await notifyJobPush({
-      userId: 'user-1',
-      jobId: 'job-1',
-      database,
-      send: async (value) => {
-        delivered = value
-        return { configured: true, sent: 1, removed: 0, failed: 0 }
-      },
-    })
-    assert.equal(delivered.notification.url, '/c/a0b1c2d3-e4f5-6789-abcd-ef0123456789')
-    assert.equal(delivered.notification.jobId, 'job-1')
-    assert.doesNotMatch(delivered.notification.body, /private|result contents/i)
-  } finally {
-    config.webPush = previous
-  }
+  })
+  const completed = await notifyJobPush({
+    userId: 'user-1', jobId: 'job-1', database: makeDb('completed'), dispatch,
+  })
+  assert.equal(completed.action, 'digest')
+  assert.equal(dispatches[0].klass, 'digest')
+  assert.equal(dispatches[0].urgent, false)
+  assert.equal(dispatches[0].dedupeKey, 'job:job-1:completed')
+  assert.equal(dispatches[0].url, '/c/a0b1c2d3-e4f5-6789-abcd-ef0123456789')
+  assert.equal(dispatches[0].timezone, 'Africa/Lagos')
+  assert.doesNotMatch(dispatches[0].body, /private|result contents/i)
+
+  const approval = await notifyJobPush({
+    userId: 'user-1', jobId: 'job-1', database: makeDb('waiting_approval'), dispatch,
+  })
+  assert.equal(approval.action, 'push')
+  assert.equal(dispatches[1].klass, 'interrupt')
+  assert.equal(dispatches[1].urgent, true)
+
+  const cancelled = await notifyJobPush({
+    userId: 'user-1', jobId: 'job-1', database: makeDb('cancelled'), dispatch,
+  })
+  assert.equal(dispatches[2].klass, 'silent')
+  assert.equal(cancelled.action, 'digest') // fake dispatch echoes non-interrupt as digest
 })
 
 test('push configuration does not expose a public key until a complete VAPID pair is configured', () => {

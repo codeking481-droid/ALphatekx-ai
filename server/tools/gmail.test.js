@@ -303,6 +303,10 @@ test('gmail_send direct app-password success is confirmed and does not expose se
     assert.equal(requests[1].request.format, 'metadata')
     assert.deepEqual(requests[1].request.metadataHeaders, ['From', 'Subject', 'Date'])
     assert.deepEqual(result.items[0], {
+      id: 'message-1',
+      threadId: null,
+      labelIds: [],
+      unread: false,
       from: 'sender@example.com',
       subject: 'Welcome',
       date: 'Sun, 29 Nov 2026 10:00:00 -0600',

@@ -66,6 +66,13 @@ import { registerFileTools } from '../tools/file-tools.js'
 import { resolveWorkspaceTarget } from '../tools/workspace.js'
 import { registerMotionGraphicsTool } from '../tools/motion-graphics.js'
 import { composeMorningBrief, registerMorningBriefTool, scheduleMorningBrief } from '../briefing/service.js'
+import {
+  recordProactivityFeedback,
+  registerProactivityTool,
+  scanProactivity,
+  scheduleProactivityScan,
+} from '../proactivity/service.js'
+import { listNotificationEvents } from '../notifications/dispatch.js'
 import { registerMusicTool } from '../music/service.js'
 import { formatSseEvent, streamJobEvents } from '../jobs/stream.js'
 import { registerSkillCreateTool } from '../skills/skill-create.js'
@@ -231,6 +238,7 @@ registerLinkedInTools()
 registerFileTools()
 registerMotionGraphicsTool()
 registerMorningBriefTool()
+registerProactivityTool()
 registerMusicTool()
 registerSkillCreateTool()
 registerSkillTools()
@@ -1850,6 +1858,75 @@ app.post('/api/briefing/morning/schedule', requireUser, requireObjectBody, async
       name: result.automation.name,
       next_run_at: result.automation.next_run_at,
     })
+  } catch (error) {
+    next(error)
+  }
+})
+
+app.get('/api/notifications', requireUser, async (req, res, next) => {
+  try {
+    res.json({ items: await listNotificationEvents({ userId: req.user.id, database: pool }) })
+  } catch (error) {
+    next(error)
+  }
+})
+
+app.post('/api/proactivity/scan', requireUser, requireObjectBody, async (req, res, next) => {
+  try {
+    const timezone = typeof req.body.timezone === 'string' && req.body.timezone.trim()
+      ? req.body.timezone.trim()
+      : 'UTC'
+    try {
+      new Intl.DateTimeFormat('en', { timeZone: timezone })
+    } catch {
+      return res.status(400).json({ error: 'The timezone is invalid.' })
+    }
+    res.json(await scanProactivity({
+      userId: req.user.id,
+      database: pool,
+      timezone,
+      notify: req.body.notify === true,
+    }))
+  } catch (error) {
+    next(error)
+  }
+})
+
+app.post('/api/proactivity/schedule', requireUser, requireObjectBody, async (req, res, next) => {
+  try {
+    const timezone = typeof req.body.timezone === 'string' && req.body.timezone.trim()
+      ? req.body.timezone.trim()
+      : 'UTC'
+    try {
+      new Intl.DateTimeFormat('en', { timeZone: timezone })
+    } catch {
+      return res.status(400).json({ error: 'The timezone is invalid.' })
+    }
+    const result = await scheduleProactivityScan({
+      userId: req.user.id,
+      timezone,
+      database: pool,
+    })
+    res.status(result.created ? 201 : 200).json({
+      created: result.created,
+      automation_id: result.automation.id,
+      name: result.automation.name,
+      next_run_at: result.automation.next_run_at,
+    })
+  } catch (error) {
+    next(error)
+  }
+})
+
+app.post('/api/proactivity/feedback', requireUser, requireObjectBody, async (req, res, next) => {
+  try {
+    res.status(201).json(await recordProactivityFeedback({
+      userId: req.user.id,
+      signalKind: req.body.signal_kind,
+      subjectKey: req.body.subject_key,
+      verdict: req.body.verdict === undefined ? 'not_useful' : req.body.verdict,
+      database: pool,
+    }))
   } catch (error) {
     next(error)
   }

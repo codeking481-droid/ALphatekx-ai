@@ -1,0 +1,36 @@
+#!/usr/sbin/nft -f
+# Biz Browser egress firewall — TEMPLATE, review before applying.
+# Applied by scripts/browser-egress/setup-biz-browser-user.sh --apply-firewall
+# (never by app code). __BIZBROWSER_UID__, __PROXY_PORT__ and
+# __DNS_SERVERS__ are substituted by the setup script.
+#
+# Model: Chromium runs as the dedicated `bizbrowser` user and may ONLY
+# talk to the pinned-IP egress proxy on loopback. Everything else from
+# that uid — loopback services (API/Postgres/Ollama), RFC1918, CGNAT,
+# link-local/metadata 169.254.169.254, IPv6 private — is dropped, so a
+# renderer exploit or DNS-rebinding trick still cannot reach them.
+# DNS is resolved by the proxy (app user), not the browser; the optional
+# DNS allow below only covers Chromium's own resolver chatter and can be
+# removed once verified unnecessary.
+table inet biz_browser {
+    chain output {
+        type filter hook output priority 0; policy accept;
+
+        meta skuid != __BIZBROWSER_UID__ return
+
+        # Replies/established flows for the proxy connection.
+        ct state established,related accept
+
+        # The one allowed destination: the egress proxy.
+        ip daddr 127.0.0.1 tcp dport __PROXY_PORT__ accept
+        ip6 daddr ::1 tcp dport __PROXY_PORT__ accept
+
+        # Optional: DNS to configured resolvers only.
+        ip daddr { __DNS_SERVERS__ } udp dport 53 accept
+        ip daddr { __DNS_SERVERS__ } tcp dport 53 accept
+
+        # Everything else from the browser user is dropped: loopback,
+        # private, metadata, and direct public egress (no proxy bypass).
+        counter drop
+    }
+}

@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+import { chmod, lstat, mkdir } from 'node:fs/promises'
 import path from 'node:path'
 
 // Resource limits sized for the co-tenant Oracle VM (1 CPU / ~5.8 GiB RAM
@@ -26,10 +27,16 @@ export function bizBrowserLaunchArgs(env = process.env) {
     '--disable-sync',
     '--no-first-run',
     // DNS-level deny for local names (defense in depth behind the
-    // per-request public-HTTPS guard; rebinding TOCTOU residual is
-    // documented in the Duet report — full egress firewall needs a
-    // dedicated browser user/container).
-    '--host-resolver-rules=MAP localhost ~NOTFOUND, MAP *.localhost ~NOTFOUND, MAP *.local ~NOTFOUND, MAP *.internal ~NOTFOUND',
+    // per-request public-HTTPS guard and the pinned-IP egress proxy in
+    // egress-guard.js, which removes the rebinding TOCTOU window).
+    '--host-resolver-rules=MAP localhost ~NOTFOUND, MAP *.localhost ~NOTFOUND, MAP *.local ~NOTFOUND, MAP *.internal ~NOTFOUND, MAP *.home.arpa ~NOTFOUND',
+    // UDP must not walk around the TCP CONNECT proxy: no QUIC, and
+    // WebRTC may only use proxied paths (no direct UDP to private/LAN
+    // candidates from page script).
+    '--disable-quic',
+    '--force-webrtc-ip-handling-policy=disable_non_proxied_udp',
+    // No hyperlink-auditing pings to arbitrary (possibly private) URLs.
+    '--no-pings',
     '--renderer-process-limit=1',
     `--js-flags=--max-old-space-size=${heapMb}`,
   ]
@@ -51,6 +58,24 @@ export function resolveBizBrowserProfileDir(userId, { env = process.env, profile
   const dir = path.join(resolvedRoot, dirName)
   if (!dir.startsWith(resolvedRoot + path.sep)) return null
   return dir
+}
+
+// Create (or tighten) a per-user profile dir: owner-only 0700, and a
+// symlinked profile dir is refused so one user cannot plant a link into
+// another user's profile (exam task 24). The parent root is tightened
+// too when we create it. Ownership transfer to the dedicated browser OS
+// user is an operator step (scripts/browser-egress/), not app code.
+export async function ensureBizBrowserProfileDir(profileDir) {
+  if (!profileDir) return null
+  const parent = path.dirname(profileDir)
+  await mkdir(parent, { recursive: true, mode: 0o700 })
+  await mkdir(profileDir, { recursive: true, mode: 0o700 })
+  const stat = await lstat(profileDir)
+  if (stat.isSymbolicLink() || !stat.isDirectory()) {
+    throw new Error('Biz Browser profile path is not a real directory; refusing to launch.')
+  }
+  await chmod(profileDir, 0o700).catch(() => {})
+  return profileDir
 }
 
 // FIFO queue capping how many browser tasks run at once (default 1, so two

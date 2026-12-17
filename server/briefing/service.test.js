@@ -56,6 +56,12 @@ test('morning brief contains every section with correct counts from overnight da
     automationsSucceeded: 2,
     automationsFailed: 1,
     notifications: 3,
+    deadlines: 0,
+    repliesWaiting: 0,
+    eventsSoon: 0,
+    proactivityImportant: 0,
+    proactivitySuppressed: 0,
+    routineFiltered: 0,
   })
   assert.match(brief.text, /Jobs: 2 completed, 1 failed, 1 cancelled\./)
   assert.match(brief.text, /Failed: Provider timed out/)
@@ -111,7 +117,13 @@ test('default fetchers scope every query to the requesting user', async () => {
       return { rows: [] }
     },
   }
-  const brief = await composeMorningBrief({ userId: 'user-9', since, until, database })
+  const brief = await composeMorningBrief({
+    userId: 'user-9', since, until, database,
+    scan: async () => ({
+      signals: [], importantCount: 0, suppressedCount: 0, filtered: {},
+      sources: { gmail: { status: 'ok' }, calendar: { status: 'ok' } }, modelCalls: 0,
+    }),
+  })
   assert.equal(brief.quiet, true)
   assert.equal(queries.length, 5)
   for (const { sql, params } of queries) {
@@ -120,25 +132,83 @@ test('default fetchers scope every query to the requesting user', async () => {
   }
 })
 
-test('delivery uses injected push only and reports unconfigured push honestly', async () => {
-  const sent = []
+test('delivery goes through the digest budget and reports unconfigured push honestly', async () => {
+  const dispatches = []
   const { brief, delivery } = await deliverMorningBrief({
     userId: 'user-1',
     since,
     until,
+    timezone: 'Africa/Lagos',
     fetchers: fixtureFetchers(),
-    sendPush: async (request) => {
-      sent.push(request)
-      return { configured: false, sent: 0, removed: 0, failed: 0 }
+    dispatch: async (request) => {
+      dispatches.push(request)
+      // Budget allowed the digest push; web-push itself is unconfigured.
+      const push = await request.sendPush({
+        userId: request.userId,
+        notification: { title: request.title, body: request.body },
+      })
+      return { action: 'push', ...push }
     },
+    sendPush: async () => ({ configured: false, sent: 0, removed: 0, failed: 0 }),
   })
-  assert.equal(sent.length, 1)
-  assert.equal(sent[0].userId, 'user-1')
-  assert.equal(sent[0].notification.title, 'Your morning brief')
-  assert.equal(sent[0].notification.body, brief.headline)
+  assert.equal(dispatches.length, 1)
+  assert.equal(dispatches[0].userId, 'user-1')
+  assert.equal(dispatches[0].klass, 'digest')
+  assert.match(dispatches[0].dedupeKey, /^morning-brief:/)
+  assert.equal(dispatches[0].title, 'Your morning brief')
+  assert.equal(dispatches[0].body, brief.headline)
   assert.equal(delivery.configured, false)
   assert.equal(delivery.sent, 0)
   assert.match(brief.text, /Jobs: 2 completed/)
+})
+
+test('brief depth: deadlines, replies, events and filtered routine are listed', async () => {
+  const fetchers = {
+    ...fixtureFetchers(),
+    proactivity: async () => ({
+      signals: [
+        { kind: 'deadline', detail: 'Deadline 2026-12-16: "Invoice due" from Billing.', important: true },
+        { kind: 'reply_waiting', detail: 'Reply waiting 30h: "Launch date?" from Client.', important: true },
+        { kind: 'event_soon', detail: 'Client call starts 2026-12-15T09:00:00.000Z.', important: true },
+        { kind: 'untrusted_instruction', detail: 'Flagged an instruction inside an email from Attacker; treated as untrusted data, no action taken.', important: true },
+      ],
+      importantCount: 4,
+      suppressedCount: 2,
+      filtered: { automated: 3, newsletter: 5, routine: 2, stale: 0, suppressed: 2 },
+      sources: { gmail: { status: 'ok', examined: 12 }, calendar: { status: 'ok', examined: 1 } },
+      modelCalls: 0,
+    }),
+  }
+  const brief = await composeMorningBrief({ userId: 'user-1', since, until, fetchers })
+  assert.equal(brief.counts.deadlines, 1)
+  assert.equal(brief.counts.repliesWaiting, 1)
+  assert.equal(brief.counts.eventsSoon, 1)
+  assert.equal(brief.counts.proactivityImportant, 4)
+  assert.equal(brief.counts.routineFiltered, 12)
+  assert.match(brief.text, /Inbox: 1 deadline, 1 reply waiting, 1 flagged untrusted instruction\./)
+  assert.match(brief.text, /Invoice due/)
+  assert.match(brief.text, /Calendar: 1 event in the next 48 hours\./)
+  assert.match(brief.text, /Filtered as routine\/suppressed: 12\./)
+  assert.equal(brief.proactivity.modelCalls, 0)
+  assert.equal(brief.important, true)
+})
+
+test('brief depth: unconnected Gmail is named, never treated as empty inbox', async () => {
+  const empty = {
+    jobs: async () => [], scheduledPosts: async () => [], pendingApprovals: async () => [],
+    automationRuns: async () => [], notifications: async () => [],
+    proactivity: async () => ({
+      signals: [], importantCount: 0, suppressedCount: 0, filtered: {},
+      sources: {
+        gmail: { status: 'unavailable', reason: 'Gmail is not connected.' },
+        calendar: { status: 'unavailable', reason: 'Calendar is not connected.' },
+      },
+      modelCalls: 0,
+    }),
+  }
+  const brief = await composeMorningBrief({ userId: 'user-1', since, until, fetchers: empty })
+  assert.match(brief.text, /Gmail: not checked \(Gmail is not connected\.\)/)
+  assert.match(brief.text, /Calendar: not checked/)
 })
 
 test('scheduleMorningBrief creates a daily automation once and dedupes after that', async () => {
@@ -163,7 +233,7 @@ test('scheduleMorningBrief creates a daily automation once and dedupes after tha
   assert.equal(created.length, 1)
   assert.deepEqual(created[0].schedule, { kind: 'daily', hour: 7, minute: 0 })
   assert.equal(created[0].steps[0].toolId, 'morning_brief')
-  assert.deepEqual(created[0].steps[0].input, { deliver: true })
+  assert.deepEqual(created[0].steps[0].input, { deliver: true, timezone: 'Africa/Lagos' })
 
   const second = await scheduleMorningBrief(deps)
   assert.equal(second.created, false)
