@@ -10,5 +10,10 @@ set -euo pipefail
 # Guest/ephemeral profiles live in TMPDIR — point it at a browser-user
 # owned dir so Chromium-as-bizbrowser can write temp profiles.
 export TMPDIR="${BIZ_BROWSER_TMPDIR:-/var/lib/biz-browser/tmp}"
+# bizbrowser has no home; Chromium needs a writable HOME/XDG or it
+# dies creating its user-data container (live failure 2026-12-17).
+export HOME="$TMPDIR"
+export XDG_CONFIG_HOME="$TMPDIR/.config"
+export XDG_CACHE_HOME="$TMPDIR/.cache"
 exec sudo -n -u "${BIZ_BROWSER_RUN_AS_USER:-bizbrowser}" \
   "${BIZ_BROWSER_REAL_CHROMIUM:-/usr/bin/chromium-browser}" "$@"
