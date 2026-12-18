@@ -438,3 +438,45 @@ test('webhook token stored hashed, verifies only the real token', async () => {
   assert.equal(await verifyAutomationWebhook({ automationId: 'a1', token: 'wrong-token', database }), null)
   assert.equal(await verifyAutomationWebhook({ automationId: 'a1', token: '', database }), null)
 })
+
+test('stale due slot is skipped, next run recomputed, claim casts timestamptz', async () => {
+  const now = new Date('2026-12-18T10:00:00Z')
+  const automation = {
+    id: 'stale-1', user_id: 'u1', status: 'active', trigger_type: 'schedule',
+    schedule: { kind: 'daily', hour: 7, minute: 0 }, timezone: 'Africa/Lagos',
+    next_run_at: '2026-12-17T06:00:00.000Z', runs_done: 0,
+    steps: [{ toolId: 'biz_chat_task', input: { prompt: 'Send something' } }], conditions: [],
+  }
+  let claimSql; let claimValues; let ran = false
+  const database = { async query(sql, values) {
+    if (sql.includes('FROM automations a')) return { rows: [automation], rowCount: 1 }
+    if (sql.includes('WITH claimed')) { claimSql = sql; claimValues = values; return { rows: [{ id: 'run-skip' }], rowCount: 1 } }
+    return { rows: [], rowCount: 0 }
+  } }
+  const result = await processDueAutomations({ database, now, runStep: async () => { ran = true } })
+  assert.equal(ran, false)
+  assert.equal(result[0].status, 'skipped')
+  assert.equal(result[0].nextRunAt, '2026-12-19T06:00:00.000Z')
+  assert.match(claimSql, /\$3::timestamptz/)
+  assert.match(claimSql, /ON CONFLICT \(automation_id, scheduled_for\)/)
+  assert.equal(claimValues[4], 'skipped')
+})
+
+test('one broken due automation does not block the next', async () => {
+  const now = new Date('2026-12-18T10:00:00Z')
+  const base = {
+    user_id: 'u1', status: 'active', trigger_type: 'schedule',
+    schedule: { kind: 'daily', hour: 11, minute: 0 }, timezone: 'UTC',
+    next_run_at: now.toISOString(), runs_done: 0, steps: [], conditions: [],
+  }
+  const database = { async query(sql, values) {
+    if (sql.includes('FROM automations a')) return { rows: [{ ...base, id: 'bad' }, { ...base, id: 'good' }], rowCount: 2 }
+    if (sql.includes('WITH claimed')) {
+      if (values[0] === 'bad') throw new Error('claim exploded')
+      return { rows: [{ id: 'run-good' }], rowCount: 1 }
+    }
+    return { rows: [], rowCount: 1 }
+  } }
+  const result = await processDueAutomations({ database, now, runStep: async () => ({ ok: true }) })
+  assert.deepEqual(result.map((r) => r.status), ['failed', 'success'])
+})

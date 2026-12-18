@@ -637,25 +637,40 @@ export async function handleWorkflowWebhook({
 
 export async function processDueWorkflows({
   database = pool, now = new Date(), dispatchTool = null, toolLookup = getTool,
-  wrapUser = null,
+  wrapUser = null, catchupGraceMs = 15 * 60_000,
 } = {}) {
   const due = await database.query(
-    `SELECT id, user_id, schedule, timezone, next_run_at FROM workflows
+    `SELECT id, user_id, schedule, timezone, next_run_at, current_version_id FROM workflows
      WHERE status='active' AND trigger_type='schedule' AND next_run_at <= $1
      ORDER BY next_run_at LIMIT 20`,
     [now],
   )
   const results = []
   for (const row of due.rows) {
+   try {
+    const stale = now.getTime() - new Date(row.next_run_at).getTime() > catchupGraceMs
     let nextRunAt = row.schedule?.kind === 'once'
       ? null : nextScheduledRun(row.schedule, row.timezone, now)
     if (nextRunAt && row.schedule?.endAt && Date.parse(nextRunAt) > Date.parse(row.schedule.endAt)) nextRunAt = null
     const claimed = await database.query(
-      `UPDATE workflows SET next_run_at=$3, updated_at=now()
-       WHERE id=$1 AND user_id=$2 AND status='active' AND next_run_at=$4 RETURNING id`,
+      `UPDATE workflows SET next_run_at=$3::timestamptz, updated_at=now()
+       WHERE id=$1 AND user_id=$2 AND status='active' AND next_run_at=$4::timestamptz RETURNING id`,
       [row.id, row.user_id, nextRunAt, row.next_run_at],
     )
     if (!claimed.rowCount) continue
+    if (stale) {
+      const slot = new Date(row.next_run_at).toISOString()
+      if (row.current_version_id) await database.query(
+        `INSERT INTO workflow_runs
+          (workflow_id, workflow_version_id, user_id, status, trigger_kind, trigger_input, idempotency_key, error, completed_at)
+         VALUES ($1,$2,$3,'cancelled','schedule',$4::jsonb,$5,$6,now())
+         ON CONFLICT (workflow_id, idempotency_key) WHERE idempotency_key IS NOT NULL DO NOTHING`,
+        [row.id, row.current_version_id, row.user_id,
+          JSON.stringify({ scheduledFor: slot, skipped: 'stale_catchup', nextRunAt }),
+          `schedule:${row.id}:${slot}`, 'Stale scheduled slot skipped; next run recomputed.'])
+      results.push({ id: row.id, status: 'skipped', reason: 'stale_catchup', nextRunAt })
+      continue
+    }
     const runOne = async () => {
       const workflow = await getWorkflow({ userId: row.user_id, workflowId: row.id, database, toolLookup })
       const slot = new Date(row.next_run_at).toISOString()
@@ -676,6 +691,10 @@ export async function processDueWorkflows({
       log('error', 'workflow.schedule.failed', { workflowId: row.id, message: error.message })
       results.push({ id: row.id, status: 'failed', error: error.message })
     }
+   } catch (error) {
+     results.push({ id: row.id, status: 'failed', error: error.message })
+     log('error', 'workflow.due.failed', { workflowId: row.id, message: error.message })
+   }
   }
   return results
 }

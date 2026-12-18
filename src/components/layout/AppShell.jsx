@@ -5,6 +5,7 @@ import MobileDrawer from "@/components/layout/MobileDrawer";
 import TopBar from "@/components/layout/TopBar";
 import { api } from "@/api/client";
 import { isUiPreview } from "@/lib/ui-preview";
+import { approvalState } from "@/lib/approval-state";
 
 export default function AppShell() {
   const [menuOpen, setMenuOpen] = useState(false);
@@ -25,12 +26,7 @@ export default function AppShell() {
       api.approvals.list()
         .then(({ items = [] }) => {
           if (!active) return;
-          const now = Date.now();
-          setPendingApprovals(
-            items.filter(
-              (item) => item.status === "pending" && new Date(item.expires_at).getTime() > now
-            ).length
-          );
+          setPendingApprovals(items.filter((item) => approvalState(item).pending).length);
         })
         .catch(() => {
           if (active) setPendingApprovals(0);

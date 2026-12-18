@@ -340,10 +340,12 @@ export async function listAutomationRuns({ userId, automationId, database = pool
   return rows
 }
 
+export const AUTOMATION_CATCHUP_GRACE_MS = 15 * 60_000
 export async function processDueAutomations({
   database = pool,
   now = new Date(),
   runStep = executeAutomationStep,
+  catchupGraceMs = AUTOMATION_CATCHUP_GRACE_MS,
 } = {}) {
   const due = await database.query(
     `SELECT a.*,
@@ -355,7 +357,11 @@ export async function processDueAutomations({
   )
   const results = []
   for (const automation of due.rows) {
+   try {
     if (automation.status !== 'active') continue
+    const scheduledFor = new Date(automation.next_run_at)
+    const stale = Number.isFinite(scheduledFor.getTime()) &&
+      now.getTime() - scheduledFor.getTime() > catchupGraceMs
     const runNumber = (Number(automation.runs_done) || 0) + 1
     const maxRuns = Number(automation.schedule?.maxRuns) || null
     let nextRunAt = maxRuns && runNumber >= maxRuns
@@ -366,23 +372,34 @@ export async function processDueAutomations({
     if (nextRunAt && automation.schedule?.endAt && Date.parse(nextRunAt) > Date.parse(automation.schedule.endAt)) {
       nextRunAt = null
     }
+    const skippedProof = stale ? [{
+      description: 'Stale scheduled slot skipped; next run recomputed.',
+      result: { skipped: true, reason: 'stale_catchup', scheduledFor: scheduledFor.toISOString(), nextRunAt },
+    }] : []
     const run = await database.query(
       `WITH claimed AS (
-         UPDATE automations SET next_run_at=$3,
-           status=CASE WHEN $3 IS NULL AND
+         UPDATE automations SET next_run_at=$3::timestamptz,
+           status=CASE WHEN $3::timestamptz IS NULL AND
              (schedule ? 'maxRuns' OR schedule->>'kind' = 'once' OR schedule ? 'endAt')
              THEN 'completed' ELSE status END,
            updated_at=now()
-         WHERE id=$1 AND user_id=$2 AND status='active' AND next_run_at=$4
+         WHERE id=$1 AND user_id=$2 AND status='active' AND next_run_at=$4::timestamptz
          RETURNING id, user_id
        )
        INSERT INTO automation_runs
-         (automation_id, user_id, status, scheduled_for, what_was_done)
-       SELECT id, user_id, 'running', $4, '[]'::jsonb FROM claimed
+         (automation_id, user_id, status, scheduled_for, what_was_done, completed_at)
+       SELECT id, user_id, $5, $4::timestamptz, $6::jsonb,
+         CASE WHEN $5='skipped' THEN now() ELSE NULL END FROM claimed
+       ON CONFLICT (automation_id, scheduled_for) WHERE scheduled_for IS NOT NULL DO NOTHING
        RETURNING id`,
-      [automation.id, automation.user_id, nextRunAt, automation.next_run_at],
+      [automation.id, automation.user_id, nextRunAt, automation.next_run_at,
+        stale ? 'skipped' : 'running', JSON.stringify(skippedProof)],
     )
     if (!run.rowCount) continue
+    if (stale) {
+      results.push({ id: automation.id, status: 'skipped', reason: 'stale_catchup', nextRunAt })
+      continue
+    }
     try {
       const whatWasDone = await runAutomationSteps({ automation, now, runStep, runId: run.rows[0].id, runNumber, database })
       const awaitingChatJobs = whatWasDone.some((item) => item.result?.queued === true)
@@ -402,6 +419,11 @@ export async function processDueAutomations({
       results.push({ id: automation.id, status: 'failed', error: error.message })
       log('error', 'automation.run.failed', { automationId: automation.id, userId: automation.user_id, message: error.message })
     }
+   } catch (error) {
+     // One broken automation must never block every other due run.
+     results.push({ id: automation.id, status: 'failed', error: error.message })
+     log('error', 'automation.due.failed', { automationId: automation.id, userId: automation.user_id, message: error.message })
+   }
   }
   return results
 }

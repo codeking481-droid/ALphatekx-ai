@@ -56,6 +56,7 @@ function lastRunSummary(run) {
     completedAt: iso(run.completed_at),
     error: run.error ? text(run.error, 500) : null,
     approvalId: run.approval_id || null,
+    scheduledFor: iso(run.scheduled_for),
     summary: text(
       typeof first?.result === 'string' ? first.result
         : first?.result?.reply || first?.description || '', 500) || null,
@@ -71,7 +72,11 @@ export function automationCard(automation, runs = [], { projectName = null, now 
   const maxRuns = Number.isInteger(automation.schedule?.maxRuns) ? automation.schedule.maxRuns : null
   const runsDone = Number(automation.runs_done ?? sorted.length) || 0
   const finished = maxRuns !== null && runsDone >= maxRuns && !running
-  const blocker = automation.status === 'paused'
+  const overdue = automation.status === 'active' && automation.next_run_at &&
+    new Date(automation.next_run_at) <= now
+  const blocker = overdue
+    ? { kind: 'overdue', message: 'Due now — worker will run it or skip a stale slot and recompute the next run.', next: 'No action needed; refresh in a minute.' }
+    : automation.status === 'paused'
     ? { kind: 'paused', message: 'Paused by owner.', next: 'Resume to continue on schedule.' }
     : last?.approvalId && last.status !== 'done'
       ? { kind: 'approval', message: 'Last run is waiting for approval.', next: 'Approve or decline in Approvals.', approvalId: last.approvalId }
@@ -116,12 +121,17 @@ export function automationCard(automation, runs = [], { projectName = null, now 
     scheduleLabel: describeSchedule(automation.schedule, automation.timezone),
     timezone: automation.timezone || 'UTC',
     nextRunAt: iso(automation.next_run_at),
+    overdue: Boolean(overdue),
     runsDone,
     maxRuns,
     lastResult: last,
     progress: {
       percent: maxRuns ? Math.min(100, Math.round((runsDone / maxRuns) * 100)) : null,
-      label: maxRuns ? `${runsDone}/${maxRuns} runs` : running ? 'Running now' : 'Waiting for next run',
+      label: maxRuns ? `${runsDone}/${maxRuns} runs`
+        : running ? 'Running now'
+        : overdue ? 'Due now'
+        : last?.status === 'skipped' ? 'Stale slot skipped; rescheduled'
+        : last ? `Last run ${last.status}` : 'Never run — waiting for next run',
       running: Boolean(running),
     },
     blocker,
@@ -130,11 +140,15 @@ export function automationCard(automation, runs = [], { projectName = null, now 
   }
 }
 
-export function workflowCard(workflow, runs = [], { projectName = null } = {}) {
+export function workflowCard(workflow, runs = [], { projectName = null, now = new Date() } = {}) {
   const last = [...runs].sort((a, b) =>
     new Date(b.created_at || 0) - new Date(a.created_at || 0))[0] || null
   const approvalStatus = workflow.version?.approvalStatus || workflow.approval_status || 'pending'
-  const blocker = approvalStatus !== 'approved'
+  const overdue = workflow.status === 'active' && workflow.next_run_at &&
+    new Date(workflow.next_run_at) <= now
+  const blocker = overdue
+    ? { kind: 'overdue', message: 'Due now — worker will run it or skip a stale slot and recompute the next run.', next: 'No action needed; refresh in a minute.' }
+    : approvalStatus !== 'approved'
     ? { kind: 'approval', message: 'Exact graph hash not approved yet.', next: 'Review the steps and approve the exact graph.' }
     : last?.status === 'awaiting_approval'
       ? { kind: 'approval', message: 'A run step is waiting for approval.', next: 'Approve or decline in Approvals.' }
@@ -172,12 +186,13 @@ export function workflowCard(workflow, runs = [], { projectName = null } = {}) {
     scheduleLabel: describeSchedule(workflow.schedule, workflow.timezone),
     timezone: workflow.timezone || 'UTC',
     nextRunAt: iso(workflow.next_run_at),
+    overdue: Boolean(overdue),
     lastResult: last ? {
       id: last.id, status: last.status, startedAt: iso(last.started_at || last.created_at),
       completedAt: iso(last.completed_at), error: last.error ? text(last.error, 500) : null,
       summary: null, approvalId: null,
     } : null,
-    progress: { percent: null, label: last ? `Last run ${last.status}` : 'Never run', running: last?.status === 'running' },
+    progress: { percent: null, label: overdue ? 'Due now' : last ? `Last run ${last.status}` : 'Never run', running: last?.status === 'running' },
     blocker,
     steps: steps.map((step) => ({
       id: step.id, order: step.order, description: step.description,
@@ -197,7 +212,7 @@ export function workflowCard(workflow, runs = [], { projectName = null } = {}) {
  */
 export function buildPortfolio({
   projects = [], tasks = [], jobs = [], automations = [], automationRuns = [],
-  workflows = [], workflowRuns = [], approvals = [], ledgers = [], now = new Date(),
+  workflows = [], workflowRuns = [], approvals = [], approvalCounts = null, ledgers = [], now = new Date(),
 } = {}) {
   const projectNames = new Map(projects.map((p) => [p.id, p.name]))
   const runsByAutomation = groupBy(automationRuns, 'automation_id')
@@ -210,7 +225,7 @@ export function buildPortfolio({
   const workflowCards = workflows
     .filter((item) => item.status !== 'deleted')
     .map((item) => workflowCard(item, runsByWorkflow.get(item.id) || [], {
-      projectName: projectNames.get(item.project_id) || null,
+      projectName: projectNames.get(item.project_id) || null, now,
     }))
 
   const projectLedgers = projects.map((project) => {
@@ -260,15 +275,20 @@ export function buildPortfolio({
       }
     })
 
-  const approvalsQueue = approvals
-    .filter((item) => item.status === 'pending')
-    .map((item) => ({
-      id: item.id,
-      description: text(item.description, 500),
-      createdAt: iso(item.created_at),
-      expiresAt: iso(item.expires_at),
-      next: 'Approve or decline in Approvals; the paused work resumes from its checkpoint.',
-    }))
+  const effectiveApproval = (item) => item.status === 'pending' &&
+      item.expires_at && new Date(item.expires_at) <= now ? 'expired' : item.status
+  const approvalCard = (item) => ({
+    id: item.id,
+    description: text(item.description, 500),
+    status: effectiveApproval(item),
+    createdAt: iso(item.created_at),
+    expiresAt: iso(item.expires_at),
+    next: effectiveApproval(item) === 'expired'
+      ? 'Expired — nothing ran. Reissue the exact action or dismiss it in Approvals.'
+      : 'Approve or decline in Approvals; the paused work resumes from its checkpoint.',
+  })
+  const approvalsQueue = approvals.filter((item) => effectiveApproval(item) === 'pending').map(approvalCard)
+  const expiredApprovalsQueue = approvals.filter((item) => effectiveApproval(item) === 'expired').map(approvalCard)
 
   const allLedgers = [
     ...ledgers.map((ledger) => ledgerSummary(ledger)),
@@ -297,7 +317,8 @@ export function buildPortfolio({
       activeWorkflows: workflowCards.filter((c) => c.status === 'active').length,
       pausedWorkflows: workflowCards.filter((c) => c.status === 'paused' || c.status === 'draft').length,
       backgroundJobs: background.length,
-      pendingApprovals: approvalsQueue.length,
+      pendingApprovals: approvalCounts?.pending ?? approvalsQueue.length,
+      expiredApprovals: approvalCounts?.expired ?? expiredApprovalsQueue.length,
       blockers: blockers.length,
       nextRunAt: nextRuns[0]?.nextRunAt || null,
       nextRunName: nextRuns[0]?.name || null,
@@ -312,6 +333,7 @@ export function buildPortfolio({
     workflows: workflowCards,
     background,
     approvalsQueue,
+    expiredApprovalsQueue,
     blockers,
     nextActions: allLedgers
       .filter((ledger) => ledger.verdict !== 'done')
@@ -361,6 +383,10 @@ export function planManagerTick(portfolio, {
     actions.push({ type: job.status === 'waiting_approval' ? 'wait_approval' : 'resume_background',
       id: job.id, kind: 'job', name: job.message,
       note: 'Leave-chat safe: the durable job continues/resumes from its checkpoint without the chat open.' })
+  }
+  for (const approval of portfolio.expiredApprovalsQueue || []) {
+    reports.push({ klass: 'digest', dedupeKey: `approval-expired:${approval.id}`,
+      message: `Expired approval (nothing ran): ${approval.description}` })
   }
   for (const approval of portfolio.approvalsQueue || []) {
     reports.push({ klass: 'interrupt', dedupeKey: `approval:${approval.id}`,
@@ -455,7 +481,7 @@ export async function getPortfolio({ userId, database = pool, now = new Date() }
       return []
     }
   }
-  const [projects, tasks, jobs, automations, automationRuns, workflows, workflowRuns, approvals] =
+  const [projects, tasks, jobs, automations, automationRuns, workflows, workflowRuns, approvals, approvalCountRows] =
     await Promise.all([
       read('projects', 'SELECT id, name, description, created_at, updated_at FROM projects WHERE user_id = $1 ORDER BY updated_at DESC LIMIT 100'),
       read('tasks', 'SELECT id, project_id, title, status, dependencies, updated_at FROM tasks WHERE user_id = $1 ORDER BY updated_at DESC LIMIT 300'),
@@ -472,10 +498,17 @@ export async function getPortfolio({ userId, database = pool, now = new Date() }
       read('workflow_runs', `SELECT id, workflow_id, status, error, started_at, completed_at, created_at
         FROM workflow_runs WHERE user_id = $1 ORDER BY created_at DESC LIMIT 300`),
       read('approvals', `SELECT id, description, status, created_at, expires_at FROM approval_requests
-        WHERE user_id = $1 AND status = 'pending' ORDER BY created_at DESC LIMIT 50`),
+        WHERE user_id = $1 AND (status = 'expired' OR status = 'pending')
+        ORDER BY CASE WHEN status='pending' AND (expires_at IS NULL OR expires_at > now()) THEN 0 ELSE 1 END,
+          created_at DESC LIMIT 50`),
+      read('approval_counts', `SELECT
+          count(*) FILTER (WHERE status='pending' AND (expires_at IS NULL OR expires_at > now()))::integer AS pending,
+          count(*) FILTER (WHERE status='expired' OR (status='pending' AND expires_at <= now()))::integer AS expired
+        FROM approval_requests WHERE user_id = $1`),
     ])
   const portfolio = buildPortfolio({
-    projects, tasks, jobs, automations, automationRuns, workflows, workflowRuns, approvals, now,
+    projects, tasks, jobs, automations, automationRuns, workflows, workflowRuns, approvals,
+    approvalCounts: approvalCountRows[0] || null, now,
   })
   return { ...portfolio, managerTick: planManagerTick(portfolio, { now }) }
 }

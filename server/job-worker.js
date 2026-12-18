@@ -10,8 +10,8 @@ import { executeAutomationStep, registerAutomationTool } from './automations/ser
 import { registerGmailTools } from './tools/gmail.js'
 import { registerSheetsTools } from './tools/sheets.js'
 import { registerCalendarTools } from './tools/calendar.js'
-import { processDueAutomations } from './automations/service.js'
-import { registerWorkflowTool, processDueWorkflows, processQueuedWorkflowRuns, recoverWorkflowRuns } from './workflows/service.js'
+import { registerWorkflowTool } from './workflows/service.js'
+import { runManagerTick } from './portfolio/manager-tick.js'
 import { registerFileTools } from './tools/file-tools.js'
 import { registerMotionGraphicsTool } from './tools/motion-graphics.js'
 import { registerMorningBriefTool } from './briefing/service.js'
@@ -86,8 +86,7 @@ const worker = createJobWorker({
 let stopping = false
 const AUTOMATION_POLL_INTERVAL_MS = 60_000
 let scheduledPostsBusy = false
-let automationsBusy = false
-let workflowsBusy = false
+let managerTickBusy = false
 let computerCommandsBusy = false
 const processComputerCommands = async () => {
   if (computerCommandsBusy || stopping) return
@@ -101,40 +100,22 @@ const processComputerCommands = async () => {
     computerCommandsBusy = false
   }
 }
-const processAutomations = async () => {
-  if (automationsBusy || stopping) return
-  automationsBusy = true
+const processManagerTick = async () => {
+  if (managerTickBusy || stopping) return
+  managerTickBusy = true
   try {
-    const result = await processDueAutomations({
+    await runManagerTick({
       database: pool,
-      runStep: ({ automation, ...stepContext }) => withUserMcpTools(
+      runAutomationStep: ({ automation, ...stepContext }) => withUserMcpTools(
         { userId: automation.user_id, database: pool },
         () => executeAutomationStep({ ...stepContext, automation, database: pool }),
       ),
+      wrapUser: (userId, operation) => withUserMcpTools({ userId, database: pool }, operation),
     })
-    if (result.length) log('info', 'automations.processed', { count: result.length, success: result.filter((item) => item.status === 'success').length })
   } catch (error) {
-    log('error', 'automations.failed', { message: error.message })
+    log('error', 'manager.tick.failed', { message: error.message })
   } finally {
-    automationsBusy = false
-  }
-}
-
-const processWorkflows = async () => {
-  if (workflowsBusy || stopping) return
-  workflowsBusy = true
-  try {
-    const wrapUser = (userId, operation) => withUserMcpTools({ userId, database: pool }, operation)
-    const queued = await processQueuedWorkflowRuns({ database: pool, wrapUser })
-    const due = await processDueWorkflows({ database: pool, wrapUser })
-    const recovered = await recoverWorkflowRuns({ database: pool, wrapUser })
-    if (queued.length || due.length || recovered.length) {
-      log('info', 'workflows.processed', { queued: queued.length, due: due.length, recovered: recovered.length })
-    }
-  } catch (error) {
-    log('error', 'workflows.failed', { message: error.message })
-  } finally {
-    workflowsBusy = false
+    managerTickBusy = false
   }
 }
 
@@ -151,8 +132,7 @@ const processScheduledPosts = async () => {
   }
 }
 await processScheduledPosts()
-await processAutomations()
-await processWorkflows()
+await processManagerTick()
 await processComputerCommands()
 let staleRecoveryBusy = false
 const processStaleRecovery = async () => {
@@ -198,10 +178,8 @@ const staleRecoveryTimer = setInterval(processStaleRecovery, 60_000)
 staleRecoveryTimer.unref()
 const scheduledPostsTimer = setInterval(processScheduledPosts, 30_000)
 scheduledPostsTimer.unref()
-const automationsTimer = setInterval(processAutomations, AUTOMATION_POLL_INTERVAL_MS)
-automationsTimer.unref()
-const workflowsTimer = setInterval(processWorkflows, AUTOMATION_POLL_INTERVAL_MS)
-workflowsTimer.unref()
+const managerTickTimer = setInterval(processManagerTick, AUTOMATION_POLL_INTERVAL_MS)
+managerTickTimer.unref()
 const computerCommandsTimer = setInterval(processComputerCommands, 5_000)
 computerCommandsTimer.unref()
 const SHUTDOWN_GRACE_MS = Number(process.env.WORKER_SHUTDOWN_GRACE_MS || 25_000)
@@ -209,8 +187,7 @@ const shutdown = () => {
   if (stopping) return
   stopping = true
   clearInterval(scheduledPostsTimer)
-  clearInterval(automationsTimer)
-  clearInterval(workflowsTimer)
+  clearInterval(managerTickTimer)
   clearInterval(computerCommandsTimer)
   clearInterval(staleRecoveryTimer)
   clearInterval(digestFlushTimer)

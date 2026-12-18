@@ -100,3 +100,31 @@ test('describeSchedule covers once/daily/weekly/cron honestly', () => {
   assert.match(describeSchedule({ kind: 'weekly', weekday: 1, hour: 9, minute: 30 }, 'UTC'), /Monday 09:30/)
   assert.match(describeSchedule(null), /Manual/)
 })
+
+test('approval truth: expired pending is not pending, counts separate', () => {
+  const portfolio = buildPortfolio({
+    now,
+    approvals: [
+      { id: 'live', description: 'Send', status: 'pending', created_at: now, expires_at: '2026-12-19T08:00:00Z' },
+      { id: 'old', description: 'Post', status: 'pending', created_at: now, expires_at: '2026-12-17T08:00:00Z' },
+      { id: 'gone', description: 'Post 2', status: 'expired', created_at: now, expires_at: '2026-12-16T08:00:00Z' },
+    ],
+    approvalCounts: { pending: 1, expired: 2 },
+  })
+  assert.equal(portfolio.summary.pendingApprovals, 1)
+  assert.equal(portfolio.summary.expiredApprovals, 2)
+  assert.deepEqual(portfolio.approvalsQueue.map((a) => a.id), ['live'])
+  assert.deepEqual(portfolio.expiredApprovalsQueue.map((a) => a.id), ['old', 'gone'])
+  const tick = planManagerTick(portfolio, { now })
+  assert.ok(tick.reports.some((r) => r.klass === 'digest' && /Expired approval/.test(r.message)))
+  assert.ok(!tick.reports.some((r) => r.klass === 'interrupt' && /Post/.test(r.message)))
+})
+
+test('overdue automation card says due now with last result progress', () => {
+  const portfolio = fixture()
+  const card = portfolio.automations[0]
+  assert.equal(card.overdue, true)
+  assert.equal(card.blocker.kind, 'overdue')
+  assert.equal(card.progress.label, 'Due now')
+  assert.equal(card.lastResult.status, 'done')
+})

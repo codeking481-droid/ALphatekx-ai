@@ -160,6 +160,7 @@ export default function Automations() {
     { label: "Paused", value: (summary.pausedAutomations || 0) + (summary.pausedWorkflows || 0) },
     { label: "Background now", value: summary.backgroundJobs || 0 },
     { label: "Needs approval", value: summary.pendingApprovals || 0, accent: true },
+    { label: "Expired approvals", value: summary.expiredApprovals || 0 },
     { label: "Next run", value: summary.nextRunAt ? fmt(summary.nextRunAt) : "—", small: true },
   ], [summary]);
 
@@ -176,7 +177,7 @@ export default function Automations() {
         {error && <p role="alert" className="rounded-xl border border-destructive/30 px-3 py-2 text-sm text-destructive">{error}</p>}
         {notice && <p role="status" className="rounded-xl border border-border px-3 py-2 text-sm">{notice}</p>}
 
-        <section aria-label="Control room summary" className="grid grid-cols-2 gap-2.5 sm:grid-cols-5">
+        <section aria-label="Control room summary" className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-6">
           {stats.map((stat) => (
             <div key={stat.label} className={`${card} px-3.5 py-3`}>
               <p className="text-[11px] font-medium uppercase tracking-[0.08em] text-muted-foreground">{stat.label}</p>
@@ -186,6 +187,19 @@ export default function Automations() {
             </div>
           ))}
         </section>
+
+        {(summary.expiredApprovals || 0) > 0 && (
+          <section className={`${card} flex flex-wrap items-center justify-between gap-3 px-4 py-3`}>
+            <p className="flex items-center gap-2 text-sm">
+              <Clock3 className="h-4 w-4 shrink-0" />
+              {summary.expiredApprovals} expired approval{summary.expiredApprovals === 1 ? "" : "s"} — nothing ran.
+              <span className="text-muted-foreground">Reissue the exact action or dismiss it in Approvals.</span>
+            </p>
+            <Link to="/approvals" className="rounded-lg border border-foreground/70 px-3 py-1.5 text-xs font-semibold">
+              Review expired
+            </Link>
+          </section>
+        )}
 
         {approvals.length > 0 && (
           <section className={`${card} flex flex-wrap items-center justify-between gap-3 px-4 py-3`}>
@@ -265,7 +279,9 @@ export default function Automations() {
                   <span className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-muted-foreground">
                     <span className="inline-flex items-center gap-1"><CalendarClock className="h-3 w-3" />{item.scheduleLabel}</span>
                     {item.projectName && <span>{item.projectName}</span>}
-                    <span>Next {fmt(item.nextRunAt)}</span>
+                    <span>{item.overdue ? "Due now — worker rescheduling" : `Next ${fmt(item.nextRunAt)}`}</span>
+                    {item.lastResult && <span>Last {item.lastResult.status}</span>}
+                    {item.progress?.label && <span>{item.progress.label}</span>}
                   </span>
                   {item.blocker && (
                     <span className="mt-2 flex items-center gap-1.5 text-[11px] text-destructive">
