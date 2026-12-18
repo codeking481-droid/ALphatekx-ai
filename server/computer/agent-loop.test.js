@@ -465,6 +465,16 @@ test('one-tap takeover: scroll, drag, type and keys execute, handback resumes', 
     { type: 'control', action: 'takeover_drag', fromX: 0, fromY: 0, toX: 1, toY: 0.5 },
   )
   assert.equal(sanitizeControlMessage({ type: 'control', action: 'takeover_drag', fromX: 'x' }), null)
+  assert.deepEqual(sanitizeControlMessage({ type: 'control', action: 'takeover_type', text: ' ' }),
+    { type: 'control', action: 'takeover_type', text: ' ' }, 'space-only typing survives')
+  const hygiene = createAgentControl()
+  hygiene.handle({ type: 'control', action: 'takeover_type', text: 'stale' })
+  assert.equal(hygiene.takeoverQueue.length, 0, 'input outside takeover is not queued')
+  hygiene.handle({ type: 'control', action: 'takeover' })
+  hygiene.handle({ type: 'control', action: 'takeover_type', text: ' ' })
+  assert.equal(hygiene.takeoverQueue.length, 1)
+  hygiene.handle({ type: 'control', action: 'handback' })
+  assert.equal(hygiene.takeoverQueue.length, 0, 'handback clears stale queue')
   await executeTakeoverInput(page, { kind: 'scroll', dx: 0, dy: -300, x: 0.5, y: 0.5 })
   assert.ok(calls.some(([k, dx, dy]) => k === 'wheel' && dy === -300))
 })

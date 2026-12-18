@@ -357,8 +357,13 @@ const CONTROL_KEYS = new Set(['Enter', 'Tab', 'Escape', 'Backspace', 'ArrowDown'
 export function sanitizeControlMessage(message) {
   if (!message || message.type !== 'control' || !CONTROL_ACTIONS.has(message.action)) return null
   const control = { type: 'control', action: message.action }
-  if (message.action === 'redirect' || message.action === 'takeover_type') {
+  if (message.action === 'redirect') {
     if (typeof message.text !== 'string' || !message.text.trim()) return null
+    control.text = message.text.slice(0, 500)
+  }
+  if (message.action === 'takeover_type') {
+    // Space-only typing is real typing; never drop it.
+    if (typeof message.text !== 'string' || message.text.length === 0) return null
     control.text = message.text.slice(0, 500)
   }
   if (message.action === 'takeover_click') {

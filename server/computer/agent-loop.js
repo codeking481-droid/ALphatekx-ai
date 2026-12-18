@@ -124,6 +124,7 @@ export function createAgentControl() {
       } else if (type === 'redirect') {
         const text = typeof message.text === 'string' ? message.text.trim().slice(0, 500) : ''
         if (text) control.redirects.push(text)
+        control.takeoverQueue.length = 0
         if (control.mode === 'takeover') { control.mode = 'agent'; control.takeoverEpoch += 1 }
       } else if (type === 'takeover') {
         if (!control.stopped && control.mode !== 'takeover') {
@@ -134,6 +135,8 @@ export function createAgentControl() {
         if (!control.stopped && control.mode === 'takeover') {
           control.mode = 'agent'
           control.takeoverEpoch += 1
+          // Stale owner input must never replay on the next takeover.
+          control.takeoverQueue.length = 0
         }
       } else if (type === 'approve' || type === 'reject') {
         // The paused_approval progress emit happens before requestApproval
@@ -141,24 +144,24 @@ export function createAgentControl() {
         // reject at 5.3s waited the full 120s timeout). Buffer it briefly.
         if (control._approvalResolve) control._settleApproval(type === 'approve')
         else control._earlyDecision = { value: type === 'approve', at: Date.now() }
-      } else if (type === 'takeover_click') {
+      } else if (type === 'takeover_click' && control.mode === 'takeover') {
         const x = Number(message.x)
         const y = Number(message.y)
         if (Number.isFinite(x) && Number.isFinite(y)) {
           control.takeoverQueue.push({ kind: 'click', x: clamp01(x), y: clamp01(y) })
         }
-      } else if (type === 'takeover_type') {
+      } else if (type === 'takeover_type' && control.mode === 'takeover') {
         const text = typeof message.text === 'string' ? message.text.slice(0, 500) : ''
         if (text) control.takeoverQueue.push({ kind: 'type', text })
-      } else if (type === 'takeover_key') {
+      } else if (type === 'takeover_key' && control.mode === 'takeover') {
         if (ALLOWED_KEYS.has(message.key)) control.takeoverQueue.push({ kind: 'key', key: message.key })
-      } else if (type === 'takeover_scroll') {
+      } else if (type === 'takeover_scroll' && control.mode === 'takeover') {
         const dx = Number(message.dx); const dy = Number(message.dy)
         if (Number.isFinite(dx) && Number.isFinite(dy) && (dx || dy)) {
           control.takeoverQueue.push({ kind: 'scroll', dx: Math.max(-2000, Math.min(2000, dx)), dy: Math.max(-2000, Math.min(2000, dy)),
             x: clamp01(Number(message.x) || 0.5), y: clamp01(Number(message.y) || 0.5) })
         }
-      } else if (type === 'takeover_drag') {
+      } else if (type === 'takeover_drag' && control.mode === 'takeover') {
         const fx = Number(message.fromX); const fy = Number(message.fromY)
         const tx = Number(message.toX); const ty = Number(message.toY)
         if ([fx, fy, tx, ty].every(Number.isFinite)) {

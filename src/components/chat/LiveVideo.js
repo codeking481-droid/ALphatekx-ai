@@ -218,19 +218,28 @@ export default function LiveVideo({
   const { shellRef, expanded, toggleExpanded } = useExpandableBrowser();
   const canvasRef = useRef(null);
   const socketRef = useRef(null);
+  const controlOutboxRef = useRef([]);
   const pointerRef = useRef(null);
   const [redirectText, setRedirectText] = useState("");
   const [localMode, setLocalMode] = useState(null);
   const [stopping, setStopping] = useState(false);
   const mode = localMode || agentState;
   const sendControl = useCallback((action, extra = {}) => {
+    const payload = JSON.stringify({ type: "control", action, ...extra });
     const socket = socketRef.current;
     if (socket && socket.readyState === WebSocket.OPEN) {
-      socket.send(JSON.stringify({ type: "control", action, ...extra }));
+      socket.send(payload);
       return true;
     }
+    // Never lose a takeover/handback/type tap while connecting:
+    // queue it and flush in order when the socket opens.
+    if (controlOutboxRef.current.length < 200) controlOutboxRef.current.push(payload);
     return false;
   }, []);
+  useEffect(() => {
+    setLocalMode(null);
+    controlOutboxRef.current = [];
+  }, [streamId]);
   const handleStop = useCallback(async () => {
     if (stopping) return;
     setStopping(true);
@@ -382,6 +391,12 @@ export default function LiveVideo({
       }
       socketRef.current = socket;
       socket.binaryType = "blob";
+      socket.onopen = () => {
+        const queued = controlOutboxRef.current.splice(0);
+        for (const payload of queued) {
+          try { socket.send(payload); } catch { /* reconnect will requeue new taps */ }
+        }
+      };
       socket.onmessage = async (event) => {
         if (typeof event.data === "string") {
           try {
