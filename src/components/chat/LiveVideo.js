@@ -200,6 +200,7 @@ export default function LiveVideo({
   const { shellRef, expanded, toggleExpanded } = useExpandableBrowser();
   const canvasRef = useRef(null);
   const socketRef = useRef(null);
+  const pointerRef = useRef(null);
   const [redirectText, setRedirectText] = useState("");
   const [localMode, setLocalMode] = useState(null);
   const [stopping, setStopping] = useState(false);
@@ -486,7 +487,11 @@ export default function LiveVideo({
           h("span", { className: "truncate" }, currentTitle || (() => { try { return new URL(currentUrl).hostname } catch { return "Biz Computer" } })()),
           h("span", { className: "shrink-0 text-white/60" }, "×"),
         ),
-        h("span", { className: "ml-auto shrink-0 pb-1.5 text-[10px] font-semibold uppercase tracking-wide text-primary" },
+        mode === "takeover" && h("span", {
+          className: "ml-auto shrink-0 rounded-full bg-emerald-500 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide text-white",
+          role: "status",
+        }, "You have control"),
+        h("span", { className: `${mode === "takeover" ? "" : "ml-auto "}shrink-0 pb-1.5 text-[10px] font-semibold uppercase tracking-wide text-primary` },
           isLive ? "LIVE 🔴" : connectionState === "ended" ? "Ended" : "Connecting"),
         h(ExpandBrowserButton, { expanded, onToggle: toggleExpanded }),
       ),
@@ -503,13 +508,61 @@ export default function LiveVideo({
         ref: canvasRef,
         width: LIVE_VIDEO_CANVAS_WIDTH,
         height: LIVE_VIDEO_CANVAS_HEIGHT,
-        "aria-label": mode === "takeover" ? "Biz Computer live video — tap to click" : "Biz Computer live video",
-        className: `absolute inset-0 block h-full w-full object-contain ${mode === "takeover" ? "cursor-pointer" : ""}`,
+        tabIndex: mode === "takeover" ? 0 : -1,
+        "aria-label": mode === "takeover"
+          ? "You have control of Biz Computer — tap to click, swipe or scroll to scroll, type to type"
+          : "Biz Computer live video",
+        className: `absolute inset-0 block h-full w-full object-contain outline-none ${mode === "takeover" ? "cursor-pointer touch-none" : ""}`,
         onDoubleClick: mode === "takeover" ? undefined : () => void toggleExpanded(),
-        onClick: mode === "takeover" ? (event) => {
-          const point = mapContainClick(event.clientX, event.clientY, event.currentTarget.getBoundingClientRect());
-          if (point) sendControl("takeover_click", point);
+        onWheel: mode === "takeover" ? (event) => {
+          event.preventDefault();
+          const point = mapContainClick(event.clientX, event.clientY, event.currentTarget.getBoundingClientRect()) || { x: 0.5, y: 0.5 };
+          sendControl("takeover_scroll", { dx: Math.round(event.deltaX), dy: Math.round(event.deltaY), ...point });
         } : undefined,
+        onKeyDown: mode === "takeover" ? (event) => {
+          const keys = ["Enter", "Tab", "Escape", "Backspace", "ArrowDown", "ArrowUp", "PageDown", "PageUp", "Home", "End"];
+          if (keys.includes(event.key)) {
+            event.preventDefault();
+            sendControl("takeover_key", { key: event.key });
+          } else if (event.key.length === 1 && !event.metaKey && !event.ctrlKey && !event.altKey) {
+            event.preventDefault();
+            sendControl("takeover_type", { text: event.key });
+          }
+        } : undefined,
+        onPointerDown: mode === "takeover" ? (event) => {
+          event.currentTarget.focus?.();
+          const point = mapContainClick(event.clientX, event.clientY, event.currentTarget.getBoundingClientRect());
+          pointerRef.current = point
+            ? { start: point, clientX: event.clientX, clientY: event.clientY, moved: false, touch: event.pointerType === "touch" }
+            : null;
+        } : undefined,
+        onPointerMove: mode === "takeover" ? (event) => {
+          const pointer = pointerRef.current;
+          if (!pointer) return;
+          const dx = event.clientX - pointer.clientX;
+          const dy = event.clientY - pointer.clientY;
+          if (Math.abs(dx) + Math.abs(dy) > 8) pointer.moved = true;
+          // Touch swipe scrolls the page under the finger, like Muse.
+          if (pointer.touch && pointer.moved && (Math.abs(dx) > 2 || Math.abs(dy) > 2)) {
+            sendControl("takeover_scroll", { dx: Math.round(-dx * 2), dy: Math.round(-dy * 2), ...pointer.start });
+            pointer.clientX = event.clientX;
+            pointer.clientY = event.clientY;
+          }
+        } : undefined,
+        onPointerUp: mode === "takeover" ? (event) => {
+          const pointer = pointerRef.current;
+          pointerRef.current = null;
+          if (!pointer) return;
+          const point = mapContainClick(event.clientX, event.clientY, event.currentTarget.getBoundingClientRect());
+          if (!point) return;
+          if (!pointer.moved) sendControl("takeover_click", point);
+          else if (!pointer.touch) {
+            sendControl("takeover_drag", {
+              fromX: pointer.start.x, fromY: pointer.start.y, toX: point.x, toY: point.y,
+            });
+          }
+        } : undefined,
+        onPointerCancel: () => { pointerRef.current = null; },
       }),
     ),
     statusBar,
@@ -537,14 +590,18 @@ export default function LiveVideo({
         mode !== "takeover"
           ? h("button", {
               type: "button",
-              className: "rounded-md border border-border px-3 py-1.5 text-[11px] font-medium",
-              onClick: () => { sendControl("takeover"); setLocalMode("takeover"); },
-            }, "Take over")
+              className: "min-h-[40px] rounded-md bg-primary px-4 py-2 text-[12px] font-semibold text-primary-foreground",
+              onClick: () => {
+                sendControl("takeover");
+                setLocalMode("takeover");
+                requestAnimationFrame(() => canvasRef.current?.focus?.());
+              },
+            }, "✋ Take over")
           : h("button", {
               type: "button",
-              className: "rounded-md bg-primary px-3 py-1.5 text-[11px] font-semibold text-primary-foreground",
+              className: "min-h-[40px] rounded-md bg-emerald-600 px-4 py-2 text-[12px] font-semibold text-white",
               onClick: () => { sendControl("handback"); setLocalMode("agent"); },
-            }, "Hand back to Biz"),
+            }, "▶ Hand back to Biz"),
         h("button", {
           type: "button",
           disabled: stopping || mode === "stopped",
@@ -552,8 +609,18 @@ export default function LiveVideo({
           onClick: () => { void handleStop(); },
         }, stopping ? "Stopping…" : mode === "stopped" ? "Stopped" : "Stop"),
       ),
-      h("p", { className: "h-4 truncate text-[11px] leading-4 text-muted-foreground" },
-        mode === "takeover" ? "You have control — tap the screen to click." : "\u00a0"),
+      h("p", { className: "h-4 truncate text-[11px] leading-4 text-muted-foreground", role: "status" },
+        mode === "takeover"
+          ? "🟢 You have control — Biz is paused. Tap to click, swipe/scroll to scroll, type below."
+          : "\u00a0"),
+      mode === "takeover" && h("div", { className: "flex flex-wrap gap-1.5", "aria-label": "Keyboard keys" },
+        [["Enter", "Enter ⏎"], ["Tab", "Tab"], ["Backspace", "⌫"], ["ArrowUp", "↑"], ["ArrowDown", "↓"], ["PageUp", "PgUp"], ["PageDown", "PgDn"], ["Escape", "Esc"]].map(([key, label]) =>
+          h("button", {
+            key,
+            type: "button",
+            className: "min-h-[36px] rounded-md border border-border px-3 py-1.5 text-[11px] font-medium",
+            onClick: () => sendControl("takeover_key", { key }),
+          }, label))),
       h("div", { className: "flex gap-2" },
         h("input", {
           value: redirectText,

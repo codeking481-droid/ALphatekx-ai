@@ -9,7 +9,7 @@
 import { splitInstructionClause } from './query-clause.js'
 import { requestedReportFields, requestedCountBefore } from './browser-report.js'
 import { broadenWebSearchQueries, mergeWebSearchResults, parseWebSearchOutputRequest } from './web-search-recovery.js'
-import { abortableDelay, isCancellationError, raceCancellation, throwIfStopped } from './cancellation.js'
+import { abortableDelay, isCancellationError, raceCancellation, throwIfStopped, waitWhileTakeover } from './cancellation.js'
 
 const clean = (v) => String(v || '').replace(/\s+/g, ' ').trim()
 const norm = (v) => clean(v).toLowerCase().replace(/[^a-z0-9]+/g, '')
@@ -1393,6 +1393,7 @@ async function runNavigationStep({ plan, session, onProgress, signal = null, con
     await onProgress({ message, current_action: message, steps: [...steps], ...extra })
   }
   const wait = async (ms = 900) => { await abortableDelay(ms, signal, control) }
+  await waitWhileTakeover({ page: session.page, control, signal, onProgress })
   if (plan.url && session.navigate) {
     await progress(`Opening ${plan.topic} live`, { current_url: plan.url })
     await session.navigate(plan.url)
@@ -1409,6 +1410,7 @@ async function runNavigationStep({ plan, session, onProgress, signal = null, con
   let bannerSeen = false
   for (let pass = 0; pass < 3 && state.some((a) => !a.done); pass += 1) {
     for (const action of state) {
+      await waitWhileTakeover({ page: session.page, control, signal, onProgress })
       throwIfStopped(signal, control)
       if (action.done) continue
       if (action.kind === 'banner') {
@@ -1700,6 +1702,7 @@ export async function runDeterministicStep({ step, session, onProgress = async (
   const started = Date.now()
   const steps = []
   const go = async (url, action) => {
+    await waitWhileTakeover({ page: session.page, control, signal, onProgress })
     throwIfStopped(signal, control)
     steps.push(action)
     await onProgress({ message: action, current_url: url, current_action: action, steps: [...steps] })

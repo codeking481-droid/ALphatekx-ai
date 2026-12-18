@@ -350,7 +350,7 @@ export async function createBizBrowserFramePublisher({
 
 const CONTROL_ACTIONS = new Set([
   'stop', 'redirect', 'takeover', 'handback', 'approve', 'reject',
-  'takeover_click', 'takeover_type', 'takeover_key',
+  'takeover_click', 'takeover_type', 'takeover_key', 'takeover_scroll', 'takeover_drag',
 ])
 const CONTROL_KEYS = new Set(['Enter', 'Tab', 'Escape', 'Backspace', 'ArrowDown', 'ArrowUp', 'PageDown', 'PageUp', 'Home', 'End'])
 
@@ -371,6 +371,19 @@ export function sanitizeControlMessage(message) {
   if (message.action === 'takeover_key') {
     if (!CONTROL_KEYS.has(message.key)) return null
     control.key = message.key
+  }
+  if (message.action === 'takeover_scroll') {
+    const dx = Number(message.dx); const dy = Number(message.dy)
+    if (!Number.isFinite(dx) || !Number.isFinite(dy) || (!dx && !dy)) return null
+    control.dx = Math.max(-2000, Math.min(2000, dx))
+    control.dy = Math.max(-2000, Math.min(2000, dy))
+    control.x = Math.min(1, Math.max(0, Number(message.x) || 0.5))
+    control.y = Math.min(1, Math.max(0, Number(message.y) || 0.5))
+  }
+  if (message.action === 'takeover_drag') {
+    const vals = [message.fromX, message.fromY, message.toX, message.toY].map(Number)
+    if (!vals.every(Number.isFinite)) return null
+    ;[control.fromX, control.fromY, control.toX, control.toY] = vals.map((v) => Math.min(1, Math.max(0, v)))
   }
   return control
 }

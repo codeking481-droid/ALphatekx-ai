@@ -107,3 +107,53 @@ export async function raceCancellation(operation, signal = null, control = null)
     throwIfStopped(signal, control)
   }
 }
+
+/** Execute one owner takeover input on the live page. Shared by the
+ * agent loop, recipe replay and deterministic steps so one-tap
+ * takeover behaves identically on every browse lane. */
+export async function executeTakeoverInput(page, item, showCursor = async () => {}) {
+  const viewport = typeof page.viewportSize === 'function' ? page.viewportSize() : null
+  const width = viewport?.width || 1280
+  const height = viewport?.height || 800
+  if (item.kind === 'click') {
+    const x = Math.round(item.x * width); const y = Math.round(item.y * height)
+    await showCursor(page, x, y).catch(() => {})
+    await page.mouse.click(x, y)
+  } else if (item.kind === 'type') {
+    await page.keyboard.type(item.text, { delay: 10 })
+  } else if (item.kind === 'key') {
+    await page.keyboard.press(item.key)
+  } else if (item.kind === 'scroll') {
+    await page.mouse.move(Math.round((item.x ?? 0.5) * width), Math.round((item.y ?? 0.5) * height)).catch(() => {})
+    await page.mouse.wheel(item.dx || 0, item.dy || 0)
+  } else if (item.kind === 'drag') {
+    const fx = Math.round(item.fromX * width); const fy = Math.round(item.fromY * height)
+    const tx = Math.round(item.toX * width); const ty = Math.round(item.toY * height)
+    await showCursor(page, fx, fy).catch(() => {})
+    await page.mouse.move(fx, fy)
+    await page.mouse.down()
+    await page.mouse.move(tx, ty, { steps: 12 })
+    await page.mouse.up()
+  }
+}
+
+/** Pause while the owner has taken over; execute their input; resume
+ * on hand-back. Returns true if a takeover happened. */
+export async function waitWhileTakeover({ page, control, signal = null, onProgress = async () => {}, showCursor }) {
+  if (!control || control.mode !== 'takeover') return false
+  await onProgress({
+    message: 'You have control. Biz is paused — hand back when ready.',
+    agent_state: 'takeover', current_action: 'You have control',
+  }).catch(() => {})
+  while (control.mode === 'takeover' && !control.stopped && !signal?.aborted) {
+    const item = control.takeoverQueue?.shift()
+    if (item) await executeTakeoverInput(page, item, showCursor).catch(() => {})
+    else await abortableDelay(120, signal, control).catch(() => {})
+  }
+  throwIfStopped(signal, control)
+  await onProgress({
+    message: 'Biz has control again and is continuing.',
+    agent_state: 'agent', current_action: 'Biz has control again',
+  }).catch(() => {})
+  return true
+}

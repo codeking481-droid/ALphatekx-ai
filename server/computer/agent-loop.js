@@ -47,7 +47,7 @@ export function formPayloadHash(formValues) {
 export const AGENT_ACTIONS = ['click', 'type', 'select', 'press', 'scroll', 'navigate', 'wait', 'done', 'ask_user']
 export const AGENT_CONTROL_TYPES = [
   'stop', 'redirect', 'takeover', 'handback', 'approve', 'reject',
-  'takeover_click', 'takeover_type', 'takeover_key',
+  'takeover_click', 'takeover_type', 'takeover_key', 'takeover_scroll', 'takeover_drag',
 ]
 const ALLOWED_KEYS = new Set(['Enter', 'Tab', 'Escape', 'Backspace', 'ArrowDown', 'ArrowUp', 'PageDown', 'PageUp', 'Home', 'End'])
 const CONSEQUENTIAL_PATTERN = /\b(buy|pay|payment|checkout|place (?:an )?order|confirm order|submit|send|post|publish|delete|remove account|sign in|log ?in|password|upload|download|subscribe|book now|reserve|transfer|withdraw|approve|accept (?:terms|cookies)|agree)\b/i
@@ -125,6 +125,18 @@ export function createAgentControl() {
         if (text) control.takeoverQueue.push({ kind: 'type', text })
       } else if (type === 'takeover_key') {
         if (ALLOWED_KEYS.has(message.key)) control.takeoverQueue.push({ kind: 'key', key: message.key })
+      } else if (type === 'takeover_scroll') {
+        const dx = Number(message.dx); const dy = Number(message.dy)
+        if (Number.isFinite(dx) && Number.isFinite(dy) && (dx || dy)) {
+          control.takeoverQueue.push({ kind: 'scroll', dx: Math.max(-2000, Math.min(2000, dx)), dy: Math.max(-2000, Math.min(2000, dy)),
+            x: clamp01(Number(message.x) || 0.5), y: clamp01(Number(message.y) || 0.5) })
+        }
+      } else if (type === 'takeover_drag') {
+        const fx = Number(message.fromX); const fy = Number(message.fromY)
+        const tx = Number(message.toX); const ty = Number(message.toY)
+        if ([fx, fy, tx, ty].every(Number.isFinite)) {
+          control.takeoverQueue.push({ kind: 'drag', fromX: clamp01(fx), fromY: clamp01(fy), toX: clamp01(tx), toY: clamp01(ty) })
+        }
       }
       return true
     },
@@ -1065,6 +1077,17 @@ export async function executeTakeoverInput(page, item, showCursor) {
       await page.keyboard.type(item.text, { delay: 10 })
     } else if (item.kind === 'key') {
       await page.keyboard.press(item.key)
+    } else if (item.kind === 'scroll') {
+      await page.mouse.move(Math.round((item.x ?? 0.5) * width), Math.round((item.y ?? 0.5) * height)).catch(() => {})
+      await page.mouse.wheel(item.dx || 0, item.dy || 0)
+    } else if (item.kind === 'drag') {
+      const fx = Math.round(item.fromX * width); const fy = Math.round(item.fromY * height)
+      const tx = Math.round(item.toX * width); const ty = Math.round(item.toY * height)
+      await showCursor(page, fx, fy).catch(() => {})
+      await page.mouse.move(fx, fy)
+      await page.mouse.down()
+      await page.mouse.move(tx, ty, { steps: 12 })
+      await page.mouse.up()
     }
   } catch (error) {
     log('warn', 'computer.agent_loop.takeover_input_failed', { error: error.message })

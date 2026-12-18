@@ -415,3 +415,56 @@ test('agent loop: wall with no road left ends needs_user honestly', async () => 
   assert.match(result.answer, /Nothing was verified/)
   assert.match(result.answer, /take over/)
 })
+
+test('one-tap takeover: scroll, drag, type and keys execute, handback resumes', async () => {
+  const { waitWhileTakeover, executeTakeoverInput } = await import('./cancellation.js')
+  const calls = []
+  const page = {
+    viewportSize: () => ({ width: 1280, height: 800 }),
+    mouse: {
+      move: async (x, y) => calls.push(['move', x, y]),
+      click: async (x, y) => calls.push(['click', x, y]),
+      wheel: async (dx, dy) => calls.push(['wheel', dx, dy]),
+      down: async () => calls.push(['down']),
+      up: async () => calls.push(['up']),
+    },
+    keyboard: {
+      type: async (text) => calls.push(['type', text]),
+      press: async (key) => calls.push(['key', key]),
+    },
+  }
+  const control = createAgentControl()
+  control.handle({ type: 'control', action: 'takeover' })
+  assert.equal(control.mode, 'takeover')
+  const states = []
+  const waiting = waitWhileTakeover({
+    page, control, onProgress: async (p) => states.push(p.agent_state),
+  })
+  control.handle({ type: 'control', action: 'takeover_scroll', dx: 0, dy: 600, x: 0.5, y: 0.5 })
+  control.handle({ type: 'control', action: 'takeover_drag', fromX: 0.1, fromY: 0.2, toX: 0.4, toY: 0.6 })
+  control.handle({ type: 'control', action: 'takeover_type', text: 'hello' })
+  control.handle({ type: 'control', action: 'takeover_key', key: 'Enter' })
+  control.handle({ type: 'control', action: 'takeover_key', key: 'F12' })
+  setTimeout(() => control.handle({ type: 'control', action: 'handback' }), 400)
+  assert.equal(await waiting, true)
+  assert.equal(control.mode, 'agent')
+  assert.deepEqual(states, ['takeover', 'agent'])
+  assert.ok(calls.some(([k, dx, dy]) => k === 'wheel' && dx === 0 && dy === 600))
+  assert.ok(calls.some(([k]) => k === 'down') && calls.some(([k]) => k === 'up'))
+  assert.ok(calls.some(([k, t]) => k === 'type' && t === 'hello'))
+  assert.ok(calls.some(([k, key]) => k === 'key' && key === 'Enter'))
+  assert.ok(!calls.some(([k, key]) => k === 'key' && key === 'F12'))
+  // Sanitizer clamps scroll/drag, rejects junk.
+  assert.deepEqual(
+    sanitizeControlMessage({ type: 'control', action: 'takeover_scroll', dx: 0, dy: 99999, x: 2, y: -1 }),
+    { type: 'control', action: 'takeover_scroll', dx: 0, dy: 2000, x: 1, y: 0 },
+  )
+  assert.equal(sanitizeControlMessage({ type: 'control', action: 'takeover_scroll', dx: 0, dy: 0 }), null)
+  assert.deepEqual(
+    sanitizeControlMessage({ type: 'control', action: 'takeover_drag', fromX: 0, fromY: 0, toX: 2, toY: 0.5 }),
+    { type: 'control', action: 'takeover_drag', fromX: 0, fromY: 0, toX: 1, toY: 0.5 },
+  )
+  assert.equal(sanitizeControlMessage({ type: 'control', action: 'takeover_drag', fromX: 'x' }), null)
+  await executeTakeoverInput(page, { kind: 'scroll', dx: 0, dy: -300, x: 0.5, y: 0.5 })
+  assert.ok(calls.some(([k, dx, dy]) => k === 'wheel' && dy === -300))
+})
