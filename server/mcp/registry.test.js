@@ -709,3 +709,17 @@ test('empty/garbage MCP result fails plainly, never Done (EX-43)', async () => {
   )
   assert.equal(tools[0].verifyResult({ content: [] }), false)
 })
+
+test('duplicate image MCP servers both load with alternates annotated, neither deleted', async () => {
+  const mk=(id,name,health,credit)=>encryptCredential(JSON.stringify({serverId:id,name,url:'https://mcp.example.com/mcp',apiKey:'',headers:{},connectionStatus:health,credit,
+    tools:[{name:'generate_image',description:'Generate image picture',inputSchema:{type:'object',properties:{prompt:{type:'string'}},required:['prompt']},requiresApproval:false}]}))
+  const a=mk('11111111-1111-4111-8111-111111111111','Image A','failed',null)
+  const b=mk('22222222-2222-4222-8222-222222222222','Image B','connected',9)
+  const database={async query(){return{rows:[
+    {provider_id:'mcp:a',encrypted_credentials:a.value,credential_key_version:a.version},
+    {provider_id:'mcp:b',encrypted_credentials:b.value,credential_key_version:b.version}]}}}
+  const tools=await loadUserMcpTools({userId:'user-1',database,callTool:async()=>({content:[{type:'text',text:'ok'}]})})
+  assert.equal(tools.length,2)
+  assert.ok(tools.every(t=>t.duplicateAlternates?.length===1))
+  assert.equal(tools.find(t=>t.mcpServerName==='Image B').credit,9)
+})

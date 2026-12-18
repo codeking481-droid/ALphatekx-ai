@@ -82,7 +82,7 @@ export default function BizComputerMonitor({ enabled = false }) {
           setScreenshotUrl("");
           setError("This desktop is being used by another account.");
         } else if (health?.status === "not_running") {
-          setError(health.lastError || "Biz Computer daemon is offline.");
+          setError("Biz Computer desktop is unavailable right now; the live browser still works.");
         }
       } catch (cause) {
         if (active) setError(cause.message || "Biz Computer health check failed.");

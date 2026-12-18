@@ -53,12 +53,40 @@ export function normalizeStepAnswer(step) {
   return answer || 'No verified answer was returned for this step.'
 }
 
+export function priceVerdict(stepResults) {
+  const priced = (stepResults || []).map((step) => {
+    const m = /(₦|NGN|US\$|\$|£|€)\s?([\d,]+(?:\.\d{2})?)/.exec(step.answer || '')
+    return m ? { topic: step.topic, currency: m[1] === 'NGN' ? '₦' : m[1], amount: Number(m[2].replace(/,/g, '')), raw: m[0] } : null
+  })
+  if (priced.length < 2 || priced.some((x) => !x)) {
+    const missing = (stepResults || []).filter((_, i) => !priced[i]).map((s) => s.topic)
+    return missing.length && priced.some(Boolean)
+      ? `Verdict: no cheaper-site verdict — ${missing.join(', ')} price was not verified, so Biz will not guess which is cheaper.`
+      : ''
+  }
+  if (new Set(priced.map((x) => x.currency)).size > 1) return 'Verdict: prices are in different currencies, so no cheaper-site verdict is claimed without conversion.'
+  const sorted = [...priced].sort((a, b) => a.amount - b.amount)
+  if (sorted[0].amount === sorted[1].amount) return `Verdict: both verified prices are equal (${sorted[0].raw}).`
+  const diff = sorted[1].amount - sorted[0].amount
+  return `Verdict: ${sorted[0].topic} is cheaper — ${sorted[0].raw} vs ${sorted[1].raw} on ${sorted[1].topic} (difference ${sorted[0].currency}${diff.toLocaleString('en-NG')}).`
+}
 export function renderSharedBrowserReply(page) {
   if (Array.isArray(page?.step_results) && page.step_results.length > 1) {
     const lines = page.step_results.map((step, index) =>
       `${index + 1}. ${step.topic} — page: ${step.title || step.url}\n${normalizeStepAnswer(step)}`)
     const allVerified = page.step_results.every((step) => step.verified)
-    return `${allVerified ? '' : 'Partial — some steps could not be fully verified live.\n\n'}${lines.join('\n\n')}`
+    // A bot check handled by honest takeover + no guessed result is
+    // the exam-correct outcome, not a failure: label it as takeover
+    // needed (still incomplete until the owner clears it), never as
+    // a generic Partial failure. Other unverified steps stay Partial.
+    const unverified = page.step_results.filter((step) => !step.verified)
+    const takeoverOnly = unverified.length > 0 && unverified.every((step) => step.takeover)
+    const header = allVerified ? ''
+      : takeoverOnly
+        ? `Bot check on ${unverified.map((step) => step.topic).join(', ')} — takeover needed in the live view to clear it; nothing was guessed.${page.step_results.some((step) => step.verified) ? ` ${page.step_results.filter((step) => step.verified).map((step) => step.topic).join(', ')} verified live below.` : ''}\n\n`
+        : 'Partial — some steps could not be fully verified live.\n\n'
+    const verdict = priceVerdict(page.step_results)
+    return `${header}${lines.join('\n\n')}${verdict ? `\n\n${verdict}` : ''}`
   }
   return page?.agent?.answer || page?.text?.slice(0, 2000) ||
     `Opened ${page?.title || page?.url || 'the page'} live in Biz Browser.`
@@ -66,8 +94,12 @@ export function renderSharedBrowserReply(page) {
 
 export function sharedBrowserPresentation(page) {
   if (!page) return null
+  const unverifiedSteps = (Array.isArray(page.step_results) ? page.step_results : []).filter((step) => !step.verified)
+  const takeoverOnly = page.takeover_needed === true && unverifiedSteps.length > 0 &&
+    unverifiedSteps.every((step) => step.takeover)
   return {
-    status: page.partial ? 'partial' : 'done',
+    status: takeoverOnly ? 'takeover' : page.partial ? 'partial' : 'done',
+    ...(page.takeover_needed ? { takeoverNeeded: true } : {}),
     verifiedPage: page.verified_page !== false && !page.partial,
     screenshotMeaningful: page.screenshot_meaningful === true,
     notice: page.fallback_notice || null,
@@ -79,6 +111,7 @@ export function sharedBrowserPresentation(page) {
       title: String(step.title || '').slice(0, 200),
       url: String(step.url || ''),
       verified: step.verified === true,
+      ...(step.takeover ? { takeover: true } : {}),
       screenshot: typeof step.screenshot === 'string' && step.screenshot.startsWith('data:image/')
         ? step.screenshot : null,
     })),

@@ -16,7 +16,8 @@ import { syncToolDefinition } from '../tools/sync.js'
 import { persistMcpMediaArtifact } from './media-artifacts.js'
 import { verifyStoredArtifact } from '../files/artifact-verification.js'
 import { rememberMcpToolOutcome } from './tool-learning.js'
-import { deduplicateMcpTools, friendlyMcpToolName } from './tool-name.js'
+import { canonicalMcpToolName, deduplicateMcpTools, friendlyMcpToolName } from './tool-name.js'
+import { extractHealthProbe } from './mastery.js'
 
 const MAX_VERIFIED_IMAGE_BYTES = 8 * 1024 * 1024
 
@@ -76,7 +77,7 @@ export async function loadUserMcpTools({
       })
     }
   }
-  return servers.flatMap((server) => {
+  const loaded = servers.flatMap((server) => {
     return deduplicateMcpTools(server.tools)
       .filter((tool) => tool.enabled !== false)
       .map((tool) => createMcpTool(
@@ -84,6 +85,23 @@ export async function loadUserMcpTools({
         getSavedFileImpl,
       ))
   })
+  // Duplicate servers (e.g. two Image MCPs) stay connected. Annotate
+  // equivalents so routing picks one primary and repair can execute an
+  // alternate; owner connection is never deleted by dedupe.
+  const groups = new Map()
+  for (const tool of loaded) {
+    const key = `${canonicalMcpToolName(tool.mcpToolName)}|${(tool.inputSchema?.required||[]).slice().sort().join(',')}`
+    if (!groups.has(key)) groups.set(key, [])
+    groups.get(key).push(tool)
+  }
+  for (const group of groups.values()) {
+    if (group.length < 2) continue
+    for (const tool of group) {
+      tool.duplicateAlternates = group.filter(t=>t.id!==tool.id)
+        .map(t=>({id:t.id,server:t.mcpServerName,health:t.health,credit:t.credit??null}))
+    }
+  }
+  return loaded
 }
 
 export async function connectMcpServer({
@@ -129,6 +147,7 @@ export async function connectMcpServer({
     credentials.protocolVersion = discovery.protocolVersion || null
     credentials.serverInfo = discovery.serverInfo || null
     credentials.connectionStatus = 'connected'
+    await enrichHealth({ userId, credentials, discovery })
     credentials.lastTestedAt = new Date().toISOString()
     await storeNewMcpServer({ userId, credentials, database })
     await syncDiscoveredToolDefinitions(credentials, database)
@@ -254,6 +273,7 @@ export async function refreshMcpServer({ userId, serverId, database }) {
     lastError: null,
     lastTestedAt: new Date().toISOString(),
   }
+  await enrichHealth({ userId, credentials: updated, discovery })
   await storeMcpServer({ userId, serverId, credentials: updated, database })
   await syncDiscoveredToolDefinitions(updated, database)
   log('info', 'mcp.server.test.succeeded', {
@@ -546,6 +566,13 @@ function createMcpTool(
     permissions: [requiredPermission],
     readOnly: !requiresApproval,
     requiresApproval,
+    connectionStatus: server.connectionStatus || 'connected',
+    health: server.connectionStatus || 'connected',
+    lastError: server.lastError || null,
+    lastTestedAt: server.lastTestedAt || null,
+    credit: server.credit ?? server.creditsRemaining ?? extractHealthProbe({tools:[tool]}).credit,
+    limits: server.limits || server.rateLimit || extractHealthProbe({tools:[tool]}).limits,
+    annotations: tool.annotations || null,
     retrySafe: !requiresApproval,
     timeoutMs: toolTimeoutMs,
     validate: (input) => {
@@ -913,6 +940,38 @@ function isSafeImageSize(width, height) {
     width > 0 && height > 0 && width <= 4096 && height <= 4096 && width * height <= 16_000_000
 }
 
+
+function applyHealthProbe(credentials, discovery) {
+  const probe = extractHealthProbe(discovery || {})
+  credentials.credit = probe.credit
+  credentials.limits = probe.limits
+  credentials.healthProbe = { source: probe.source, checkedAt: new Date().toISOString() }
+  return credentials
+}
+async function probeExposedHealth({ userId, server, tools }) {
+  // Live probe only where server exposes it: a clearly read-only
+  // health/status/usage/credit tool with no required arguments.
+  const tool=(tools||[]).find(t=>/\b(?:health|status|usage|credit|quota|balance)\b/i.test(`${t.name} ${t.description||''}`)
+    && !mcpToolRequiresApproval(t.name,t.description,t.annotations)
+    && !(t.inputSchema?.required||[]).length)
+  if (!tool) return null
+  try {
+    const response = server.transport==='stdio'
+      ? await callMcpRunner({userId,serverName:server.name,command:server.command,args:server.args,env:server.env,method:'tools/call',toolName:tool.name,toolArguments:{}})
+      : await callMcpTool({url:server.url,apiKey:server.apiKey,headers:server.headers,toolName:tool.name,input:{},timeoutMs:10000,retries:0})
+    return extractHealthProbe(response)
+  } catch { return null }
+}
+async function enrichHealth({userId, credentials, discovery}) {
+  applyHealthProbe(credentials, discovery)
+  const live=await probeExposedHealth({userId,server:credentials,tools:credentials.tools})
+  if (live && (live.credit!==null || live.limits)) {
+    credentials.credit=live.credit ?? credentials.credit
+    credentials.limits=live.limits || credentials.limits
+    credentials.healthProbe={source:'live-status-tool',checkedAt:new Date().toISOString()}
+  }
+}
+
 function publicServer(server, runnerStatus = { connected: false }) {
   const runnerOffline = server.transport === 'stdio' && !runnerStatus.connected
   return {
@@ -936,6 +995,10 @@ function publicServer(server, runnerStatus = { connected: false }) {
           : server.lastError,
       } : {}),
     ...(server.transport === 'stdio' ? { runnerConnected: Boolean(runnerStatus.connected) } : {}),
+    health: runnerOffline ? 'failed' : server.connectionStatus || 'connected',
+    credit: server.credit ?? extractHealthProbe(server).credit,
+    limits: server.limits || extractHealthProbe(server).limits,
+    healthProbe: server.healthProbe || { source: (server.credit!=null||server.limits)?'server-exposed':'unknown' },
     hasApiKey: Boolean(server.apiKey),
     customHeaderNames: Object.keys(server.headers || {}),
     ...(server.lastTestedAt ? { lastTestedAt: server.lastTestedAt } : {}),

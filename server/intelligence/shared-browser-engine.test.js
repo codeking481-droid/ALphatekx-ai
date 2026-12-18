@@ -70,3 +70,30 @@ test('step answers do not collide with outer numbering (GitHub 1. typo)', () => 
   assert.match(reply, /3\. github — page:/)
   assert.doesNotMatch(reply, /\n1\. github/)
 })
+
+test('bot-check takeover + verified step is labelled takeover, not Partial failure', () => {
+  const page = {
+    partial: true, takeover_needed: true,
+    step_results: [
+      { topic: 'jumia', title: 'Just a moment...', url: 'https://www.jumia.com.ng/', verified: false, takeover: true, answer: 'jumia showed a bot check/CAPTCHA. Please take over in the live view to clear it — no price is guessed for jumia.' },
+      { topic: 'konga', title: 'AirPods | Konga', url: 'https://www.konga.com/product/x', verified: true, answer: 'konga: visible price ₦370,000. Nothing was bought or added to a cart.' },
+    ],
+  }
+  const reply = renderSharedBrowserReply(page)
+  assert.match(reply, /^Bot check on jumia — takeover needed/)
+  assert.match(reply, /konga verified live below/)
+  assert.doesNotMatch(reply, /Partial/)
+  assert.match(reply, /₦370,000/)
+})
+
+test('price verdict only from verified same-currency prices', async () => {
+  const { priceVerdict } = await import('./shared-browser-engine.js')
+  assert.match(priceVerdict([
+    { topic:'jumia', answer:'jumia: AirPods Pro — visible price ₦350,000' },
+    { topic:'konga', answer:'konga: AirPods Pro — visible price ₦380,000' },
+  ]), /jumia is cheaper.*difference ₦30,000/)
+  assert.match(priceVerdict([
+    { topic:'jumia', answer:'bot check, no price guessed' },
+    { topic:'konga', answer:'konga: AirPods Pro — visible price ₦380,000' },
+  ]), /no cheaper-site verdict — jumia/)
+})

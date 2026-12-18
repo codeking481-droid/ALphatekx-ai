@@ -32,7 +32,7 @@ import {
 import { audit } from '../observability/audit.js'
 import { log } from '../observability/logger.js'
 import { requestContext } from '../observability/request-context.js'
-import { decideApproval, deleteResolvedApproval, editPendingApproval, reissueExpiredApproval } from '../tools/executor.js'
+import { approvalLifecycle, decideApproval, deleteResolvedApproval, editPendingApproval, reissueExpiredApproval } from '../tools/executor.js'
 import { getTool, getAllTools, parseApprovalDescription } from '../tools/registry.js'
 import {
   getWebPushConfiguration,
@@ -104,6 +104,7 @@ import { normalizeSkillUpload } from '../skills/loader.js'
 import { createCorsMiddleware } from './cors.js'
 import {
   decideSkillApproval,
+  deleteSkillApproval,
   installSkill,
   listSkillApprovals,
   listSkills,
@@ -166,7 +167,9 @@ import {
 import { freeQuotaFailureMessage, healthForRegistry } from '../providers/fallback-chain.js'
 import { listCoderCredentialStatus, removeCoderCredential, saveCoderCredential } from '../coder/credentials.js'
 import { requiresDurableChatJob } from '../intelligence/chat-routing.js'
+import { getPortfolio } from '../portfolio/manager.js'
 import {
+  createAutomationFromRequest,
   createScheduledAutomation,
   executeAutomationStep,
   listAutomations,
@@ -2367,6 +2370,46 @@ app.get('/api/automations', requireUser, async (req, res, next) => {
   }
 })
 
+// Autonomous control room: parallel goal ledgers across projects,
+// automations, workflows, background jobs and the approvals queue.
+// Read-only aggregation; pause/resume/edit/delete/run keep using the
+// existing automation/workflow routes and approval gates.
+app.get('/api/portfolio', requireUser, async (req, res, next) => {
+  try {
+    res.json(await getPortfolio({ userId: req.user.id }))
+  } catch (error) {
+    next(error)
+  }
+})
+app.get('/api/automations/control-room', requireUser, async (req, res, next) => {
+  try {
+    res.json(await getPortfolio({ userId: req.user.id }))
+  } catch (error) {
+    next(error)
+  }
+})
+
+// Create from plain chat language, e.g. "Every day 9am draft a LinkedIn
+// post about Biz and put it in Approvals". The parsed automation still
+// runs through Biz + approvals; nothing posts or sends on creation.
+app.post('/api/automations/from-chat', requireUser, requireObjectBody, async (req, res, next) => {
+  try {
+    const message = typeof req.body.message === 'string' ? req.body.message.trim() : ''
+    if (!message || message.length > 2000) {
+      return res.status(400).json({ error: 'Describe the automation in plain words, up to 2000 characters.' })
+    }
+    const automation = await createAutomationFromRequest({
+      userId: req.user.id,
+      projectId: typeof req.body.project_id === 'string' && req.body.project_id ? req.body.project_id : null,
+      message,
+      timezone: typeof req.body.timezone === 'string' && req.body.timezone ? req.body.timezone : 'Africa/Lagos',
+    })
+    res.status(201).json(automation)
+  } catch (error) {
+    next(error)
+  }
+})
+
 app.post('/api/automations', requireUser, requireObjectBody, async (req, res, next) => {
   try {
     const automation = await createScheduledAutomation({
@@ -2749,6 +2792,7 @@ app.get('/api/approvals', requireUser, async (req, res, next) => {
       const { rows } = await pool.query(
         `SELECT a.id, a.status, a.tool_execution_id, a.description, a.preview, a.expires_at, a.created_at,
                 e.tool_id, e.status AS execution_status, e.input AS tool_input, j.id AS job_id, j.conversation_id,
+                r.status AS agent_status,
                 (e.result->>'partial' = 'true' OR e.result->>'verified_page' = 'false') AS result_partial,
                 EXISTS (
                   SELECT 1 FROM jobs active_job
@@ -2757,31 +2801,40 @@ app.get('/api/approvals', requireUser, async (req, res, next) => {
                 ) AS has_active_job
          FROM approval_requests a
          JOIN tool_executions e ON e.id = a.tool_execution_id
+         JOIN agent_runs r ON r.id = e.agent_run_id AND r.user_id = a.user_id
          LEFT JOIN LATERAL (
            SELECT id, conversation_id FROM jobs
            WHERE agent_run_id = e.agent_run_id AND approval_id = a.id
            ORDER BY created_at DESC LIMIT 1
          ) j ON TRUE
          WHERE a.user_id = $1
-         ORDER BY a.created_at DESC`,
+         ORDER BY
+           CASE WHEN a.status = 'pending' AND a.expires_at > now() THEN 0
+                WHEN a.status = 'pending' OR a.status = 'expired' THEN 1
+                ELSE 2 END,
+           a.created_at DESC
+         LIMIT 200`,
         [req.user.id],
       )
       res.json({
-        items: rows.map(({ tool_input, has_active_job, ...row }) => ({
+        items: rows.map(({ tool_input, has_active_job, ...row }) => {
+          const lifecycle = approvalLifecycle(row)
+          return {
           ...row,
+          stored_status: row.status,
+          status: lifecycle.effective_status,
+          ...lifecycle,
+          has_active_job,
           preview: parseStoredObject(row.preview),
           description: parseApprovalDescription(row.description)?.description || 'This approval record is stale and requires review.',
           tool_name: getTool(row.tool_id)?.name || row.tool_id,
           connector: getTool(row.tool_id)?.connector || 'unknown',
-          can_delete: !has_active_job && (
-            ['denied', 'expired'].includes(row.status) ||
-            (row.status === 'approved' && ['completed', 'failed', 'cancelled'].includes(row.execution_status))
-          ),
           ...(row.tool_id === 'file_write' || row.tool_id.startsWith('computer_') ||
             ['linkedin_post', 'gmail_send', 'sheets_append', 'sheets_update', 'calendar_create', 'calendar_delete'].includes(row.tool_id)
             ? { input: parseStoredObject(tool_input) }
             : {}),
-        })),
+          }
+        }),
       })
     })
   } catch (error) {
@@ -2792,12 +2845,12 @@ app.get('/api/approvals', requireUser, async (req, res, next) => {
 app.delete('/api/approvals/:approvalId', requireUser, async (req, res, next) => {
   try {
     if (!isUuid(req.params.approvalId)) return res.status(400).json({ error: 'The approval ID is invalid.' })
-    await deleteResolvedApproval({
+    const result = await deleteResolvedApproval({
       userId: req.user.id,
       approvalId: req.params.approvalId,
       database: pool,
     })
-    res.status(204).end()
+    res.json(result)
   } catch (error) {
     next(error)
   }
@@ -2981,6 +3034,19 @@ app.post('/api/skills/approvals/:approvalId', requireUser, requireObjectBody, as
   }
 })
 
+app.delete('/api/skills/approvals/:approvalId', requireUser, async (req, res, next) => {
+  try {
+    if (!isUuid(req.params.approvalId)) return res.status(400).json({ error: 'The skill approval ID is invalid.' })
+    res.json(await deleteSkillApproval({
+      userId: req.user.id,
+      approvalId: req.params.approvalId,
+      database: pool,
+    }))
+  } catch (error) {
+    next(error)
+  }
+})
+
 app.post('/api/approvals/:approvalId/reissue', requireUser, async (req, res, next) => {
   try {
     if (!isUuid(req.params.approvalId)) return res.status(400).json({ error: 'The approval ID is invalid.' })
@@ -3018,7 +3084,8 @@ app.post('/api/approvals/:approvalId', requireUser, requireObjectBody, async (re
     }
     const source = await pool.query(
       `SELECT r.input->>'source' AS source, e.id AS tool_execution_id,
-              e.tool_id, e.input AS tool_input, e.agent_run_id
+              e.tool_id, e.input AS tool_input, e.agent_run_id, e.status AS execution_status,
+              a.status AS approval_status
        FROM approval_requests a
        JOIN tool_executions e ON e.id = a.tool_execution_id
        JOIN agent_runs r ON r.id = e.agent_run_id AND r.user_id = a.user_id
@@ -3039,7 +3106,7 @@ app.post('/api/approvals/:approvalId', requireUser, requireObjectBody, async (re
          LIMIT 1`,
         [req.user.id, source.rows[0].agent_run_id],
       )
-      if (!activeJob.rowCount) {
+      if (!activeJob.rowCount && source.rows[0].approval_status !== 'approved') {
         return res.status(409).json({ error: 'The computer action has no active chat job to resume.' })
       }
     }
@@ -3057,6 +3124,9 @@ app.post('/api/approvals/:approvalId', requireUser, requireObjectBody, async (re
         job_id: null,
         status: approvalResult.status,
       })
+    }
+    if (computerApproval && req.body.decision === 'approved' && approvalResult.status === 'completed') {
+      return res.json({ approval: approvalResult, job_id: null, status: 'completed' })
     }
     if (computerApproval && req.body.decision === 'approved') {
       const commandId = await createApprovedComputerCommand({
@@ -3086,12 +3156,35 @@ app.post('/api/approvals/:approvalId', requireUser, requireObjectBody, async (re
     const stored = execution.rows[0]
     if (!stored) return res.status(404).json({ error: 'Approval request not found.' })
 
+    if (approvalResult.alreadyDecided) {
+      const existing = await pool.query(
+        `SELECT id, status, conversation_id FROM jobs
+         WHERE user_id = $1 AND approval_id = $2 ORDER BY created_at DESC LIMIT 1`,
+        [req.user.id, req.params.approvalId],
+      )
+      const existingJob = existing.rows[0]
+      const needsRecovery = existingJob && ['completed', 'failed', 'cancelled'].includes(existingJob.status) &&
+        ['queued', 'denied'].includes(approvalResult.status)
+      if (existingJob && !needsRecovery) {
+        return res.status(202).json({
+          approval: approvalResult, job_id: existingJob.id,
+          status: existingJob.status, conversation_id: existingJob.conversation_id,
+        })
+      }
+      if (!existingJob && approvalResult.status === 'completed') {
+        return res.json({ approval: approvalResult, job_id: null, status: 'completed' })
+      }
+    }
     let job = await pool.query(
       `UPDATE jobs SET status = 'queued', agent_run_id = $2, approval_id = $3,
            progress = '{"stage":"queued","message":"Approval recorded; waiting for a worker."}'::jsonb,
            lease_owner = NULL, lease_expires_at = NULL, heartbeat_at = NULL,
            completed_at = NULL, updated_at = now()
-       WHERE user_id = $1 AND agent_run_id = $2 AND status = 'waiting_approval'
+       WHERE id = (
+         SELECT id FROM jobs
+         WHERE user_id = $1 AND agent_run_id = $2 AND status = 'waiting_approval'
+         ORDER BY created_at DESC LIMIT 1
+       )
        RETURNING id, status, conversation_id`,
       [req.user.id, stored.agent_run_id, req.params.approvalId],
     )
@@ -3103,6 +3196,10 @@ app.post('/api/approvals/:approvalId', requireUser, requireObjectBody, async (re
         [req.user.id, req.params.approvalId],
       )
       queuedJob = existing.rows[0]
+      // A terminal linked job cannot resume a queued approved action;
+      // fall through and create a recovery job from the continuation.
+      if (queuedJob && ['completed', 'failed', 'cancelled'].includes(queuedJob.status) &&
+          ['queued', 'denied'].includes(approvalResult.status)) queuedJob = null
     }
     if (!queuedJob) {
       if (approvalResult.status === 'completed') {
@@ -3110,7 +3207,12 @@ app.post('/api/approvals/:approvalId', requireUser, requireObjectBody, async (re
       }
       const continuation = stored.continuation
       if (!continuation || typeof continuation.conversationId !== 'string' || typeof continuation.request !== 'string') {
-        return res.status(409).json({ error: 'This approval has no recoverable job continuation.' })
+        return res.status(409).json({
+          error: 'Your decision was recorded, but Biz could not find the saved task continuation to resume. ' +
+            'Nothing else will run from this approval. Delete it from Approvals and ask Biz again.',
+          code: 'approval_continuation_missing',
+          approval: approvalResult,
+        })
       }
       const created = await pool.query(
         `INSERT INTO jobs (user_id, status, input, conversation_id, agent_run_id, approval_id, progress)
@@ -3174,6 +3276,8 @@ app.use((error, _req, res, _next) => {
       ? error.message
       : `Biz hit a server problem${error.upstreamStatus ? ` (upstream HTTP ${error.upstreamStatus})` : ` (error ${status})`}. I tried to complete your request and the server failed partway — nothing was sent or posted. Wait a moment, then tap Retry; your message is kept.`,
     code: typeof error.code === 'string' ? error.code : `http_${status}`,
+    ...(error.approvalStatus ? { approvalStatus: error.approvalStatus } : {}),
+    ...(error.canReissue !== undefined ? { canReissue: error.canReissue } : {}),
     retryable: status >= 500 || status === 429 || status === 408,
     ...(retryAfterSeconds !== null ? { retryAfterSeconds } : {}),
     requestId: _req.requestId,

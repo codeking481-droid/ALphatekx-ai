@@ -16,7 +16,7 @@ export default function Markdown({ content, className, enableCodePreview = false
   );
 
   return (
-    <div className={cn("break-words text-[16px] leading-[1.6] text-foreground/90", className)}>
+    <div className={cn("break-words text-[15.5px] leading-[1.65] tracking-[-0.005em] text-foreground/90 sm:text-[16px]", className)}>
       <ReactMarkdown
         remarkPlugins={[remarkGfm]}
         components={{
@@ -41,12 +41,12 @@ export default function Markdown({ content, className, enableCodePreview = false
             <td className="break-words border-b border-border/50 px-2 py-2 align-top last:border-b-0 sm:px-3 sm:py-2.5">{children}</td>
           ),
           h1: ({ children }) => (
-            <h3 className="mb-2 mt-5 text-[17px] font-semibold tracking-tight text-foreground first:mt-0">
+            <h3 className="mb-2 mt-6 text-[18px] font-semibold tracking-[-0.02em] text-foreground first:mt-0">
               {children}
             </h3>
           ),
           h2: ({ children }) => (
-            <h3 className="mb-2 mt-5 text-[16px] font-semibold tracking-tight text-foreground first:mt-0">
+            <h3 className="mb-2 mt-5 text-[16.5px] font-semibold tracking-[-0.02em] text-foreground first:mt-0">
               {children}
             </h3>
           ),

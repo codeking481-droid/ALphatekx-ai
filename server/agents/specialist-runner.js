@@ -1,7 +1,8 @@
 import { getAgentDefinition } from './definitions.js'
 import { assignAgentTask, completeAgentTask, waitAgentTaskForApproval } from './manager.js'
 import { executeTool } from '../tools/executor.js'
-import { getTool } from '../tools/registry.js'
+import { getTool, listTools } from '../tools/registry.js'
+import { inferArguments, repairPlan } from '../mcp/mastery.js'
 import { invokeWithProviderFallback } from '../intelligence/error-recovery.js'
 import { invokeModel } from '../intelligence/model-invocation.js'
 import { evaluateProviderResult, evaluateSpecialistResult, evaluateToolResult } from '../intelligence/result-evaluator.js'
@@ -110,6 +111,7 @@ export async function runSpecialistTask({
   if (task.type === 'tool') {
     return runToolTask({
       task,
+      request,
       definition,
       agentRunId,
       userId,
@@ -385,6 +387,7 @@ function getSpecialistDefinition(task) {
 
 async function runToolTask({
   task,
+  request = '',
   definition,
   agentRunId,
   userId,
@@ -414,14 +417,15 @@ async function runToolTask({
   }
 
   let execution
+  let repairEvidence = null
+  const resolvedToolInput = resolveTaskOutputReferences(task.toolInput, {
+    dependencyOutputs,
+    dependencies: task.dependencies,
+  })
+  const executionInput = tool.id === 'time_now' && workflowContext?.timezone
+    ? { ...resolvedToolInput, timezone: workflowContext.timezone }
+    : resolvedToolInput
   try {
-    const resolvedToolInput = resolveTaskOutputReferences(task.toolInput, {
-      dependencyOutputs,
-      dependencies: task.dependencies,
-    })
-    const executionInput = tool.id === 'time_now' && workflowContext?.timezone
-      ? { ...resolvedToolInput, timezone: workflowContext.timezone }
-      : resolvedToolInput
     execution = await executeTool({
       toolId: tool.id,
       userId,
@@ -439,6 +443,15 @@ async function runToolTask({
       onProgress,
     })
   } catch (error) {
+    // RepairPlan alternate-tool retry, wired into execution: only for
+    // approval-free retry-safe tools, never uncertain/aborted, never a
+    // consequential substitute. Duplicate MCP alternates stay connected
+    // and are exactly the first candidates here.
+    const repaired = await tryAlternateTool({ error, tool, task, request, userId, database, signal, workflowContext, agentRunId, attempt, onProgress, originalInput: executionInput }).catch(() => null)
+    if (repaired) {
+      execution = repaired.execution
+      repairEvidence = repaired.evidence
+    } else {
     await completeAgentTask(agentRunId, {
       status: 'failed',
       error: { message: error.message, taskId: task.id, toolExecution: error.toolExecution || null },
@@ -450,6 +463,7 @@ async function runToolTask({
       error.toolExecution?.status === 'failed' &&
       error.toolExecution.uncertain !== true
     throw failure
+    }
   }
 
   if (execution.status === 'pending_approval') {
@@ -469,13 +483,15 @@ async function runToolTask({
     }
   }
 
-  const toolEvaluation = evaluateToolResult(tool, execution.result)
+  const effectiveTool = repairEvidence?.alternateToolId ? (getTool(repairEvidence.alternateToolId) || tool) : tool
+  const toolEvaluation = evaluateToolResult(effectiveTool, execution.result)
   const toolEvidence = {
     kind: 'tool_execution',
     toolId: tool.id,
     executionId: execution.executionId,
     status: 'completed',
     verified: toolEvaluation.accepted,
+    ...(repairEvidence ? { repair: repairEvidence } : {}),
     ...(!toolEvaluation.accepted ? { verificationFailure: toolEvaluation.reason } : {}),
   }
   const result = {
@@ -500,6 +516,46 @@ async function runToolTask({
     agentId: definition.id,
     agentRunId,
   }
+}
+
+
+async function tryAlternateTool({ error, tool, task, request, userId, database, signal, workflowContext, agentRunId, attempt, onProgress, originalInput }) {
+  if (signal?.aborted || error?.toolExecution?.uncertain === true) return null
+  if (tool.requiresApproval || !tool.retrySafe) return null
+  const catalog = listTools()
+  const plan = repairPlan(error, tool, catalog)
+  if (!['switch-lane','retry-then-fallback','reconnect-plus-alternative','coerce-and-retry-once'].includes(plan.action)) return null
+  const allowed = Array.isArray(workflowContext?.allowedToolIds) ? new Set(workflowContext.allowedToolIds) : null
+  const candidateIds = [...(tool.duplicateAlternates||[]).map(a=>a.id), ...(plan.alternatives||[]).map(a=>a.id)]
+  for (const candidateId of [...new Set(candidateIds)]) {
+    if (candidateId === tool.id || (allowed && !allowed.has(candidateId))) continue
+    const alternate = getTool(candidateId)
+    if (!alternate || alternate.requiresApproval || !alternate.retrySafe) continue
+    // Same capability only: duplicate canonical or strong name/description overlap.
+    const words = new Set(`${tool.name} ${tool.description}`.toLowerCase().match(/[a-z]{4,}/g) || [])
+    const overlap = (`${alternate.name} ${alternate.description}`.toLowerCase().match(/[a-z]{4,}/g) || []).filter(w=>words.has(w)).length
+    const duplicate = (tool.duplicateAlternates||[]).some(a=>a.id===candidateId)
+    if (!duplicate && overlap < 2) continue
+    const schemaProps = alternate.inputSchema?.properties || {}
+    const carried = Object.fromEntries(Object.entries(originalInput||{}).filter(([k])=>k in schemaProps))
+    const inferred = inferArguments(alternate, request || task.description || '', { args: carried, timezone: workflowContext?.timezone })
+    if (!inferred.ok || alternate.validate(inferred.args) !== true) continue
+    try {
+      const execution = await executeTool({
+        toolId: alternate.id, userId, input: inferred.args, agentRunId, database, signal,
+        jobId: workflowContext?.jobId, requestId: workflowContext?.requestId,
+        objectiveId: workflowContext?.objectiveId, planId: workflowContext?.planId,
+        taskId: task.id, attempt, providerId: workflowContext?.providerId, onProgress,
+      })
+      if (execution.status === 'pending_approval') continue
+      log('info','mcp.tool.repair_alternate_succeeded',{taskId:task.id,fromToolId:tool.id,alternateToolId:alternate.id,action:plan.action})
+      return { execution, evidence:{ action:plan.action, fromToolId:tool.id, alternateToolId:alternate.id, detail:plan.detail } }
+    } catch (alternateError) {
+      log('warn','mcp.tool.repair_alternate_failed',{taskId:task.id,fromToolId:tool.id,alternateToolId:alternate.id,message:alternateError.message})
+      if (alternateError?.toolExecution?.uncertain === true) return null
+    }
+  }
+  return null
 }
 
 function assertAgentInput(definition, input) {

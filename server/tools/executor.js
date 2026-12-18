@@ -8,6 +8,43 @@ import { pool } from '../db/pool.js'
 import { hasToolPermissionGrant, insertToolPermissionGrant } from './permissions.js'
 import { syncToolDefinition } from './sync.js'
 
+export function approvalWindowMinutes(toolId) {
+  if (toolId?.startsWith('computer_')) return 30
+  if (toolId?.startsWith('biz_browser_')) return 24 * 60
+  // Drafts and external actions are often reviewed hours or days later.
+  // The exact stored action/fingerprint is still checked on approval.
+  return 7 * 24 * 60
+}
+
+export function approvalLifecycle(row = {}, now = new Date()) {
+  const expiresAt = row.expires_at ? new Date(row.expires_at) : null
+  const expired = row.status === 'expired' ||
+    (row.status === 'pending' && expiresAt && expiresAt <= now)
+  const effectiveStatus = expired ? 'expired' : row.status
+  const executionStatus = row.execution_status || row.tool_status || null
+  const agentStatus = row.agent_status || null
+  const agentActive = !agentStatus || ['running', 'waiting_approval'].includes(agentStatus)
+  const canDecide = effectiveStatus === 'pending' && executionStatus === 'pending_approval' && agentActive
+  const canReissue = effectiveStatus === 'expired' && executionStatus === 'pending_approval' && agentActive
+  const approvedInFlight = effectiveStatus === 'approved' && ['queued', 'running'].includes(executionStatus)
+  return {
+    effective_status: effectiveStatus,
+    is_expired: expired,
+    can_decide: canDecide,
+    can_reissue: canReissue,
+    // Pending/expired/denied records can be dismissed-and-deleted: the
+    // waiting task is cancelled and nothing executes. Approved work that
+    // is queued/running cannot be deleted out from under the worker.
+    can_delete: !approvedInFlight,
+    can_dismiss: ['pending', 'expired'].includes(effectiveStatus),
+    stale_reason: effectiveStatus === 'pending' && !agentActive
+      ? 'The task that created this approval has ended.'
+      : effectiveStatus === 'expired'
+        ? 'This approval expired before a decision. Nothing ran.'
+        : null,
+  }
+}
+
 export async function executeTool({
   toolId,
   userId,
@@ -117,8 +154,8 @@ export async function executeTool({
     if (approvalRequired) {
       const approval = await client.query(
         `INSERT INTO approval_requests (user_id, tool_execution_id, status, description, preview, expires_at)
-         VALUES ($1, $2, 'pending', $3, $4::jsonb, now() + interval '30 minutes') RETURNING id`,
-        [userId, execution.id, serializeApprovalDescription(tool, executionInput), preview ? JSON.stringify(preview) : null],
+         VALUES ($1, $2, 'pending', $3, $4::jsonb, now() + ($5 * interval '1 minute')) RETURNING id`,
+        [userId, execution.id, serializeApprovalDescription(tool, executionInput), preview ? JSON.stringify(preview) : null, approvalWindowMinutes(tool.id)],
       )
       approvalId = approval.rows[0].id
     }
@@ -324,6 +361,11 @@ export async function reissueExpiredApproval({ userId, approvalId, database = po
     if (!approval) throw Object.assign(new Error('Approval request not found.'), { status: 404 })
     const expired = approval.status === 'expired' ||
       (approval.status === 'pending' && new Date(approval.expires_at) <= new Date())
+    if (!expired && approval.status === 'pending' && approval.tool_status === 'pending_approval' &&
+        ['waiting_approval', 'running'].includes(approval.agent_status)) {
+      await client.query('COMMIT')
+      return { id: approval.id, status: 'pending', expires_at: approval.expires_at, reissued: false, alreadyPending: true }
+    }
     if (!expired || approval.tool_status !== 'pending_approval' ||
         !['waiting_approval', 'running'].includes(approval.agent_status)) {
       throw Object.assign(new Error(
@@ -337,9 +379,9 @@ export async function reissueExpiredApproval({ userId, approvalId, database = po
     }
     const updated = await client.query(
       `UPDATE approval_requests
-       SET status = 'pending', decided_at = NULL, expires_at = now() + interval '30 minutes'
+       SET status = 'pending', decided_at = NULL, expires_at = now() + ($2 * interval '1 minute')
        WHERE id = $1 RETURNING id, status, expires_at`,
-      [approvalId],
+      [approvalId, approvalWindowMinutes(approval.tool_id)],
     )
     await audit({
       userId, event: 'tool.approval.reissued', resourceType: 'approval_request',
@@ -374,36 +416,47 @@ export async function decideApproval({
   const client = await database.connect()
   let approval
   let alreadyDecided = null
+  let transactionCommitted = false
   try {
     await client.query('BEGIN')
-    const selection = `SELECT a.id, a.tool_execution_id, a.status AS approval_status, a.description,
+    const selection = `SELECT a.id, a.tool_execution_id, a.status AS approval_status, a.description, a.expires_at,
               e.status AS tool_status, e.result AS tool_result, e.error AS tool_error, e.tool_id, e.input,
               r.id AS agent_run_id, r.status AS agent_status, r.input AS agent_input
        FROM approval_requests a JOIN tool_executions e ON e.id = a.tool_execution_id
        JOIN agent_runs r ON r.id = e.agent_run_id AND r.user_id = a.user_id`
     const { rows } = await client.query(
       `${selection}
-       WHERE a.id = $1 AND a.user_id = $2 AND a.status = 'pending' AND a.expires_at > now()
+       WHERE a.id = $1 AND a.user_id = $2
        FOR UPDATE OF a, e, r`,
       [approvalId, userId],
     )
-    approval = rows[0]
-    if (!approval) {
-      const prior = await client.query(
-        `${selection}
-         WHERE a.id = $1 AND a.user_id = $2 AND a.status IN ('approved', 'denied')
-         FOR UPDATE OF a, e, r`,
-        [approvalId, userId],
-      )
-      if (!prior.rows[0] || prior.rows[0].approval_status !== decision) {
-        throw Object.assign(new Error('Approval request not found, expired, or already decided.'), { status: 404 })
+    const record = rows[0]
+    if (!record) {
+      throw Object.assign(new Error('Approval request not found. It may already have been deleted.'), {
+        status: 404, code: 'approval_not_found',
+      })
+    }
+    const lifecycle = approvalLifecycle({
+      status: record.approval_status,
+      expires_at: record.expires_at,
+      execution_status: record.tool_status,
+      agent_status: record.agent_status,
+    })
+    if (['approved', 'denied'].includes(record.approval_status)) {
+      if (record.approval_status !== decision) {
+        throw Object.assign(new Error(
+          `This approval was already ${record.approval_status}; that decision cannot be changed. ` +
+          'You can delete it from Approvals history once the task has finished.'),
+        { status: 409, code: 'approval_already_decided', approvalStatus: record.approval_status })
       }
-      alreadyDecided = prior.rows[0]
+      alreadyDecided = record
       const priorTool = getTool(alreadyDecided.tool_id)
       const priorAction = parseApprovalDescription(alreadyDecided.description)
       if (!priorTool || (alreadyDecided.description != null && (!priorAction ||
         priorAction.fingerprint !== getToolActionFingerprint(priorTool, alreadyDecided.input)))) {
-        throw Object.assign(new Error('The approved action changed or its approval record is stale.'), { status: 409 })
+        throw Object.assign(new Error('The approved action changed or its approval record is stale. Delete it and ask Biz again.'), {
+          status: 409, code: 'approval_stale',
+        })
       }
       if (rememberForWorkspace) {
         await insertToolPermissionGrant({ userId, tool: priorTool, database: client })
@@ -415,54 +468,94 @@ export async function decideApproval({
           details: { scope: priorTool.approvalScope },
         }, client)
       }
-      await client.query('COMMIT')
+      await client.query('COMMIT'); transactionCommitted = true
+    } else if (lifecycle.effective_status === 'expired') {
+      // Persist the honest state, keep the exact action available for
+      // reissue, and tell the UI precisely what to offer next.
+      await client.query(
+        "UPDATE approval_requests SET status = 'expired', decided_at = COALESCE(decided_at, now()) WHERE id = $1 AND status = 'pending'",
+        [approvalId],
+      )
+      await client.query('COMMIT'); transactionCommitted = true
+      throw Object.assign(new Error(
+        'This approval expired before you decided, so nothing ran. Reissue it for a fresh decision window, or delete it.'),
+      { status: 410, code: 'approval_expired', approvalStatus: 'expired', canReissue: lifecycle.can_reissue })
     } else {
-    if (!['running', 'waiting_approval'].includes(approval.agent_status)) {
-      throw Object.assign(new Error('The agent run is no longer active.'), { status: 409 })
+      approval = record
+      if (!['running', 'waiting_approval'].includes(approval.agent_status) ||
+          approval.tool_status !== 'pending_approval') {
+        await client.query(
+          "UPDATE approval_requests SET status = 'expired', decided_at = now() WHERE id = $1 AND status = 'pending'",
+          [approvalId],
+        )
+        await client.query(
+          "UPDATE tool_executions SET status = 'cancelled', completed_at = now() WHERE id = $1 AND status = 'pending_approval'",
+          [approval.tool_execution_id],
+        )
+        await client.query('COMMIT'); transactionCommitted = true
+        throw Object.assign(new Error(
+          'This approval is stale because its task has ended, so nothing ran. Delete it from Approvals, or ask Biz again.'),
+        { status: 409, code: 'approval_stale', approvalStatus: 'expired' })
+      }
+      const tool = getTool(approval.tool_id)
+      if (!tool) {
+        throw Object.assign(new Error(
+          'This approval is stale because its tool is no longer available. Reject or delete it; nothing will run.'),
+        { status: 409, code: 'approval_stale' })
+      }
+      assertToolInput(tool, approval.input, 409)
+      const storedAction = parseApprovalDescription(approval.description)
+      if (storedAction && storedAction.fingerprint !== getToolActionFingerprint(tool, approval.input)) {
+        throw Object.assign(new Error(
+          'The action changed after this approval was created, so Biz will not run it. Reject or delete it and ask Biz again.'),
+        { status: 409, code: 'approval_stale' })
+      }
+      const decided = await client.query(
+        "UPDATE approval_requests SET status = $2, decided_at = now() WHERE id = $1 AND status = 'pending' AND expires_at > now() RETURNING id",
+        [approvalId, decision],
+      )
+      if (!decided.rowCount) {
+        throw Object.assign(new Error('This approval just expired or was already decided. Refresh Approvals to see its current status.'), {
+          status: 409, code: 'approval_changed',
+        })
+      }
+      const executionUpdate = await client.query(
+        'UPDATE tool_executions SET status = $2 WHERE id = $1 AND status = $3 RETURNING id',
+        [approval.tool_execution_id, decision === 'approved' ? 'queued' : 'cancelled', 'pending_approval'],
+      )
+      if (!executionUpdate.rowCount) {
+        throw Object.assign(new Error('This approval action is no longer waiting. Refresh Approvals to see its current status.'), {
+          status: 409, code: 'approval_changed',
+        })
+      }
+      if (rememberForWorkspace) {
+        await insertToolPermissionGrant({ userId, tool, database: client })
+        await audit({
+          userId,
+          event: 'tool.permission.granted',
+          resourceType: 'tool_definition',
+          resourceId: tool.id,
+          details: { scope: tool.approvalScope },
+        }, client)
+      }
+      await client.query('COMMIT'); transactionCommitted = true
     }
-    const tool = getTool(approval.tool_id)
-    if (!tool) throw Object.assign(new Error(`Tool "${approval.tool_id}" is no longer registered.`), { status: 409 })
-    assertToolInput(tool, approval.input, 409)
-    const storedAction = parseApprovalDescription(approval.description)
-    if (storedAction && storedAction.fingerprint !== getToolActionFingerprint(tool, approval.input)) {
-      throw Object.assign(new Error('The approved action changed or its approval record is stale.'), { status: 409 })
-    }
-    await client.query(
-      'UPDATE approval_requests SET status = $2, decided_at = now() WHERE id = $1',
-      [approvalId, decision],
-    )
-    await client.query(
-      'UPDATE tool_executions SET status = $2 WHERE id = $1 AND status = $3',
-      [approval.tool_execution_id, decision === 'approved' ? 'queued' : 'cancelled', 'pending_approval'],
-    )
-    if (rememberForWorkspace) {
-      await insertToolPermissionGrant({ userId, tool, database: client })
-      await audit({
-        userId,
-        event: 'tool.permission.granted',
-        resourceType: 'tool_definition',
-        resourceId: tool.id,
-        details: { scope: tool.approvalScope },
-      }, client)
-    }
-    await client.query('COMMIT')
-    }
-    if (decision === 'approved' && approval && !deferExecution) {
+    if (decision === 'approved' && (approval || alreadyDecided?.tool_status === 'queued') && !deferExecution) {
       const resumed = await database.query(
         `UPDATE agent_runs SET status = 'running'
          WHERE id = $1 AND status = 'waiting_approval' RETURNING id`,
-        [approval.agent_run_id],
+        [(approval || alreadyDecided).agent_run_id],
       )
-      if (!resumed.rowCount) throw Object.assign(new Error('The agent run is no longer waiting for approval.'), { status: 409 })
+      if (!resumed.rowCount && approval) throw Object.assign(new Error('The agent run is no longer waiting for approval.'), { status: 409 })
     }
   } catch (error) {
-    await client.query('ROLLBACK')
+    if (!transactionCommitted) await client.query('ROLLBACK').catch(() => {})
     throw error
   } finally {
     client.release()
   }
   if (alreadyDecided) {
-    if (decision === 'denied') return { status: 'denied', executionId: alreadyDecided.tool_execution_id }
+    if (decision === 'denied') return { status: 'denied', executionId: alreadyDecided.tool_execution_id, agentRunId: alreadyDecided.agent_run_id, alreadyDecided: true }
     if (alreadyDecided.tool_status !== 'completed') {
       return {
         status: deferExecution && alreadyDecided.tool_status === 'queued'
@@ -470,6 +563,7 @@ export async function decideApproval({
           : alreadyDecided.tool_error?.uncertain === true ? 'uncertain' : alreadyDecided.tool_status,
         executionId: alreadyDecided.tool_execution_id,
         agentRunId: alreadyDecided.agent_run_id,
+        alreadyDecided: true,
       }
     }
     const priorTool = getTool(alreadyDecided.tool_id)
@@ -493,6 +587,7 @@ export async function decideApproval({
       verificationFailure: evaluation.accepted ? null : evaluation.reason,
       evidence: [evidence],
       agentRunId: alreadyDecided.agent_run_id,
+      alreadyDecided: true,
     }
   }
   if (deferExecution) {
@@ -721,26 +816,63 @@ export async function deleteResolvedApproval({ userId, approvalId, database = po
   try {
     await client.query('BEGIN')
     const { rows } = await client.query(
-      `SELECT a.id, a.status, e.status AS execution_status,
+      `SELECT a.id, a.status, a.expires_at, e.id AS execution_id, e.status AS execution_status,
+              e.agent_run_id, r.status AS agent_status,
               EXISTS (
                 SELECT 1 FROM jobs j
-                WHERE j.approval_id = a.id AND j.status IN ('queued', 'running', 'waiting_approval')
-              ) AS has_active_job
+                WHERE j.approval_id = a.id AND j.status IN ('queued', 'running')
+              ) AS has_running_job
        FROM approval_requests a
        JOIN tool_executions e ON e.id = a.tool_execution_id
+       JOIN agent_runs r ON r.id = e.agent_run_id AND r.user_id = a.user_id
        WHERE a.id = $1 AND a.user_id = $2
-       FOR UPDATE OF a, e`,
+       FOR UPDATE OF a, e, r`,
       [approvalId, userId],
     )
     const approval = rows[0]
-    if (!approval) throw Object.assign(new Error('Approval history item not found.'), { status: 404 })
-    const terminalExecution = ['completed', 'failed', 'cancelled'].includes(approval.execution_status)
-    const resolved = ['denied', 'expired'].includes(approval.status) ||
-      (approval.status === 'approved' && terminalExecution)
-    if (!resolved || approval.has_active_job) {
-      throw Object.assign(new Error('Only resolved approval history can be deleted. Deny pending requests or wait for approved work to finish.'), {
-        status: 409,
-      })
+    if (!approval) {
+      await client.query('COMMIT')
+      return { deleted: true, already_deleted: true }
+    }
+    const lifecycle = approvalLifecycle(approval)
+    if (!lifecycle.can_delete || (approval.status === 'approved' && approval.has_running_job)) {
+      throw Object.assign(new Error(
+        'This approval was already approved and its task is queued or running, so it cannot be deleted. ' +
+        'Cancel the task first if you do not want it to continue.'),
+      { status: 409, code: 'approval_in_flight' })
+    }
+
+    const dismissing = ['pending', 'expired'].includes(lifecycle.effective_status)
+    if (dismissing || approval.status === 'denied') {
+      // Dismiss/delete is a safe cancellation, never an execution path:
+      // cancel this action, any sibling pending approvals in the same
+      // paused task, the waiting job, and the agent run.
+      await client.query(
+        `UPDATE approval_requests SET status = 'expired', decided_at = now()
+         WHERE id <> $1 AND status = 'pending'
+           AND tool_execution_id IN (SELECT id FROM tool_executions WHERE agent_run_id = $2)`,
+        [approvalId, approval.agent_run_id],
+      )
+      await client.query(
+        `UPDATE tool_executions SET status = 'cancelled', completed_at = now()
+         WHERE agent_run_id = $1 AND status IN ('pending_approval', 'queued')`,
+        [approval.agent_run_id],
+      )
+      await client.query(
+        `UPDATE jobs
+         SET status = 'cancelled', cancel_requested_at = now(), completed_at = now(), updated_at = now(),
+             progress = '{"stage":"cancelled","message":"Approval dismissed and deleted by you. Nothing ran."}'::jsonb
+         WHERE user_id = $1 AND status IN ('waiting_approval', 'queued')
+           AND (approval_id = $2 OR (status = 'waiting_approval' AND agent_run_id = $3))`,
+        [userId, approvalId, approval.agent_run_id],
+      )
+      await client.query(
+        `UPDATE agent_runs
+         SET status = 'cancelled', completed_at = now(),
+             result = '{"status":"cancelled","reason":"approval_dismissed"}'::jsonb
+         WHERE id = $1 AND status IN ('queued', 'running', 'waiting_approval')`,
+        [approval.agent_run_id],
+      )
     }
     await client.query(
       'DELETE FROM approval_requests WHERE id = $1 AND user_id = $2',
@@ -748,13 +880,18 @@ export async function deleteResolvedApproval({ userId, approvalId, database = po
     )
     await audit({
       userId,
-      event: 'tool.approval.history_deleted',
+      event: dismissing ? 'tool.approval.dismissed_deleted' : 'tool.approval.history_deleted',
       resourceType: 'approval_request',
       resourceId: approvalId,
-      details: { status: approval.status },
+      details: {
+        status: approval.status,
+        effective_status: lifecycle.effective_status,
+        execution_status: approval.execution_status,
+        nothing_executed: dismissing,
+      },
     }, client)
     await client.query('COMMIT')
-    return true
+    return { deleted: true, dismissed: dismissing, status: lifecycle.effective_status }
   } catch (error) {
     await client.query('ROLLBACK')
     throw error

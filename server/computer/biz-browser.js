@@ -24,10 +24,16 @@ import {
   installEgressRouteGuard,
 } from './egress-guard.js'
 import {
+  candidateDirectUrls,
+  pageMatchesSiteName,
+  resolveKnownSiteUrl,
+} from './site-resolution.js'
+import {
   classifyInterstitial,
   interstitialFailureMessage,
   resolveInterstitialFallback,
 } from './site-fallbacks.js'
+import { mergeWebSearchResults, filterWebSearchResults } from './web-search-recovery.js'
 
 export { assertPublicHttpsUrl, guardWebSockets } from './egress-guard.js'
 
@@ -239,6 +245,8 @@ async function browsePublicPageInternal({
   profileRoot,
   resolveHost = lookup,
   fallbackSearch = searchDuckDuckGo,
+  alternateSearch = searchAlternateWeb,
+  directProbe = probeDirectSiteCandidates,
   fetchImpl = globalThis.fetch,
   interstitialFallback = resolveInterstitialFallback,
   liveSessionDurationMs,
@@ -294,10 +302,16 @@ async function browsePublicPageInternal({
   if (signal?.aborted) throw signal.reason || new Error('Biz Browser was cancelled.')
 
   const directUrl = normalizeBizBrowserUrl(url || normalizedTopic)
+  // Known site names/editions navigate directly — search is never the
+  // first road for "Guardian international" or "BBC" (Task 9 lesson).
+  const knownUrl = !directUrl && normalizedTopic.split(/\s+/).length <= 4
+    ? resolveKnownSiteUrl(normalizedTopic)
+    : null
   let result
   let steps
-  if (directUrl) {
-    result = { title: new URL(directUrl).hostname, url: directUrl }
+  if (directUrl || knownUrl) {
+    const targetUrl = directUrl || knownUrl
+    result = { title: new URL(targetUrl).hostname, url: targetUrl }
     steps = [`Opening ${result.url}`]
   } else {
     await emitProgress({
@@ -305,6 +319,15 @@ async function browsePublicPageInternal({
       message: `Searching for ${normalizedTopic}.`,
       steps: [`Searching for ${normalizedTopic}`],
     })
+    let ambiguousError = null
+    const searchCandidateUrls = []
+    const selectOrRemember = (results) => {
+      searchCandidateUrls.push(...results.map((item) => item?.url).filter(Boolean))
+      try { return selectSearchResult(normalizedTopic, results) } catch (error) {
+        ambiguousError = error
+        return null
+      }
+    }
     if (typeof search === 'function') {
       let searchResult = null
       try {
@@ -312,7 +335,7 @@ async function browsePublicPageInternal({
       } catch (error) {
         if (signal?.aborted) throw signal.reason || error
       }
-      if (searchResult?.results?.length) result = selectSearchResult(normalizedTopic, searchResult.results)
+      if (searchResult?.results?.length) result = selectOrRemember(searchResult.results)
     }
 
     if (!result) {
@@ -327,9 +350,37 @@ async function browsePublicPageInternal({
       } catch (error) {
         if (signal?.aborted) throw signal.reason || error
       }
-      if (searchResult?.results?.length) result = selectSearchResult(normalizedTopic, searchResult.results)
+      if (searchResult?.results?.length) result = selectOrRemember(searchResult.results)
     }
 
+    if (!result && typeof alternateSearch === 'function') {
+      await emitProgress({
+        stage: 'biz_browser',
+        message: 'Search was challenged; trying another search road.',
+        steps: [`Trying alternate search for ${normalizedTopic}`],
+      })
+      try {
+        const searchResult = await alternateSearch(normalizedTopic, { signal, resolveHost, fetchImpl })
+        if (searchResult?.results?.length) result = selectOrRemember(searchResult.results)
+      } catch (error) {
+        if (signal?.aborted) throw signal.reason || error
+      }
+    }
+
+    if (!result && typeof directProbe === 'function' && normalizedTopic.split(/\s+/).length <= 4) {
+      await emitProgress({
+        stage: 'biz_browser',
+        message: `Opening ${normalizedTopic} directly.`,
+        steps: [`Trying the direct site address for ${normalizedTopic}`],
+      })
+      try {
+        result = await directProbe(normalizedTopic, { signal, resolveHost, fetchImpl, corroboratingUrls: searchCandidateUrls })
+      } catch (error) {
+        if (signal?.aborted) throw signal.reason || error
+      }
+    }
+
+    if (!result && ambiguousError) throw ambiguousError
     if (result) {
       steps = [`Searched for ${normalizedTopic}`, `Opening ${result.title || new URL(result.url).hostname}`]
     } else {
@@ -1200,7 +1251,234 @@ export async function searchDuckDuckGo(topic, {
   if (response.status === 202 || /anomaly|captcha|bots use duckduckgo|complete the following challenge/i.test(html)) {
     throw new Error('DuckDuckGo search was challenged (bot/anomaly check) and returned no results.')
   }
-  return { results: parseDuckDuckGoResults(html), provider: 'duckduckgo' }
+  return { results: filterWebSearchResults(parseDuckDuckGoResults(html), topic, 10), provider: 'duckduckgo' }
+}
+
+
+// Alternate search roads for when DuckDuckGo challenges the search
+// (Task 9: "Guardian international" died there). A challenged search
+// engine is one blocked road — Bing, then DuckDuckGo Lite, then
+// verified direct-domain navigation still remain.
+async function fetchSearchHtml(url, { signal, resolveHost, fetchImpl, label }) {
+  if (typeof fetchImpl !== 'function') throw new Error(`${label} search is unavailable in this runtime.`)
+  let requestUrl = new URL(url)
+  for (let redirects = 0; redirects <= 3; redirects += 1) {
+    await assertPublicHttpsUrl(requestUrl.href, resolveHost)
+    if (signal?.aborted) throw signal.reason || new Error('Biz Browser was cancelled.')
+    const timeout = AbortSignal.timeout(10_000)
+    const response = await fetchImpl(requestUrl.href, {
+      headers: {
+        accept: 'text/html',
+        'accept-language': 'en-US,en;q=0.9',
+        'user-agent': 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36',
+      },
+      redirect: 'manual',
+      signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+    })
+    if (response.status >= 300 && response.status < 400) {
+      const location = response.headers.get('location')
+      if (!location || redirects === 3) throw new Error(`${label} search redirected too many times.`)
+      requestUrl = new URL(location, requestUrl)
+      continue
+    }
+    if (!response.ok) throw new Error(`${label} search returned HTTP ${response.status}.`)
+    const html = await response.text()
+    if (html.length > 2_000_000) throw new Error(`${label} search response exceeded the size limit.`)
+    return html
+  }
+  throw new Error(`${label} search failed.`)
+}
+
+function decodeBingRedirect(href) {
+  try {
+    const url = new URL(decodeSearchHtml(href), 'https://www.bing.com')
+    if (url.hostname.endsWith('bing.com') && url.pathname.startsWith('/ck/')) {
+      const encoded = url.searchParams.get('u') || ''
+      const payload = encoded.startsWith('a1') ? encoded.slice(2) : encoded
+      const decoded = Buffer.from(payload.replace(/-/g, '+').replace(/_/g, '/'), 'base64').toString('utf8')
+      return new URL(decoded)
+    }
+    return url
+  } catch {
+    return null
+  }
+}
+
+const SEARCH_NAV_TITLE = /^(?:all|web|videos?|images?|news|maps?|shopping|more|search|settings|sign in|log in|privacy|terms|about|advertise|business|next|previous|related searches)$/i
+function searchCardTitle(raw) {
+  return decodeSearchHtml(String(raw || '').replace(/<[^>]*>/g, ' ')).replace(/\s+/g, ' ').trim()
+}
+export function parseBingResults(html) {
+  const results = []; const seen = new Set()
+  // Organic cards only: li.b_algo > h2 > a. Scope-bar/nav anchors
+  // (Videos/Images/News) are outside b_algo and never enter.
+  const cards = String(html || '').match(/<li\b[^>]*\bclass\s*=\s*(["'])[^"']*\bb_algo\b[^"']*\1[^>]*>[\s\S]*?(?=<li\b[^>]*\bclass\s*=\s*(["'])[^"']*\bb_algo\b|<\/ol>|$)/gi) || []
+  for (const card of cards) {
+    const match = /<h2\b[^>]*>\s*<a\b([^>]*)>([\s\S]*?)<\/a>/i.exec(card)
+    if (!match) continue
+    const href = match[1].match(/\bhref\s*=\s*(["'])(.*?)\1/i)?.[2]
+    if (!href) continue
+    const url = decodeBingRedirect(href)
+    if (!url || url.protocol !== 'https:' || url.username || url.password) continue
+    if (/(^|\.)bing\.com$/i.test(url.hostname)) continue
+    const title = searchCardTitle(match[2])
+    if (!title || SEARCH_NAV_TITLE.test(title) || seen.has(title.toLowerCase())) continue
+    seen.add(title.toLowerCase())
+    const snippet = searchCardTitle(/<p\b[^>]*>([\s\S]*?)<\/p>/i.exec(card)?.[1] || '')
+    results.push({ title, url: url.href, snippet })
+    if (results.length >= 10) break
+  }
+  return results
+}
+
+export function parseDuckDuckGoLiteResults(html) {
+  const results = []; const seen = new Set()
+  for (const match of String(html || '').matchAll(/<a\b([^>]*)>([\s\S]*?)<\/a\s*>/gi)) {
+    const className = match[1].match(/\bclass\s*=\s*(["'])(.*?)\1/i)?.[2] || ''
+    if (!className.split(/\s+/).includes('result-link')) continue
+    const href = match[1].match(/\bhref\s*=\s*(["'])(.*?)\1/i)?.[2]
+    if (!href) continue
+    let url
+    try {
+      url = new URL(decodeSearchHtml(href), 'https://lite.duckduckgo.com')
+      if (url.hostname.endsWith('duckduckgo.com')) {
+        const destination = url.searchParams.get('uddg')
+        if (!destination) continue
+        url = new URL(destination)
+      }
+    } catch { continue }
+    if (url.protocol !== 'https:' || url.username || url.password) continue
+    const title = searchCardTitle(match[2])
+    if (!title || SEARCH_NAV_TITLE.test(title) || seen.has(title.toLowerCase())) continue
+    seen.add(title.toLowerCase())
+    results.push({ title, url: url.href, snippet: '' })
+    if (results.length >= 10) break
+  }
+  return results
+}
+
+export async function searchAlternateWeb(topic, {
+  signal,
+  resolveHost = lookup,
+  fetchImpl = globalThis.fetch,
+  minResults = 1,
+  existingResults = [],
+} = {}) {
+  const roads = []
+  // Count recovery: Bing alone returning some-but-too-few organic
+  // titles does not end the search — DuckDuckGo Lite results merge
+  // in (deduped) until minResults is met or both roads are partial.
+  let merged = mergeWebSearchResults([], existingResults, 10, topic)
+  const providers = []
+  const bingUrl = new URL('https://www.bing.com/search')
+  bingUrl.searchParams.set('q', topic)
+  try {
+    const html = await fetchSearchHtml(bingUrl.href, { signal, resolveHost, fetchImpl, label: 'Bing' })
+    if (/captcha|verify (?:that )?you are (?:not a robot|human)|unusual traffic/i.test(html.slice(0, 20_000))) {
+      throw new Error('Bing search was challenged and returned no results.')
+    }
+    const results = parseBingResults(html)
+    if (results.length) {
+      merged = mergeWebSearchResults(merged, results, 10, topic)
+      providers.push('bing')
+      if (merged.length >= minResults) return { results: merged, provider: providers.join('+'), partial: merged.length < minResults }
+    } else roads.push('Bing returned no usable results')
+  } catch (error) {
+    if (signal?.aborted) throw signal.reason || error
+    roads.push(error.message)
+  }
+  const liteUrl = new URL('https://lite.duckduckgo.com/lite/')
+  liteUrl.searchParams.set('q', topic)
+  try {
+    const html = await fetchSearchHtml(liteUrl.href, { signal, resolveHost, fetchImpl, label: 'DuckDuckGo Lite' })
+    if (/anomaly|captcha|bots use duckduckgo|complete the following challenge/i.test(html)) {
+      throw new Error('DuckDuckGo Lite search was challenged and returned no results.')
+    }
+    const results = parseDuckDuckGoLiteResults(html)
+    if (results.length) {
+      merged = mergeWebSearchResults(merged, results, 10, topic)
+      providers.push('duckduckgo-lite')
+    } else roads.push('DuckDuckGo Lite returned no usable results')
+  } catch (error) {
+    if (signal?.aborted) throw signal.reason || error
+    roads.push(error.message)
+  }
+  if (merged.length) {
+    return { results: merged, provider: providers.join('+') || 'alternate', partial: merged.length < minResults, roads }
+  }
+  throw new Error(`Alternate search roads failed: ${roads.join('; ')}`)
+}
+
+/**
+ * Direct-navigation fallback for a site NAME: probe candidate domains
+ * (guarded, redirect-checked) and accept only a page that actually
+ * carries the site's name — never a parked or unrelated domain.
+ */
+export async function probeDirectSiteCandidates(topic, {
+  signal,
+  resolveHost = lookup,
+  fetchImpl = globalThis.fetch,
+  corroboratingUrls = [],
+} = {}) {
+  if (typeof fetchImpl !== 'function') return null
+  // A single-word name is brand-ambiguous (many companies share one
+  // word): direct-domain probing needs search corroboration of the
+  // host, otherwise Biz could verify-open the wrong company.
+  const tokens = String(topic || '').toLowerCase().split(/[^a-z0-9]+/).filter(Boolean)
+  const corroboratedHosts = new Set((corroboratingUrls || []).map((value) => {
+    try { return new URL(value).hostname.toLowerCase().replace(/^www\./, '') } catch { return '' }
+  }).filter(Boolean))
+  const candidates = candidateDirectUrls(topic).filter((candidate) => {
+    if (tokens.length > 1) return true
+    try {
+      const host = new URL(candidate).hostname.toLowerCase().replace(/^www\./, '')
+      return corroboratedHosts.has(host)
+    } catch { return false }
+  })
+  if (!candidates.length) return null
+  for (const candidate of candidates) {
+    if (signal?.aborted) throw signal.reason || new Error('Biz Browser was cancelled.')
+    try {
+      let requestUrl = new URL(candidate)
+      let response = null
+      for (let redirects = 0; redirects <= 3; redirects += 1) {
+        await assertPublicHttpsUrl(requestUrl.href, resolveHost)
+        const timeout = AbortSignal.timeout(6_000)
+        response = await fetchImpl(requestUrl.href, {
+          headers: {
+            accept: 'text/html',
+            'accept-language': 'en-US,en;q=0.9',
+            'user-agent': 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36',
+          },
+          redirect: 'manual',
+          signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+        })
+        if (response.status >= 300 && response.status < 400) {
+          const location = response.headers.get('location')
+          if (!location || redirects === 3) break
+          requestUrl = new URL(location, requestUrl)
+          continue
+        }
+        break
+      }
+      if (!response || response.status === 404 || response.status >= 500) continue
+      const html = await response.text().catch(() => '')
+      if (html.length > 2_000_000) continue
+      const title = decodeSearchHtml(
+        /<title[^>]*>([\s\S]*?)<\/title>/i.exec(html)?.[1]?.replace(/<[^>]*>/g, ' ') || '',
+      ).replace(/\s+/g, ' ').trim()
+      const text = decodeSearchHtml(html.replace(/<script[\s\S]*?<\/script>/gi, ' ')
+        .replace(/<style[\s\S]*?<\/style>/gi, ' ').replace(/<[^>]*>/g, ' '))
+        .replace(/\s+/g, ' ').trim()
+      if (pageMatchesSiteName(topic, { title, url: requestUrl.href, text })) {
+        return { title: title || topic, url: requestUrl.href, snippet: '' }
+      }
+    } catch (error) {
+      if (signal?.aborted) throw signal.reason || error
+      // Candidate did not resolve/verify; try the next domain shape.
+    }
+  }
+  return null
 }
 
 export function normalizeBizBrowserUrl(value) {
@@ -1245,9 +1523,9 @@ function parseDuckDuckGoResults(html) {
     }
     if (url.protocol !== 'https:' || url.username || url.password) continue
     const title = decodeSearchHtml(match[2].replace(/<[^>]*>/g, ' ')).replace(/\s+/g, ' ').trim()
-    if (!title) continue
+    if (!title || SEARCH_NAV_TITLE.test(title) || results.some((r) => r.title.toLowerCase() === title.toLowerCase())) continue
     results.push({ title, url: url.href, snippet: '' })
-    if (results.length >= 5) break
+    if (results.length >= 10) break
   }
   return results
 }

@@ -6,7 +6,7 @@ import { captureProjectPreview } from '../coder/preview.js'
 import { registerTool } from './registry.js'
 import { exploreProject, readProjectFile, searchProject } from '../coder/repo.js'
 import { applyPatch, describePatchSession, preparePatch } from '../coder/patch.js'
-import { ALLOWED_CHECKS, runProjectChecks } from '../coder/checks.js'
+import { ALLOWED_CHECKS, runProjectChecks, safeDependencyFreeTest } from '../coder/checks.js'
 
 export function registerCoderTools(options = {}) {
   const unregister = [
@@ -285,7 +285,7 @@ export function registerCoderTools(options = {}) {
       permissions:['tool:approved'],requiresApproval:false,readOnly:false,retrySafe:false,timeoutMs:300000,
       validate:i=>/^[a-z0-9][a-z0-9-]{0,40}$/i.test(i?.project_name||'')&&Array.isArray(i.ops)&&i.ops.length>0,
       execute:async({input,userId,signal,onProgress})=>{await onProgress({stage:'coder_patch',message:`Staging patch for ${input.project_name} and running checks.`});return (options.preparePatch||preparePatch)({userId,projectName:input.project_name,ops:input.ops,checks:input.checks||[],workspaceDir:options.workspaceDir,signal,...(options.runChecks?{runChecks:options.runChecks}:{})})},
-      verifyResult:r=>Boolean(r&&/^[a-f0-9]{64}$/.test(r.patch_sha256||'')&&typeof r.diff==='string'&&r.diff.length>0),
+      verifyResult:r=>Boolean(r&&/^[a-f0-9]{64}$/.test(r.patch_sha256||'')&&typeof r.diff==='string'&&r.diff.length>0&&(!r.checks?.ran||r.checks.passed===true)),
     }),
     registerTool({
       id:'coder_apply_patch',name:'Apply approved code patch',
@@ -304,6 +304,16 @@ export function registerCoderTools(options = {}) {
       description:'Run allowlisted npm scripts (test, lint, typecheck, build, check) for a project inside a network-disabled container. Arbitrary commands are never accepted.',
       inputSchema:{type:'object',properties:{project_name:{type:'string',maxLength:41},checks:{type:'array',items:{type:'string',enum:ALLOWED_CHECKS},minItems:1,maxItems:5}},required:['project_name','checks'],additionalProperties:false},
       permissions:['tool:approved'],requiresApproval:true,retrySafe:false,timeoutMs:300000,
+      // Explicitly requested dependency-free built-in tests (fixed argv,
+      // no deps, no fs/network imports) run directly; every other check
+      // still waits for approval and the sandbox container.
+      requiresApprovalForInput:async({input,userId})=>{
+        if(!(input.checks?.length===1&&input.checks[0]==='test')) return true
+        try{
+          const proj=await getWorkspaceProjectPath({userId,projectName:input.project_name,workspaceDir:options.workspaceDir})
+          return !(await safeDependencyFreeTest(proj.path))
+        }catch{ return true }
+      },
       describeAction:({project_name,checks})=>`Run ${checks.join(', ')} for "${project_name}" in a network-disabled sandbox container.`,
       validate:i=>/^[a-z0-9][a-z0-9-]{0,40}$/i.test(i?.project_name||'')&&Array.isArray(i.checks)&&i.checks.length>0&&i.checks.every(c=>ALLOWED_CHECKS.includes(c)),
       execute:async({input,userId,signal})=>{const proj=await getWorkspaceProjectPath({userId,projectName:input.project_name,workspaceDir:options.workspaceDir});return (options.runChecks||runProjectChecks)({projectPath:proj.path,checks:input.checks,signal})},

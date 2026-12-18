@@ -1,0 +1,481 @@
+// Multi-project portfolio orchestration + durable autonomous manager.
+//
+// Biz does not run one chat at a time: projects, background jobs,
+// automations, workflows and pending approvals form a portfolio of
+// parallel goal ledgers. This module turns their stored rows into one
+// honest control-room view (priorities, dependencies, status, blockers,
+// next actions, background progress, approvals queue, resume points)
+// and plans manager ticks: what is due, what retries, what resumes
+// after leave-chat, and what is important enough to report. Routine
+// progress stays silent; only approvals, blockers, failures and
+// verified completions interrupt the owner.
+//
+// Pure planning over rows + one defensive DB read. It never executes a
+// send/post/purchase and never approves anything itself.
+
+import { pool } from '../db/pool.js'
+import { log } from '../observability/logger.js'
+import { decideNotification } from '../notifications/budget.js'
+import {
+  createGoalLedger, ledgerSummary, mapExecutionState, resumeLedger,
+} from '../intelligence/goal-ledger.js'
+import { parseScheduleIntent } from '../intelligence/scheduling.js'
+
+function text(value, max = 500) {
+  return String(value ?? '').trim().slice(0, max)
+}
+function iso(value) {
+  if (!value) return null
+  const date = value instanceof Date ? value : new Date(value)
+  return Number.isFinite(date.getTime()) ? date.toISOString() : null
+}
+export function describeSchedule(schedule, timezone = 'UTC') {
+  if (!schedule || typeof schedule !== 'object') return 'Manual / event trigger'
+  const pad = (n) => String(Number(n) || 0).padStart(2, '0')
+  if (schedule.kind === 'once') return `Once at ${schedule.at} (${timezone})`
+  if (schedule.kind === 'daily') return `Every day ${pad(schedule.hour)}:${pad(schedule.minute)} (${timezone})`
+  if (schedule.kind === 'weekly') {
+    const days = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday']
+    return `Every ${days[Number(schedule.weekday)] || 'week'} ${pad(schedule.hour)}:${pad(schedule.minute)} (${timezone})`
+  }
+  if (schedule.kind === 'cron') return `Cron ${schedule.expression} (${timezone})`
+  return `${schedule.kind || 'Scheduled'} (${timezone})`
+}
+function taskPrompt(steps) {
+  const step = Array.isArray(steps) ? steps[0] : null
+  return text(step?.input?.prompt || step?.description || '', 2000)
+}
+function lastRunSummary(run) {
+  if (!run) return null
+  const done = Array.isArray(run.what_was_done) ? run.what_was_done : []
+  const first = done.find((item) => item?.result || item?.description)
+  return {
+    id: run.id,
+    status: run.status === 'success' ? 'done' : run.status,
+    startedAt: iso(run.started_at),
+    completedAt: iso(run.completed_at),
+    error: run.error ? text(run.error, 500) : null,
+    approvalId: run.approval_id || null,
+    summary: text(
+      typeof first?.result === 'string' ? first.result
+        : first?.result?.reply || first?.description || '', 500) || null,
+  }
+}
+
+/** One automation row (+ its runs) as a control-room card + ledger. */
+export function automationCard(automation, runs = [], { projectName = null, now = new Date() } = {}) {
+  const sorted = [...runs].sort((a, b) =>
+    new Date(b.started_at || b.created_at || 0) - new Date(a.started_at || a.created_at || 0))
+  const last = lastRunSummary(sorted[0])
+  const running = sorted.find((run) => run.status === 'running')
+  const maxRuns = Number.isInteger(automation.schedule?.maxRuns) ? automation.schedule.maxRuns : null
+  const runsDone = Number(automation.runs_done ?? sorted.length) || 0
+  const finished = maxRuns !== null && runsDone >= maxRuns && !running
+  const blocker = automation.status === 'paused'
+    ? { kind: 'paused', message: 'Paused by owner.', next: 'Resume to continue on schedule.' }
+    : last?.approvalId && last.status !== 'done'
+      ? { kind: 'approval', message: 'Last run is waiting for approval.', next: 'Approve or decline in Approvals.', approvalId: last.approvalId }
+      : last?.status === 'failed'
+        ? { kind: 'failed', message: last.error || 'Last run failed.', next: 'Run now to retry, or edit the task/schedule.' }
+        : null
+  const ledger = createGoalLedger({
+    id: `automation:${automation.id}`,
+    goal: automation.name,
+    source: 'automation',
+    projectId: automation.project_id || null,
+    projectName,
+    priority: automation.status === 'active' ? 2 : 4,
+    subgoals: (Array.isArray(automation.steps) ? automation.steps : []).map((step, index) => ({
+      id: `step-${index + 1}`,
+      title: step.description || step.toolId || `Step ${index + 1}`,
+      state: finished || last?.status === 'done' ? 'partial'
+        : running ? 'current' : blocker ? 'blocked' : 'pending',
+      evidence: last?.status === 'done'
+        ? [{ kind: 'tool_output', id: last.id, summary: last.summary || 'Automation run completed.' }]
+        : [],
+      blocker,
+    })),
+    now,
+  })
+  // A recurring automation is never "done" from one run; cap at partial
+  // unless its bounded series finished with a verified last run.
+  if (!(finished && last?.status === 'done')) {
+    for (const subgoal of ledger.subgoals) {
+      if (subgoal.state === 'verified') subgoal.state = 'partial'
+    }
+  }
+  return {
+    id: automation.id,
+    kind: 'automation',
+    name: automation.name,
+    status: finished ? 'completed' : automation.status,
+    projectId: automation.project_id || null,
+    projectName,
+    task: taskPrompt(automation.steps),
+    schedule: automation.schedule || null,
+    scheduleLabel: describeSchedule(automation.schedule, automation.timezone),
+    timezone: automation.timezone || 'UTC',
+    nextRunAt: iso(automation.next_run_at),
+    runsDone,
+    maxRuns,
+    lastResult: last,
+    progress: {
+      percent: maxRuns ? Math.min(100, Math.round((runsDone / maxRuns) * 100)) : null,
+      label: maxRuns ? `${runsDone}/${maxRuns} runs` : running ? 'Running now' : 'Waiting for next run',
+      running: Boolean(running),
+    },
+    blocker,
+    approvals: last?.approvalId ? [{ id: last.approvalId, status: 'pending' }] : [],
+    ledger: ledgerSummary(ledger),
+  }
+}
+
+export function workflowCard(workflow, runs = [], { projectName = null } = {}) {
+  const last = [...runs].sort((a, b) =>
+    new Date(b.created_at || 0) - new Date(a.created_at || 0))[0] || null
+  const approvalStatus = workflow.version?.approvalStatus || workflow.approval_status || 'pending'
+  const blocker = approvalStatus !== 'approved'
+    ? { kind: 'approval', message: 'Exact graph hash not approved yet.', next: 'Review the steps and approve the exact graph.' }
+    : last?.status === 'awaiting_approval'
+      ? { kind: 'approval', message: 'A run step is waiting for approval.', next: 'Approve or decline in Approvals.' }
+      : last?.error
+        ? { kind: last.status || 'failed', message: text(last.error, 500), next: 'Replay from the failed step; proven steps are skipped.' }
+        : workflow.status === 'paused'
+          ? { kind: 'paused', message: 'Paused by owner.', next: 'Resume to continue.' }
+          : null
+  const steps = workflow.preview?.steps || workflow.graph?.steps || []
+  const ledger = createGoalLedger({
+    id: `workflow:${workflow.id}`,
+    goal: workflow.name,
+    source: 'workflow',
+    projectId: workflow.project_id || null,
+    projectName,
+    priority: workflow.status === 'active' ? 2 : 4,
+    subgoals: steps.map((step) => ({
+      id: String(step.id),
+      title: step.description || step.id,
+      dependsOn: step.dependsOn || step.depends_on || [],
+      state: last?.status === 'completed' ? 'partial'
+        : blocker && approvalStatus !== 'approved' ? 'awaiting_approval' : 'pending',
+      blocker: approvalStatus !== 'approved' ? blocker : null,
+    })),
+  })
+  return {
+    id: workflow.id,
+    kind: 'workflow',
+    name: workflow.name,
+    status: workflow.status,
+    approvalStatus,
+    graphHash: workflow.version?.graphHash || null,
+    projectId: workflow.project_id || null,
+    projectName,
+    scheduleLabel: describeSchedule(workflow.schedule, workflow.timezone),
+    timezone: workflow.timezone || 'UTC',
+    nextRunAt: iso(workflow.next_run_at),
+    lastResult: last ? {
+      id: last.id, status: last.status, startedAt: iso(last.started_at || last.created_at),
+      completedAt: iso(last.completed_at), error: last.error ? text(last.error, 500) : null,
+      summary: null, approvalId: null,
+    } : null,
+    progress: { percent: null, label: last ? `Last run ${last.status}` : 'Never run', running: last?.status === 'running' },
+    blocker,
+    steps: steps.map((step) => ({
+      id: step.id, order: step.order, description: step.description,
+      kind: step.kind, toolId: step.toolId || null,
+      readOnly: step.readOnly === true, approval: step.approval,
+      dependsOn: step.dependsOn || [],
+    })),
+    ledger: ledgerSummary(ledger),
+  }
+}
+
+/**
+ * Build the whole portfolio from rows. Parallel ledgers keep their own
+ * verdicts; ordering is priority, then blocked/approval first, then
+ * next run. Dependencies between projects/tasks are surfaced, and a
+ * ledger whose dependency is not done is marked waiting, not runnable.
+ */
+export function buildPortfolio({
+  projects = [], tasks = [], jobs = [], automations = [], automationRuns = [],
+  workflows = [], workflowRuns = [], approvals = [], ledgers = [], now = new Date(),
+} = {}) {
+  const projectNames = new Map(projects.map((p) => [p.id, p.name]))
+  const runsByAutomation = groupBy(automationRuns, 'automation_id')
+  const runsByWorkflow = groupBy(workflowRuns, 'workflow_id')
+  const automationCards = automations
+    .filter((item) => item.status !== 'deleted')
+    .map((item) => automationCard(item, runsByAutomation.get(item.id) || [], {
+      projectName: projectNames.get(item.project_id) || null, now,
+    }))
+  const workflowCards = workflows
+    .filter((item) => item.status !== 'deleted')
+    .map((item) => workflowCard(item, runsByWorkflow.get(item.id) || [], {
+      projectName: projectNames.get(item.project_id) || null,
+    }))
+
+  const projectLedgers = projects.map((project) => {
+    const own = tasks.filter((task) => task.project_id === project.id)
+    const ledger = createGoalLedger({
+      id: `project:${project.id}`,
+      goal: project.name,
+      source: 'project',
+      projectId: project.id,
+      projectName: project.name,
+      priority: 3,
+      subgoals: own.map((task) => ({
+        id: String(task.id),
+        title: task.title,
+        dependsOn: (task.dependencies || []).map(String),
+        state: task.status === 'completed' ? 'partial' : mapExecutionState(task.status),
+        evidence: task.status === 'completed'
+          ? [{ kind: 'readback', summary: `Task "${task.title}" is recorded completed.` }]
+          : [],
+        blocker: task.status === 'blocked'
+          ? { kind: 'dependency', message: 'A dependency is not verified yet.', next: 'Finish the dependency first; Biz keeps this queued.' }
+          : null,
+      })),
+      now,
+    })
+    return { project, ledger: ledgerSummary(ledger) }
+  })
+
+  const background = jobs
+    .filter((job) => ['queued', 'running', 'waiting_approval'].includes(job.status))
+    .map((job) => {
+      const checkpoint = job.progress?.checkpoint || job.progress?.partial || null
+      const resumed = resumeLedger(checkpoint?.goalLedger || checkpoint)
+      return {
+        id: job.id,
+        status: job.status,
+        message: text(job.message || job.input?.message || job.progress?.message || 'Background task', 300),
+        stage: job.progress?.stage || job.status,
+        progressMessage: text(job.progress?.message || '', 300) || null,
+        projectId: job.input?.project_id || job.project_id || null,
+        ledger: resumed ? ledgerSummary(resumed) : null,
+        resumePoint: resumed
+          ? { current: ledgerSummary(resumed).current?.title || null, verdict: resumed.verdict }
+          : { current: job.progress?.message || null, verdict: 'partial' },
+        updatedAt: iso(job.updated_at),
+        leaveChatSafe: true,
+      }
+    })
+
+  const approvalsQueue = approvals
+    .filter((item) => item.status === 'pending')
+    .map((item) => ({
+      id: item.id,
+      description: text(item.description, 500),
+      createdAt: iso(item.created_at),
+      expiresAt: iso(item.expires_at),
+      next: 'Approve or decline in Approvals; the paused work resumes from its checkpoint.',
+    }))
+
+  const allLedgers = [
+    ...ledgers.map((ledger) => ledgerSummary(ledger)),
+    ...projectLedgers.map((item) => item.ledger),
+    ...automationCards.map((item) => item.ledger),
+    ...workflowCards.map((item) => item.ledger),
+    ...background.filter((item) => item.ledger).map((item) => item.ledger),
+  ].sort(compareLedgers)
+
+  const blockers = [
+    ...automationCards.filter((c) => c.blocker).map((c) => ({ source: c.name, ...c.blocker })),
+    ...workflowCards.filter((c) => c.blocker).map((c) => ({ source: c.name, ...c.blocker })),
+    ...background.filter((j) => j.status === 'waiting_approval')
+      .map((j) => ({ source: j.message, kind: 'approval', message: 'Background task waiting for approval.', next: 'Approve or decline in Approvals.' })),
+  ]
+  const nextRuns = [...automationCards, ...workflowCards]
+    .filter((card) => card.status === 'active' && card.nextRunAt)
+    .sort((a, b) => new Date(a.nextRunAt) - new Date(b.nextRunAt))
+
+  return {
+    generatedAt: iso(now),
+    summary: {
+      projects: projects.length,
+      activeAutomations: automationCards.filter((c) => c.status === 'active').length,
+      pausedAutomations: automationCards.filter((c) => c.status === 'paused').length,
+      activeWorkflows: workflowCards.filter((c) => c.status === 'active').length,
+      pausedWorkflows: workflowCards.filter((c) => c.status === 'paused' || c.status === 'draft').length,
+      backgroundJobs: background.length,
+      pendingApprovals: approvalsQueue.length,
+      blockers: blockers.length,
+      nextRunAt: nextRuns[0]?.nextRunAt || null,
+      nextRunName: nextRuns[0]?.name || null,
+    },
+    ledgers: allLedgers,
+    projects: projectLedgers.map(({ project, ledger }) => ({
+      id: project.id, name: project.name, description: project.description || '',
+      ledger,
+      nextAction: ledger.nextAction,
+    })),
+    automations: automationCards,
+    workflows: workflowCards,
+    background,
+    approvalsQueue,
+    blockers,
+    nextActions: allLedgers
+      .filter((ledger) => ledger.verdict !== 'done')
+      .slice(0, 10)
+      .map((ledger) => ({ goal: ledger.goal, verdict: ledger.verdict, next: ledger.nextAction })),
+  }
+}
+function groupBy(rows, key) {
+  const map = new Map()
+  for (const row of rows || []) {
+    if (!map.has(row[key])) map.set(row[key], [])
+    map.get(row[key]).push(row)
+  }
+  return map
+}
+function compareLedgers(a, b) {
+  const rank = (ledger) => ledger.verdict === 'blocked' ? 0 : ledger.verdict === 'partial' ? 1 : 2
+  return (a.priority - b.priority) || (rank(a) - rank(b)) ||
+    String(a.goal).localeCompare(String(b.goal))
+}
+
+/**
+ * One autonomous-manager tick (planning only). Due recurring work,
+ * retries with backoff, leave-chat resumes and approval waits are
+ * listed; reports are important-only through the notification budget.
+ */
+export function planManagerTick(portfolio, {
+  now = new Date(), timezone = 'Africa/Lagos', sentToday = [],
+} = {}) {
+  const at = now instanceof Date ? now : new Date(now)
+  const actions = []
+  const reports = []
+  for (const card of [...(portfolio.automations || []), ...(portfolio.workflows || [])]) {
+    if (card.status === 'active' && card.nextRunAt && new Date(card.nextRunAt) <= at) {
+      actions.push({ type: 'run_due', id: card.id, kind: card.kind, name: card.name,
+        idempotencyKey: `${card.kind}:${card.id}:${card.nextRunAt}`,
+        note: 'Due recurring work; consequential steps still pause for approval.' })
+    }
+    if (card.lastResult?.status === 'failed') {
+      actions.push({ type: 'retry', id: card.id, kind: card.kind, name: card.name,
+        backoffMs: 5 * 60_000, note: 'Retry once after backoff; keep last evidence, never fake the result.' })
+      reports.push({ klass: 'interrupt', dedupeKey: `failed:${card.id}:${card.lastResult.id}`,
+        message: `${card.name} failed: ${card.lastResult.error || 'see run history'}. Biz will retry; nothing was faked as done.` })
+    }
+  }
+  for (const job of portfolio.background || []) {
+    actions.push({ type: job.status === 'waiting_approval' ? 'wait_approval' : 'resume_background',
+      id: job.id, kind: 'job', name: job.message,
+      note: 'Leave-chat safe: the durable job continues/resumes from its checkpoint without the chat open.' })
+  }
+  for (const approval of portfolio.approvalsQueue || []) {
+    reports.push({ klass: 'interrupt', dedupeKey: `approval:${approval.id}`,
+      message: `Approval needed: ${approval.description}` })
+  }
+  for (const ledger of portfolio.ledgers || []) {
+    if (ledger.verdict === 'done') {
+      reports.push({ klass: 'digest', dedupeKey: `done:${ledger.id}`,
+        message: `Done with evidence: ${ledger.goal}` })
+    } else if (ledger.verdict === 'blocked' && ledger.blockers?.[0]?.kind !== 'approval') {
+      reports.push({ klass: 'interrupt', dedupeKey: `blocked:${ledger.id}`,
+        message: `Blocked: ${ledger.goal} — ${ledger.blockers?.[0]?.message || ledger.verdictReason}` })
+    }
+  }
+  const decided = reports.map((report) => ({
+    ...report,
+    decision: decideNotification({
+      klass: report.klass, dedupeKey: report.dedupeKey, now: at, timezone, sentToday,
+      urgent: report.klass === 'interrupt',
+    }),
+  }))
+  return {
+    at: at.toISOString(),
+    actions,
+    reports: decided,
+    silent: decided.filter((r) => r.decision.action !== 'push').length,
+    push: decided.filter((r) => r.decision.action === 'push').length,
+    note: 'Important only: approvals, blockers, failures and verified completions report; routine progress stays in the control room.',
+  }
+}
+
+/**
+ * LinkedIn 30-day plan as a mock proof ledger. Parses the owner spec,
+ * builds 30 daily subgoals and stops at awaiting_approval. It creates
+ * no post, no schedule row and no approval — proof only.
+ */
+export function buildLinkedIn30DayMockProof({
+  message = 'Create LinkedIn posts for 1 month, 1 per day at 9am, show 30-day plan first',
+  timezone = 'Africa/Lagos', now = new Date(),
+} = {}) {
+  const intent = parseScheduleIntent(message, { timezone, now })
+  const count = intent?.count || 30
+  const ledger = createGoalLedger({
+    id: 'linkedin-30day-mock-proof',
+    goal: 'LinkedIn 30-day plan (mock proof — nothing posted)',
+    source: 'linkedin_mock',
+    priority: 2,
+    successCriteria: [
+      '30 different professional-English posts, 1 per day at 09:00 Africa/Lagos',
+      'Plan shown for approval first; nothing queues or posts before approval',
+    ],
+    constraints: ['Mock only in this proof', 'Pending LinkedIn drafts are untouched'],
+    subgoals: [
+      { id: 'plan', title: 'Show the 30-day plan first', state: 'partial',
+        evidence: [{ kind: 'mock', summary: 'Plan preview only; no schedule row created.' }] },
+      { id: 'approval', title: 'Owner approves the exact plan', state: 'awaiting_approval',
+        blocker: { kind: 'approval', message: 'Waiting for owner approval of the exact 30-day plan.',
+          next: 'Approve in Approvals to queue the series; until then nothing posts.' } },
+      ...Array.from({ length: count }, (_, index) => ({
+        id: `day-${index + 1}`,
+        title: `Day ${index + 1} post at 09:00 ${timezone}`,
+        dependsOn: ['approval'],
+        state: 'pending',
+      })),
+    ],
+    now,
+  })
+  return {
+    mock: true,
+    posted: false,
+    queued: 0,
+    intent: intent ? {
+      mode: intent.mode, count: intent.count, intervalMinutes: intent.intervalMinutes,
+      time: intent.time, timezone: intent.timezone, scheduledAt: intent.scheduledAt,
+      sameText: intent.sameText,
+    } : null,
+    ledger: ledgerSummary(ledger),
+  }
+}
+
+/** Defensive DB read for the control room / portfolio endpoint. */
+export async function getPortfolio({ userId, database = pool, now = new Date() } = {}) {
+  const read = async (label, sql, values = [userId]) => {
+    try {
+      const { rows } = await database.query(sql, values)
+      return rows
+    } catch (error) {
+      log('warn', 'portfolio.read.failed', {
+        userId, label, error: { name: error.name, code: error.code || null,
+          message: text(error.message, 300) },
+      })
+      return []
+    }
+  }
+  const [projects, tasks, jobs, automations, automationRuns, workflows, workflowRuns, approvals] =
+    await Promise.all([
+      read('projects', 'SELECT id, name, description, created_at, updated_at FROM projects WHERE user_id = $1 ORDER BY updated_at DESC LIMIT 100'),
+      read('tasks', 'SELECT id, project_id, title, status, dependencies, updated_at FROM tasks WHERE user_id = $1 ORDER BY updated_at DESC LIMIT 300'),
+      read('jobs', `SELECT id, status, progress, input, created_at, updated_at FROM jobs
+        WHERE user_id = $1 AND status IN ('queued','running','waiting_approval')
+        ORDER BY updated_at DESC LIMIT 50`),
+      read('automations', `SELECT a.*, (SELECT count(*)::integer FROM automation_runs r WHERE r.automation_id = a.id) AS runs_done
+        FROM automations a WHERE a.user_id = $1 AND a.status <> 'deleted' ORDER BY a.updated_at DESC LIMIT 100`),
+      read('automation_runs', `SELECT * FROM automation_runs WHERE user_id = $1
+        ORDER BY created_at DESC LIMIT 300`),
+      read('workflows', `SELECT w.*, v.graph, v.graph_hash, v.approval_status FROM workflows w
+        LEFT JOIN workflow_versions v ON v.id = w.current_version_id
+        WHERE w.user_id = $1 AND w.status <> 'deleted' ORDER BY w.updated_at DESC LIMIT 100`),
+      read('workflow_runs', `SELECT id, workflow_id, status, error, started_at, completed_at, created_at
+        FROM workflow_runs WHERE user_id = $1 ORDER BY created_at DESC LIMIT 300`),
+      read('approvals', `SELECT id, description, status, created_at, expires_at FROM approval_requests
+        WHERE user_id = $1 AND status = 'pending' ORDER BY created_at DESC LIMIT 50`),
+    ])
+  const portfolio = buildPortfolio({
+    projects, tasks, jobs, automations, automationRuns, workflows, workflowRuns, approvals, now,
+  })
+  return { ...portfolio, managerTick: planManagerTick(portfolio, { now }) }
+}

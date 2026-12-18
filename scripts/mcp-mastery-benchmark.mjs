@@ -3,7 +3,7 @@
 // catalog (Zapier/n8n-style multi-step, Skydive/Grok-Bot-style
 // browsing) — deterministic, no network, no execution.
 import assert from 'node:assert/strict'
-import { decideRoute, inferArguments, planMultiTool, preflightTools } from '../server/mcp/mastery.js'
+import { decideRoute, dedupeEquivalentTools, executeToolChain, extractHealthProbe, inferArguments, planMultiTool, preflightTools } from '../server/mcp/mastery.js'
 
 const base = [
   ['gmail_search', 'Gmail search inbox email', true], ['gmail_send', 'Gmail send email', false],
@@ -51,3 +51,18 @@ const inferred = inferArguments(
 assert.equal(inferred.args.to, 'ada@example.com')
 console.log(`MCP MASTERY BENCHMARK: ${passed}/${cases.length} plain-sentence routes correct over ${catalog.length} tools`)
 if (passed !== cases.length) process.exit(1)
+
+// Two-tool plain-request chain proof + duplicate choice + health probe
+const chainTools=[
+ {id:'gmail_search',name:'Gmail search',connector:'mcp',mcpServerName:'gmail',readOnly:true,description:'Search Gmail inbox email',inputSchema:{type:'object',properties:{query:{type:'string'}},required:['query']}},
+ {id:'image_gen',name:'Generate Image',connector:'mcp',mcpServerName:'img',description:'Generate image picture',inputSchema:{type:'object',properties:{prompt:{type:'string'}},required:['prompt']}},
+]
+const calls=[]
+const chain=await executeToolChain({message:'Search my Gmail for invoices and generate an image of a red car',tools:chainTools,
+ execute:async({toolId,input})=>{calls.push(toolId);return toolId==='gmail_search'?{content:[{type:'text',text:'Invoice found'}]}:{imageArtifact:{name:'car.jpg',downloadUrl:'/api/files/x'}}}})
+assert.equal(chain.status,'completed'); assert.deepEqual(calls,['gmail_search','image_gen'])
+console.log('PASS two-tool chain gmail_search -> image_gen')
+assert.equal(extractHealthProbe({serverInfo:{creditsRemaining:5}}).credit,5)
+assert.equal(dedupeEquivalentTools([
+ {...chainTools[1],id:'img-a',health:'failed'},{...chainTools[1],id:'img-b',health:'connected',credit:3}])[0].id,'img-b')
+console.log('PASS duplicate primary choice + server-exposed credit probe')

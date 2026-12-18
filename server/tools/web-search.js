@@ -1,7 +1,9 @@
 import { getTool, getAllTools, registerTool } from './registry.js'
 import { runIsolatedWebSearch } from './isolated-web-search.js'
 import { getIntegrationCredentials } from '../integrations/service.js'
-import { searchDuckDuckGo } from '../computer/biz-browser.js'
+import { searchAlternateWeb, searchDuckDuckGo } from '../computer/biz-browser.js'
+import { broadenWebSearchQueries, mergeWebSearchResults, filterWebSearchResults, parseWebSearchOutputRequest } from '../computer/web-search-recovery.js'
+import { stripInstructionClauses } from '../computer/query-clause.js'
 
 const DEFAULT_RESULTS = 5
 const MAX_RESULTS = 10
@@ -65,7 +67,7 @@ export function parseWebSearchRequest(message, { context = {} } = {}) {
       .replace(/^\s*[:,-]+\s*/, '')
       .replace(/\s+\b(?:online|on the web|from the web)\s*$/i, '')
       .trim()
-    return makeWebSearchIntent(query)
+    return makeWebSearchIntent(stripInstructionClauses(query), message)
   }
   if (/^\s*(?:please\s+)?(?:(?:what(?:'s| is)\s+)?(?:the\s+)?(?:latest|current|fresh|recent)\s+(?:news|updates|information|developments)|what happened (?:today|this week))\b/i.test(message)) {
     return makeWebSearchIntent(message.trim())
@@ -77,8 +79,9 @@ export function parseWebSearchRequest(message, { context = {} } = {}) {
   return null
 }
 
-function makeWebSearchIntent(value) {
+function makeWebSearchIntent(value, original = value) {
   const query = typeof value === 'string' ? value.trim() : ''
+  const output = parseWebSearchOutputRequest(original)
   const placeholder = query.replace(/[.!?]+$/, '').trim()
   if (!query || /^(?:something|anything|stuff|whatever|a topic|the topic|it|this)$/i.test(placeholder)) {
     return { query: null, clarificationQuestion: 'What should I search for?' }
@@ -86,16 +89,22 @@ function makeWebSearchIntent(value) {
   if (query.length > 400) {
     return { query: null, clarificationQuestion: 'Please shorten the search topic to 400 characters or fewer.' }
   }
-  return { query, clarificationQuestion: null }
+  return { query, clarificationQuestion: null,
+    ...(output.requestedCount ? { maxResults: output.requestedCount } : {}),
+    ...(output.includeUrls ? { includeUrls: true } : {}),
+    ...(output.includeSnippets ? { includeSnippets: true } : {}),
+    ...(output.exactTitles ? { exactTitles: true } : {}),
+    ...(output.titlesOnly ? { titlesOnly: true } : {}) }
 }
 
 function normalizeWebSearchInput(input = {}, context = {}) {
   const intent = context.webSearchIntent
   return {
     query: intent?.query || input.query || '',
-    max_results: Number.isInteger(input.max_results)
-      ? Math.min(MAX_RESULTS, Math.max(1, input.max_results))
-      : DEFAULT_RESULTS,
+    max_results: Number.isInteger(intent?.maxResults) ? intent.maxResults
+      : Number.isInteger(input.max_results)
+        ? Math.min(MAX_RESULTS, Math.max(1, input.max_results))
+        : DEFAULT_RESULTS,
   }
 }
 
@@ -107,11 +116,12 @@ export async function executeWebSearch({
   now = Date.now(),
   tavilySearch = runIsolatedWebSearch,
   duckDuckGoSearch = searchDuckDuckGo,
+  alternateSearch = searchAlternateWeb,
 } = {}) {
   const query = typeof input?.query === 'string' ? input.query.trim() : ''
-  const maxResults = Number.isInteger(input?.max_results)
-    ? Math.min(MAX_RESULTS, Math.max(1, input.max_results))
-    : DEFAULT_RESULTS
+  const requestedCount = Number.isInteger(input?.max_results)
+    ? Math.min(MAX_RESULTS, Math.max(1, input.max_results)) : null
+  const maxResults = requestedCount || DEFAULT_RESULTS
   if (!query || query.length > 400) {
     throw new Error('What should I search for? No web search was run.')
   }
@@ -120,12 +130,20 @@ export async function executeWebSearch({
   const normalizedQuery = query.replace(/\s+/g, ' ').toLowerCase()
   const cacheKey = `${userId}:${normalizedQuery}`
   const cached = resultCache.get(cacheKey)
-  if (cached && now - cached.createdAt < CACHE_TTL_MS) {
+  if (cached && now - cached.createdAt < CACHE_TTL_MS &&
+      (!requestedCount || cached.result.results.length >= requestedCount)) {
     return {
       ...cached.result,
       results: cached.result.results.slice(0, maxResults),
       cached: true,
     }
+  }
+  if (requestedCount) {
+    return executeCountRecoverySearch({
+      query, requestedCount, maxResults, userId, database, signal, now,
+      tavilySearch, duckDuckGoSearch, alternateSearch,
+      cacheKey, seed: cached && now - cached.createdAt < CACHE_TTL_MS ? cached.result : null,
+    })
   }
   if (cached) resultCache.delete(cacheKey)
 
@@ -140,7 +158,7 @@ export async function executeWebSearch({
           database,
           signal,
         })
-        const normalized = normalizeSearchResults(result, 'pipedream')
+        const normalized = normalizeSearchResults(result, 'pipedream', query)
         if (normalized.length) return cacheSearchResult(cacheKey, query, maxResults, 'pipedream', normalized, now)
       }
     } catch (error) {
@@ -160,13 +178,14 @@ export async function executeWebSearch({
       now,
       signal,
       duckDuckGoSearch,
+      alternateSearch,
       reason: 'Tavily is not configured',
     })
   }
 
   try {
     const response = await tavilySearch({ query, maxResults: MAX_RESULTS, signal, apiKey })
-    const normalized = normalizeSearchResults(response, 'tavily')
+    const normalized = normalizeSearchResults(response, 'tavily', query)
     if (!normalized.length) throw new Error('No usable results were returned.')
     return cacheSearchResult(cacheKey, query, maxResults, 'tavily', normalized, now)
   } catch (error) {
@@ -178,9 +197,99 @@ export async function executeWebSearch({
       now,
       signal,
       duckDuckGoSearch,
+      alternateSearch,
       reason: 'Tavily search failed',
     })
   }
+}
+
+
+async function executeCountRecoverySearch({
+  query, requestedCount, maxResults, userId, database, signal, now,
+  tavilySearch, duckDuckGoSearch, alternateSearch, cacheKey, seed,
+}) {
+  const variants = broadenWebSearchQueries(query)
+  let merged = mergeWebSearchResults([], seed?.results || [], MAX_RESULTS, query)
+  const providers = seed?.provider ? [seed.provider] : []
+  const roads = []
+  const add = (label, provider, normalized) => {
+    const before = merged.length
+    merged = mergeWebSearchResults(merged, normalized, MAX_RESULTS, query)
+    if (merged.length > before && provider && !providers.includes(provider)) providers.push(provider)
+    roads.push(`${label}: ${normalized.length} usable result${normalized.length === 1 ? '' : 's'}`)
+  }
+  const enough = () => merged.length >= requestedCount
+
+  const pipedreamTool = findPipedreamSearchTool()
+  if (pipedreamTool) {
+    for (const variant of variants) {
+      if (enough()) break
+      try {
+        const toolInput = makePipedreamSearchInput(pipedreamTool, variant)
+        if (!toolInput) { roads.push('Pipedream search input could not be built'); break }
+        const result = await getTool(pipedreamTool.id).execute({ input: toolInput, userId, database, signal })
+        add(`Pipedream (${variant})`, 'pipedream', normalizeSearchResults(result, 'pipedream', query))
+      } catch (error) {
+        if (signal?.aborted) throw signal.reason || error
+        roads.push(`Pipedream (${variant}): ${error.message}`)
+      }
+    }
+  }
+
+  if (!enough()) {
+    const userCredentials = userId !== 'anonymous' && database?.query
+      ? await getIntegrationCredentials({ userId, providerId: 'tavily_search', database }).catch(() => null)
+      : null
+    const apiKey = userCredentials?.apiKey || process.env.TAVILY_API_KEY
+    if (!apiKey) roads.push('Tavily is not configured')
+    else {
+      for (const variant of variants) {
+        if (enough()) break
+        try {
+          const response = await tavilySearch({ query: variant, maxResults: MAX_RESULTS, signal, apiKey })
+          add(`Tavily (${variant})`, 'tavily', normalizeSearchResults(response, 'tavily', query))
+        } catch (error) {
+          if (signal?.aborted) throw signal.reason || error
+          roads.push(`Tavily (${variant}): ${error.message}`)
+        }
+      }
+    }
+  }
+
+  for (const variant of variants) {
+    if (enough()) break
+    try {
+      const response = await duckDuckGoSearch(variant, { signal })
+      add(`DuckDuckGo (${variant})`, response?.provider || 'duckduckgo',
+        normalizeSearchResults(response, response?.provider || 'duckduckgo', variant))
+    } catch (error) {
+      if (signal?.aborted) throw signal.reason || error
+      roads.push(`DuckDuckGo (${variant}): ${error.message}`)
+    }
+  }
+  for (const variant of variants) {
+    if (enough()) break
+    try {
+      const response = await alternateSearch(variant, {
+        signal, minResults: requestedCount, existingResults: merged,
+      })
+      add(`alternate search (${variant})`, response?.provider || 'alternate',
+        normalizeSearchResults(response, response?.provider || 'alternate', variant))
+    } catch (error) {
+      if (signal?.aborted) throw signal.reason || error
+      roads.push(`alternate search (${variant}): ${error.message}`)
+    }
+  }
+
+  if (!merged.length) {
+    throw new Error(`Live web search failed: ${roads.join('; ')}. No results were invented. Next step: check internet access or configure Tavily.`)
+  }
+  return cacheSearchResult(cacheKey, query, maxResults, providers.join('+') || 'web-search', merged, now, {
+    requestedCount,
+    foundCount: Math.min(merged.length, requestedCount),
+    partial: merged.length < requestedCount,
+    roadsTried: roads,
+  })
 }
 
 async function fallbackToDuckDuckGo({
@@ -190,25 +299,36 @@ async function fallbackToDuckDuckGo({
   now,
   signal,
   duckDuckGoSearch,
+  alternateSearch = searchAlternateWeb,
   reason,
 }) {
-  try {
-    const response = await duckDuckGoSearch(query, { signal })
-    const normalized = normalizeSearchResults(response, 'duckduckgo')
-    if (!normalized.length) throw new Error('No usable results were returned.')
-    return cacheSearchResult(cacheKey, query, maxResults, 'duckduckgo', normalized, now)
-  } catch (error) {
-    if (signal?.aborted) throw signal.reason || error
-    throw new Error(`Live web search failed: ${reason}; DuckDuckGo fallback failed. No results were invented. Next step: check internet access or configure Tavily.`)
+  // A challenged DuckDuckGo is one blocked road: alternate search
+  // (Bing / DuckDuckGo Lite) runs before search is declared failed.
+  const roads = []
+  for (const [label, run, provider] of [
+    ['DuckDuckGo', () => duckDuckGoSearch(query, { signal }), 'duckduckgo'],
+    ['alternate search', () => alternateSearch(query, { signal }), 'alternate'],
+  ]) {
+    try {
+      const response = await run()
+      const normalized = normalizeSearchResults(response, response?.provider || provider, query)
+      if (!normalized.length) throw new Error('No usable results were returned.')
+      return cacheSearchResult(cacheKey, query, maxResults, response?.provider || provider, normalized, now)
+    } catch (error) {
+      if (signal?.aborted) throw signal.reason || error
+      roads.push(`${label}: ${error.message}`)
+    }
   }
+  throw new Error(`Live web search failed: ${reason}; ${roads.join('; ')}. No results were invented. Next step: check internet access or configure Tavily.`)
 }
 
-function cacheSearchResult(cacheKey, query, maxResults, provider, results, now) {
+function cacheSearchResult(cacheKey, query, maxResults, provider, results, now, meta = {}) {
   const result = {
     query,
     provider,
     results: results.slice(0, MAX_RESULTS),
     cached: false,
+    ...meta,
   }
   resultCache.set(cacheKey, { createdAt: now, result })
   if (resultCache.size > MAX_CACHE_ENTRIES) resultCache.delete(resultCache.keys().next().value)
@@ -242,21 +362,22 @@ function makePipedreamSearchInput(tool, query) {
   }
 }
 
-function normalizeSearchResults(response, provider) {
+function normalizeSearchResults(response, provider, query = '') {
   const source = findResultList(response)
   if (!source) return []
-  return source.slice(0, MAX_RESULTS).map((item) => {
+  const normalized = source.slice(0, MAX_RESULTS).map((item) => {
     if (!item || typeof item !== 'object') return null
     const title = typeof item.title === 'string' ? item.title.trim() : typeof item.name === 'string' ? item.name.trim() : ''
     const url = typeof item.url === 'string' ? item.url.trim() : typeof item.link === 'string' ? item.link.trim() : ''
     const snippetValue = item.snippet ?? item.content ?? item.description ?? item.text
     if (!title || !url || typeof snippetValue !== 'string' || !isSafeHttpsUrl(url)) return null
     return {
-      title: redactSensitiveText(title).slice(0, 300),
+      title: redactSensitiveText(title),
       url,
       snippet: redactSensitiveText(snippetValue).slice(0, 2000),
     }
   }).filter(Boolean).map((item) => ({ ...item, provider }))
+  return query ? filterWebSearchResults(normalized, query, MAX_RESULTS) : normalized
 }
 
 function findResultList(value, depth = 0) {
@@ -306,14 +427,23 @@ function isSafeHttpsUrl(value) {
   }
 }
 
-export function renderWebSearchResults(result) {
+export function renderWebSearchResults(result, options = {}) {
   if (!result || !Array.isArray(result.results) || !result.results.length) return null
   const entries = result.results
     .filter((item) => item && typeof item.title === 'string' && typeof item.url === 'string' &&
       isSafeHttpsUrl(item.url) && typeof item.snippet === 'string')
   if (!entries.length) return null
   const heading = result.cached ? 'Cached web search results (less than one minute old):' : 'Web search results:'
+  const partialNote = result.partial && result.requestedCount
+    ? `\n\nOnly ${entries.length} of the ${result.requestedCount} requested results could be verified after broadening the query and trying other engines, so this is partial — no results were invented to fill the count.`
+    : ''
+  if (options.titlesOnly || (options.exactTitles && !options.includeUrls)) {
+    return `${entries.map((item, i) => `${i + 1}. ${item.title}`).join('\n')}${partialNote}`
+  }
+  if (options.includeUrls || options.exactTitles) {
+    return `${entries.map((item, i) => `${i + 1}. ${item.title} — ${item.url}${options.includeSnippets && item.snippet ? `\n   ${item.snippet.replace(/\s+/g, ' ').trim()}` : ''}`).join('\n')}${partialNote}`
+  }
   return `${heading}\n\n${entries.map((item) =>
     `- [${item.title.replace(/[\[\]]/g, '\\$&')}](${item.url.replace(/[()\\]/g, '\\$&')})\n  ${item.snippet.replace(/\s+/g, ' ').trim()}`,
-  ).join('\n\n')}`
+  ).join('\n\n')}${partialNote}`
 }

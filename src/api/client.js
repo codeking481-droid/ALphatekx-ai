@@ -226,6 +226,9 @@ async function request(path, options = {}) {
         retryAfterSeconds: Number.isFinite(data.retryAfterSeconds) ? data.retryAfterSeconds : null,
         retryAt: typeof data.retryAt === 'string' ? data.retryAt : null,
         requestId: typeof data.requestId === 'string' ? data.requestId : null,
+        approvalStatus: typeof data.approvalStatus === 'string' ? data.approvalStatus : null,
+        canReissue: data.canReissue === true,
+        approval: data.approval && typeof data.approval === 'object' ? data.approval : null,
       },
     )
   }
@@ -565,6 +568,7 @@ export const api = {
       method: 'POST',
       body: { decision },
     }),
+    removeApproval: (id) => request(`/api/skills/approvals/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   },
   plugins: {
     list: () => request('/api/plugins'),
@@ -600,7 +604,10 @@ export const api = {
     remove: (id) => request(`/api/automations/${encodeURIComponent(id)}`, { method: 'DELETE' }),
     run: (id) => request(`/api/automations/${encodeURIComponent(id)}/run`, { method: 'POST' }),
     runs: (id) => request(`/api/automations/${encodeURIComponent(id)}/runs`),
+    controlRoom: () => request('/api/automations/control-room'),
+    fromChat: (body) => request('/api/automations/from-chat', { method: 'POST', body }),
   },
+  portfolio: () => request('/api/portfolio'),
   workflows: {
     list: () => request('/api/workflows'),
     compile: (body) => request('/api/workflows/compile', { method: 'POST', body }),

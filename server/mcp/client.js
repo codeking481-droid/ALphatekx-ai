@@ -428,6 +428,8 @@ export function normalizeMcpTool(tool) {
     description: tool.description || `MCP tool ${tool.name}`,
     inputSchema: tool.inputSchema,
     requiresApproval: mcpToolRequiresApproval(tool.name, tool.description, tool.annotations),
+    ...(tool.annotations && typeof tool.annotations==='object' && !Array.isArray(tool.annotations) ? {annotations: tool.annotations}:{}),
+    ...(tool._meta && typeof tool._meta==='object' && !Array.isArray(tool._meta) ? {_meta: tool._meta}:{}),
   }
 }
 

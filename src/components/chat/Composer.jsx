@@ -199,8 +199,8 @@ export default function Composer({
     <div>
       <div
         className={cn(
-          "biz-composer rounded-[34px] px-2.5 py-2 transition-colors md:rounded-[30px] md:px-3 md:pb-3 md:pt-3",
-          "focus-within:border-primary/45",
+          "biz-composer rounded-[28px] px-2.5 py-2 transition-[border-color,box-shadow] md:rounded-[26px] md:px-3.5 md:pb-2.5 md:pt-2.5",
+          "focus-within:border-primary/40 focus-within:shadow-[0_24px_48px_-28px_rgb(0_0_0/0.9),0_0_0_3px_hsl(var(--primary)/0.10)]",
           listening && "border-primary/40"
         )}
       >
@@ -309,7 +309,7 @@ export default function Composer({
             onChange={handleInput}
             onKeyDown={handleKeyDown}
             placeholder="Ask Biz anything..."
-            className="max-h-[84px] min-h-11 min-w-0 flex-1 resize-none overflow-y-auto bg-transparent px-0.5 py-1 text-[16px] leading-[1.5] text-foreground placeholder:text-muted-foreground focus:outline-none md:min-h-12 md:max-h-[220px]"
+            className="max-h-[84px] min-h-11 min-w-0 flex-1 resize-none overflow-y-auto bg-transparent px-1 py-[9px] text-[16px] leading-[1.45] tracking-[-0.01em] text-foreground placeholder:text-muted-foreground/80 focus:outline-none md:min-h-11 md:max-h-[220px] md:py-2"
           />
           <button
             type="button"
@@ -335,13 +335,13 @@ export default function Composer({
             aria-label="Send message"
             title="Send"
             className={cn(
-              "flex h-12 w-12 min-[420px]:h-[52px] min-[420px]:w-[52px] shrink-0 items-center justify-center rounded-full bg-primary text-[#04120b] shadow-[0_10px_28px_-10px_hsl(var(--primary)/0.9)] transition-all hover:brightness-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-45 md:ml-auto md:h-11 md:w-11"
+              "flex h-[46px] w-[46px] min-[420px]:h-12 min-[420px]:w-12 shrink-0 items-center justify-center rounded-full bg-primary text-[#04120b] shadow-[0_10px_28px_-10px_hsl(var(--primary)/0.9)] transition-all hover:brightness-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-45 md:ml-auto md:h-11 md:w-11"
             )}
           >
             {sending ? (
               <Loader2 className="h-5 w-5 animate-spin" strokeWidth={2.2} aria-hidden="true" />
             ) : (
-              <Send className="h-6 w-6 -translate-x-[1px] translate-y-[1px] md:h-5 md:w-5" strokeWidth={2.1} fill="currentColor" aria-hidden="true" />
+              <Send className="h-[22px] w-[22px] -translate-x-[1px] translate-y-[1px] md:h-5 md:w-5" strokeWidth={2.1} fill="currentColor" aria-hidden="true" />
             )}
           </button>
         </div>
@@ -383,7 +383,7 @@ export default function Composer({
                 aria-pressed={computerMode === "laptop"}
                 title="Use my paired laptop"
                 className={cn(
-                  "inline-flex h-8 shrink-0 items-center gap-1 whitespace-nowrap rounded-full px-2 text-[10px] font-medium transition-colors",
+                  "inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full px-2.5 text-[11.5px] font-medium tracking-[-0.01em] transition-colors",
                   computerMode === "laptop" ? "bg-primary/[0.12] text-primary" : "text-muted-foreground hover:text-foreground"
                 )}
               >
@@ -395,7 +395,7 @@ export default function Composer({
                 aria-pressed={computerMode === "biz"}
                 title="Use Biz's isolated browser"
                 className={cn(
-                  "inline-flex h-8 shrink-0 items-center gap-1 whitespace-nowrap rounded-full px-2 text-[10px] font-medium transition-colors",
+                  "inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full px-2.5 text-[11.5px] font-medium tracking-[-0.01em] transition-colors",
                   computerMode === "biz" ? "bg-primary/[0.12] text-primary" : "text-muted-foreground hover:text-foreground"
                 )}
               >

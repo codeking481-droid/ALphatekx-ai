@@ -67,7 +67,7 @@ export function extractClaims(text, { includeNumeric = true, includeDates = true
     const isDraft = /\bdraft\b/i.test(sentence)
     if ((action || done) && !negated) {
       claims.push({
-        type: isDraft ? 'draft' : ARTIFACT_RE.test(sentence) && action ? 'artifact' : 'completion',
+        type: isDraft ? 'draft' : ARTIFACT_RE.test(sentence) && action && /\b(?:i|we|biz)\s+(?:have\s+|has\s+)?(?:created|generated|built|exported|recorded|downloaded|wrote|delivered|uploaded|shared)\b|\b(?:created|generated|built|exported|recorded|downloaded|wrote)\s+(?:the|a|an|your)\b[^.]{0,40}\b(?:file|image|video|audio|document|pdf|spreadsheet|presentation|artifact|recording|song|picture|photo)\b/i.test(sentence) ? 'artifact' : 'completion',
         verb: action ? action[1].toLowerCase() : 'done',
         text: sentence,
       })

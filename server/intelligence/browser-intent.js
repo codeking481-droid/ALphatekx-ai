@@ -10,87 +10,11 @@
 // Nigerian phrasing ("abeg", "make you", "I wan see… for youtube") is
 // first-class. Local/laptop actions are the only exclusion.
 
-export const KNOWN_SITES = new Map(Object.entries({
-  youtube: 'https://www.youtube.com/',
-  'you tube': 'https://www.youtube.com/',
-  google: 'https://www.google.com/',
-  wikipedia: 'https://en.wikipedia.org/',
-  wiki: 'https://en.wikipedia.org/',
-  github: 'https://github.com/',
-  amazon: 'https://www.amazon.com/',
-  ebay: 'https://www.ebay.com/',
-  jumia: 'https://www.jumia.com.ng/',
-  konga: 'https://www.konga.com/',
-  twitter: 'https://x.com/',
-  x: 'https://x.com/',
-  instagram: 'https://www.instagram.com/',
-  facebook: 'https://www.facebook.com/',
-  tiktok: 'https://www.tiktok.com/',
-  linkedin: 'https://www.linkedin.com/',
-  reddit: 'https://www.reddit.com/',
-  stackoverflow: 'https://stackoverflow.com/',
-  'stack overflow': 'https://stackoverflow.com/',
-  mdn: 'https://developer.mozilla.org/',
-  npm: 'https://www.npmjs.com/',
-  pypi: 'https://pypi.org/',
-  booking: 'https://www.booking.com/',
-  airbnb: 'https://www.airbnb.com/',
-  netflix: 'https://www.netflix.com/',
-  spotify: 'https://www.spotify.com/',
-  twitch: 'https://www.twitch.tv/',
-  pinterest: 'https://www.pinterest.com/',
-  quora: 'https://www.quora.com/',
-  medium: 'https://medium.com/',
-  bbc: 'https://www.bbc.com/',
-  cnn: 'https://www.cnn.com/',
-  aljazeera: 'https://www.aljazeera.com/',
-  'al jazeera': 'https://www.aljazeera.com/',
-  punch: 'https://punchng.com/',
-  vanguard: 'https://www.vanguardngr.com/',
-  chatgpt: 'https://chatgpt.com/',
-  openai: 'https://openai.com/',
-  claude: 'https://claude.ai/',
-  anthropic: 'https://www.anthropic.com/',
-  gemini: 'https://gemini.google.com/',
-  duckduckgo: 'https://duckduckgo.com/',
-  bing: 'https://www.bing.com/',
-  yahoo: 'https://www.yahoo.com/',
-  gmail: 'https://mail.google.com/',
-  'whatsapp web': 'https://web.whatsapp.com/',
-  whatsapp: 'https://web.whatsapp.com/',
-  producthunt: 'https://www.producthunt.com/',
-  'product hunt': 'https://www.producthunt.com/',
-  hackernews: 'https://news.ycombinator.com/',
-  'hacker news': 'https://news.ycombinator.com/',
-  coursera: 'https://www.coursera.org/',
-  udemy: 'https://www.udemy.com/',
-  khanacademy: 'https://www.khanacademy.org/',
-  'khan academy': 'https://www.khanacademy.org/',
-  canva: 'https://www.canva.com/',
-  figma: 'https://www.figma.com/',
-  notion: 'https://www.notion.so/',
-  vercel: 'https://vercel.com/',
-  netlify: 'https://www.netlify.com/',
-  cloudflare: 'https://www.cloudflare.com/',
-  oracle: 'https://www.oracle.com/',
-  microsoft: 'https://www.microsoft.com/',
-  apple: 'https://www.apple.com/',
-  samsung: 'https://www.samsung.com/',
-  aliexpress: 'https://www.aliexpress.com/',
-  temu: 'https://www.temu.com/',
-  shein: 'https://www.shein.com/',
-  hotels: 'https://www.hotels.com/',
-  expedia: 'https://www.expedia.com/',
-  tripadvisor: 'https://www.tripadvisor.com/',
-  indeed: 'https://www.indeed.com/',
-  glassdoor: 'https://www.glassdoor.com/',
-  fiverr: 'https://www.fiverr.com/',
-  upwork: 'https://www.upwork.com/',
-  paystack: 'https://paystack.com/',
-  flutterwave: 'https://flutterwave.com/',
-  testdriller: 'https://www.testdriller.com/',
-  myschool: 'https://myschool.ng/',
-}))
+import { splitInstructionClause } from '../computer/query-clause.js'
+import { KNOWN_SITES, resolveKnownSiteUrl } from '../computer/site-resolution.js'
+import { requestedFieldPhrase } from '../computer/browser-report.js'
+
+export { KNOWN_SITES }
 
 const SITE_NAMES = [...KNOWN_SITES.keys()].sort((a, b) => b.length - a.length)
 const SITE_PATTERN = SITE_NAMES.map((name) => name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')
@@ -99,6 +23,17 @@ const SITE_PATTERN = SITE_NAMES.map((name) => name.replace(/[.*+?^${}()|[\]\\]/g
 function stripFillers(message) {
   return String(message || '')
     .trim()
+    // Exam/task labels and Biz Computer mode wrappers are routing
+    // instructions, never part of the site/query.
+    .replace(/^(?:biz\s+hard\s+exam\s+)?(?:exam\s+)?task\s+\d+\s*[:.)\-]\s*/i, '')
+    .replace(/^with\s+biz\s+computer\s+selected\s*,?\s*/i, '')
+    // Browser-mode wrappers are routing instructions, not part of the
+    // site/query: "Use your browser only. Search YouTube for X. Tell
+    // me titles." must parse exactly like the bare search sentence.
+    // Signed-in sentence-form prompts leaked to the planner (whole
+    // instruction searched) while the bare guest form parsed clean.
+    .replace(/^(?:(?:bro|biz|please|abeg)[,.]?\s+)?(?:(?:use|using)\s+(?:your|biz(?:'s)?|the)\s+browser(?:\s+only)?|(?:use|using)\s+biz\s+computer(?:\s+only)?|browser\s+only|in\s+(?:your|biz(?:'s)?|the)\s+browser|in\s+biz\s+computer|with\s+(?:your|biz(?:'s)?|the)\s+browser|with\s+biz\s+computer)\b\s*(?:to\s+)?[.,:]?\s*/i, '')
+    .replace(/^(?:show\s+me\s+(?:each\s+page\s+)?in\s+(?:your|the)\s+browser\b\s*[.,:]?\s*)/i, '')
     .replace(/^(?:bro[,.]?\s+|abeg[,.]?\s+|please[,.]?\s+|pls[,.]?\s+|kindly\s+|hey\s+biz[,.]?\s+|biz[,.]?\s+)+/i, '')
     .replace(/\s+(?:abeg|please|pls|bro)\s*[.!?]*$/i, '')
     .replace(/^(?:can|could|would)\s+you\s+/i, '')
@@ -116,12 +51,41 @@ function cleanQuery(value) {
     .slice(0, 300)
 }
 
+// Query extraction fountain: instruction clauses are not search terms.
+// "search Array.prototype.map and quote syntax" must search only the
+// dotted term; "search volcanoes and tell me titles, do not open a
+// video" must not search the reporting/scope instructions either.
+// Only split before an instruction verb, so real queries containing
+// "and" ("rock and roll", "fish and chips") survive whole.
+export function splitQueryClause(value) {
+  return splitInstructionClause(value, cleanQuery)
+}
+export function stripInstructionClauses(value) {
+  return splitQueryClause(value).query
+}
+function webSearchGoal(query, original = '') {
+  const output = String(original || '')
+  const wantsUrls = /\b(?:urls?|links?)\b/i.test(output)
+  const exact = /\bexact\s+titles?\b/i.test(output)
+  const count = /\b(?:first|top)\s+(\d{1,2}|one|two|three|four|five|six|seven|eight|nine|ten)\b/i.exec(output)?.[0] || ''
+  if (exact || wantsUrls || count) {
+    return `search the web for ${query}; list ${exact ? 'exact titles' : 'result titles'}${count ? ` ${count}` : ''}${wantsUrls ? ' with URLs displayed as text' : ''}`
+  }
+  return `search the web for ${query} and report the result titles visible on the search page; titles only unless more was asked`
+}
+
+function cleanGoal(value) {
+  // Goals are instructions, not search queries: cleanQuery's 300-char
+  // query cap truncated "any usability issues, and the final URL"
+  // to "any usabili" and dropped the story/usability fields.
+  return String(value || '').replace(/\s+/g, ' ').trim().slice(0, 2000)
+}
 function siteIntent(siteName, goal) {
   const url = KNOWN_SITES.get(siteName.toLowerCase())
   if (!url) return null
-  const cleanGoal = goal ? cleanQuery(goal) : ''
-  return cleanGoal
-    ? { action: 'task', topic: siteName.toLowerCase(), url, goal: cleanGoal.slice(0, 500) }
+  const goalText = goal ? cleanGoal(goal) : ''
+  return goalText
+    ? { action: 'task', topic: siteName.toLowerCase(), url, goal: goalText }
     : { action: 'open', topic: siteName.toLowerCase(), url }
 }
 
@@ -161,7 +125,7 @@ export function parseBrowserOnlyMultiStep(message) {
   if (!raw || LOCAL_ONLY.test(raw) || NOT_BROWSER.test(raw)) return null
   const explicit = BROWSER_ONLY.test(raw)
   const legPattern = new RegExp(
-    `\\b(?:start(?:ing)?\\s+(?:on|at|with)|open|go\\s+to|visit|browse|check(?:\\s+out)?|then\\s+(?:open|go\\s+to|visit|check))\\s+(?:the\\s+)?(${SITE_PATTERN})\\b`,
+    `\\b(?:start(?:ing)?\\s+(?:on|at|with)|open|go\\s+to|visit|browse|check(?:\\s+out)?|then\\s+(?:open|go\\s+to|visit|check)|search)\\s+(?:the\\s+)?(${SITE_PATTERN})\\b`,
     'gi',
   )
   const legs = [...raw.matchAll(legPattern)]
@@ -177,8 +141,16 @@ export function parseBrowserOnlyMultiStep(message) {
       .replace(/[\s.;,]+$/g, '')
       .trim()
     if (segment.length < 12) segment = `open ${site} and report what you find`
+    // Normalise a search leg to the same clean goal the single-site
+    // road builds, so sentence-form legs ("Open YouTube. Search X.
+    // Tell me titles. Do not open a video.") never hand the whole
+    // instruction to the search box. Price legs keep their wording.
+    const searchLeg = new RegExp(`\\bsearch\\s+(?:(?:the\\s+)?(?:${SITE_PATTERN})\\s+)?(?:for\\s+)?(.+)$`, 'i').exec(segment)
+    const normalized = searchLeg && !/\b(?:price|compare|cheapest)\b/i.test(segment)
+      ? searchGoal(site, searchLeg[1])
+      : segment
     const goal = [
-      segment.slice(0, 300),
+      normalized.slice(0, 300),
       ...(/(?:most\s+viewed|most\s+popular|top\s+video)/i.test(segment)
         ? ['FIRST read and remember the subscriber count on the channel home page, THEN open the channel Videos tab sorted by Popular: click Videos, then click the Popular sort chip and verify it is selected (or navigate to the channel videos URL with ?view=0&sort=p&flow=grid). Read the first video title and its view count as the most viewed; only if Popular sorting truly cannot be verified, say so plainly and name the featured video instead.']
         : []),
@@ -201,54 +173,317 @@ export function parseBrowserOnlyMultiStep(message) {
 
 const SHOPPING_SITES = ['jumia','konga','amazon','ebay','aliexpress','temu','shein']
 function priceCompareIntent(text) {
-  if (!/\b(?:compare|comparison|cheapest|best price|price of|prices? (?:on|for|at)|how much)\b/i.test(text)) return null
   const named = SHOPPING_SITES.filter((site)=>new RegExp(`\\b${site}\\b`,'i').test(text))
   const twoSites = /\b(?:two|2|different|multiple|both)\b[^.]{0,40}\b(?:shopping\s+)?(?:sites?|stores?|shops?)\b/i.test(text) || named.length>=2
   if (!twoSites) return null
-  let product = ''
-  let m = /price of (?:the same |a |an |the )?(.+?)(?: on | at | in | across | between |\.|,| do not| don't|$)/i.exec(text)
-    || /compare (?:the price of )?(?:the same |a |an |the )?(.+?)(?: on | at | in | across | between |\.|,| do not| don't|$)/i.exec(text)
+  // Two named shops + a product is a price task in ANY phrasing —
+  // "search Jumia Nigeria and Konga for X" carries no compare/price
+  // verb, yet dropping Konga and searching the whole instruction on
+  // Jumia was the live failure. Product identity only, never the
+  // instruction, shop names, or report-field list.
+  if (!/\b(?:compare|comparison|cheapest|best price|price|prices|cost|how much|vs\.?|versus|search|find|check|listing|seller|availability)\b/i.test(text)) return null
+  const shopAlt = SHOPPING_SITES.join('|')
+  let m = new RegExp(`\\b(?:search|check|look|find|compare)\\s+(?:on\\s+|in\\s+|at\\s+)?(?:the\\s+)?(?:${shopAlt})(?:\\s+(?:nigeria|ng))?(?:\\s+and\\s+(?:the\\s+)?(?:${shopAlt})(?:\\s+(?:nigeria|ng))?)?\\s+for\\s+(.+?)(?=\\.|\\bdo not\\b|\\bdon't\\b|$)`, 'i').exec(text)
+    || /price of (?:the same |a |an |the )?(.+?)(?: on | at | in | across | between |\.|,| do not| don't|$)/i.exec(text)
+    || /compare (?:the )?(?:price of |prices? (?:of|for) )?(?:the same |a |an |the )?(.+?)(?: on | at | in | across | between |\.|,| do not| don't|$)/i.exec(text)
+    || new RegExp(`(?:check|find|show me|get)?\\s*(?:the )?(.+?)\\s+(?:price|prices|cost)\\s+(?:on|at|in)?\\s*(?:${shopAlt})\\b`, 'i').exec(text)
+    || new RegExp(`how much (?:is|are|does) (?:the |a |an )?(.+?) (?:cost )?(?:on|at|in) (?:${shopAlt})\\b`, 'i').exec(text)
     || /cheapest (.+?)(?: on | at | in |\.|,|$)/i.exec(text)
-  product = cleanQuery(m?.[1]||'').replace(/\s+on\s+(?:two|2|different).*$/i,'')
+    || new RegExp(`\\bsearch\\s+(?:for\\s+)?(.+?)\\s+(?:on|at|in)\\s+(?:the\\s+)?(?:${shopAlt})\\b`, 'i').exec(text)
+  let product = stripInstructionClauses(m?.[1]||'')
+    .replace(new RegExp(`\\b(?:${shopAlt})\\b(?:\\s+(?:nigeria|ng))?`, 'gi'), ' ')
+    .replace(/\s+on\s+(?:two|2|different).*$/i,'')
+    .replace(/\s+(?:price|prices|cost)\b.*$/i,'')
+    .replace(/^(?:the\s+same|same)\s+/i,'')
+    .replace(/\s+(?:listings?|products?|results?|items?|options?|deals?|offers?)$/i,'')
+    .replace(/\s+/g,' ').trim()
   if (!product || /^(?:it|this|that|them)$/i.test(product)) return null
+  if (product.split(/\s+/).length > 10) return null
   const sites = (named.length>=2 ? named.slice(0,2) : ['jumia','konga'])
+  const fields = requestedFieldPhrase(text).split(', ').filter((f)=>f!=='cheaper verdict').join(', ')
   const steps = sites.map((site)=>({
     topic: site, url: KNOWN_SITES.get(site),
-    goal: `search for ${product}, report the first matching product title and its visible price exactly as shown; do not buy anything, do not add anything to a cart, do not check out; if a bot check or CAPTCHA appears, stop and ask the owner to take over — never guess a price`,
+    goal: `search for ${product}, report ${fields || 'listing title, price, seller, availability, URL'} for the first matching genuine listing exactly as shown; say explicitly if no genuine matching listing is shown instead of substituting another model; do not buy anything, do not add anything to a cart, do not check out; if a bot check or CAPTCHA appears, stop and ask the owner to take over — never guess a price`,
   }))
   return { action:'task', topic:sites[0], url:KNOWN_SITES.get(sites[0]),
-    goal:`Compare the price of ${product} on ${sites.join(' and ')} in order, showing each page live. Report only prices visible on the pages; never guess a price. Do not buy anything or add anything to a cart.`,
+    goal:`Compare the price of ${product} on ${sites.join(' and ')} in order, showing each page live. Report ${fields || 'listing title, price, seller, availability, URL'} per site and which is cheaper and by how much. Report only prices visible on the pages; never guess a price. Do not buy anything or add anything to a cart.`,
     steps, priceCompare:true, product }
 }
 function searchGoal(site, query, extra='') {
-  const q = cleanQuery(query)
-  const tail = cleanQuery(extra)
+  const split = splitQueryClause(query)
+  let q = split.query
+  const tail = cleanQuery([split.clause, extra].filter(Boolean).join(', '))
   if (site==='mdn' || /docs?|documentation/i.test(tail)) {
-    return `search for ${q}, open the matching documentation page, and quote the Syntax section exactly as shown${tail?`; ${tail}`:''}`
+    // A dotted API name is the whole term, never a domain or sentence.
+    const dotted = /\b[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)+(?:\(\))?/.exec(q)?.[0]
+    if (dotted) q = dotted.replace(/\(\)$/,'')
+    else q = q.replace(/\s+(?:syntax|documentation|docs?)$/i,'')
+    const fields = requestedFieldPhrase(`${query} ${extra}`)
+    return `search for ${q}, open the matching documentation page, and report ${fields || 'syntax'} exactly as shown on the opened page; say if any field is not shown`
   }
   if (site==='youtube') {
-    const wantsOpen = /\b(?:open|channel|subscriber|most viewed|popular|latest videos?|play|watch)\b/i.test(`${q} ${tail}`)
+    const positiveTail = tail.replace(/\b(?:do\s+not|don't|never|no)\s+(?:open|play|watch)[^,;]*/gi,' ')
+    const searchOnly = /\b(?:search(?:\s+results)?\s+only|results?\s+only|do\s+not\s+(?:open|play)|don't\s+(?:open|play)|titles?\s+(?:visible|on\s+the\s+results))\b/i.test(tail)
+    const wantsOpen = !searchOnly && /\b(?:open\s+(?:the\s+)?(?:channel|result|video)|channel|subscriber|most viewed|popular|latest videos?|play|watch)\b/i.test(`${q} ${positiveTail}`)
     return wantsOpen
-      ? `search for ${q}${tail?` ${tail}`:''}, open the most relevant channel/result, and report only what is visible on the opened page`
+      ? `search for ${q}, open the most relevant channel/result, and report only what is visible on the opened page${tail?`; ${tail}`:''}`
       : `search for ${q} and report the channel and video titles visible on the results page; do not open or play any video or channel — search results only`
   }
-  return `search for ${q}${tail?` ${tail}`:''}, open the most relevant result, and report what you find`
+  return `search for ${q}, open the most relevant result, and report what you find${tail?`; ${tail}`:''}`
+}
+
+// Single-site multi-action navigation (Hard Exam Task 9): "Open BBC,
+// dismiss any banner, scroll, click World, report top story…" stopped
+// on the homepage because no search pattern matched and the model
+// planner owned it. Two or more ordered navigation/report actions on
+// one site is always one deterministic navigation step in the shared
+// guest/signed-in engine — never planner, skill, or provider owned.
+export function parseSiteNavigationRequest(message) {
+  const text = stripFillers(message)
+  const actionHits = [
+    /\b(?:dismiss|close|reject|decline)\b[^.;]{0,60}\b(?:banner|popup|pop-up|cookie|consent)\b|\b(?:banner|popup|pop-up|cookie|consent)\b[^.;]{0,60}\b(?:dismiss|close|reject|decline|recover)\b/i,
+    /\bscroll\s+(?:down|up|to)\b/i,
+    /\b(?:click|tap|open|go\s+to|visit|select)\s+(?:the\s+)?[A-Z][A-Za-z&'-]{1,30}(?:\s+(?:section|link|tab|category|page))?\b/,
+    /\b(?:top|first|main|latest|lead(?:ing)?)\s+(?:story|headline|article|news)\b/i,
+    /\b(?:report|tell\s+me|state)\b[^.;]{0,120}\b(?:banner|action|section|story|headline|usable|final\s+page|page\s+title)\b/i,
+  ].filter((pattern) => pattern.test(text)).length
+  if (actionHits < 2) return null
+  // Multi-site legs keep the proven multi-step road (guest checkpoint).
+  const legPattern = new RegExp(
+    `\\b(?:start(?:ing)?\\s+(?:on|at|with)|open|go\\s+to|visit|browse|then\\s+(?:open|go\\s+to|visit))\\s+(?:the\\s+)?(${SITE_PATTERN})\\b`, 'gi',
+  )
+  const legSites = new Set([...text.matchAll(legPattern)].map((m) => m[1].toLowerCase()))
+  if (legSites.size > 1) return null
+  const siteMatch = new RegExp(
+    `\\b(?:open|go\\s+to|visit|browse|check(?:\\s+out)?|enter|load|start(?:ing)?\\s+(?:on|at|with))\\s+(?:the\\s+)?(${SITE_PATTERN})\\b`, 'i',
+  ).exec(text)
+  const urlMatch = /\bhttps?:\/\/[^\s,;]+/i.exec(text)?.[0]?.replace(/[.!?]+$/, '')
+  const domainMatch = !siteMatch && !urlMatch
+    ? /\b(?:open|go\s+to|visit|browse|enter|load)\s+(?:the\s+)?([a-z0-9-]+(?:\.[a-z0-9-]+)+(?:\/[^\s,;]*)?)/i.exec(text)?.[1]
+    : null
+  // Unknown site NAME ("Open The Guardian international, recover…"
+  // before Guardian was known; any "Open <Name>, dismiss/scroll/
+  // click/report…" today): the name phrase up to the first action
+  // clause is the topic. Resolution (known-site, search, alternate
+  // search, verified direct domain) happens in the browser tool —
+  // a challenged search must never dead-end a navigation task.
+  const nameMatch = !siteMatch && !urlMatch && !domainMatch
+    ? /^(?:open|go\s+to|visit|browse|check(?:\s+out)?|enter|load|start(?:ing)?\s+(?:on|at|with))\s+(?:the\s+)?([A-Za-z0-9][A-Za-z0-9 &'’-]{1,60}?)(?=\s*(?:,|;|\.| and\s+(?:then\s+)?(?:dismiss|close|reject|recover|scroll|click|open|report|tell)| then\s+(?:dismiss|scroll|click|open|report)|\s+(?:dismiss|close|reject|decline|recover|scroll|click|report)\b))/i.exec(text)
+    : null
+  const nameTopic = nameMatch && !/\b(?:browser|page|website|site|link|file|app|video|channel)\b/i.test(nameMatch[1])
+    ? cleanQuery(nameMatch[1]).toLowerCase()
+    : null
+  const topic = siteMatch?.[1]?.toLowerCase() || nameTopic ||
+    (urlMatch || domainMatch ? new URL(urlMatch || `https://${domainMatch}`).hostname.replace(/^www\./, '') : null)
+  const url = siteMatch
+    ? (resolveKnownSiteUrl(topic) || KNOWN_SITES.get(topic))
+    : (urlMatch || (domainMatch ? `https://${domainMatch}` : resolveKnownSiteUrl(topic)))
+  if (!topic) return null
+  let finalTopic = topic; let finalUrl = url
+  if (/guardian/i.test(topic) && /\binternational\b/i.test(text)) {
+    finalTopic = 'guardian international'; finalUrl = 'https://www.theguardian.com/international'
+  }
+  const goal = cleanGoal(text)
+  return {
+    action: 'task', topic: finalTopic, ...(finalUrl ? { url: finalUrl } : {}), goal,
+    steps: [{ topic: finalTopic, ...(finalUrl ? { url: finalUrl } : {}), goal }],
+    siteNavigation: true,
+  }
+}
+
+// Explicit-computer foundation: naming Biz Computer / your browser is
+// a routing contract, not a hint for the model. Signed-in failures:
+// "Using Biz Computer, go to MrBeast YouTube channel report…" fell to
+// motion-graphics and hallucinated Markiplier; "Using Biz Computer
+// search web deep sea volcanoes titles only" claimed browser was not
+// enabled. Any explicit marker + browse/search/open/go/check action
+// is deterministic browser work before skills/model/MCP, with the
+// exact entity/query preserved and visible-evidence-only reporting.
+export function parseExplicitComputerBrowserRequest(message) {
+  if (typeof message !== 'string') return null
+  const raw = message.trim()
+  const marker = /\b(?:using|use|with|in|via|through|on)?\s*(?:biz\s+computer|your\s+browser|the\s+browser|biz\s+browser|browser\s+only)\b/i
+  if (!marker.test(raw) || LOCAL_ONLY.test(raw)) return null
+  let text = raw
+    .replace(/^(?:bro|please|abeg)[,.]?\s+/i, '')
+    .replace(/^biz[,.]\s+/i, '')
+    .replace(/\b(?:using|use|with|in|via|through|on)\s+(?:biz\s+computer|your\s+browser|the\s+browser|biz\s+browser)(?:\s+only)?\b\s*[:.,-]?\s*(?:to\s+)?/gi, '')
+    .replace(/^(?:biz\s+computer|your\s+browser|the\s+browser|biz\s+browser|browser\s+only)\b\s*[:.,-]?\s*(?:to\s+)?/i, '')
+    .replace(/\s+/g, ' ').trim()
+  if (!/\b(?:go\s+to|open|search|browse|visit|check|find|look\s+(?:up|for|at)|enter|load|show\s+me)\b/i.test(text)) return null
+  const evidence = 'Visible evidence only; never substitute/invent another channel, title, count or fact'
+  const siteMatch = new RegExp(`\\b(${SITE_PATTERN})\\b`, 'i').exec(text)
+  const site = siteMatch?.[1]?.toLowerCase() || null
+
+  // "search (the) web/internet/online (for) <query> …"
+  let match = /\bsearch\s+(?:the\s+)?(?:web|internet|online)\s+(?:for\s+)?(.+)$/i.exec(text)
+  if (match && !site) {
+    const query = stripInstructionClauses(match[1])
+      .replace(/\s+(?:titles?\s+only|results?\s+only)$/i, '').trim()
+    if (query) return {
+      action: 'task', topic: 'web', explicitComputer: true,
+      url: `https://www.bing.com/search?q=${encodeURIComponent(query)}`,
+      goal: `${webSearchGoal(query, text)}. ${evidence}`,
+    }
+  }
+
+  if (site) {
+    // "<verb> <entity> <site> channel/profile/page …" and
+    // "<verb> the <entity> channel on <site> …": entity is the query.
+    match = new RegExp(
+      `^(?:go\\s+to|open|visit|check|show\\s+me|find|search(?:\\s+for)?)\\s+(?:the\\s+)?(.+?)\\s+(?:on\\s+)?(?:the\\s+)?${site}\\b\\s*(?:channel|profile|page|account)?\\b(.*)$`, 'i',
+    ).exec(text)
+    if (match && !/^(?:search|open|go)$/i.test(match[1].trim())) {
+      const entity = cleanQuery(match[1]).replace(/\s+(?:channel|profile|page)$/i, '')
+      const extra = cleanQuery(match[2])
+      if (entity && entity.toLowerCase() !== site) {
+        const openExtra = /\b(?:channel|profile|account)\b/i.test(text) ? `channel ${extra}` : extra
+        return { ...siteIntent(site, `${searchGoal(site, entity, openExtra)}; ${evidence}`), explicitComputer: true }
+      }
+    }
+    match = new RegExp(`^(?:go\\s+to|open|visit|check)\\s+(?:the\\s+)?${site}\\b\\s+(.+?)\\s+(?:channel|profile|page|account)\\b(.*)$`, 'i').exec(text)
+    if (match) {
+      const entity = cleanQuery(match[1]); const extra = cleanQuery(match[2])
+      if (entity) return { ...siteIntent(site, `${searchGoal(site, entity, `channel ${extra}`)}; ${evidence}`), explicitComputer: true }
+    }
+    match = new RegExp(`\\bsearch\\s+(?:(?:the\\s+)?${site}\\b\\s+)?(?:for\\s+)?(.+)$`, 'i').exec(text)
+    if (match) {
+      const query = cleanQuery(match[1])
+      if (query) return { ...siteIntent(site, `${searchGoal(site, query)}; ${evidence}`), explicitComputer: true }
+    }
+    // General explicit site task: preserve the whole instruction as
+    // the goal on that site (deterministic step parser extracts any
+    // "search for …" term); never drop to planner/skills.
+    return {
+      action: 'task', topic: site, url: KNOWN_SITES.get(site), explicitComputer: true,
+      goal: `${cleanGoal(text)}; ${evidence}`,
+    }
+  }
+
+  // Explicit computer + generic search/open with no known site:
+  // web-search the extracted query, titles/evidence only.
+  match = /\b(?:search|find|look\s+(?:up|for))\s+(?:for\s+)?(.+)$/i.exec(text)
+  const openMatch = match ? null : /\b(?:go\s+to|open|visit|check)\s+(?:the\s+)?(.+)$/i.exec(text)
+  if (openMatch) {
+    const target = stripInstructionClauses(openMatch[1]).trim()
+    const domain = /^(?:https:\/\/)?((?:www\.)?[a-z0-9-]+(?:\.[a-z0-9-]+)+(?:\/[^\s]*)?)$/i.exec(target)?.[1]
+    if (domain) return {
+      action: 'task', topic: domain.split('/')[0].replace(/^www\./i, '').toLowerCase(),
+      url: `https://${domain}`, explicitComputer: true,
+      goal: `${cleanGoal(text)}; ${evidence}`,
+    }
+  }
+  match = match || openMatch
+  if (match) {
+    const query = stripInstructionClauses(match[1])
+      .replace(/\s+(?:titles?\s+only|results?\s+only)$/i, '').trim()
+    if (query && !/^(?:browser|computer|page|website|site)$/i.test(query)) return {
+      action: 'task', topic: 'web', explicitComputer: true,
+      url: `https://www.bing.com/search?q=${encodeURIComponent(query)}`,
+      goal: `${webSearchGoal(query, text)}. ${evidence}`,
+    }
+  }
+  return null
+}
+
+
+function canonicalDocsIntent(text) {
+  const dottedApi = /\b[A-Z][A-Za-z0-9_$]*(?:\.[A-Za-z_$][\w$]*)+(?:\(\))?/.exec(text)?.[0]
+  if (!/\bmdn\b/i.test(text) && !/\b(?:javascript|js)\s+[A-Z]/.test(text) && !(dottedApi && /\bsyntax\b/i.test(text))) return null
+  const dotted = dottedApi || /\b[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)+(?:\(\))?/.exec(text)?.[0]
+  let term = dotted?.replace(/\(\)$/,'') || ''
+  if (!term) {
+    const m = /\b(?:javascript|js)\s+([A-Z][A-Za-z0-9_$]*)(?:\s+(?:prototype\s+)?([a-z][A-Za-z0-9_$]*))?\b/i.exec(text)
+      || /\b([A-Z][A-Za-z0-9_$]*)\s+(?:prototype\s+)?([a-z][A-Za-z0-9_$]*)\s+(?:syntax|method|documentation|docs?)\b/.exec(text)
+    if (m) term = m[2] && !/^(?:syntax|method|documentation|docs?|return|value)$/i.test(m[2])
+      ? `${m[1]}.prototype.${m[2]}` : m[1]
+  }
+  if (!term) {
+    const m = /\b(?:mdn|documentation|docs?)\s+(?:page\s+)?(?:for|on|about)\s+(.+)$/i.exec(text)
+    term = stripInstructionClauses(m?.[1] || '').replace(/^(?:javascript|js)\s+/i,'').replace(/\s+(?:syntax|return value)$/i,'')
+  }
+  if (!term || /^(?:syntax|documentation|docs?)$/i.test(term)) return null
+  return siteIntent('mdn', searchGoal('mdn', term, text))
+}
+function canonicalGitHubIntent(rawText) {
+  const text = String(rawText || '').replace(/\b(?:in|using|with|via|through)\s+(?:the\s+|your\s+)?browser\b/gi, ' ')
+  if (!/\bgithub\b/i.test(text) || !/\b(?:search|find|open|check|repository|repo|stars?|commit|forks?|licen[cs]e)\b/i.test(text)) return null
+  // Exact owner/repo supplied by the user is the identity — never
+  // search the word "GitHub" itself (live failure: ente-io/ente ask
+  // searched "GitHub" and opened phodal/github).
+  let term = ''
+  for (const m of text.matchAll(/\b([A-Za-z0-9][A-Za-z0-9_.-]{0,38}\/[A-Za-z0-9_.-]{1,100})\b/g)) {
+    const around = text.slice(Math.max(0, m.index - 50), m.index + m[0].length + 30)
+    if (/^(?:github\.com|www\.|date\/|time\/)/i.test(m[1])) continue
+    if (/\b(?:repository|repo|github|find|open)\b/i.test(around)) { term = m[1]; break }
+  }
+  if (!term) {
+    const patterns = [
+      /\b(?:find|open|check|search(?:\s+for)?)\s+(?:the\s+)?(?:main\s+|official\s+|primary\s+)?["']([^"']+)["']\s+(?:repository|repo)\b/i,
+      /\b(?:search|find|look up|check)\s+(?:on\s+)?github\s+(?:for\s+)?["']?([^"',.;]+?)["']?(?=\s+(?:and\s+)?(?:open|report|tell|show)\b|\s*[,.;]|$)/i,
+      /\bgithub\s+(?:repository|repo|search)\s+(?:for\s+)?["']?([^"',.;]+?)["']?(?=\s+(?:and\s+)?(?:open|report|tell|show)\b|\s*[,.;]|$)/i,
+      /\b(?:search|find|open|check)\s+(?:for\s+)?["']?([^"',.;]+?)["']?\s+on\s+github\b/i,
+      /\bopen\s+github\s*,?\s*(?:search|find)\s+(?:for\s+)?["']?([^"',.;]+?)["']?(?=\s+(?:and\s+)?(?:open|report|tell|show)\b|\s*[,.;]|$)/i,
+      /\b(?:find|open|check)\s+(?:the\s+)?(?:main\s+|official\s+|primary\s+)?([^"',.;]+?)\s+(?:repository|repo)\b/i,
+      /\bgithub\b[^.;]{0,80}?\b(?:find|search|open|check)\s+(?:the\s+)?(?:main\s+|official\s+)?["']?([^"',.;]+?)["']?\s+(?:repository|repo)\b/i,
+    ]
+    for (const pattern of patterns) {
+      term = stripInstructionClauses(pattern.exec(text)?.[1] || '')
+      if (term && !/^github$/i.test(term) && !/\b(?:github|search|open)\b/i.test(term)) break
+      term = ''
+    }
+  }
+  term = term.replace(/\s+(?:repository|repo|stars?|last commit|description|url|language|forks?|licen[cs]e).*$/i,'').trim()
+  if (!term || /^(?:repository|repo|first|result|github)$/i.test(term)) return null
+  const fields = requestedFieldPhrase(text)
+  const first = /\bfirst\s+(?:repository|repo|result)\b/i.test(text)
+  return siteIntent('github', `search for ${term}, open the ${first ? 'first structured repository result' : 'exact matching repository result'}, and report ${fields || 'repository full name, description, primary language, star count, fork count, licence, URL'} from the selected structured card and opened repository page; say if any field is not shown; never substitute an unrelated repository`)
 }
 
 export function parseNaturalBrowserRequest(message, { history = [] } = {}) {
   if (typeof message !== 'string') return null
   const raw = message.trim()
   if (!raw || LOCAL_ONLY.test(raw) || NOT_BROWSER.test(raw)) return null
+  const stripped = stripFillers(raw)
+  const earlyPrice = priceCompareIntent(stripped)
+  if (earlyPrice) return earlyPrice
+  const legSites = new Set([...raw.matchAll(new RegExp(`\\b(?:start(?:ing)?\\s+(?:on|at|with)|open|go\\s+to|visit|browse|then\\s+(?:open|go\\s+to|visit|check)|search)\\s+(?:the\\s+)?(${SITE_PATTERN})\\b`, 'gi'))].map((m) => m[1].toLowerCase()))
+  if (legSites.size <= 1) {
+    const docs = canonicalDocsIntent(stripped)
+    if (docs) return docs
+    const github = canonicalGitHubIntent(stripped)
+    if (github) return github
+  }
+  const navigation = parseSiteNavigationRequest(raw)
+  if (navigation) return navigation
   const multi = parseBrowserOnlyMultiStep(raw)
   if (multi) return multi
+  const explicitComputer = parseExplicitComputerBrowserRequest(raw)
+  if (explicitComputer) return explicitComputer
   const text = stripFillers(raw)
   const lower = text.toLowerCase()
   const priceCompare = priceCompareIntent(text)
   if (priceCompare) return priceCompare
+  // Docs lookup any phrasing: "Open MDN page for Array.prototype.map
+  // and tell me syntax/return value" must be deterministic MDN work,
+  // never planner/web-search link fallback.
+  const dottedApi = /\b[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)+(?:\(\))?/.exec(text)?.[0]
+  if (dottedApi && /^[A-Z]/.test(dottedApi) && /\b(?:mdn|syntax)\b/i.test(text)) {
+    return siteIntent('mdn', searchGoal('mdn', dottedApi.replace(/\(\)$/, ''), text))
+  }
+  const webMatch = /^search\s+(?:the\s+)?(?:web|internet|online)\s+(?:for\s+)?(.+)$/i.exec(text)
+  if (webMatch && /\b(?:exact\s+titles?|urls?|links?|titles?\s+only|first\s+(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten))\b/i.test(text)) {
+    const query = stripInstructionClauses(webMatch[1]).replace(/\s+(?:titles?\s+only|results?\s+only)$/i, '').trim()
+    if (query) return {
+      action: 'task', topic: 'web',
+      url: `https://www.bing.com/search?q=${encodeURIComponent(query)}`,
+      goal: webSearchGoal(query, text),
+    }
+  }
 
   // 1. "<verb> <site> (and) search/find/look for <query>" — the owner bug.
   let match = new RegExp(
-    `^(?:open|go\\s+to|visit|browse|check(?:\\s+out)?|enter|load)?\\s*(?:the\\s+)?(${SITE_PATTERN})\\b[\\s,]+(?:and\\s+then\\s+|and\\s+|then\\s+|make\\s+you\\s+)?(?:search|find|look\\s+up|look\\s+for|check\\s+for)\\s+(?:for\\s+)?(.+)$`, 'i',
+    `^(?:open|go\\s+to|visit|browse|check(?:\\s+out)?|enter|load)?\\s*(?:the\\s+)?(${SITE_PATTERN})\\b[\\s,.]+(?:and\\s+then\\s+|and\\s+|then\\s+|make\\s+you\\s+)?(?:search|find|look\\s+up|look\\s+for|check\\s+for)\\s+(?:for\\s+)?(.+)$`, 'i',
   ).exec(text)
   if (match) {
     const parts = match[2].split(/,\s*(?:and\s+)?/)
@@ -281,7 +516,7 @@ export function parseNaturalBrowserRequest(message, { history = [] } = {}) {
   ).exec(text)
   if (match && text.split(/\s+/).length <= 7 && !/\b(?:is|was|are|were|has|have|did|does|write|draft|post|plan|compare|cheapest)\b/i.test(match[1])) {
     const query = cleanQuery(match[1])
-    if (query) return siteIntent(match[2], `search for ${query}, open the most relevant result, and report what you find`)
+    if (query) return siteIntent(match[2], searchGoal(match[2].toLowerCase(), query))
   }
 
   // 3. "<site> search <query>" / bare "<site> <query>" short imperative.
@@ -296,7 +531,7 @@ export function parseNaturalBrowserRequest(message, { history = [] } = {}) {
     `^(?:compare|check\\s+the\\s+price\\s+of|find\\s+the\\s+cheapest|how\\s+much\\s+is)\\s+(.+?)\\s+(?:on|in|for)\\s+(?:the\\s+)?(${SITE_PATTERN})\\b(.*)$`, 'i',
   ).exec(text)
   if (match) {
-    return siteIntent(match[2], `search for ${cleanQuery(match[1])}, compare the top results with prices, and report the best options — do not buy anything`)
+    return siteIntent(match[2], `search for ${stripInstructionClauses(match[1])}, compare the top results with prices, and report the best options — do not buy anything`)
   }
 
   // 5. "<verb> <site> and <goal…>" multi-step on a known site.
@@ -376,7 +611,7 @@ export function parseNaturalBrowserRequest(message, { history = [] } = {}) {
       return {
         action: 'task',
         topic: match[1].trim().slice(0, 120),
-        goal: `search for ${query}, open the most relevant result, and report what you find`,
+        goal: searchGoal('', query),
       }
     }
   }

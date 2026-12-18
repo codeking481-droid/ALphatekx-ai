@@ -2,6 +2,8 @@ import { getTool, getAllTools } from '../tools/registry.js'
 import { validateJsonSchema } from '../tools/schema-validation.js'
 import { collectTaskOutputReferences, sanitizeMalformedTaskOutputReferences } from './task-output-references.js'
 import { parseModelJson } from './json-extract.js'
+import { inferArguments } from '../mcp/mastery.js'
+import { inferCodeSearchQueries, inferProjectName } from './coder-intent.js'
 
 const TASK_TYPES = ['research', 'analysis', 'drafting', 'calculation', 'review', 'tool', 'decision']
 const CAPABILITIES = ['reasoning', 'research', 'writing', 'calculation', 'review', 'tool_execution']
@@ -525,7 +527,31 @@ export function normalizeToolTask(task, {
       }
     }
   }
+  // Coder tools: project/query are inferable from a plain sentence
+  // ("look at my ALphatekx-ai repository...") — never missing-detail.
+  if (tool.id.startsWith('coder_') || tool.id === 'github_push' || tool.id === 'cloudflare_deploy') {
+    if (!toolInput.project_name) {
+      toolInput.project_name = toolContext.coderWorkflow?.projectName
+        || inferProjectName(message) || 'alphatekx-ai'
+    }
+    if (tool.id === 'coder_search' && !toolInput.query) {
+      const [first] = inferCodeSearchQueries(message)
+      if (first) { toolInput.query = first.query; if (first.regex) toolInput.regex = true }
+    }
+  }
   fillMessageInput(tool, toolInput, message)
+  // MCP/tool mastery: infer clean arguments from the plain sentence and
+  // coerce types before declaring missing information. Existing planner
+  // values win; inference only fills gaps (never overwrites, never
+  // invents consequential recipients/content beyond the sentence).
+  if (!outputReferences.length) {
+    try {
+      const inferred = inferArguments(tool, message, { args: toolInput })
+      for (const [key, value] of Object.entries(inferred.args || {})) {
+        if (toolInput[key] === undefined && value !== undefined && value !== '') toolInput[key] = value
+      }
+    } catch { /* inference must never break planning */ }
+  }
   const schemaErrors = validateJsonSchema(tool.inputSchema, toolInput)
   const validSchema = schemaErrors.length === 0
   let validCustomInput = outputReferences.length > 0 ||
@@ -890,7 +916,21 @@ export function validatePlanGraph(graph, { toolExists = (id) => Boolean(getTool(
           throw new Error(`PlanGraph task "${task.id}" must declare task "${reference.taskId}" as an output dependency.`)
         }
         if (!tool.readOnly) {
-          throw new Error(`PlanGraph task "${task.id}" cannot use task-output references with a state-changing tool.`)
+          // One safe state-changing chain: applying a prepared code
+          // patch binds only the server-generated session_id and
+          // patch_sha256 from the prepare step. The exact diff is
+          // shown in the approval preview and apply re-verifies the
+          // hash + base files, so the reference cannot smuggle a
+          // different action past approval.
+          const sourceTask = graph.tasks.find((t) => t.id === reference.taskId)
+          const sourceToolId = sourceTask?.requiredInputs?.find((i) => i.kind === 'tool_output')?.toolId
+          const safePatchChain = tool.id === 'coder_apply_patch'
+            && sourceToolId === 'coder_prepare_patch'
+            && reference.targetPath.length === 1
+            && ['session_id', 'patch_sha256'].includes(reference.targetPath[0])
+          if (!safePatchChain) {
+            throw new Error(`PlanGraph task "${task.id}" cannot use task-output references with a state-changing tool.`)
+          }
         }
         const targetSchema = getInputSchemaAtPath(tool.inputSchema, reference.targetPath)
         if (targetSchema?.type !== 'string' || Array.isArray(targetSchema.enum)) {

@@ -1,5 +1,6 @@
 import { validatePlanGraph } from './plan-graph.js'
 import { guardClaimedCompletion } from './semantic-verification.js'
+import { checkpointLedger, ledgerFromPlan } from './goal-ledger.js'
 
 const TASK_STATES = ['proposed', 'authorized', 'executed', 'verified', 'incomplete', 'failed', 'uncertain', 'interrupted', 'awaiting_approval', 'awaiting_input', 'blocked', 'cancelled']
 const MAX_PARALLEL_TASKS = 3
@@ -247,10 +248,20 @@ export async function executePlanGraph({
         : tasks.every((task) => task.status === 'verified')
           ? 'completed'
           : 'partial'
+  // Host-owned goal ledger: same evidence, explicit verdict. Additive —
+  // status/tasks semantics are unchanged for every existing caller.
+  const goalLedger = ledgerFromPlan({
+    goal: graph.goal || 'Complete the planned tasks.',
+    planGraph: graph,
+    executionReport: { tasks },
+  })
   return {
     status,
     complete: status === 'completed',
     tasks,
+    goalLedger,
+    verdict: goalLedger.verdict,
+    checkpoint: checkpointLedger(goalLedger),
   }
 }
 

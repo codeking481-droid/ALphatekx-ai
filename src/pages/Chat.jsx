@@ -348,9 +348,7 @@ export default function Chat() {
     api.approvals.list()
       .then(({ items }) => {
         if (!active) return;
-        const byId = new Map((items || [])
-          .filter((approval) => approval.status === "pending" && new Date(approval.expires_at) > new Date())
-          .map((approval) => [approval.id, approval]));
+        const byId = new Map((items || []).map((approval) => [approval.id, approval]));
         setMessages((current) => current.map((message) => {
           const approval = byId.get(message.approvalId);
           return approval ? { ...message, approval } : message;
@@ -440,9 +438,7 @@ export default function Chat() {
     if (!approvalId) return;
     try {
       const { items } = await api.approvals.list();
-      const approval = (items || []).find((item) =>
-        item.id === approvalId && item.status === "pending" && new Date(item.expires_at) > new Date()
-      );
+      const approval = (items || []).find((item) => item.id === approvalId);
       if (approval) {
         setMessages((previous) => previous.map((message) =>
           message.id === messageId ? { ...message, approval } : message
@@ -873,12 +869,34 @@ export default function Chat() {
           }
         : item));
     } catch (requestError) {
+      let freshApproval = null;
+      try {
+        const fresh = await api.approvals.list();
+        freshApproval = (fresh.items || []).find((item) => item.id === approval.id) || null;
+      } catch { /* keep original error */ }
       setMessages((previous) => previous.map((item) => item.approvalId === approval.id
-        ? { ...item, approval: { ...approval, status: "pending" } }
+        ? { ...item, approval: freshApproval || { ...approval, status: requestError.approvalStatus || approval.status } }
         : item));
       throw requestError;
     }
   }, [applyJobResult, messages]);
+
+  const handleApprovalDelete = useCallback(async (approval) => {
+    const result = await api.approvals.remove(approval.id);
+    setMessages((previous) => previous.map((item) => item.approvalId === approval.id
+      ? { ...item, approval: { ...approval, status: "deleted", can_delete: false } }
+      : item));
+    return result;
+  }, []);
+
+  const handleApprovalReissue = useCallback(async (approval) => {
+    const result = await api.approvals.reissue(approval.id);
+    const freshApproval = { ...approval, ...(result.approval || {}), status: "pending", can_decide: true, can_reissue: false, can_delete: true };
+    setMessages((previous) => previous.map((item) => item.approvalId === approval.id
+      ? { ...item, approval: freshApproval }
+      : item));
+    return result;
+  }, []);
 
   useEffect(() => {
     const onComputerResult = async (event) => {
@@ -1071,6 +1089,8 @@ export default function Chat() {
                   hiddenMessageId={clarificationQuestions.length ? latestAssistant.id : null}
                   onApprovalDecision={handleApprovalDecision}
                   onApprovalEdit={handleApprovalEdit}
+                  onApprovalDelete={handleApprovalDelete}
+                  onApprovalReissue={handleApprovalReissue}
                   onRetry={handleRetryMessage}
                   retryDisabled={sending}
                 />

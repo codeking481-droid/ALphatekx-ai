@@ -1,0 +1,53 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { broadenWebSearchQueries, mergeWebSearchResults, filterWebSearchResults, parseWebSearchOutputRequest } from './web-search-recovery.js'
+
+test('broadening removes phrase quotes and restrictive operators, keeps apostrophes', () => {
+  assert.deepEqual(broadenWebSearchQueries('"deep sea volcanoes"'), ['"deep sea volcanoes"', 'deep sea volcanoes'])
+  assert.deepEqual(broadenWebSearchQueries(`site:example.org "children's tides" filetype:pdf`),
+    [`site:example.org "children's tides" filetype:pdf`, `site:example.org children's tides filetype:pdf`, `children's tides`])
+  assert.deepEqual(broadenWebSearchQueries('plain query'), ['plain query'])
+})
+
+test('merge dedupes by normalised title and canonical URL', () => {
+  const merged = mergeWebSearchResults(
+    [{ title: 'A Title!', url: 'https://www.example.org/a?utm_source=x' }],
+    [
+      { title: 'a title', url: 'https://other.example/a' },
+      { title: 'Retitled', url: 'https://example.org/a/' },
+      { title: 'Second', href: 'https://example.org/b?id=2' },
+      { title: 'Third', href: 'https://example.org/b?id=3' },
+    ], 10)
+  assert.deepEqual(merged.map((r) => r.title), ['A Title!', 'Second', 'Third'])
+})
+
+test('relevance requires head term and most significant terms, not one-word brands', () => {
+  const results = filterWebSearchResults([
+    { title: 'DeepL Translator', url: 'https://www.deepl.com/', snippet: 'Deep learning translation' },
+    { title: 'Deep sea fishing', url: 'https://example.org/fishing', snippet: 'Deep sea trips' },
+    { title: 'Submarine volcano', url: 'https://example.org/submarine-volcano', snippet: 'Ocean floor volcano' },
+    { title: 'Deep-sea volcanoes', url: 'https://example.org/deep-sea-volcanoes', snippet: 'NOAA' },
+  ], 'deep sea volcanoes', 10)
+  assert.deepEqual(results.map((r) => r.title), ['Submarine volcano', 'Deep-sea volcanoes'])
+  assert.deepEqual(parseWebSearchOutputRequest('list exact titles first five URLs'),
+    { requestedCount: 5, includeUrls: true, includeSnippets: false, exactTitles: true, titlesOnly: false })
+  assert.deepEqual(broadenWebSearchQueries('"deep sea volcanoes" -spam site:example.org'),
+    ['"deep sea volcanoes" -spam site:example.org', 'deep sea volcanoes -spam site:example.org', 'deep sea volcanoes'])
+})
+
+test('merge recovery appends after first engine without reranking it', () => {
+  const first = [
+    { title: 'Submarine volcano', url: 'https://example.org/submarine-volcano', snippet: 'Ocean floor volcano' },
+    { title: 'Deep-sea volcanoes', url: 'https://example.org/deep-sea-volcanoes', snippet: 'NOAA' },
+  ]
+  const recovery = [
+    { title: 'Deep sea volcanoes exact phrase', url: 'https://example.org/exact', snippet: 'Deep sea volcanoes' },
+    { title: 'Underwater volcanoes', url: 'https://example.org/underwater', snippet: 'Deep sea volcanoes' },
+  ]
+  assert.deepEqual(
+    mergeWebSearchResults(first, recovery, 5, 'deep sea volcanoes').map((r) => r.title),
+    ['Submarine volcano', 'Deep-sea volcanoes', 'Deep sea volcanoes exact phrase', 'Underwater volcanoes'],
+  )
+  assert.equal(parseWebSearchOutputRequest('first five titles and URLs with snippets').includeSnippets, true)
+  assert.equal(parseWebSearchOutputRequest('first five titles and URLs, no snippets').includeSnippets, false)
+})

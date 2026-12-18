@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { deterministicSearchUrl, parseDeterministicStep, runDeterministicStep } from './deterministic-browser-steps.js'
+import { deterministicSearchUrl, headlineLinksFromObservation, normalizeYouTubeObservation, parseDeterministicStep, productIdentityScore, renderDocsReport, renderGitHubRepoReport, renderPriceReport, runDeterministicStep, verifyYouTubeEvidence } from './deterministic-browser-steps.js'
 
 function fakeSession(pages) {
   const visited = []
@@ -36,10 +36,11 @@ test('exact hard prompt steps parse search-first', () => {
 test('github opens first search result, never guesses github.com/<term>', async () => {
   const session = fakeSession([
     { match: 'https://github.com/search', page: { title: 'Search', url: 'https://github.com/search?q=alphatekx-ai&type=repositories', text: '' },
-      links: { links: [{ href: 'https://github.com/codeking481-droid/ALphatekx-ai', text: 'codeking481-droid/ALphatekx-ai' }] } },
+      links: { links: [{ href: 'https://github.com/codeking481-droid/ALphatekx-ai', text: 'codeking481-droid/ALphatekx-ai' }] },
+      githubSearch: { repos: [{ href: 'https://github.com/codeking481-droid/ALphatekx-ai', fullName: 'codeking481-droid/ALphatekx-ai', owner: 'codeking481-droid', name: 'ALphatekx-ai', text: 'codeking481-droid/ALphatekx-ai' }] } },
     { match: 'https://github.com/codeking481-droid/ALphatekx-ai',
       page: { title: 'GitHub - codeking481-droid/ALphatekx-ai', url: 'https://github.com/codeking481-droid/ALphatekx-ai', text: 'Languages JavaScript 98.8%' },
-      githubLanguage: { title: 'x', url: 'https://github.com/codeking481-droid/ALphatekx-ai', language: 'JavaScript', percent: '98.8%' } },
+      githubRepo: { title: 'x', url: 'https://github.com/codeking481-droid/ALphatekx-ai', language: 'JavaScript', percent: '98.8%', stars: '3', lastCommit: { message: 'fix', date: '2026-12-18T00:00:00Z', href: 'https://github.com/codeking481-droid/ALphatekx-ai/commit/abc' }, text: 'Languages JavaScript 98.8%' } },
   ])
   const result = await runDeterministicStep({
     step: { topic: 'github', goal: 'search alphatekx-ai, open first matching repository, main language' }, session,
@@ -52,12 +53,12 @@ test('github opens first search result, never guesses github.com/<term>', async 
 test('youtube unsupported Popular makes no most-viewed claim', async () => {
   const session = fakeSession([
     { match: 'https://www.youtube.com/results', page: { title: 'alphatekx - YouTube', url: 'https://www.youtube.com/results?search_query=alphatekx', text: '' },
-      links: { links: [{ href: 'https://www.youtube.com/@RisewithAlphatekx', text: 'Alphatekx' }] } },
+      youtube:{title:'alphatekx - YouTube',url:'https://www.youtube.com/results?search_query=alphatekx',channels:[{name:'Alphatekx',handle:'@RisewithAlphatekx',subscribers:'3K subscribers',href:'https://www.youtube.com/@RisewithAlphatekx'}],videos:[]} },
     { match: 'https://www.youtube.com/@RisewithAlphatekx/videos',
       page: { title: 'Alphatekxai - YouTube', url: 'https://www.youtube.com/@RisewithAlphatekx/videos', text: '' },
-      youtubePopular: { url: 'https://www.youtube.com/@RisewithAlphatekx/videos', selected: false, firstTitle: 'Some video', views: '1K views' } },
+      youtubePopular: { url: 'https://www.youtube.com/@RisewithAlphatekx/videos', selected: false, firstTitle: 'Some video', views: '1K views' }, youtube:{title:'Alphatekxai - YouTube',url:'https://www.youtube.com/@RisewithAlphatekx/videos',header:{name:'Alphatekxai',subscribers:'3K subscribers'},videos:[{title:'Some video',href:'https://www.youtube.com/watch?v=1',views:'1K views'}]} },
     { match: 'https://www.youtube.com/@RisewithAlphatekx',
-      page: { title: 'Alphatekxai - YouTube', url: 'https://www.youtube.com/@RisewithAlphatekx', text: '3K subscribers' } },
+      page: { title: 'Alphatekxai - YouTube', url: 'https://www.youtube.com/@RisewithAlphatekx', text: 'Other 80.4K subscribers' }, youtube:{title:'Alphatekxai - YouTube',url:'https://www.youtube.com/@RisewithAlphatekx',header:{name:'Alphatekxai',handle:'@RisewithAlphatekx',subscribers:'3K subscribers'},videos:[{title:'Some video',href:'https://www.youtube.com/watch?v=1'}]} },
   ])
   const result = await runDeterministicStep({
     step: { topic: 'youtube', goal: 'search alphatekx, open channel, subscriber count, most viewed' }, session,
@@ -100,17 +101,18 @@ test('MDN dotted term searches whole term and quotes syntax from page', async ()
 test('youtube search-only ends on results, opens no video/channel', async () => {
   const session = fakeSession([
     { match: 'https://www.youtube.com/results', page: { title: 'deep sea volcanoes - YouTube', url: 'https://www.youtube.com/results?search_query=deep+sea+volcanoes', text: 'deep sea volcanoes' },
-      links: { links: [
-        { href: 'https://www.youtube.com/watch?v=1', text: 'Deep Sea Volcanoes Erupting Underwater' },
-        { href: 'https://www.youtube.com/@geo', text: 'Geo Channel Deep Sea Volcanoes' },
-      ] } },
+      youtube:{title:'deep sea volcanoes - YouTube',url:'https://www.youtube.com/results?search_query=deep+sea+volcanoes',channels:[{name:'Geo Channel',href:'https://www.youtube.com/@geo',subscribers:'80.4K subscribers'}],videos:[
+        {href:'https://www.youtube.com/watch?v=1',title:'Deep Sea Volcanoes Erupting Underwater',channel:'Geo Channel'},
+        {href:'https://www.youtube.com/watch?v=1&t=42',title:'Deep Sea Volcanoes Erupting Underwater',channel:'Geo Channel'},
+        {href:'https://www.youtube.com/watch?v=2',title:'Inside a Submarine Volcano',channel:'Ocean Lab'},
+      ]} },
   ])
   const result = await runDeterministicStep({
     step: { topic: 'youtube', goal: 'search for deep sea volcanoes and report titles visible; do not open or play any video or channel — search results only' }, session,
   })
   assert.equal(result.verified, true)
   assert.equal(session.visited.length, 1)
-  assert.match(result.answer, /no video or channel opened/)
+  assert.match(result.answer, /no video or channel opened/); assert.match(result.answer,/Inside a Submarine Volcano/); assert.doesNotMatch(result.answer,/Geo Channel|80\.4K/); assert.equal((result.answer.match(/Deep Sea Volcanoes Erupting/g)||[]).length,1)
 })
 
 test('price step: bot wall asks takeover, never guesses price', async () => {
@@ -124,4 +126,611 @@ test('price step: bot wall asks takeover, never guesses price', async () => {
   assert.equal(result.verified, false)
   assert.match(result.answer, /take over/)
   assert.doesNotMatch(result.answer, /₦|\$/)
+})
+
+test('polluted goals strip instruction clauses; MDN term stays dotted', () => {
+  assert.equal(parseDeterministicStep({topic:'mdn',goal:'search for Array.prototype.filter and tell me the syntax'}).term,'Array.prototype.filter')
+  assert.equal(parseDeterministicStep({topic:'youtube',goal:'search for deep sea volcanoes and tell me titles, do not open a video'}).term,'deep sea volcanoes')
+  assert.equal(parseDeterministicStep({topic:'amazon',goal:'search for AirPods Pro prices and report both'}).term,'AirPods Pro')
+})
+
+test('price fallback opens same-shop product page before claiming price', async () => {
+  const session=fakeSession([
+    {match:'https://www.jumia.com.ng/catalog/',page:{title:'Jumia',url:'https://www.jumia.com.ng/catalog/?q=charger',text:''},links:{links:[]},price:{title:'Jumia',url:'https://www.jumia.com.ng/catalog/?q=charger',wall:false,prices:[],cards:[],text:''}},
+    {match:'https://www.jumia.com.ng/?q=',page:{title:'Jumia',url:'https://www.jumia.com.ng/?q=charger',text:''},links:{links:[]},price:{title:'Jumia',url:'https://www.jumia.com.ng/?q=charger',wall:false,prices:[],cards:[],text:''}},
+    {match:'https://jumia.com.ng/catalog/',page:{title:'Jumia',url:'https://jumia.com.ng/catalog/?q=charger',text:''},links:{links:[]},price:{title:'Jumia',url:'https://jumia.com.ng/catalog/?q=charger',wall:false,prices:[],cards:[],text:''}},
+    {match:'https://www.bing.com/search',page:{title:'Bing',url:'https://www.bing.com/search',text:''},links:{links:[{href:'https://www.jumia.com.ng/65w-usb-c-charger.html',text:'65W USB-C charger price'}]}},
+    {match:'https://www.jumia.com.ng/65w-usb-c-charger.html',page:{title:'65W USB-C Charger | Jumia',url:'https://www.jumia.com.ng/65w-usb-c-charger.html',text:''},links:{links:[]},price:{title:'65W USB-C Charger | Jumia',url:'https://www.jumia.com.ng/65w-usb-c-charger.html',wall:false,prices:['₦18,500'],cards:[],h1:'65W USB-C Charger',text:'₦18,500'}},
+  ])
+  session.page.waitForTimeout=async()=>{}
+  const result=await runDeterministicStep({step:{topic:'jumia',goal:'search for 65W USB-C charger, report visible price; never guess'},session})
+  assert.equal(result.verified,true)
+  assert.match(result.answer,/₦18,500/)
+})
+
+test('sentence-form goals never search the whole instruction', () => {
+  assert.equal(parseDeterministicStep({topic:'youtube',goal:'search for deep sea volcanoes. Tell me the titles you can see. Do not open any video.'}).term,'deep sea volcanoes')
+  assert.equal(parseDeterministicStep({topic:'youtube',goal:'Open YouTube. Search deep sea volcanoes. Report titles visible. Do not open or play any video.'}).term,'deep sea volcanoes')
+  assert.equal(parseDeterministicStep({topic:'mdn',goal:'search for Array.prototype.map. Quote the syntax.'}).term,'Array.prototype.map')
+  assert.equal(parseDeterministicStep({topic:'jumia',goal:'search for 65W USB-C charger. Report the visible price. Do not buy anything.'}).term,'65W USB-C charger')
+})
+
+test('price fallback tries several same-shop candidates, structured seller/url claimed', async () => {
+  const empty={title:'Konga',url:'https://www.konga.com/search',wall:false,prices:[],cards:[],text:''}
+  const bingHref='https://www.bing.com/ck/a?u=a1'+Buffer.from('https://www.konga.com/product/65w-usb-c-charger-123').toString('base64url')
+  const session=fakeSession([
+    {match:'https://www.konga.com/search?query=',page:{title:'Konga',url:'https://www.konga.com/search?query=charger',text:''},links:{links:[]},price:empty},
+    {match:'https://www.konga.com/catalogsearch/',page:{title:'Konga',url:'https://www.konga.com/catalogsearch/result/?q=charger',text:''},links:{links:[]},price:empty},
+    {match:'https://konga.com/search',page:{title:'Konga',url:'https://konga.com/search?query=charger',text:''},links:{links:[]},price:empty},
+    {match:'https://www.bing.com/search',page:{title:'Bing',url:'https://www.bing.com/search',text:''},links:{links:[
+      {href:'https://www.konga.com/product/65w-usb-c-charger-stale',text:'65W USB-C charger',aria:''},
+      {href:bingHref,text:'Konga Nigeria',aria:''},
+    ]}},
+    {match:'https://www.konga.com/product/65w-usb-c-charger-stale',page:{title:'Gone',url:'https://www.konga.com/product/65w-usb-c-charger-stale',text:''},links:{links:[]},price:{title:'Gone',url:'https://www.konga.com/product/65w-usb-c-charger-stale',wall:false,prices:[],cards:[],h1:'',text:''}},
+    {match:'https://www.konga.com/product/65w-usb-c-charger-123',page:{title:'65W USB-C Charger | Konga',url:'https://www.konga.com/product/65w-usb-c-charger-123',text:''},links:{links:[]},
+      price:{title:'65W USB-C Charger | Konga',url:'https://www.konga.com/product/65w-usb-c-charger-123',wall:false,prices:[],cards:[],h1:'65W USB-C Charger',seller:'TechHub NG',
+        structured:{title:'65W USB-C Charger',price:'₦21,000',seller:'TechHub NG',href:'https://www.konga.com/product/65w-usb-c-charger-123'},text:'₦21,000'}},
+  ])
+  session.page.waitForTimeout=async()=>{}
+  const result=await runDeterministicStep({step:{topic:'konga',goal:'search for 65W USB-C charger, report visible price; never guess'},session})
+  assert.equal(result.verified,true)
+  assert.match(result.answer,/₦21,000/)
+  assert.match(result.answer,/TechHub NG/)
+  assert.match(result.answer,/konga\.com\/product\/65w-usb-c-charger-123/)
+})
+
+test('price failure ends back on named shop with takeover, not on Bing', async () => {
+  const empty={title:'Jumia',url:'https://www.jumia.com.ng/catalog/?q=charger',wall:false,prices:[],cards:[],text:''}
+  const session=fakeSession([
+    {match:'https://www.jumia.com.ng/catalog/',page:{title:'Jumia',url:'https://www.jumia.com.ng/catalog/?q=charger',text:''},links:{links:[]},price:empty},
+    {match:'https://www.jumia.com.ng/?q=',page:{title:'Jumia',url:'https://www.jumia.com.ng/?q=charger',text:''},links:{links:[]},price:empty},
+    {match:'https://jumia.com.ng/catalog/',page:{title:'Jumia',url:'https://jumia.com.ng/catalog/?q=charger',text:''},links:{links:[]},price:empty},
+    {match:'https://www.bing.com/search',page:{title:'Bing',url:'https://www.bing.com/search',text:''},links:{links:[]}},
+    {match:'https://html.duckduckgo.com/html/',page:{title:'DuckDuckGo',url:'https://html.duckduckgo.com/html/',text:''},links:{links:[]}},
+  ])
+  session.page.waitForTimeout=async()=>{}
+  const result=await runDeterministicStep({step:{topic:'jumia',goal:'search for 65W USB-C charger, report visible price; never guess'},session})
+  assert.equal(result.verified,false)
+  assert.match(result.answer,/take over/)
+  assert.doesNotMatch(result.answer,/₦/)
+  assert.match(session.visited.at(-1),/jumia\.com\.ng\/catalog/)
+})
+
+test('exact signed-in task 4 goal extracts only the query; bot wall flags takeover', async () => {
+  assert.equal(parseDeterministicStep({topic:'youtube',goal:'search for deep sea volcanoes. Search only — do not open any video.'}).term,'deep sea volcanoes')
+  assert.equal(parseDeterministicStep({topic:'youtube',goal:'search for deep sea volcanoes tell me titles do not open any video'}).term,'deep sea volcanoes')
+  const session = fakeSession([
+    { match: 'https://www.jumia.com.ng/catalog/', page: { title: 'Just a moment...', url: 'https://www.jumia.com.ng/catalog/?q=airpods', text: 'checking your browser' },
+      links: { links: [] }, price: { title: 'Just a moment...', url: 'https://www.jumia.com.ng/catalog/?q=airpods', wall: true, prices: [], text: 'checking your browser' } },
+  ])
+  const result = await runDeterministicStep({ step: { topic: 'jumia', goal: 'search for Apple AirPods Pro, report visible price; never guess a price' }, session })
+  assert.equal(result.takeover, true)
+  assert.equal(result.reason, 'bot_check')
+  assert.equal(result.verified, false)
+})
+
+test('Task9 navigation: banner dismiss, scroll, World click, story report verified', async () => {
+  const goal = 'Open BBC, if a cookie banner appears dismiss it, scroll down, click World, report the banner, the action you took, the top story, and whether the page is usable'
+  const plan = parseDeterministicStep({ topic: 'bbc', url: 'https://www.bbc.com/', goal })
+  assert.equal(plan.navigation, true)
+  assert.deepEqual(plan.actions.map((a) => a.kind), ['banner', 'scroll', 'click'])
+  let page = 'home'
+  let banner = true
+  const visited = []
+  const session = {
+    visited,
+    page: {
+      waitForTimeout: async () => {},
+      evaluate: async (_fn, { kind }) => {
+        if (kind === 'dismissBanner') {
+          if (!banner) return { clicked: false, bannerPresent: false }
+          banner = false
+          return { clicked: true, label: 'Reject cookies', bannerPresent: true }
+        }
+        if (kind === 'scroll') return { moved: true, before: 0, after: 600 }
+        if (kind === 'clickLink') { page = 'world'; return { clicked: true, label: 'World', href: 'https://www.bbc.com/news/world' } }
+        if (kind === 'reportPage') return page === 'world'
+          ? { title: 'World - BBC News', url: 'https://www.bbc.com/news/world', text: 'World news '.repeat(60),
+              headings: ['World', 'Leaders reach a major climate agreement after long talks'],
+              links: [{ text: 'World' }, { text: 'Leaders reach a major climate agreement after long talks' }, { text: 'Sport' }, { text: 'Business' }] }
+          : { title: 'BBC Home', url: 'https://www.bbc.com/', text: 'home '.repeat(60), headings: ['BBC'], links: [{ text: 'World' }] }
+        return {}
+      },
+    },
+    navigate: async (url) => { visited.push(url) },
+    screenshot: async () => Buffer.from('x'),
+  }
+  const result = await runDeterministicStep({ step: { topic: 'bbc', url: 'https://www.bbc.com/', goal }, session })
+  assert.equal(result.verified, true, result.answer)
+  assert.match(result.answer, /Banner\/popup: appeared and Biz dismissed it by clicking "Reject cookies"/)
+  assert.match(result.answer, /Scroll: scrolled down/)
+  assert.match(result.answer, /World section: reached/)
+  assert.match(result.answer, /Top story: Leaders reach a major climate agreement/)
+  assert.match(result.answer, /Page usable: yes/)
+  assert.match(result.answer, /Final page: World - BBC News/)
+  assert.doesNotMatch(result.answer, /Playwright|daemon|Pricing evidence/)
+})
+
+test('Task9 navigation: unreached section is honest Partial, never homepage Done', async () => {
+  const goal = 'Open BBC, dismiss any cookie banner, scroll down, click World, report the top story and whether the page is usable'
+  const session = {
+    page: {
+      waitForTimeout: async () => {},
+      evaluate: async (_fn, { kind }) => {
+        if (kind === 'dismissBanner') return { clicked: false, bannerPresent: false }
+        if (kind === 'scroll') return { moved: true }
+        if (kind === 'clickLink') return { clicked: false, label: '', href: '' }
+        if (kind === 'reportPage') return { title: 'BBC Home', url: 'https://www.bbc.com/', text: 'home '.repeat(60), headings: ['BBC'], links: [{ text: 'Sport' }] }
+        return {}
+      },
+    },
+    navigate: async () => {},
+    screenshot: async () => Buffer.from('x'),
+  }
+  const result = await runDeterministicStep({ step: { topic: 'bbc', url: 'https://www.bbc.com/', goal }, session })
+  assert.equal(result.verified, false)
+  assert.match(result.answer, /^Partial/)
+  assert.match(result.answer, /World section: no visible World link/)
+  assert.match(result.answer, /Top story: no story headline could be verified/)
+})
+
+test('Task9 form: bare scroll, open World and a top story parse as ordered actions', () => {
+  const plan = parseDeterministicStep({
+    topic: 'guardian international',
+    url: 'https://www.theguardian.com/international',
+    goal: 'Open The Guardian international, recover any cookie banner, scroll, open World and a top story, report final title/URL, banner and recovery action, 3 headlines and usability',
+  })
+  assert.equal(plan.navigation, true)
+  assert.deepEqual(plan.actions.map((a) => a.kind), ['banner', 'scroll', 'click', 'story'])
+  assert.equal(plan.actions[2].label, 'World')
+})
+
+test('top story picker rejects logo/home/edition links, picks article', async () => {
+  const { pickStoryLink } = await import('./deterministic-browser-steps.js')
+  const links = [
+    { text: 'British Broadcasting Corporation', href: 'https://www.bbc.com/' },
+    { text: 'The Guardian - Back to home The Guardian', href: 'https://www.theguardian.com/us' },
+    { text: 'World', href: 'https://www.bbc.com/news/world' },
+    { text: 'Leaders reach a major climate agreement after long talks', href: 'https://www.bbc.com/news/articles/c123' },
+  ]
+  assert.equal(pickStoryLink(links, 'https://www.bbc.com/news/world')?.href,
+    'https://www.bbc.com/news/articles/c123')
+})
+test('unseen variants: wiki first sentence no Economy, youtube channel-bound subs+titles', async () => {
+  const wiki = fakeSession([
+    { match:'https://en.wikipedia.org/w/index.php', page:{title:'Search',url:'https://en.wikipedia.org/w/index.php?search=photosynthesis',text:''}, links:{links:[{href:'https://en.wikipedia.org/wiki/Photosynthesis',text:'Photosynthesis'}]} },
+    { match:'https://en.wikipedia.org/wiki/Photosynthesis', page:{title:'Photosynthesis - Wikipedia',url:'https://en.wikipedia.org/wiki/Photosynthesis',text:''}, wikiLead:{title:'Photosynthesis - Wikipedia',url:'https://en.wikipedia.org/wiki/Photosynthesis',lead:'Photosynthesis is a biological process used by many cellular organisms to convert light energy into chemical energy.',sentence:'Photosynthesis is a biological process used by many cellular organisms to convert light energy into chemical energy.'} },
+  ])
+  const wr = await runDeterministicStep({step:{topic:'wikipedia',goal:'search photosynthesis, open article, quote the first sentence'},session:wiki})
+  assert.equal(wr.verified,true); assert.match(wr.answer,/First sentence/); assert.ok(!wiki.visited.some(u=>u.includes('#Economy')))
+  const yt = fakeSession([
+    { match:'https://www.youtube.com/results', page:{title:'x',url:'https://www.youtube.com/results?search_query=kurzgesagt',text:'Other 80.3K subscribers'}, youtube:{title:'x',url:'u',channels:[{name:'Other',handle:'@other',subscribers:'80.4K subscribers',href:'https://www.youtube.com/@other'},{name:'Kurzgesagt',handle:'@kurzgesagt',subscribers:'24M subscribers',href:'https://www.youtube.com/@kurzgesagt'}],videos:[]} },
+    { match:'https://www.youtube.com/@kurzgesagt', page:{title:'Kurzgesagt - YouTube',url:'https://www.youtube.com/@kurzgesagt',text:'24M subscribers'}, youtube:{title:'Kurzgesagt - YouTube',url:'https://www.youtube.com/@kurzgesagt',header:{name:'Kurzgesagt',handle:'@kurzgesagt',subscribers:'531M subscribers'},videos:[{href:'https://www.youtube.com/watch?v=1',title:'The Egg - A Short Story'}]} },
+  ])
+  const yr = await runDeterministicStep({step:{topic:'youtube',goal:'search kurzgesagt, open channel, report channel, subscriber count and visible videos'},session:yt})
+  assert.match(yr.answer,/Channel: Kurzgesagt/); assert.match(yr.answer,/531M subscribers/); assert.doesNotMatch(yr.answer,/80\.4K|24M subscribers/); assert.match(yr.answer,/The Egg/)
+})
+
+test('youtube structured gate rejects other-channel count and chapter/channel titles; unseen term dedupes',()=>{
+  const obs=normalizeYouTubeObservation({header:{name:'Unseen Creator',subscribers:'531M subscribers'},channels:[{name:'Other',subscribers:'80.4K subscribers',href:'https://www.youtube.com/@other'}],videos:[
+    {title:'A Real Visible Title',href:'https://www.youtube.com/watch?v=a'},
+    {title:'A Real Visible Title',href:'https://www.youtube.com/watch?v=a&t=9'},
+    {title:'Second | Visible Title',href:'https://www.youtube.com/watch?v=b'}]})
+  assert.equal(obs.videos.length,2)
+  assert.equal(verifyYouTubeEvidence('Channel: Unseen Creator\nSubscriber count: 531M subscribers.\nVisible videos:\n1. A Real Visible Title\n2. Second | Visible Title',obs),true)
+  assert.equal(verifyYouTubeEvidence('Subscriber count: 80.4K subscribers.',obs),false)
+  assert.equal(verifyYouTubeEvidence('Visible videos:\n1. Chapter One',obs),false)
+})
+
+test('web search: Bing organic h2 cards only, nav Videos excluded, titles-only exact', async () => {
+  const plan = parseDeterministicStep({ topic:'web', url:'https://www.bing.com/search?q=deep%20sea%20volcanoes',
+    goal:'search the web for deep sea volcanoes and report the result titles visible on the search page; titles only unless more was asked' })
+  assert.equal(plan.term,'deep sea volcanoes'); assert.equal(plan.titlesOnly,true); assert.equal(plan.engine,'bing')
+  const session=fakeSession([
+    {match:'https://www.bing.com/search',page:{title:'deep sea volcanoes - Search',url:'https://www.bing.com/search?q=deep+sea+volcanoes',text:'Videos Images News'},
+     webSearch:{title:'deep sea volcanoes - Search',url:'https://www.bing.com/search?q=deep+sea+volcanoes',results:[
+       {title:'Videos',href:'https://www.bing.com/videos/search?q=deep+sea+volcanoes'},
+       {title:'Images',href:'https://www.bing.com/images/search?q=deep+sea+volcanoes'},
+       {title:'Deep-sea volcanoes | NOAA Ocean Exploration',href:'https://oceanexplorer.noaa.gov/deep-sea-volcanoes',snippet:'Underwater volcanoes'},
+       {title:'Deep-sea volcanoes | NOAA Ocean Exploration',href:'https://oceanexplorer.noaa.gov/deep-sea-volcanoes'},
+       {title:'Submarine volcano - Wikipedia',href:'https://en.wikipedia.org/wiki/Submarine_volcano'},
+     ]}},
+  ])
+  session.page.waitForTimeout=async()=>{}
+  const result=await runDeterministicStep({step:{topic:'web',url:'https://www.bing.com/search?q=deep%20sea%20volcanoes',goal:plan.goal},session})
+  assert.equal(result.verified,true)
+  assert.equal(result.answer,'1. Deep-sea volcanoes | NOAA Ocean Exploration\n2. Submarine volcano - Wikipedia')
+  assert.doesNotMatch(result.answer,/Found on page|Videos|Images|https?:|Underwater volcanoes/)
+})
+
+test('web search unseen query/engine fallback: Bing wall then DuckDuckGo organic titles', async () => {
+  const session=fakeSession([
+    {match:'https://www.bing.com/search',page:{title:'Verify',url:'https://www.bing.com/search?q=quantum+gardening',text:'captcha'},
+     webSearch:{title:'Verify',url:'https://www.bing.com/search?q=quantum+gardening',wall:true,results:[]}},
+    {match:'https://html.duckduckgo.com/html/',page:{title:'quantum gardening',url:'https://html.duckduckgo.com/html/?q=quantum+gardening',text:''},
+     webSearch:{title:'quantum gardening',url:'https://html.duckduckgo.com/html/?q=quantum+gardening',results:[
+       {title:'Quantum Gardening Basics',href:'https://example.org/quantum-gardening',snippet:'A guide'},
+       {title:'News',href:'https://duckduckgo.com/?q=quantum+gardening&ia=news'},
+     ]}},
+  ])
+  session.page.waitForTimeout=async()=>{}
+  const result=await runDeterministicStep({step:{topic:'web',goal:'search the web for quantum gardening, titles only'},session})
+  assert.equal(result.verified,true); assert.equal(result.answer,'1. Quantum Gardening Basics')
+  assert.match(session.visited[0],/bing\.com/); assert.match(session.visited[1],/duckduckgo\.com/)
+})
+
+test('web search named unseen engine and titles/links format carries URL without snippet', async () => {
+  const plan=parseDeterministicStep({topic:'brave',goal:'search Brave for Lagos tide tables and report result titles and links'})
+  assert.equal(plan.engine,'brave'); assert.equal(plan.term,'Lagos tide tables'); assert.equal(plan.titlesOnly,false)
+  const session=fakeSession([
+    {match:'https://search.brave.com/search',page:{title:'Lagos tide tables',url:'https://search.brave.com/search?q=Lagos+tide+tables',text:''},
+     webSearch:{title:'Lagos tide tables',url:'https://search.brave.com/search?q=Lagos+tide+tables',results:[
+       {title:'Lagos Tide Times',href:'https://example.org/lagos-tides',snippet:'Daily tide table'}]}},
+  ])
+  session.page.waitForTimeout=async()=>{}
+  const result=await runDeterministicStep({step:{topic:'brave',goal:plan.goal},session})
+  assert.equal(result.verified,true); assert.match(result.answer,/example\.org\/lagos-tides/); assert.doesNotMatch(result.answer,/Daily tide table/)
+})
+
+test('web search count recovery: quoted DDG Lite 1 of 5 broadens, merges engines, dedupes', async () => {
+  const goal = 'search DuckDuckGo Lite for "deep sea volcanoes", give me the first 5 result titles only'
+  const plan = parseDeterministicStep({ topic: 'web', goal })
+  assert.equal(plan.engine, 'duckduckgo-lite')
+  assert.equal(plan.term, '"deep sea volcanoes"')
+  assert.equal(plan.requestedCount, 5)
+  const session = fakeSession([
+    { match: 'https://lite.duckduckgo.com/lite/?q=%22deep', page: { title: 'q', url: 'https://lite.duckduckgo.com/lite/', text: '' },
+      webSearch: { title: 'q', url: 'https://lite.duckduckgo.com/lite/', results: [
+        { title: 'Submarine volcano - Wikipedia', href: 'https://en.wikipedia.org/wiki/Submarine_volcano' },
+      ] } },
+    { match: 'https://lite.duckduckgo.com/lite/?q=deep', page: { title: 'q', url: 'https://lite.duckduckgo.com/lite/', text: '' },
+      webSearch: { title: 'q', url: 'https://lite.duckduckgo.com/lite/', results: [
+        { title: 'Submarine volcano - Wikipedia', href: 'https://en.wikipedia.org/wiki/Submarine_volcano?utm_source=ddg' },
+        { title: 'Deep-sea volcanoes | NOAA Ocean Exploration', href: 'https://oceanexplorer.noaa.gov/deep-sea-volcanoes' },
+        { title: 'Underwater volcanoes explained', href: 'https://example.org/underwater-volcanoes', snippet: 'Deep sea volcanoes explained' },
+      ] } },
+    { match: 'https://www.bing.com/search?q=deep', page: { title: 'q', url: 'https://www.bing.com/search', text: '' },
+      webSearch: { title: 'q', url: 'https://www.bing.com/search', results: [
+        { title: 'Deep-sea volcanoes | NOAA Ocean Exploration', href: 'https://www.oceanexplorer.noaa.gov/deep-sea-volcanoes/' },
+        { title: 'Hydrothermal vents and volcanoes', href: 'https://example.net/vents', snippet: 'Deep sea volcanoes and hydrothermal vents' },
+        { title: 'Volcanoes beneath the waves', href: 'https://example.com/beneath-waves', snippet: 'Deep sea volcanoes beneath ocean waves' },
+      ] } },
+  ])
+  session.page.waitForTimeout = async () => {}
+  const result = await runDeterministicStep({ step: { topic: 'web', goal }, session })
+  assert.equal(result.verified, true)
+  assert.equal(result.answer.split('\n').length, 5)
+  assert.match(result.answer, /^1\. Submarine volcano - Wikipedia$/m)
+  assert.match(result.answer, /^5\. Volcanoes beneath the waves$/m)
+  assert.equal((result.answer.match(/NOAA Ocean Exploration/g) || []).length, 1)
+  assert.match(session.visited[0], /lite\.duckduckgo\.com.*%22deep/)
+  assert.match(session.visited[1], /lite\.duckduckgo\.com.*q=deep/)
+  assert.match(session.visited[2], /bing\.com/)
+})
+
+test('web search count recovery: still short after broadening/other engines is honest partial', async () => {
+  const goal = 'search the web for "obscure quoted topic xyz", first five titles only'
+  const one = [{ title: 'Obscure quoted topic xyz result', href: 'https://example.org/only', snippet: 'obscure quoted topic xyz' }]
+  const pageFor = (match) => ({ match, page: { title: 'q', url: match, text: '' },
+    webSearch: { title: 'q', url: match, results: one } })
+  const session = fakeSession([
+    pageFor('https://www.bing.com/search'),
+    pageFor('https://html.duckduckgo.com/html/'),
+    pageFor('https://lite.duckduckgo.com/lite/'),
+    pageFor('https://search.brave.com/search'),
+    pageFor('https://www.mojeek.com/search'),
+  ])
+  session.page.waitForTimeout = async () => {}
+  const result = await runDeterministicStep({ step: { topic: 'web', goal }, session })
+  assert.equal(result.verified, false)
+  assert.equal(result.state, 'partial')
+  assert.match(result.answer, /1\. Obscure quoted topic xyz result/)
+  assert.match(result.answer, /Only 1 of the 5 requested/)
+  assert.match(result.answer, /no titles were invented/)
+  assert.ok(session.visited.length > 3, 'broadened and other-engine roads were tried')
+})
+
+test('web search exact titles first five URLs: full phrase, relevance, URL text', async () => {
+  const goal = 'Search web for deep sea volcanoes list exact titles first five URLs'
+  const plan = parseDeterministicStep({ topic: 'web', goal })
+  assert.equal(plan.term, 'deep sea volcanoes'); assert.equal(plan.requestedCount, 5)
+  assert.equal(plan.includeUrls, true); assert.equal(plan.exactTitles, true); assert.equal(plan.titlesOnly, false)
+  const session = fakeSession([{ match: 'https://www.bing.com/search', page: { title: 'deep sea volcanoes - Search', url: 'https://www.bing.com/search?q=deep+sea+volcanoes', text: '' },
+    webSearch: { title: 'deep sea volcanoes - Search', url: 'https://www.bing.com/search?q=deep+sea+volcanoes', results: [
+      { title: 'DeepL Translator', href: 'https://www.deepl.com/translator', snippet: 'Translate with deep learning' },
+      { title: 'Deep-sea volcanoes | NOAA', href: 'https://oceanexplorer.noaa.gov/deep-sea-volcanoes', snippet: 'Underwater volcanoes' },
+      { title: 'Submarine volcano - Wikipedia', href: 'https://en.wikipedia.org/wiki/Submarine_volcano', snippet: 'Ocean floor volcano' },
+      { title: 'Underwater volcanoes explained', href: 'https://example.org/underwater-volcanoes', snippet: 'Deep sea volcanoes' },
+      { title: 'Volcanoes beneath the sea', href: 'https://example.org/beneath-sea', snippet: 'Deep ocean volcanoes' },
+      { title: 'Ocean volcanoes', href: 'https://example.org/ocean-volcanoes', snippet: 'Deep sea volcanic systems' },
+    ] } }])
+  session.page.waitForTimeout = async () => {}
+  const result = await runDeterministicStep({ step: { topic: 'web', goal }, session })
+  assert.equal(result.verified, true)
+  assert.match(session.visited[0], /q=deep%20sea%20volcanoes/)
+  assert.equal(result.answer.split('\n').length, 5)
+  assert.doesNotMatch(result.answer, /DeepL/)
+  assert.match(result.answer, /^1\. Deep-sea volcanoes \| NOAA — https:\/\/oceanexplorer\.noaa\.gov/m)
+})
+
+test('web search DDG sufficient relevant count: exact DOM order, no recovery, full title/URL, no snippets', async () => {
+  const longTitle = `Deep sea volcanoes ${'exact title '.repeat(35)}`.trim()
+  const longUrl = `https://example.org/deep-sea-volcanoes/${'exact-path-'.repeat(20)}?q=deep+sea+volcanoes`
+  const goal = 'Search DuckDuckGo for deep sea volcanoes, give me the first five result titles and URLs exactly'
+  const session = fakeSession([
+    { match: 'https://html.duckduckgo.com/html/', page: { title: 'deep sea volcanoes', url: 'https://html.duckduckgo.com/html/?q=deep+sea+volcanoes', text: '' },
+      webSearch: { title: 'deep sea volcanoes', url: 'https://html.duckduckgo.com/html/?q=deep+sea+volcanoes', results: [
+        { title: 'Submarine volcano - Wikipedia', href: 'https://en.wikipedia.org/wiki/Submarine_volcano', snippet: 'SNIPPET ONE' },
+        { title: 'DeepL Translator', href: 'https://www.deepl.com/translator', snippet: 'Translate' },
+        { title: longTitle, href: longUrl, snippet: 'SNIPPET TWO' },
+        { title: 'Underwater volcanoes explained', href: 'https://example.org/underwater-volcanoes', snippet: 'SNIPPET THREE' },
+        { title: 'Volcanoes beneath the sea', href: 'https://example.org/beneath-sea', snippet: 'SNIPPET FOUR' },
+        { title: 'Ocean volcanoes', href: 'https://example.org/ocean-volcanoes', snippet: 'SNIPPET FIVE' },
+        { title: 'Deep sea volcanoes highest scoring later result', href: 'https://example.org/later', snippet: 'SNIPPET SIX' },
+      ] } },
+  ])
+  session.page.waitForTimeout = async () => {}
+  const result = await runDeterministicStep({ step: { topic: 'web', goal }, session })
+  assert.equal(result.verified, true)
+  assert.equal(session.visited.length, 1)
+  assert.deepEqual(result.answer.split('\n'), [
+    '1. Submarine volcano - Wikipedia — https://en.wikipedia.org/wiki/Submarine_volcano',
+    `2. ${longTitle} — ${longUrl}`,
+    '3. Underwater volcanoes explained — https://example.org/underwater-volcanoes',
+    '4. Volcanoes beneath the sea — https://example.org/beneath-sea',
+    '5. Ocean volcanoes — https://example.org/ocean-volcanoes',
+  ])
+  assert.doesNotMatch(result.answer, /SNIPPET|DeepL|later result/)
+})
+
+test('github ente: marketing link excluded, first repo stars+last commit', async () => {
+  const { normalizeGitHubSearchObservation } = await import('./deterministic-browser-steps.js')
+  const obs = normalizeGitHubSearchObservation({ links: [
+    { href: 'https://github.com/enterprise/startups', text: 'Startups' },
+    { href: 'https://github.com/ente/ente', text: 'ente/ente' },
+  ], repos: [
+    { href: 'https://github.com/enterprise/startups', fullName: 'enterprise/startups', owner: 'enterprise', name: 'startups', text: 'Startups' },
+    { href: 'https://github.com/ente/ente', fullName: 'ente/ente', owner: 'ente', name: 'ente', text: 'ente/ente', stars: '31.1k' },
+  ] })
+  assert.deepEqual(obs.repos.map(r=>r.fullName), ['ente/ente'])
+  const session = fakeSession([
+    { match: 'https://github.com/search', page: { title: 'Search', url: 'https://github.com/search?q=ente&type=repositories', text: '' },
+      githubSearch: { repos: obs.repos } },
+    { match: 'https://github.com/ente/ente', page: { title: 'ente/ente', url: 'https://github.com/ente/ente', text: '' },
+      githubRepo: { title: 'ente/ente', url: 'https://github.com/ente/ente', stars: '31.1k', language: 'Dart', percent: '40.1%',
+        lastCommit: { message: 'Fix sync retry', date: '2026-12-17T10:00:00Z', href: 'https://github.com/ente/ente/commit/abc123' }, text: '' } },
+  ])
+  session.page.waitForTimeout = async () => {}
+  const result = await runDeterministicStep({ step: { topic: 'github', goal: 'search ente, open first repository, report stars and last commit with URL' }, session })
+  assert.equal(result.verified, true, result.answer)
+  assert.match(result.answer, /ente\/ente/)
+  assert.match(result.answer, /Star count: 31\.1k/)
+  assert.match(result.answer, /Last commit: Fix sync retry \(2026-12-17\)/)
+  assert.ok(!session.visited.some(u=>u.includes('enterprise')))
+})
+
+test('MDN no-search phrasing + unseen API syntax/return, never link list', async () => {
+  assert.equal(parseDeterministicStep({topic:'mdn',goal:'open MDN page for Array.prototype.filter and tell me syntax and return value'}).term,'Array.prototype.filter')
+  const session = fakeSession([
+    { match: 'https://developer.mozilla.org/en-US/search', page: { title: 'Search', url: 'https://developer.mozilla.org/en-US/search?q=Array.prototype.filter', text: '' },
+      links: { links: [{ href: 'https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Array/filter', text: 'Array.prototype.filter()' }] } },
+    { match: 'https://developer.mozilla.org/en-US/docs/', page: { title: 'Array.prototype.filter() - MDN', url: 'https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Array/filter', text: '' },
+      docsSyntax: { title: 'Array.prototype.filter() - MDN', url: 'https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Array/filter',
+        syntax: 'filter(callbackFn) filter(callbackFn, thisArg)', returnValue: 'A shallow copy of the given array containing just the elements that pass the test.', text: '' } },
+  ])
+  session.page.waitForTimeout = async () => {}
+  const result = await runDeterministicStep({ step: { topic: 'mdn', goal: 'open MDN page for Array.prototype.filter and tell me syntax and return value' }, session })
+  assert.equal(result.verified, true, result.answer)
+  assert.match(result.answer, /filter\(callbackFn, thisArg\)/)
+  assert.match(result.answer, /Return value: A shallow copy/)
+})
+
+test('price wall on main search still tries alternate + search-locate product', async () => {
+  const wall = { title: 'Just a moment', url: 'https://www.jumia.com.ng/catalog/', wall: true, prices: [], cards: [], text: 'checking your browser' }
+  const session = fakeSession([
+    { match: 'https://www.jumia.com.ng/catalog/?q=Apple', page: { title: 'Just a moment', url: 'https://www.jumia.com.ng/catalog/?q=Apple', text: '' }, links: { links: [] }, price: wall },
+    { match: 'https://www.jumia.com.ng/?q=', page: { title: 'Just a moment', url: 'https://www.jumia.com.ng/?q=Apple', text: '' }, links: { links: [] }, price: wall },
+    { match: 'https://www.jumia.com.ng/catalog/?q=Apple%20AirPods%20Pro&sort', page: { title: 'Just a moment', url: 'x', text: '' }, links: { links: [] }, price: wall },
+    { match: 'https://jumia.com.ng/catalog/', page: { title: 'Just a moment', url: 'x', text: '' }, links: { links: [] }, price: wall },
+    { match: 'https://www.bing.com/search', page: { title: 'Bing', url: 'https://www.bing.com/search', text: '' },
+      links: { links: [{ href: 'https://www.jumia.com.ng/apple-airpods-pro.html', text: 'Apple AirPods Pro price' }] } },
+    { match: 'https://www.jumia.com.ng/apple-airpods-pro.html', page: { title: 'Apple AirPods Pro | Jumia', url: 'https://www.jumia.com.ng/apple-airpods-pro.html', text: '' }, links: { links: [] },
+      price: { title: 'Apple AirPods Pro | Jumia', url: 'https://www.jumia.com.ng/apple-airpods-pro.html', wall: false, prices: ['₦350,000'], cards: [], h1: 'Apple AirPods Pro', text: '₦350,000' } },
+  ])
+  session.page.waitForTimeout = async () => {}
+  const result = await runDeterministicStep({ step: { topic: 'jumia', goal: 'search for Apple AirPods Pro, report visible price; never guess' }, session })
+  assert.equal(result.verified, true, result.answer)
+  assert.match(result.answer, /₦350,000/)
+  assert.ok(session.visited.some(u=>u.includes('bing.com')))
+})
+
+test('Guardian story: opens top story, summary + story URL + headlines verified', async () => {
+  const goal = 'Open The Guardian international, recover any cookie banner, scroll, open World and a top story, report banner, recovery action, 3 headlines, one-sentence summary, story URL and usability'
+  let page = 'home'; let banner = true
+  const session = {
+    page: { waitForTimeout: async () => {}, evaluate: async (_fn, { kind, arg }) => {
+      if (kind === 'dismissBanner') { if (!banner) return { clicked:false, bannerPresent:false }; banner=false; return { clicked:true, label:'Close banner', bannerPresent:true } }
+      if (kind === 'scroll') return { moved:true }
+      if (kind === 'clickLink') {
+        if (arg.label === 'World') { page='world'; return { clicked:true, label:'World', href:'https://www.theguardian.com/world' } }
+        page='story'; return { clicked:true, label:arg.label, href:'https://www.theguardian.com/world/2026/dec/18/egypt-police-gaza' }
+      }
+      if (kind === 'reportPage') {
+        if (page==='story') return { title:'Egypt to train new police force in Gaza | The Guardian', url:'https://www.theguardian.com/world/2026/dec/18/egypt-police-gaza',
+          h1:'Egypt to train new police force in Gaza after deal', summary:'Egypt will train a new police force for Gaza under a deal with the Board of Peace, officials said on Friday.',
+          text:'story '.repeat(80), headings:['Egypt to train new police force in Gaza after deal'], links:[{text:'World',href:'https://www.theguardian.com/world'}] }
+        if (page==='world') return { title:'World | The Guardian', url:'https://www.theguardian.com/world', text:'world '.repeat(80),
+          headings:['World','Egypt to train new police force in Gaza after deal with Trump board','Leaders reach a major climate agreement after long talks','Markets rally as central banks signal rate cuts ahead'],
+          links:[
+            {text:'Egypt to train new police force in Gaza after deal with Trump board',href:'https://www.theguardian.com/world/2026/dec/18/egypt-police-gaza'},
+            {text:'Leaders reach a major climate agreement after long talks',href:'https://www.theguardian.com/world/2026/dec/18/climate'},
+            {text:'Markets rally as central banks signal rate cuts ahead',href:'https://www.theguardian.com/business/2026/dec/18/markets'}] }
+        return { title:'Guardian international', url:'https://www.theguardian.com/international', text:'home '.repeat(80), headings:['Guardian'], links:[{text:'World',href:'https://www.theguardian.com/world'}] }
+      }
+      return {}
+    } },
+    navigate: async (url) => { if (url.includes('/world/2026/')) page='story'; else if (url.endsWith('/world')) page='world' },
+    screenshot: async () => Buffer.from('x'),
+  }
+  const result = await runDeterministicStep({ step: { topic:'guardian international', url:'https://www.theguardian.com/international', goal }, session })
+  assert.equal(result.verified, true, result.answer)
+  assert.match(result.answer, /Story URL: https:\/\/www\.theguardian\.com\/world\/2026\/dec\/18\/egypt-police-gaza/)
+  assert.match(result.answer, /One-sentence summary: Egypt will train/)
+  assert.match(result.answer, /Headlines:/)
+  assert.doesNotMatch(result.answer, /not verified/)
+})
+
+test('docs syntax cleaner rejects example code, keeps signatures', async () => {
+  const { cleanDocsSyntax } = await import('./deterministic-browser-steps.js')
+  assert.equal(cleanDocsSyntax('filter((word) => word.length > 6) filter(callbackFn) filter(callbackFn, thisArg)', 'Array.prototype.filter'),
+    'filter(callbackFn) filter(callbackFn, thisArg)')
+})
+
+test('docs parameter meanings are extracted from page text', async () => {
+  const { parseDocsParametersFromText } = await import('./deterministic-browser-steps.js')
+  const text = 'Parameters callbackFn A function to execute for each element in the array. thisArg Value to use as this when executing callbackFn. Return value A new array.'
+  const params = parseDocsParametersFromText(text, ['callbackFn', 'thisArg'])
+  assert.equal(params.length, 2)
+  assert.match(params[0].description, /function to execute/)
+  assert.match(params[1].description, /Value to use as this/)
+})
+
+test('ledger renderers: GitHub/MDN/price fields complete or honest missing', () => {
+  const gh = renderGitHubRepoReport(
+    'report repository full name, description, primary language, star count, fork count, licence, URL',
+    { fullName: 'ente/ente', href: 'https://github.com/ente/ente' },
+    { fullName: 'ente/ente', url: 'https://github.com/ente/ente', description: 'End-to-end encrypted photos', language: 'TypeScript', percent: '40%', stars: '31.1k', forks: '1.2k', licence: 'AGPL-3.0' })
+  assert.deepEqual(gh.missing, [])
+  assert.match(gh.lines.join('\n'), /Fork count: 1\.2k/)
+  assert.match(gh.lines.join('\n'), /Licence: AGPL-3\.0/)
+  const ghMissing = renderGitHubRepoReport('what licence and how many forks', { fullName: 'a/b', href: 'https://github.com/a/b' }, {})
+  assert.deepEqual(ghMissing.missing, ['fork count', 'licence'])
+  const mdn = renderDocsReport(
+    'report page title, syntax, callbackFn parameters, thisArg meaning, return value, one example with its output, URL',
+    'Array.prototype.map', 'https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Array/map',
+    { title: 'Array.prototype.map() - JavaScript | MDN', syntax: 'map(callbackFn) map(callbackFn, thisArg)',
+      parameters: [
+        { name: 'callbackFn', description: 'A function to execute for each element in the array.' },
+        { name: 'element', description: 'The current element being processed in the array.' },
+        { name: 'index', description: 'The index of the current element being processed in the array.' },
+        { name: 'array', description: 'The array map() was called upon.' },
+        { name: 'thisArg', description: 'A value to use as this when executing callbackFn.' }],
+      returnValue: 'A new array with each element being the result of the callback function.',
+      example: 'const doubled = [1, 2].map((x) => x * 2); console.log(doubled);', exampleOutput: '[2, 4]' })
+  assert.deepEqual(mdn.missing, [])
+  assert.match(mdn.lines.join('\n'), /Callback parameters:.*element/)
+  assert.match(mdn.lines.join('\n'), /Example output: \[2, 4\]/)
+  const price = renderPriceReport('report listing title, price, seller, availability, URL', 'konga',
+    { title: 'Apple AirPods Pro', price: '₦300,000', seller: 'Shop', availability: 'In stock', href: 'https://www.konga.com/product/x' }, {})
+  assert.deepEqual(price.missing, [])
+  const priceMissing = renderPriceReport('report listing title, price, seller, availability, URL', 'jumia', null, {})
+  assert.equal(priceMissing.missing.length, 5)
+})
+
+test('Guardian navigation parses section + five headlines; headline links keep order/URLs', () => {
+  const plan = parseDeterministicStep({
+    topic: 'guardian international', url: 'https://www.theguardian.com/international',
+    goal: 'open The Guardian international edition, then its World section. Report exact World section URL, date shown if any, first five World headlines in page order each with exact article URL',
+  })
+  assert.equal(plan.navigation, true)
+  assert.ok(plan.actions.some((a) => a.kind === 'click' && a.label === 'World'))
+  const links = headlineLinksFromObservation({ headlineLinks: [
+    { text: 'First world headline that is long enough to count', href: 'https://www.theguardian.com/world/2026/dec/17/first' },
+    { text: 'Second world headline that is long enough to count', href: 'https://www.theguardian.com/world/2026/dec/17/second' },
+    { text: 'World', href: 'https://www.theguardian.com/world' },
+  ] }, 5)
+  assert.deepEqual(links.map((l) => l.href), [
+    'https://www.theguardian.com/world/2026/dec/17/first',
+    'https://www.theguardian.com/world/2026/dec/17/second',
+  ])
+})
+
+test('owner Guardian variant: possessive top story action parses', () => {
+  const plan = parseDeterministicStep({ topic: 'guardian international', url: 'https://www.theguardian.com/international',
+    goal: 'Open The Guardian international edition. If a banner blocks, dismiss it. Scroll, then open the World section and open its top story. Report banner action, headlines, any usability issues, and final URL.' })
+  assert.deepEqual(plan.actions.map((a) => a.kind), ['banner', 'scroll', 'click', 'story'])
+  assert.ok(plan.fields.some((f) => f.key === 'usability'))
+})
+
+test('GitHub first structured card in DOM order verifies first-result evidence', async () => {
+  const session = fakeSession([
+    { match: 'https://github.com/search', page: { title: 'Search', url: 'https://github.com/search?q=ente&type=repositories', text: '' }, links: { links: [] },
+      githubSearch: { repos: [
+        { href: 'https://github.com/ente/ente', fullName: 'ente/ente', owner: 'ente', name: 'ente', text: 'ente/ente', description: 'ente/ente End-to-end encrypted photos 31.1k stars', stars: '31.1k' },
+        { href: 'https://github.com/ente-io/ente', fullName: 'ente-io/ente', owner: 'ente-io', name: 'ente', text: 'ente-io/ente', description: 'ente mirror', stars: '1k' }] } },
+    { match: 'https://github.com/ente/ente', page: { title: 'ente/ente', url: 'https://github.com/ente/ente', text: '' },
+      githubRepo: { title: 'ente/ente', url: 'https://github.com/ente/ente', fullName: 'ente/ente', lastCommit: { message: 'fix photos', date: '2026-12-18T00:00:00Z', href: 'https://github.com/ente/ente/commit/abc' }, text: '' } },
+  ])
+  const result = await runDeterministicStep({ step: { topic: 'github', goal: 'search for ente, open the first structured repository result, and report first repository in the results, star count, last commit' }, session })
+  assert.equal(result.verified, true, result.answer)
+  assert.match(result.answer, /First repository in the results: ente\/ente/)
+  assert.match(result.answer, /Star count: 31\.1k/)
+  assert.equal(result.observation.structuredFields.first_result.includes('ente/ente'), true)
+})
+
+test('price same-shop search metadata verifies before takeover when product page walls', async () => {
+  const wall = { title: 'Just a moment...', url: 'https://www.jumia.com.ng/catalog/?q=airpods', wall: true, prices: [], cards: [], text: 'checking' }
+  const session = fakeSession([
+    { match: 'https://www.jumia.com.ng/catalog/', page: wall, links: { links: [] }, price: wall },
+    { match: 'https://www.jumia.com.ng/?q=', page: wall, links: { links: [] }, price: wall },
+    { match: 'https://jumia.com.ng/catalog/', page: wall, links: { links: [] }, price: wall },
+    { match: 'https://www.bing.com/search', page: { title: 'Bing', url: 'https://www.bing.com/search', text: '' },
+      links: { links: [{ href: 'https://www.jumia.com.ng/apple-airpods-pro-wireless-earbuds-123.html', text: 'Apple AirPods Pro Wireless Earbuds - Jumia', snippet: 'Apple AirPods Pro Wireless Earbuds ₦350,000 on Jumia Nigeria', cardText: 'Apple AirPods Pro Wireless Earbuds ₦350,000' }] } },
+    { match: 'https://www.jumia.com.ng/apple-airpods-pro', page: wall, links: { links: [] }, price: wall },
+    { match: 'https://html.duckduckgo.com/html/', page: { title: 'DDG', url: 'https://html.duckduckgo.com/html/', text: '' }, links: { links: [] } },
+    { match: 'https://search.brave.com/search', page: { title: 'Brave', url: 'https://search.brave.com/search', text: '' }, links: { links: [] } },
+    { match: 'https://lite.duckduckgo.com/lite/', page: { title: 'Lite', url: 'https://lite.duckduckgo.com/lite/', text: '' }, links: { links: [] } },
+    { match: 'https://www.mojeek.com/search', page: { title: 'Mojeek', url: 'https://www.mojeek.com/search', text: '' }, links: { links: [] } },
+  ])
+  session.page.waitForTimeout = async () => {}
+  const result = await runDeterministicStep({ step: { topic: 'jumia', goal: 'search for Apple AirPods Pro, report exact listing title and price; never guess' }, session })
+  assert.equal(result.verified, true, result.answer)
+  assert.match(result.answer, /₦350,000/)
+  assert.match(result.answer, /same-shop \(jumia\.com\.ng\) search-result metadata/)
+  assert.notEqual(result.takeover, true)
+})
+
+
+test('genuine brand/model identity rejects lookalikes, accessories, replicas, wrong variants', () => {
+  // The live failure: overlap crowned Calus for an AirPods Pro ask.
+  assert.equal(productIdentityScore('AirPods Pro', 'Calus Airpods Pro Wireless Earbuds'), 0)
+  assert.equal(productIdentityScore('Apple AirPods Pro', 'Oraimo AirPods Pro'), 0)
+  assert.ok(productIdentityScore('AirPods Pro', 'Apple AirPods Pro (2nd Generation)') > 0.9)
+  assert.ok(productIdentityScore('AirPods Pro', 'AirPods Pro With Wireless Charging Case') > 0.9)
+  assert.equal(productIdentityScore('AirPods Pro', 'AirPods Pro Case Cover'), 0)
+  assert.equal(productIdentityScore('AirPods Pro', 'Case for AirPods Pro'), 0)
+  assert.equal(productIdentityScore('AirPods Pro', 'Generic AirPods Pro Replica'), 0)
+  assert.equal(productIdentityScore('AirPods Pro', 'AirPods Pro Max'), 0)
+  assert.equal(productIdentityScore('AirPods', 'Apple AirPods Pro'), 0)
+  assert.ok(productIdentityScore('AirPods Pro (2nd generation)', 'Apple AirPods Pro 2') > 0.9)
+  // Generalises beyond Apple: signature brands, model codes, variants.
+  assert.ok(productIdentityScore('Galaxy Buds2 Pro', 'Samsung Galaxy Buds2 Pro') > 0.9)
+  assert.equal(productIdentityScore('Galaxy Buds2 Pro', 'Calus Galaxy Buds2 Pro'), 0)
+  assert.ok(productIdentityScore('WH-1000XM5', 'Sony WH-1000XM5 Wireless Headphones') > 0.9)
+  assert.equal(productIdentityScore('WH-1000XM5', 'Calus WH-1000XM5'), 0)
+  assert.equal(productIdentityScore('iPhone 15', 'Tecno iPhone 15'), 0)
+  assert.equal(productIdentityScore('iPhone 15', 'Apple iPhone 15 Pro'), 0)
+  // No specific brand/model asked: any brand may satisfy it.
+  assert.ok(productIdentityScore('65W USB-C charger', 'Oraimo 65W USB-C Charger') > 0.5)
+  assert.ok(productIdentityScore('wireless earbuds', 'Oraimo Wireless Earbuds') > 0.5)
+  // Accessory asked for is the product, not a rejection.
+  assert.ok(productIdentityScore('AirPods Pro case', 'Apple AirPods Pro Case') > 0.5)
+})
+
+test('price cards choose genuine Apple listing over cheaper Calus lookalike', async () => {
+  const page = { title: 'Konga', url: 'https://www.konga.com/search?query=AirPods+Pro', wall: false, prices: [], text: '',
+    cards: [
+      { title: 'Calus Airpods Pro Wireless Earbuds', price: '₦18,000', href: 'https://www.konga.com/product/calus-airpods-pro', seller: 'CheapHub' },
+      { title: 'AirPods Pro Case Cover', price: '₦5,000', href: 'https://www.konga.com/product/airpods-pro-case', seller: 'CaseHub' },
+      { title: 'Apple AirPods Pro With Wireless Charging Case', price: '₦300,000', href: 'https://www.konga.com/product/apple-airpods-pro', seller: 'Apple Store NG', availability: 'In stock' },
+    ] }
+  const session = fakeSession([
+    { match: 'https://www.konga.com/search?query=', page, links: { links: [] }, price: page },
+  ])
+  session.page.waitForTimeout = async () => {}
+  const result = await runDeterministicStep({ step: { topic: 'konga', goal: 'search for AirPods Pro, report exact listing title and price; never guess' }, session })
+  assert.equal(result.verified, true, result.answer)
+  assert.match(result.answer, /Apple AirPods Pro/)
+  assert.match(result.answer, /₦300,000/)
+  assert.doesNotMatch(result.answer, /Calus|₦18,000|Case Cover/)
 })

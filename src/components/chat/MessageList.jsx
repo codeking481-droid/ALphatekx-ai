@@ -12,6 +12,8 @@ export default function MessageList({
   hiddenMessageId = null,
   onApprovalDecision,
   onApprovalEdit,
+  onApprovalDelete,
+  onApprovalReissue,
   onRetry,
   retryDisabled = false,
 }) {
@@ -35,6 +37,8 @@ export default function MessageList({
               message={message}
               onApprovalDecision={onApprovalDecision}
               onApprovalEdit={onApprovalEdit}
+              onApprovalDelete={onApprovalDelete}
+              onApprovalReissue={onApprovalReissue}
               onRetry={onRetry}
               retryDisabled={retryDisabled}
               animateIn={index === messages.length - 1}

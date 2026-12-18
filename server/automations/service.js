@@ -244,6 +244,11 @@ export async function updateAutomation({ userId, automationId, patch, database =
   const steps = patch.steps !== undefined ? patch.steps : current.steps
   const conditions = patch.conditions !== undefined ? patch.conditions : current.conditions
   const status = patch.status !== undefined ? patch.status : current.status
+  const projectId = patch.project_id !== undefined ? patch.project_id : current.project_id
+  if (projectId) {
+    const owned = await database.query('SELECT 1 FROM projects WHERE id = $1 AND user_id = $2', [projectId, userId])
+    if (!owned.rowCount) throw Object.assign(new Error('Project not found.'), { status: 404 })
+  }
   if (!['active', 'paused'].includes(status)) throw Object.assign(new Error('Automation status is invalid.'), { status: 400 })
   validateAutomation({ name, triggerType: current.trigger_type, schedule, timezone, steps, conditions })
   const nextRunAt = status === 'active' && current.trigger_type === 'schedule'
@@ -255,11 +260,11 @@ export async function updateAutomation({ userId, automationId, patch, database =
   const { rows } = await database.query(
     `UPDATE automations
      SET name=$3, schedule=$4::jsonb, timezone=$5, steps=$6::jsonb, conditions=$7::jsonb,
-         status=$8, next_run_at=$9, updated_at=now()
+         status=$8, next_run_at=$9, project_id=$10, updated_at=now()
      WHERE id=$1 AND user_id=$2
      RETURNING *`,
     [automationId, userId, name.trim(), JSON.stringify(schedule), timezone,
-      JSON.stringify(steps), JSON.stringify(conditions), status, nextRunAt],
+      JSON.stringify(steps), JSON.stringify(conditions), status, nextRunAt, projectId || null],
   )
   return rows[0]
 }

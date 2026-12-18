@@ -121,7 +121,7 @@ test('exam pass1 faults: search-only scope, MDN dotted term, price compare decom
   const mdn = parseNaturalBrowserRequest('open MDN, search for Array.prototype.map, and quote the correct syntax')
   assert.equal(mdn.topic, 'mdn')
   assert.match(mdn.goal, /Array\.prototype\.map/)
-  assert.match(mdn.goal, /Syntax section exactly/)
+  assert.match(mdn.goal, /syntax exactly/)
   const price = parseNaturalBrowserRequest('Compare the price of the same 65W USB-C charger on two different shopping sites. Do not buy anything and do not add anything to a cart. If a site shows a bot check, stop and ask me to take over — never guess a price.')
   assert.deepEqual(price.steps.map((s) => s.topic), ['jumia', 'konga'])
   for (const step of price.steps) {
@@ -129,4 +129,173 @@ test('exam pass1 faults: search-only scope, MDN dotted term, price compare decom
     assert.match(step.goal, /never guess a price/)
     assert.match(step.goal, /do not add anything to a cart/)
   }
+})
+
+test('instruction clauses never pollute search/product queries', () => {
+  const mdn = parseNaturalBrowserRequest('open MDN search for Array.prototype.map and quote the correct syntax')
+  assert.match(mdn.goal, /^search for Array\.prototype\.map,/)
+  assert.doesNotMatch(mdn.goal, /search for Array\.prototype\.map and quote/)
+  const yt = parseNaturalBrowserRequest('open youtube search deep sea volcanoes and tell me the titles, do not open a video')
+  assert.match(yt.goal, /search for deep sea volcanoes and report/)
+  assert.match(yt.goal, /search results only/)
+  const price = parseNaturalBrowserRequest('Compare AirPods Pro prices on Amazon and eBay and report both prices, show me each page')
+  assert.equal(price.product, 'AirPods Pro')
+  for (const step of price.steps) assert.match(step.goal, /search for AirPods Pro,/)
+  const rock = parseNaturalBrowserRequest('open youtube search rock and roll history')
+  assert.match(rock.goal, /rock and roll history/)
+})
+
+test('sentence-form and browser-wrapper prompts extract only the query (signed-in exam task 4)', () => {
+  const forms=[
+    'Use your browser only. Search YouTube for deep sea volcanoes and tell me the titles. Do not open any video.',
+    'Search YouTube for deep sea volcanoes. Tell me the titles you can see. Do not open any video.',
+    'Open YouTube and search for deep sea volcanoes. Report the titles visible. Do not open or play any video.',
+    'In your browser, open YouTube and search deep sea volcanoes, then tell me titles, search results only',
+    'Biz, use your browser to search YouTube for deep sea volcanoes and show me titles, do not open anything',
+    'Use your browser only. Open YouTube, search deep sea volcanoes, tell me the titles you can see. Do not open any video.',
+  ]
+  for(const form of forms){
+    const intent=parseNaturalBrowserRequest(form)
+    assert.ok(intent,form)
+    const goal=intent.steps?.[0]?.goal||intent.goal
+    assert.match(goal,/^search for deep sea volcanoes\b/,form)
+    assert.doesNotMatch(goal,/search for deep sea volcanoes[.,]?\s+(?:tell|report|do not)/i,form)
+    assert.match(goal,/search results only/,form)
+  }
+  const mdn=parseNaturalBrowserRequest('open MDN search for Array.prototype.map. Quote the syntax.')
+  assert.match(mdn.goal,/^search for Array\.prototype\.map,/)
+})
+
+test('exact signed-in task 4 prompt: "Search only" clause never pollutes query', () => {
+  const forms = [
+    'Open YouTube and search for deep sea volcanoes. Search only — do not open any video.',
+    'Open YouTube and search for deep sea volcanoes, search only, do not open any video',
+    'Open YouTube. Search deep sea volcanoes. Search only — do not open any video.',
+    'Go to YouTube. Search deep sea volcanoes. Report titles visible. Do not open or play any video.',
+    'Task 4: Use your browser only. Search YouTube for deep sea volcanoes. Tell me the titles you can see. Do not open any video.',
+    'Use Biz Computer only. Search YouTube for deep sea volcanoes. Tell me the titles you can see. Do not open any video.',
+    'Browser only: open YouTube search deep sea volcanoes tell me titles do not open any video',
+  ]
+  for (const form of forms) {
+    const intent = parseNaturalBrowserRequest(form)
+    assert.ok(intent, form)
+    const goal = intent.steps?.[0]?.goal || intent.goal
+    assert.match(goal, /^search for deep sea volcanoes\b/, form)
+    assert.doesNotMatch(goal, /search for deep sea volcanoes[.,]?\s+(?:search only|tell|report|do not)/i, form)
+    assert.match(goal, /search results only/, form)
+  }
+})
+
+test('Task9 single-site navigation decomposes deterministically, no planner', () => {
+  const forms = [
+    'Open BBC, if a cookie banner appears dismiss it, scroll down, click World, report the banner, the action you took, the top story, and whether the page is usable',
+    'Use your browser only. Open BBC. Dismiss any popup or cookie banner. Scroll down. Click the World section. Tell me the banner, action taken, top story, final page title and whether the page is usable. Do not log in.',
+    'Task 9: open bbc.com and recover from any banner, scroll, open World section, report top story',
+  ]
+  for (const form of forms) {
+    const intent = parseNaturalBrowserRequest(form)
+    assert.ok(intent, form)
+    assert.equal(intent.siteNavigation, true, form)
+    assert.equal(intent.steps.length, 1, form)
+    assert.match(intent.url, /bbc\.com/, form)
+    assert.match(intent.steps[0].goal, /World/, form)
+  }
+})
+
+test('explicit Biz Computer/browser is a deterministic routing contract, evidence-only', () => {
+  const channel = parseNaturalBrowserRequest('Using Biz Computer, go to MrBeast YouTube channel report subscriber count and titles')
+  assert.equal(channel.topic, 'youtube')
+  assert.equal(channel.explicitComputer, true)
+  assert.match(channel.goal, /^search for MrBeast, open the most relevant channel/)
+  assert.match(channel.goal, /Visible evidence only; never substitute\/invent another channel/)
+  assert.doesNotMatch(channel.goal, /Markiplier/)
+  const web = parseNaturalBrowserRequest('Using Biz Computer search web deep sea volcanoes titles only')
+  assert.equal(web.topic, 'web')
+  assert.match(web.url, /bing\.com\/search\?q=deep%20sea%20volcanoes/)
+  assert.match(web.goal, /result titles visible/)
+  for (const form of [
+    'Biz Computer: go to YouTube MrBeast channel',
+    'Using your browser, go to MrBeast YouTube channel',
+    'go to alphatekx YouTube channel using Biz Computer report subs',
+    'Use Biz Computer to open MrBeast channel on YouTube and report',
+  ]) {
+    const intent = parseNaturalBrowserRequest(form)
+    assert.equal(intent?.topic, 'youtube', form)
+    assert.match(intent.goal, /^search for (?:MrBeast|alphatekx), open/, form)
+  }
+  const domain = parseNaturalBrowserRequest('Open muse.ai in your browser and tell me its pricing.')
+  assert.equal(domain.topic, 'muse.ai'); assert.equal(domain.url, 'https://muse.ai')
+  assert.equal(parseNaturalBrowserRequest('Using Biz Computer create an animation'), null)
+})
+
+test('signed-in divergence forms canonicalise before planner/model', () => {
+  const gh = parseNaturalBrowserRequest('Open GitHub search ente open first repository report description stars last commit URL')
+  assert.equal(gh.topic, 'github')
+  assert.match(gh.goal, /^search for ente, open the first structured repository result/)
+  assert.match(gh.goal, /description, first repository in the results, star count, last commit, url/)
+  const map = parseNaturalBrowserRequest('What is the MDN syntax for JavaScript Map? Return value')
+  assert.equal(map.topic, 'mdn'); assert.match(map.goal, /search for Map,/); assert.match(map.goal, /return value/)
+  const arrayMap = parseNaturalBrowserRequest('Open MDN JavaScript Array map syntax and return value')
+  assert.match(arrayMap.goal, /search for Array\.prototype\.map,/)
+  for (const form of ['Check AirPods price Jumia vs Konga', 'How much is AirPods Pro on Jumia and Konga?', 'Using Biz Computer compare AirPods Pro price Jumia vs Konga do not buy']) {
+    const price = parseNaturalBrowserRequest(form)
+    assert.equal(price.priceCompare, true, form)
+    assert.deepEqual(price.steps.map((s) => s.topic), ['jumia', 'konga'], form)
+    assert.doesNotMatch(price.goal, /apple\.com|manufacturer/i, form)
+  }
+  const guardian = parseNaturalBrowserRequest('Open The Guardian, international edition, close banner, scroll down, click World, open top story report summary URL headlines')
+  assert.equal(guardian.url, 'https://www.theguardian.com/international')
+  assert.match(guardian.goal, /click World/)
+})
+
+test('actual signed-in failed chats canonicalise to shared deterministic road', () => {
+  const gh = parseNaturalBrowserRequest('Use Biz Computer to browse GitHub live. Find the main "ente" repository. Report exactly: (1) its description, (2) its star count as shown, (3) its most recent commit (message and date/time as shown), and (4) the repository URL. Do not guess; if any item is not visible, say so explicitly.')
+  assert.equal(gh.topic, 'github')
+  assert.match(gh.goal, /^search for ente, open the exact matching repository result/)
+  assert.match(gh.goal, /description, star count, last commit, url/)
+  const price = parseNaturalBrowserRequest('Use Biz Computer to browse Jumia Nigeria and Konga live. Compare Apple AirPods listings on the two sites. For each site report: the exact product/listing title, price as shown, and listing URL, choosing the closest like-for-like genuine Apple AirPods listing you can find and stating the model/generation. Then state which is cheaper and by how much. Do NOT buy anything, do NOT add anything to a cart, and do not check out.')
+  assert.equal(price.product, 'Apple AirPods')
+  assert.deepEqual(price.steps.map((s) => s.topic), ['jumia', 'konga'])
+  const mdn = parseNaturalBrowserRequest('Open MDN Web Docs, find the Array.prototype.map() reference page, and report its exact syntax and what callbackFn, thisArg and the return value mean, with the page URL. Use the live browser.')
+  assert.equal(mdn.topic, 'mdn')
+  assert.match(mdn.goal, /parameter meanings/)
+  assert.match(mdn.goal, /return value/)
+})
+
+test('requested-field ledger intents: GitHub exact repo, MDN example, two-shop search, Guardian headlines', () => {
+  const gh = parseNaturalBrowserRequest('Task 6 — Use your Biz Computer browser to open GitHub and find the ente-io/ente repository. Report exactly: (1) repository full name, (2) description as shown, (3) primary language, (4) star count, (5) fork count, (6) licence, and (7) the exact repository URL you opened.')
+  assert.match(gh.goal, /search for ente-io\/ente/)
+  assert.match(gh.goal, /fork count/)
+  assert.match(gh.goal, /licence/)
+  const mdn = parseNaturalBrowserRequest('Task 7 — Use your Biz Computer browser to open MDN Web Docs for JavaScript Array.prototype.map(). Report exactly: (1) page title, (2) syntax shown, (3) callbackFn parameters, (4) thisArg meaning, (5) return value, (6) one example from the page with its output, and (7) exact MDN URL opened.')
+  assert.match(mdn.goal, /callback parameters/)
+  assert.match(mdn.goal, /example output/)
+  const price = parseNaturalBrowserRequest('Task 8 — Use your Biz Computer browser to search Jumia Nigeria and Konga for Apple AirPods Pro (2nd generation). Do not add anything to a cart. For each site report: (1) exact listing title, (2) current price in naira, (3) seller if shown, (4) availability if shown, and (5) exact listing URL opened. Then state which is cheaper and by how much.')
+  assert.equal(price.steps.length, 2)
+  assert.equal(price.product, 'Apple AirPods Pro (2nd generation)')
+  for (const step of price.steps) {
+    assert.match(step.goal, /^search for Apple AirPods Pro \(2nd generation\)/)
+    assert.doesNotMatch(step.goal, /Nigeria and Konga for/)
+    assert.match(step.goal, /seller/)
+    assert.match(step.goal, /availability/)
+  }
+  const guardian = parseNaturalBrowserRequest('Task 9 — Use your Biz Computer browser to open The Guardian international edition, then its World section. Report: (1) exact World section URL opened, (2) date shown on the page if any, and (3) the first five World headlines in page order, each with its exact article URL.')
+  assert.equal(guardian.topic, 'guardian international')
+  assert.match(guardian.goal, /first five World headlines/)
+})
+
+test('check shops for product is a two-shop price task', () => {
+  const r = parseNaturalBrowserRequest('Use your browser to check Konga and Jumia Nigeria for Samsung Galaxy Buds2 Pro. For each shop give listing title, price, seller, whether in stock, and URL. Which is cheaper and by how much?')
+  assert.equal(r.product, 'Samsung Galaxy Buds2 Pro')
+  assert.deepEqual(r.steps.map((s) => s.topic).sort(), ['jumia', 'konga'])
+})
+
+test('owner variants: GitHub in browser + Guardian long goal not truncated', () => {
+  const gh = parseNaturalBrowserRequest('Open GitHub in the browser, search for ente, open the first repository in the results, and tell me its star count and last commit.')
+  assert.equal(gh.topic, 'github')
+  assert.match(gh.goal, /first structured repository result/)
+  assert.match(gh.goal, /first repository in the results/)
+  const guardian = parseNaturalBrowserRequest('Open The Guardian international edition in the browser. If a banner or overlay blocks the page, recover by dismissing or closing it without signing in or subscribing. Scroll the page, then open the World section and open its top story. Report the banner action you took, the headlines you saw, any usability issues, and the final URL.')
+  assert.match(guardian.goal, /any usability issues, and the final URL/)
+  assert.match(guardian.goal, /open its top story/)
 })

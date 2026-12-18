@@ -6,16 +6,182 @@
 // read-only steps therefore run search-first deterministic roads in
 // the same live Chrome for BOTH lanes: no recipe replay, no guessed
 // owner/repo/channel URL, and no claim without page evidence.
+import { splitInstructionClause } from './query-clause.js'
+import { requestedReportFields, requestedCountBefore } from './browser-report.js'
+import { broadenWebSearchQueries, mergeWebSearchResults, parseWebSearchOutputRequest } from './web-search-recovery.js'
+
 const clean = (v) => String(v || '').replace(/\s+/g, ' ').trim()
 const norm = (v) => clean(v).toLowerCase().replace(/[^a-z0-9]+/g, '')
+// Defence in depth: even if a caller hands us a polluted goal, the
+// search term stops before reporting/scope instructions. Same shared
+// fountain as browser-intent (query-clause.js) — no lane-local copy.
+export function stripInstructionClauses(value) {
+  return splitInstructionClause(value, (v) => clean(v).replace(/^[.!?]+|[.!?]+$/g, '').trim()).query
+}
 
-export function parseDeterministicStep(step) {
+// General single-site navigation decomposition (Task 9 fountain):
+// ordered banner-recovery / scroll / section-click actions extracted
+// from the goal itself, each verified against page evidence in an
+// evidence-completion loop. Search-topic steps keep their proven
+// roads unless the goal is explicitly banner+section navigation.
+export function parseNavigationStep(step) {
   const topic = clean(step?.topic).toLowerCase()
   const goal = clean(step?.goal)
+  if (!goal) return null
+  const actions = []
+  const banner = /\b(?:dismiss|close|reject|decline|recover(?:\s+from)?)\b[^.;]{0,80}\b(?:banner|popup|pop-up|cookie|consent)\b|\b(?:banner|popup|pop-up|cookie|consent)\b[^.;]{0,80}\b(?:dismiss|close|reject|decline|recover)\b|\bif\s+(?:a\s+)?(?:cookie\s+)?(?:banner|popup|pop-up)\s+(?:appears|shows)\b/i.exec(goal)
+  if (banner) actions.push({ kind: 'banner', index: banner.index })
+  for (const match of goal.matchAll(/\bscroll\s+(down|up)\b/gi)) {
+    actions.push({ kind: 'scroll', direction: match[1].toLowerCase(), index: match.index })
+  }
+  // Bare "scroll," / "scroll and …" is a scroll-down instruction.
+  if (!actions.some((a) => a.kind === 'scroll')) {
+    const bareScroll = /\bscroll\b(?!\s+(?:to|up|down)\b)/i.exec(goal)
+    if (bareScroll) actions.push({ kind: 'scroll', direction: 'down', index: bareScroll.index })
+  }
+  const scrollTo = /\bscroll\s+to\s+(?:the\s+)?([A-Z][A-Za-z&'-]{1,30})(?:\s+section)?\b/.exec(goal)
+  if (scrollTo && !/^(?:economy|top|bottom)$/i.test(scrollTo[1])) {
+    actions.push({ kind: 'scroll', direction: 'down', index: scrollTo.index })
+  }
+  for (const match of goal.matchAll(/\b(?:click|tap|select)\s+(?:the\s+)?([A-Z][A-Za-z&'-]{1,30})(?:\s+(?:section|link|tab|category|page))?\b/g)) {
+    const label = clean(match[1])
+    if (/^(?:reject|decline|close|dismiss|accept|agree|allow|subscribe|sign|log|buy|submit|first|result|channel|video|videos|popular|home|search|menu)$/i.test(label)) continue
+    if (!actions.some((a) => a.kind === 'click' && norm(a.label) === norm(label))) {
+      actions.push({ kind: 'click', label, index: match.index })
+    }
+  }
+  // "open/go to the World section" form (not "open BBC" itself).
+  const sectionOpen = /\b(?:open|go\s+to|visit)\s+(?:the\s+)?([A-Z][A-Za-z&'-]{1,30})\s+(?:section|page|category)\b/.exec(goal)
+    || /\bthen\s+(?:its\s+|the\s+)?([A-Z][A-Za-z&'-]{1,30})\s+section\b/.exec(goal)
+    || /\b([A-Z][A-Za-z&'-]{1,30})\s+section\b/.exec(goal)
+  if (sectionOpen && norm(sectionOpen[1]) !== norm(topic) &&
+      !actions.some((a) => a.kind === 'click' && norm(a.label) === norm(sectionOpen[1]))) {
+    actions.push({ kind: 'click', label: clean(sectionOpen[1]), index: sectionOpen.index })
+  }
+  // "open World and a top story" / "open Sport, then …": opening a
+  // capitalised section label (not the site itself) is a click.
+  for (const match of goal.matchAll(/\b(?:open|go\s+to|visit)\s+(?:the\s+)?([A-Z][A-Za-z&'-]{1,30})(?=\s*(?:,|\s+and\b|\s+then\b|\.|$))/g)) {
+    const label = clean(match[1])
+    if (norm(label) === norm(topic) || topic.split(/\s+/).some((word) => norm(word) === norm(label))) continue
+    if (/^(?:top|first|main|latest|story|headline|article|banner|page|result|channel|video|home|search|menu)$/i.test(label)) continue
+    if (!actions.some((a) => a.kind === 'click' && norm(a.label) === norm(label))) {
+      actions.push({ kind: 'click', label, index: match.index })
+    }
+  }
+  // "open a top story" / "… and a top story" after a section.
+  const storyOpen = /\bopen\s+(?:a\s+|the\s+|its\s+|their\s+)?(?:top|first|main|latest|lead(?:ing)?)\s+(?:story|headline|article)\b/i.exec(goal) ||
+    (actions.some((a) => a.kind === 'click')
+      ? /\band\s+(?:open\s+)?(?:a\s+|the\s+|its\s+|their\s+)?(?:top|first|main|latest|lead(?:ing)?)\s+(?:story|headline|article)\b/i.exec(goal)
+      : null)
+  if (storyOpen) actions.push({ kind: 'story', index: storyOpen.index })
+  actions.sort((a, b) => a.index - b.index)
+  const fields = requestedReportFields(goal)
+  const searchTopics = ['youtube', 'wikipedia', 'github', 'mdn', 'jumia', 'konga', 'amazon', 'ebay', 'aliexpress', 'temu', 'shein', 'web', 'bing', 'google', 'duckduckgo', 'brave', 'yahoo', 'ecosia', 'mojeek', 'startpage']
+  const explicitNav = actions.some((a) => a.kind === 'banner') && actions.some((a) => a.kind === 'click')
+  if (actions.length < 2 && !(actions.length === 1 && fields.length >= 2)) return null
+  if (searchTopics.includes(topic) && !explicitNav) return null
+  return { topic, goal, url: step?.url || null, actions, fields, navigation: true }
+}
+
+const WEB_ENGINES = {
+  bing: { label: 'Bing', host: /(^|\.)bing\.com$/i, url: (q) => `https://www.bing.com/search?q=${q}` },
+  duckduckgo: { label: 'DuckDuckGo', host: /(^|\.)duckduckgo\.com$/i, url: (q) => `https://html.duckduckgo.com/html/?q=${q}` },
+  'duckduckgo-lite': { label: 'DuckDuckGo Lite', host: /(^|\.)duckduckgo\.com$/i, url: (q) => `https://lite.duckduckgo.com/lite/?q=${q}` },
+  brave: { label: 'Brave Search', host: /(^|\.)search\.brave\.com$/i, url: (q) => `https://search.brave.com/search?q=${q}` },
+  google: { label: 'Google', host: /(^|\.)google\.[a-z.]+$/i, url: (q) => `https://www.google.com/search?q=${q}` },
+  yahoo: { label: 'Yahoo Search', host: /(^|\.)search\.yahoo\.com$/i, url: (q) => `https://search.yahoo.com/search?p=${q}` },
+  ecosia: { label: 'Ecosia', host: /(^|\.)ecosia\.org$/i, url: (q) => `https://www.ecosia.org/search?q=${q}` },
+  mojeek: { label: 'Mojeek', host: /(^|\.)mojeek\.com$/i, url: (q) => `https://www.mojeek.com/search?q=${q}` },
+  startpage: { label: 'Startpage', host: /(^|\.)startpage\.com$/i, url: (q) => `https://www.startpage.com/sp/search?query=${q}` },
+}
+const WEB_TOPIC_ENGINES = {
+  web: 'bing', search: 'bing', bing: 'bing', google: 'google',
+  duckduckgo: 'duckduckgo', ddg: 'duckduckgo', 'duckduckgo-lite': 'duckduckgo-lite',
+  'ddg-lite': 'duckduckgo-lite', brave: 'brave',
+  yahoo: 'yahoo', ecosia: 'ecosia', mojeek: 'mojeek', startpage: 'startpage',
+}
+function webEngineFromUrl(value) {
+  try {
+    const url = new URL(value)
+    if (!/\/(?:search|html|lite|sp\/search)/i.test(url.pathname)) return null
+    return Object.entries(WEB_ENGINES).find(([, engine]) => engine.host.test(url.hostname))?.[0] || null
+  } catch { return null }
+}
+function webSearchTerm(goal, stepUrl) {
+  let raw = ''
+  const patterns = [
+    /\bsearch\s+(?:the\s+)?(?:web|internet|online)\s+(?:for\s+)?(.+)$/i,
+    /\bsearch\s+(?:on\s+)?(?:bing|google|duckduckgo(?:\s+lite)?|ddg(?:\s+lite)?|brave|yahoo|ecosia|mojeek|startpage)\s+(?:for\s+)?(.+)$/i,
+    /\b(?:bing|google|duckduckgo(?:\s+lite)?|ddg(?:\s+lite)?|brave|yahoo|ecosia|mojeek|startpage)\s+search\s+(?:for\s+)?(.+)$/i,
+    /\bsearch\s+(?:for\s+)?(.+)$/i,
+  ]
+  for (const pattern of patterns) {
+    raw = pattern.exec(goal)?.[1] || ''
+    if (raw) break
+  }
+  if (!raw && stepUrl) {
+    try {
+      const url = new URL(stepUrl)
+      raw = url.searchParams.get('q') || url.searchParams.get('query') || url.searchParams.get('p') || ''
+    } catch {}
+  }
+  return stripInstructionClauses(raw)
+    .replace(/^(?:the\s+)?(?:web|internet|online)\s+(?:for\s+)?/i, '')
+    .replace(/[;,.]?\s*(?:(?:give|list|show|report|return)\s+(?:me\s+)?)?(?:the\s+)?(?:first|top)\s+(?:\d{1,2}|one|two|three|four|five|six|seven|eight|nine|ten)\b.*$/i, '')
+    .replace(/[;,.]?\s*(?:(?:give|list|show|report|return)\s+(?:me\s+)?)?(?:\d{1,2}|one|two|three|four|five|six|seven|eight|nine|ten)\s+(?:result\s+)?(?:titles?|results?)\b.*$/i, '')
+    .replace(/\s+(?:titles?\s+only|only\s+titles?|results?\s+only)$/i, '')
+    .replace(/[;,.]?\s*(?:exact\s+)?(?:titles?|urls?|links?)(?:\s+and\s+(?:titles?|urls?|links?))?\s*$/i, '')
+    .replace(/^(?:for|about)\s+/i, '')
+    .trim()
+}
+
+export function parseDeterministicStep(step) {
+  const navigation = parseNavigationStep(step)
+  if (navigation) return navigation
+  const topic = clean(step?.topic).toLowerCase()
+  const goal = clean(step?.goal)
+  const urlEngine = webEngineFromUrl(step?.url)
+  const goalEngine = /\b(?:duckduckgo|ddg)\s+lite\b/i.test(goal) ? 'duckduckgo-lite'
+    : /\bduckduckgo\b/i.test(goal) ? 'duckduckgo'
+    : /\bbing\b/i.test(goal) ? 'bing'
+    : /\bbrave\b/i.test(goal) ? 'brave' : null
+  const webEngine = (topic === 'web' && goalEngine) ? goalEngine : WEB_TOPIC_ENGINES[topic] || urlEngine || goalEngine
+  if (webEngine && (topic === 'web' || WEB_TOPIC_ENGINES[topic] || urlEngine)) {
+    const term = webSearchTerm(goal, step?.url)
+    if (!term) return null
+    const output = parseWebSearchOutputRequest(goal)
+    const requestedCount = output.requestedCount
+    return {
+      topic: 'web', term, goal, engine: webEngine,
+      titlesOnly: output.titlesOnly || (!output.includeUrls && /\bresult titles visible\b[^.]*\btitles only\b/i.test(goal)),
+      includeUrls: output.includeUrls,
+      includeSnippets: output.includeSnippets,
+      exactTitles: output.exactTitles,
+      requestedCount,
+      maxResults: requestedCount || 8,
+    }
+  }
   // Dotted terms are terms, not domains/sentences: Array.prototype.map
   // must survive whole (splitting on '.' searched "Array" and failed).
-  const search = /\bsearch\s+(?:for\s+)?(.+?)(?:,| and report\b| and open\b| open the\b| tell\b| scroll\b| report the\b|;|$)/i.exec(goal)?.[1]
-  const term = clean(search).replace(/^(?:the\s+)/i, '').replace(/[.!?]+$/,'')
+  const search = /\bsearch\s+(?:for\s+)?(.+)$/i.exec(goal)?.[1]
+  let term = stripInstructionClauses(search).replace(/^(?:the\s+)/i, '')
+  if (!term && topic === 'mdn') {
+    // "Open MDN page for Array.prototype.map, tell syntax" has no
+    // "search" verb; the dotted API name anywhere is the term.
+    term = /\b[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)+(?:\(\))?/.exec(goal)?.[0]?.replace(/\(\)$/,'')
+      || stripInstructionClauses(/\b(?:mdn|documentation|docs?)\s+(?:page\s+)?(?:for|on|about)\s+(.+)$/i.exec(goal)?.[1] || '')
+  }
+  if (!term && topic === 'github') {
+    term = stripInstructionClauses(/\bgithub\s+(?:repository|repo)?\s*(?:for\s+)?(.+)$/i.exec(goal)?.[1] || '')
+      .replace(/\s+(?:repository|repo)$/i,'')
+  }
+  if (topic === 'mdn') {
+    const dotted = /\b[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)+(?:\(\))?/.exec(term)?.[0]
+    term = dotted ? dotted.replace(/\(\)$/,'') : term.replace(/\s+(?:syntax|documentation|docs?)$/i,'')
+  }
+  if (['jumia','konga','amazon','ebay','aliexpress','temu','shein'].includes(topic)) {
+    term = term.replace(/\s+(?:prices?|cost)$/i,'')
+  }
   const topics = ['youtube','wikipedia','github','mdn','jumia','konga','amazon','ebay','aliexpress','temu','shein']
   if (!term || !topics.includes(topic)) return null
   const section = /\bscroll\s+to\s+(?:the\s+)?([A-Za-z][A-Za-z -]{1,40}?)(?:\s+section)?(?:,| and\b| tell\b|$)/i.exec(goal)?.[1]
@@ -24,6 +190,7 @@ export function parseDeterministicStep(step) {
 
 export function deterministicSearchUrl(plan) {
   const q = encodeURIComponent(plan.term)
+  if (plan.topic === 'web') return WEB_ENGINES[plan.engine || 'bing'].url(q)
   if (plan.topic === 'youtube') return `https://www.youtube.com/results?search_query=${q}`
   if (plan.topic === 'wikipedia') return `https://en.wikipedia.org/w/index.php?search=${q}&title=Special%3ASearch&fulltext=1`
   if (plan.topic === 'mdn') return `https://developer.mozilla.org/en-US/search?q=${q}`
@@ -37,13 +204,49 @@ export function deterministicSearchUrl(plan) {
   return `https://github.com/search?q=${q}&type=repositories`
 }
 
+export function webSearchEngineUrls(plan, term = plan.term) {
+  const order = [plan.engine || 'bing', 'bing', 'duckduckgo', 'duckduckgo-lite', 'brave', 'mojeek']
+  return [...new Set(order)].map((engine) => ({
+    engine, label: WEB_ENGINES[engine].label, term,
+    url: WEB_ENGINES[engine].url(encodeURIComponent(term)),
+  }))
+}
+
+// Count-recovery road order: exact query on the chosen engine, then
+// the broadened query (quotes/operators removed) on that engine,
+// then broadened on other engines, then exact elsewhere. Results
+// merge across roads until the requested count is met.
+export function webSearchRecoveryRoads(plan) {
+  const variants = broadenWebSearchQueries(plan.term)
+  const engines = webSearchEngineUrls(plan)
+  const [primary, ...others] = engines
+  const road = (engine, term) => ({
+    engine: engine.engine, label: engine.label, term,
+    url: WEB_ENGINES[engine.engine].url(encodeURIComponent(term)),
+  })
+  const roads = [road(primary, variants[0])]
+  for (const term of variants.slice(1)) roads.push(road(primary, term))
+  for (const term of variants.slice(1)) for (const engine of others) roads.push(road(engine, term))
+  for (const engine of others) roads.push(road(engine, variants[0]))
+  const seen = new Set()
+  return roads.filter((r) => {
+    const key = `${r.engine}|${r.term.toLowerCase()}`
+    if (seen.has(key)) return false
+    seen.add(key)
+    return true
+  })
+}
+
 // One evaluate callback, switched by kind, so unit tests can fake it.
 async function extract(page, kind, arg = {}) {
   return page.evaluate(({ kind: k, arg: a }) => {
     const text = (el) => (el?.innerText || el?.textContent || '').replace(/\s+/g, ' ').trim()
-    const links = [...document.querySelectorAll('a[href]')].map((el) => ({
-      href: el.href, text: text(el), aria: el.getAttribute('aria-label') || '',
-    }))
+    const links = [...document.querySelectorAll('a[href]')].map((el) => {
+      const card = el.closest('li.b_algo, .b_algo, .result, .result__body, article, li, [data-type="web"], .snippet, .g')
+      return { href: el.href, text: text(el), aria: el.getAttribute('aria-label') || '',
+        snippet: text(card?.querySelector?.('.b_caption p, .b_snippet, .result__snippet, .snippet-description, p')).slice(0, 500),
+        cardText: text(card).slice(0, 800) }
+    })
     if (k === 'links') return { title: document.title, url: location.href, links, text: document.body?.innerText || '' }
     if (k === 'page') {
       const meta = document.querySelector('meta[name="description"], meta[property="og:description"]')?.content || ''
@@ -54,6 +257,116 @@ async function extract(page, kind, arg = {}) {
       const html = document.documentElement?.innerHTML || ''
       const initial = /subscriberCountText[^}]{0,120}/i.exec(html)?.[0] || ''
       return { title: document.title, url: location.href, text: `${header} ${meta} ${aria} ${initial} ${document.body?.innerText || ''}` }
+    }
+
+    if (k === 'webSearch') {
+      const visible = (el) => { const r=el?.getBoundingClientRect?.(); const st=el?getComputedStyle(el):null; return Boolean(r && r.width>0 && r.height>0 && st.visibility!=='hidden' && st.display!=='none') }
+      const navTitle = /^(?:all|web|videos?|images?|news|maps?|shopping|more|search|settings|sign in|log in|privacy|terms|about|advertise|business|how search works|next|previous|related searches|people also ask|featured snippets?)$/i
+      const engineHost = /(?:^|\.)(?:bing\.com|google\.[a-z.]+|duckduckgo\.com|search\.brave\.com|search\.yahoo\.com|ecosia\.org|mojeek\.com|startpage\.com)$/i
+      const unwrap = (href) => {
+        try {
+          const u = new URL(href, location.href)
+          if (engineHost.test(u.hostname)) {
+            const raw = u.searchParams.get('uddg') || u.searchParams.get('u') || u.searchParams.get('url') || u.searchParams.get('q') || ''
+            if (raw && u.pathname.startsWith('/ck/')) {
+              const payload = raw.startsWith('a1') ? raw.slice(2) : raw
+              try { return new URL(atob(payload.replace(/-/g,'+').replace(/_/g,'/'))).href } catch {}
+            }
+            if (/^https?:\/\//i.test(raw)) return new URL(raw).href
+            return ''
+          }
+          return u.href
+        } catch { return '' }
+      }
+      const cardOf = (a) => a.closest('li.b_algo, .b_algo, .result, .result__body, .dd.algo, .algo, article, li, [data-type="web"], [data-testid="result"], .snippet, .w-gl__result, .g, .tF2Cxc')
+      const snippetOf = (a) => {
+        const card = cardOf(a)
+        const el = card?.querySelector?.('.b_caption p, .b_snippet, .result__snippet, .snippet-description, .snippet-content, .compText, .VwiC3b, p')
+        return text(el).slice(0, 500)
+      }
+      const candidates = []
+      const domOrder = new Map([...document.querySelectorAll('a[href]')].map((el, index) => [el, index]))
+      const add = (a, titleEl, source) => {
+        if (!a || !visible(a)) return
+        if (a.closest('header, nav, footer, aside, form, [role="navigation"], .b_scopebar, .b_header, #b_header, #searchform, .searchbox, .related-searches, .b_rs')) return
+        const title = text(titleEl || a)
+        const href = unwrap(a.href || a.getAttribute('href') || '')
+        if (!title || title.length < 3 || title.length > 2000 || navTitle.test(title) || !href) return
+        let u; try { u = new URL(href) } catch { return }
+        if (!/^https?:$/.test(u.protocol) || u.username || u.password || engineHost.test(u.hostname)) return
+        if (/\/(?:videos?|images?|news|maps?|shopping)\/search\b/i.test(u.pathname)) return
+        candidates.push({ title, href: u.href, snippet: snippetOf(a), source, domIndex: domOrder.get(a) ?? Number.MAX_SAFE_INTEGER })
+      }
+      // Engine-native organic cards first: title is the h2/h3 inside
+      // the result card, never scope-bar/nav text ("Videos").
+      const cardSelectors = [
+        '#b_results li.b_algo h2 a[href], li.b_algo h2 a[href], .b_algo h2 a[href]',
+        '.result a.result__a[href], a.result__a[href], a.result-link[href]',
+        '#search .g a[href] h3, #rso .g a[href] h3, #rso a[href] h3',
+        '#web .dd.algo h3 a[href], .dd.algo h3 a[href], #web ol li h3 a[href]',
+        '[data-type="web"] h2 a[href], [data-type="web"] a[href] h2, .snippet h2 a[href]',
+        '.result h2 a[href], .result h3 a[href], ul.results-standard li h2 a[href]',
+        '.w-gl__result h2 a[href], .w-gl__result a[href] h2',
+        'main article h2 a[href], main article h3 a[href], main li h2 a[href], main li h3 a[href]',
+        '#results h2 a[href], #results h3 a[href], #search h2 a[href], #search h3 a[href]',
+      ]
+      for (const selector of cardSelectors) {
+        for (const el of document.querySelectorAll(selector)) {
+          const a = el.tagName === 'A' ? el : el.closest('a[href]')
+          add(a, el.tagName === 'A' ? (el.querySelector('h2,h3') || el) : el, selector)
+        }
+        if (candidates.length >= 10) break
+      }
+      // Selector groups discover cards; DOM position decides order.
+      candidates.sort((a, b) => a.domIndex - b.domIndex)
+      const seen = new Set(); const results = []
+      for (const item of candidates) {
+        const key = `${item.title.toLowerCase().replace(/[^a-z0-9]+/g,'')}|${item.href.replace(/[?#].*$/,'')}`
+        if (seen.has(key) || seen.has(item.title.toLowerCase())) continue
+        seen.add(key); seen.add(item.title.toLowerCase()); const { domIndex, ...result } = item; results.push(result)
+        if (results.length >= 10) break
+      }
+      const body = document.body?.innerText || ''
+      const wall = /captcha|verify (?:that )?you are (?:not a robot|human)|unusual traffic|are you a human|bots use duckduckgo|complete the following challenge|just a moment|access denied/i
+        .test(`${document.title} ${body.slice(0, 3000)}`)
+      return { title: document.title, url: location.href, results, wall, text: body.slice(0, 4000) }
+    }
+    if (k === 'youtube') {
+      const visible = (el) => { const r=el?.getBoundingClientRect?.(); const st=el?getComputedStyle(el):null; return Boolean(r && r.width>0 && r.height>0 && st.visibility!=='hidden' && st.display!=='none') }
+      const firstText = (root, selectors) => { for (const sel of selectors) { const el=root?.querySelector?.(sel); const t=cleanTitle(el?.getAttribute?.('title') || text(el)); if (t) return t } return '' }
+      function cleanTitle(v){ return String(v||'').replace(/\s+/g,' ').trim() }
+      const boundSubs = (root) => {
+        if (!root) return ''
+        const direct = firstText(root, ['#subscriber-count','[id="subscriber-count"]','yt-formatted-string#subscriber-count'])
+        if (/subscribers/i.test(direct)) return direct
+        const candidates=[...root.querySelectorAll('span,yt-formatted-string,div,p')]
+          .map(el=>text(el)).filter(t=>t.length<=80 && /\d[\d.,]*\s*[KMB]?\s+subscribers/i.test(t))
+          .sort((a,b)=>a.length-b.length)
+        return candidates[0] || ''
+      }
+      const headerRoot=document.querySelector('yt-page-header-renderer, ytd-c4-tabbed-header-renderer, #channel-header, ytd-channel-header-renderer')
+      const header=headerRoot ? {
+        name:firstText(headerRoot,['h1','#channel-name #text','ytd-channel-name #text','.yt-page-header-view-model__page-header-title','[class*="page-header-title"]']),
+        handle:firstText(headerRoot,['#channel-handle','[class*="channel-handle"]','yt-formatted-string[class*="handle"]']) || (/@[\w.-]+/.exec(text(headerRoot))?.[0]||''),
+        subscribers:boundSubs(headerRoot), href:location.href,
+      } : null
+      const channels=[...document.querySelectorAll('ytd-channel-renderer, yt-channel-renderer, ytd-mini-channel-renderer')]
+        .filter(visible).map(card=>{
+          const a=card.querySelector('a[href*="/@"],a[href*="/channel/"]')
+          return { name:firstText(card,['#channel-title','#text','ytd-channel-name #text','h3','a[href*="/@"]']),
+            handle:firstText(card,['#channel-handle','[class*="handle"]']) || (/@[\w.-]+/.exec(text(card))?.[0]||''),
+            subscribers:boundSubs(card), href:a?.href||'' }
+        }).filter(c=>c.href && c.name)
+      const cardSel='ytd-video-renderer, ytd-rich-item-renderer, ytd-grid-video-renderer, ytd-compact-video-renderer, yt-lockup-view-model, ytd-rich-grid-media'
+      const videos=[...document.querySelectorAll(cardSel)].filter(visible).map(card=>{
+        const titleEl=card.querySelector('#video-title, a#video-title-link, h3 a[href*="/watch"], h3 a[href*="/shorts/"], .yt-lockup-metadata-view-model__title, a.yt-lockup-metadata-view-model__title, [class*="lockup-metadata"] a[href*="/watch"]')
+        const a=titleEl?.closest?.('a') || card.querySelector('a[href*="/watch?v="],a[href*="/shorts/"]')
+        const meta=firstText(card,['#metadata-line','#metadata','[class*="metadata"]'])
+        return { title:cleanTitle(titleEl?.getAttribute?.('title') || text(titleEl)), href:a?.href||'',
+          channel:firstText(card,['#channel-name a','ytd-channel-name a','[class*="channel-name"] a']),
+          views:(/([\d.,]+\s*[KMB]?\s+views)/i.exec(`${meta} ${text(card)}`)?.[1]||'') }
+      }).filter(v=>v.title && /\/(?:watch\?|shorts\/)/.test(v.href))
+      return { title:document.title, url:location.href, header, channels, videos }
     }
     if (k === 'youtubePopular') {
       const chips = [...document.querySelectorAll('yt-chip-cloud-chip-renderer, button, [role="tab"]')]
@@ -107,27 +420,362 @@ async function extract(page, kind, arg = {}) {
         .find((s) => s.length > 40) || ''
       return { title: document.title, url: location.href, heading: text(heading), fact }
     }
+    if (k === 'wikiLead') {
+      const paras=[...document.querySelectorAll('#mw-content-text p, .mw-parser-output > p')].map(el=>text(el)).filter(t=>t.length>40)
+      const lead=(paras[0]||'').replace(/\[[0-9]+\]/g,'')
+      const sentence=(lead.match(/[^.!?]+[.!?]/g)||[lead]).map(x=>x.trim()).find(x=>x.length>30)||''
+      return {title:document.title,url:location.href,lead,sentence}
+    }
+    if (k === 'scroll') {
+      const before = window.scrollY
+      const delta = Math.round(window.innerHeight * 0.8) * (a.direction === 'up' ? -1 : 1)
+      window.scrollBy(0, delta)
+      return { url: location.href, title: document.title, before, after: window.scrollY,
+        moved: window.scrollY !== before,
+        atEdge: a.direction === 'up' ? window.scrollY === 0
+          : window.scrollY + window.innerHeight >= document.documentElement.scrollHeight - 4 }
+    }
+    if (k === 'dismissBanner') {
+      const visible = (el) => {
+        const r = el.getBoundingClientRect()
+        const style = getComputedStyle(el)
+        return r.width > 0 && r.height > 0 && style.visibility !== 'hidden' && style.display !== 'none'
+      }
+      const labelOf = (el) => text(el) || el.getAttribute('aria-label') || el.getAttribute('title') || el.value || ''
+      const blockingBanner = (el)=>{const r=el.getBoundingClientRect();const st=getComputedStyle(el);if(!(r.width>0&&r.height>0&&st.visibility!=='hidden'&&st.display!=='none'))return false;if(/ad-slot|banner-ad|top-banner-ad|dfp-ad/i.test(`${el.className} ${el.id}`))return false;if(el.closest('header,nav,[role="navigation"],[role="banner"]'))return false;const overlay=st.position==='fixed'||st.position==='sticky'||el.getAttribute('role')==='dialog'||el.getAttribute('aria-modal')==='true';const big=r.width>=window.innerWidth*0.5&&r.height>=40;const inView=r.bottom>0&&r.top<window.innerHeight;return overlay&&big&&inView}
+      const bannerPresent = Boolean([...document.querySelectorAll('[role="dialog"], [aria-modal="true"], [class*="cookie" i], [id*="cookie" i], [class*="consent" i], [class*="popup" i], [class*="banner" i], [class*="fundrais" i], [id*="fundrais" i], [class*="support" i][class*="banner" i]')].some(blockingBanner))
+      // Reject/close only — never Accept/Agree/Allow-all on the
+      // owner's behalf (consent is consequential).
+      const safe = /^(?:reject(?:\s+(?:all|cookies?))?|decline(?:\s+all)?|only\s+necessary|necessary\s+only|essential\s+only|(?:close|dismiss|hide|collapse)(?:\s+(?:the|this|that))?(?:\s+[\w-]+){0,3}?\s*(?:banner|popup|dialog|overlay|message|appeal|fundrais\w*|support|cookie)?|close|dismiss|no\s+thanks|not\s+now|maybe\s+later|continue\s+(?:reading|without(?:\s+accepting)?)|×|✕)$/i
+      const unsafe = /accept|agree|allow\s+all|sign\s*in|log\s*in|subscribe|buy|checkout|submit/i
+      const candidates = [...document.querySelectorAll('button, a[href], [role="button"], input[type="button"], input[type="submit"]')]
+        .filter(visible)
+        .map((el) => ({ el, label: labelOf(el).trim() }))
+        .filter(({ label }) => label && safe.test(label) && !unsafe.test(label))
+        .sort((x, y) => (/reject|decline|only necessary|necessary only/i.test(y.label) ? 1 : 0) -
+          (/reject|decline|only necessary|necessary only/i.test(x.label) ? 1 : 0))
+      const pick = candidates[0]
+      if (pick) { pick.el.scrollIntoView({ block: 'center' }); pick.el.click() }
+      return { clicked: Boolean(pick), label: pick?.label || '', bannerPresent,
+        title: document.title, url: location.href }
+    }
+    if (k === 'clickLink') {
+      const wanted = String(a.label || '').trim().toLowerCase()
+      const visible = (el) => {
+        const r = el.getBoundingClientRect()
+        const style = getComputedStyle(el)
+        return r.width > 0 && r.height > 0 && style.visibility !== 'hidden' && style.display !== 'none'
+      }
+      const labelOf = (el) => (text(el) || el.getAttribute('aria-label') || el.getAttribute('title') || '').trim()
+      const score = (el) => {
+        const label = labelOf(el).toLowerCase()
+        // Exact nav label wins; a long article title merely
+        // containing the word (BBC travel "world's best…") must
+        // never outrank the World section link.
+        let value = label === wanted ? 100
+          : (label.startsWith(`${wanted} `) || label.endsWith(` ${wanted}`)) && label.length <= wanted.length + 12 ? 40
+          : label.includes(wanted) && label.length <= wanted.length + 20 ? 10 : 0
+        if (!value) return 0
+        if (el.closest('header, nav, [role="navigation"]')) value += 25
+        if (el.tagName === 'A' && el.href) {
+          try { if (new URL(el.href).origin === location.origin) value += 15 } catch { /* ignore */ }
+          if (new URL(el.href, location.href).pathname.toLowerCase().includes(wanted.replace(/\s+/g, '-'))) value += 20
+        }
+        return value
+      }
+      const candidates = [...document.querySelectorAll('a[href], button, [role="link"], [role="tab"], [role="menuitem"]')]
+        .filter(visible).map((el) => ({ el, score: score(el) }))
+        .filter((c) => c.score > 0).sort((x, y) => y.score - x.score)
+      const pick = candidates[0]?.el
+      const href = pick?.href || ''
+      const label = pick ? labelOf(pick) : ''
+      if (pick) { pick.scrollIntoView({ block: 'center' }); pick.click() }
+      return { clicked: Boolean(pick), label, href, title: document.title, url: location.href }
+    }
+    if (k === 'reportPage') {
+      const metaDescription = document.querySelector('meta[name="description"], meta[property="og:description"]')?.content || ''
+      const paragraphs = [...document.querySelectorAll('article p, main p, p')]
+        .map((el) => text(el)).filter((t) => t.length >= 60 && t.length <= 600)
+      const visibleEl = (el) => { const r=el.getBoundingClientRect(); const st=getComputedStyle(el); return r.width>0 && r.height>0 && st.visibility!=='hidden' && st.display!=='none' }
+      const inViewport = (el) => { const r=el.getBoundingClientRect(); return r.bottom>0 && r.top<window.innerHeight && r.right>0 && r.left<window.innerWidth }
+      const headlineLinks = [...document.querySelectorAll('a[href]')]
+        .filter((el)=>visibleEl(el) && !el.closest('header, nav, footer, [role="navigation"]'))
+        .map((el)=>({ text:text(el), href:el.href, inViewport:inViewport(el) }))
+        .filter((l)=>l.text.length>=25 && l.text.length<=220)
+      const dateEl = document.querySelector('time[datetime], [class*="date" i] time, [data-testid*="date" i]')
+      const bodyText = document.body?.innerText || ''
+      const dateMatch = /\b(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday)?\s*\d{1,2}\s+(?:January|February|March|April|May|June|July|August|September|October|November|December)\s+\d{4}\b/.exec(bodyText.slice(0,6000))
+        || /\b(?:January|February|March|April|May|June|July|August|September|October|November|December)\s+\d{1,2},?\s+\d{4}\b/.exec(bodyText.slice(0,6000))
+      const bannerPresent = Boolean([...document.querySelectorAll('[role="dialog"], [aria-modal="true"], [class*="cookie" i], [id*="cookie" i], [class*="consent" i], [class*="popup" i], [class*="banner" i], [class*="fundrais" i], [id*="fundrais" i]')].some((el)=>{const r=el.getBoundingClientRect();const st=getComputedStyle(el);if(!(r.width>0&&r.height>0&&st.visibility!=='hidden'&&st.display!=='none'))return false;if(/ad-slot|banner-ad|top-banner-ad|dfp-ad/i.test(`${el.className} ${el.id}`))return false;if(el.closest('header,nav,[role="navigation"],[role="banner"]'))return false;const overlay=st.position==='fixed'||st.position==='sticky'||el.getAttribute('role')==='dialog'||el.getAttribute('aria-modal')==='true';const big=r.width>=window.innerWidth*0.5&&r.height>=40;const inView=r.bottom>0&&r.top<window.innerHeight;return overlay&&big&&inView}))
+      return {
+        title: document.title, url: location.href,
+        h1: text(document.querySelector('h1')),
+        metaDescription, summary: metaDescription || paragraphs[0] || '',
+        paragraphs: paragraphs.slice(0, 3),
+        text: bodyText,
+        headings: [...document.querySelectorAll('h1, h2, h3')].map((el) => text(el)).filter(Boolean),
+        links: links.map((l) => ({ text: l.text, href: l.href })),
+        headlineLinks,
+        visibleHeadlines: headlineLinks.filter((l)=>l.inViewport).map((l)=>l.text),
+        dateText: dateMatch?.[0] || ((dateEl?.getAttribute?.('datetime')||'').match(/^\d{4}-\d{2}-\d{2}/)?.[0] || ''),
+        bannerPresent,
+      }
+    }
+    if (k === 'bindScreenshot') {
+      // Final proof must show the claimed headline and the claimed
+      // banner state: scroll the first claimed headline into view,
+      // then verify it is actually in the viewport.
+      const wanted = String(a.headline || '').replace(/\s+/g,' ').trim().toLowerCase()
+      let headlineVisible = false
+      if (wanted) {
+        const el = [...document.querySelectorAll('a[href], h1, h2, h3')]
+          .find((node)=>text(node).toLowerCase().includes(wanted.slice(0,60)) || wanted.includes(text(node).toLowerCase().slice(0,60)))
+        if (el) {
+          el.scrollIntoView({ block:'center' })
+          const r = el.getBoundingClientRect()
+          headlineVisible = r.bottom>0 && r.top<window.innerHeight
+        }
+      }
+      const visibleEl2 = (el) => { const r=el.getBoundingClientRect(); const st=getComputedStyle(el); return r.width>0 && r.height>0 && st.visibility!=='hidden' && st.display!=='none' }
+      const bannerPresent = Boolean([...document.querySelectorAll('[role="dialog"], [aria-modal="true"], [class*="cookie" i], [id*="cookie" i], [class*="consent" i], [class*="popup" i], [class*="banner" i], [class*="fundrais" i], [id*="fundrais" i]')].some((el)=>{const r=el.getBoundingClientRect();const st=getComputedStyle(el);if(!(r.width>0&&r.height>0&&st.visibility!=='hidden'&&st.display!=='none'))return false;if(/ad-slot|banner-ad|top-banner-ad|dfp-ad/i.test(`${el.className} ${el.id}`))return false;if(el.closest('header,nav,[role="navigation"],[role="banner"]'))return false;const overlay=st.position==='fixed'||st.position==='sticky'||el.getAttribute('role')==='dialog'||el.getAttribute('aria-modal')==='true';const big=r.width>=window.innerWidth*0.5&&r.height>=40;const inView=r.bottom>0&&r.top<window.innerHeight;return overlay&&big&&inView}))
+      return { headlineVisible, bannerPresent, title:document.title, url:location.href, scrollY:window.scrollY }
+    }
     if (k === 'docsSyntax') {
+      const rawText=(el)=>(el?.textContent||'').replace(/\s+/g,' ').trim()
+      // MDN code blocks live in <mdn-code-example> shadow DOM; a
+      // plain querySelectorAll('pre') sees none of them.
+      const allPres=(root=document)=>{
+        const out=[...root.querySelectorAll('pre')]
+        for(const el of root.querySelectorAll('*')){
+          if(el.shadowRoot) out.push(...allPres(el.shadowRoot))
+        }
+        return out
+      }
       const heads=[...document.querySelectorAll('h1,h2,h3')]
-      const syn=heads.find((el)=>/^syntax\b/i.test(text(el)))
+      const syn=heads.find((el)=>/^syntax\b/i.test(rawText(el)))
       let code=''
-      if(syn){ let n=syn.closest('section')||syn.parentElement; code=text(n?.querySelector('pre,code')) }
-      if(!code) code=text(document.querySelector('pre'))
-      return {title:document.title,url:location.href,syntax:code.slice(0,1200),text:document.body?.innerText||''}
+      if(syn){
+        syn.scrollIntoView({block:'start'})
+        let n=syn.closest('section')?.querySelector('pre,code') || syn.nextElementSibling
+        while(n && !/^(H2|H3)$/.test(n.tagName) && !code){
+          code=rawText(n.matches?.('pre,code') ? n : n.querySelector?.('pre,code'))
+          n=n.nextElementSibling
+        }
+      }
+      if(!code) code=rawText(document.querySelector('section#syntax pre, #syntax pre'))
+      if(!code){
+        const leaf=String(a.term||'').split('.').pop()
+        const pres=allPres().map(el=>rawText(el)).filter(Boolean)
+        code=pres.find(t=>leaf && new RegExp(`^${leaf}\\s*\\(`).test(t) && t.length<500) || ''
+      }
+      if(!code){
+        const lines=(document.body?.innerText||document.body?.textContent||'').split('\n').map(x=>x.trim()).filter(Boolean)
+        const i=lines.findIndex(x=>/^syntax$/i.test(x))
+        if(i>=0) code=lines.slice(i+1,i+5).filter(x=>x.includes('(')).join(' ')
+      }
+      const h1=rawText(document.querySelector('h1'))
+      const retHead=heads.find((el)=>/^return value\b/i.test(rawText(el)))
+      let returnValue=''
+      if(retHead){
+        let n=retHead.closest('section')?.querySelector('p') || retHead.nextElementSibling
+        while(n && !/^(H2|H3)$/.test(n.tagName) && !returnValue){
+          returnValue=rawText(n.matches?.('p') ? n : n.querySelector?.('p'))
+          n=n.nextElementSibling
+        }
+      }
+      // Parameters section: structured dt/dd (MDN) incl. nested
+      // callback parameters (element/index/array under callbackFn).
+      const parameters=[]
+      const paramHead=heads.find((el)=>/^parameters\b/i.test(rawText(el)))
+      const paramRoot=paramHead?.closest('section') || document
+      for(const dt of paramRoot.querySelectorAll('dt')){
+        const name=rawText(dt).replace(/\s+Optional$/i,'')
+        let dd=dt.nextElementSibling
+        const desc=dd && dd.tagName==='DD' ? rawText(dd) : ''
+        if(name && name.length<60) parameters.push({name, description:desc.slice(0,600)})
+      }
+      // First example with its output: example section pre blocks;
+      // output is the console/result comment or following pre.
+      let example='', exampleOutput=''
+      const exHead=heads.find((el)=>/^examples?\b/i.test(rawText(el)))
+      const exRoot=exHead?.closest('section')
+      let pres=(exRoot?allPres(exRoot):allPres())
+        .map((el)=>({raw:(el.textContent||'').trim(), text:rawText(el)}))
+        .filter((x)=>x.text.length>10 && x.text.length<1500)
+      if(!pres.length){
+        pres=allPres()
+          .map((el)=>({raw:(el.textContent||'').trim(), text:rawText(el)}))
+          .filter((x)=>x.text.length>10 && x.text.length<1500)
+      }
+      const leaf2=String(a.term||'').split('.').pop()
+      const notSyntax=(x)=>!(leaf2 && new RegExp(`^${leaf2}\\s*\\(`).test(x.text) && x.text.length<200)
+      const pick=pres.find((x)=>notSyntax(x) && leaf2 && x.text.includes(leaf2) && /console\.log|\/\//.test(x.raw))
+        || pres.find((x)=>notSyntax(x) && leaf2 && x.text.includes(leaf2)) || pres.find(notSyntax) || pres[0]
+      if(pick){
+        example=pick.raw.slice(0,900)
+        const outMatch=/\/\/\s*expected output:?\s*(.+)$/im.exec(pick.raw)
+          || /console\.log\([^)]*\)[^\n]*\/\/\s*(.+)$/im.exec(pick.raw)
+          || /\/\/\s*(\[[^\]]*\]|\{[^}]*\}|\d[\d., ]*)$/im.exec(pick.raw)
+        exampleOutput=(outMatch?.[1]||'').trim().slice(0,300)
+        if(!exampleOutput){
+          const idx=pres.indexOf(pick)
+          const next=pres[idx+1]
+          if(next && !/\b(?:const|let|var|function)\b/.test(next.text)) exampleOutput=next.raw.slice(0,300)
+        }
+      }
+      return {title:document.title,url:location.href,h1,syntax:code.slice(0,1200),returnValue:returnValue.slice(0,500),parameters,example,exampleOutput,text:document.body?.innerText||document.body?.textContent||''}
     }
     if (k === 'price') {
       const body=document.body?.innerText||''
-      const wall=/captcha|robot check|verify (?:you are|your identity)|are you a human|unusual traffic|access denied/i.test(`${document.title} ${body.slice(0,3000)}`)
-      const prices=[...body.matchAll(/(?:₦|NGN|\$|£|€)\s?[\d,]+(?:\.\d{2})?/g)].map(m=>m[0]).slice(0,8)
-      return {title:document.title,url:location.href,wall,prices,text:body}
+      const wall=/just a moment|captcha|robot check|verify (?:you are|your identity|yourself)|are you a human|unusual traffic|access denied|pardon our interruption|security measure|checking your browser/i.test(`${document.title} ${body.slice(0,3000)}`)
+      const priceRe=/(?:₦|NGN|US\$|\$|£|€)\s?[\d,]+(?:\.\d{2})?/g
+      const prices=[...body.matchAll(priceRe)].map(m=>m[0]).slice(0,8)
+      // Structured product data (JSON-LD / meta) is the most reliable
+      // title+price+seller evidence on a product page.
+      let structured=null
+      try{
+        const nodes=[...document.querySelectorAll('script[type="application/ld+json"]')]
+          .flatMap(el=>{try{const j=JSON.parse(el.textContent);return Array.isArray(j)?j:[j]}catch{return[]}})
+          .flatMap(j=>[j,...(Array.isArray(j?.['@graph'])?j['@graph']:[])])
+        const prod=nodes.find(j=>/product/i.test(String(j?.['@type']||'')) && j?.name)
+        if(prod){
+          const offer=Array.isArray(prod.offers)?prod.offers[0]:prod.offers
+          const amount=offer?.price ?? offer?.lowPrice
+          const currency=offer?.priceCurrency||''
+          const symbol=currency==='NGN'?'₦':currency==='USD'?'$':currency==='GBP'?'£':currency==='EUR'?'€':currency?`${currency} `:''
+          structured={title:String(prod.name).slice(0,240),
+            price:amount!=null?`${symbol}${Number(amount).toLocaleString('en-NG')}`:'',
+            seller:String(offer?.seller?.name||'').slice(0,120),brand:String(prod.brand?.name||prod.brand||'').slice(0,80),
+            availability:String(offer?.availability||'').replace(/^https?:\/\/schema\.org\//i,''),
+            href:location.href}
+        }
+      }catch{}
+      if(!structured?.price){
+        const metaPrice=document.querySelector('meta[property="product:price:amount"],meta[property="og:price:amount"]')?.content
+        const metaCurrency=document.querySelector('meta[property="product:price:currency"],meta[property="og:price:currency"]')?.content||''
+        const ogTitle=document.querySelector('meta[property="og:title"]')?.content||''
+        if(metaPrice && ogTitle) structured={title:ogTitle.slice(0,240),
+          price:`${metaCurrency==='NGN'?'₦':metaCurrency?metaCurrency+' ':''}${Number(metaPrice).toLocaleString('en-NG')}`,
+          seller:'',availability:document.querySelector('meta[property="product:availability"],meta[property="og:availability"]')?.content||'',href:location.href}
+      }
+      const sellerMatch=/(?:sold by[:\s]+|seller:\s*)([^\n|•]{2,60})/i.exec(body)
+      const rawSeller=structured?.seller || (sellerMatch?sellerMatch[1].trim():'')
+      const seller=/^(?:information|details|info|name)$/i.test(rawSeller)?'':rawSeller
+      // Pair title+price inside the same product card; the first price
+      // on a page may belong to an unrelated banner/recommendation.
+      const cards=[]
+      const seen=new Set()
+      const availabilityOf=(t)=>/out of stock|sold out|unavailable/i.test(t||'')?'Out of stock':/in stock|available/i.test(t||'')?'In stock':''
+      const pushCard=(title,price,href,cardText='',brand='')=>{
+        title=(title||'').replace(/\s+/g,' ').trim()
+        if(!title||title.length<8||!price) return
+        const key=`${title}|${price}`; if(seen.has(key)) return; seen.add(key)
+        cards.push({title:title.slice(0,240),price,href:href||location.href,seller,brand:String(brand||'').slice(0,80),availability:availabilityOf(cardText)})
+      }
+      for(const el of document.querySelectorAll('article,li,[data-component-type="s-search-result"],[class*="product"],[class*="item"],[class*="card"],[class*="prd"]')){
+        const t=text(el); if(t.length<20||t.length>1200) continue
+        const price=t.match(priceRe)?.[0]; if(!price) continue
+        const link=el.querySelector('a[href]')
+        const title=text(el.querySelector('h2,h3,[class*="title"],[class*="name"]')) || link?.getAttribute('aria-label') || el.querySelector('img')?.alt || text(link)
+        pushCard(title,price,link?.href,t,el.getAttribute?.('data-brand')||text(el.querySelector('[class*="brand"],[data-brand]')))
+        if(cards.length>=20) break
+      }
+      // Anchor-ancestor road: hashed class names (Konga) defeat card
+      // selectors, but a product link's near ancestors hold its price.
+      if(cards.length<5){
+        for(const link of document.querySelectorAll('a[href]')){
+          if(!/\.html(?:[?#]|$)|\/product\/|\/item\/|\/dp\/|\/itm\//i.test(link.href)) continue
+          let node=link, price='', title=link.getAttribute('aria-label')||link.querySelector('img')?.alt||text(link)
+          for(let depth=0; depth<5 && node; depth+=1){
+            const t=text(node)
+            if(t.length>1500) break
+            price=price||t.match(priceRe)?.[0]||''
+            if(!title || title.length<8) title=text(node.querySelector?.('h2,h3,[class*="title"],[class*="name"]'))||title
+            if(price && title && title.length>=8) break
+            node=node.parentElement
+          }
+          pushCard(title,price,link.href,text(node))
+          if(cards.length>=20) break
+        }
+      }
+      const h1=text(document.querySelector('h1'))
+      return {title:document.title,url:location.href,wall,prices,cards,h1,seller,structured,text:body}
     }
-    if (k === 'githubLanguage') {
+    if (k === 'githubSearch') {
+      const reserved = new Set(['search','login','join','features','topics','explore','marketplace','sponsors','enterprise','pricing','solutions','resources','open-source','security','settings','notifications','orgs','users','about','contact','apps','collections','events','pulls','issues','codespaces','dashboard','new','organizations','account','customer-stories','readme','why-github','team','business','nonprofit','education','personal','mobile','desktop','cli','actions','packages','code-review','issues-home'])
+      const domOrder = new Map([...document.querySelectorAll('a[href]')].map((el,i)=>[el,i]))
+      const seen=new Set(); const repos=[]
+      const add=(a,card)=>{
+        if(!a || a.closest('header, nav, footer, [role="navigation"]')) return
+        let u; try{u=new URL(a.href)}catch{return}
+        if(u.hostname!=='github.com') return
+        const parts=u.pathname.split('/').filter(Boolean)
+        if(parts.length!==2 || reserved.has(parts[0].toLowerCase()) || reserved.has(parts[1].toLowerCase())) return
+        const full=`${parts[0]}/${parts[1]}`
+        if(seen.has(full.toLowerCase())) return
+        const label=text(a)
+        const cardText=text(card||a)
+        // A repository result names owner/repo (or repo) inside a
+        // result card; marketing links (enterprise/startups) never do.
+        if(!card && normLabel(label)!==normLabel(full) && normLabel(label)!==normLabel(parts[1])) return
+        seen.add(full.toLowerCase())
+        const stars=(/(\d[\d,.]*\s*[kKmM]?)\s*(?:stars?\b|★)/.exec(cardText)?.[1]||'').trim()
+        repos.push({href:u.href, fullName:full, owner:parts[0], name:parts[1], text:label, description:cardText.slice(0,500), stars, domIndex:domOrder.get(a)??0})
+      }
+      function normLabel(v){return String(v||'').toLowerCase().replace(/[^a-z0-9/]+/g,'')}
+      const cardSel='[data-testid="results-list"] > div, [data-testid="results-list"] li, ul.repo-list li, .repo-list-item, main li, main article, [class*="Box-row"]'
+      for(const card of document.querySelectorAll(cardSel)){
+        for(const a of card.querySelectorAll('a[href]')) add(a,card)
+      }
+      if(!repos.length){
+        for(const a of document.querySelectorAll('main a[href], a[href]')) add(a,null)
+      }
+      repos.sort((x,y)=>x.domIndex-y.domIndex)
+      return {title:document.title,url:location.href,repos:repos.map(({domIndex,...r})=>r),links,text:document.body?.innerText||''}
+    }
+    if (k === 'githubRepo' || k === 'githubLanguage') {
       const body = document.body?.innerText || ''
       const match = /Languages\s+([A-Za-z#+.]+)\s+([\d.]+%)/i.exec(body) ||
         /([A-Za-z#+.]+)\s+([\d.]+%)\s*(?:\n|$)/.exec(body)
+      const starEl=document.querySelector('#repo-stars-counter-star, a[href$="/stargazers"] span, a[href$="/stargazers"]')
+      let stars=text(starEl)
+      if(!/\d/.test(stars)) stars=starEl?.getAttribute?.('aria-label')||starEl?.getAttribute?.('title')||''
+      const starMatch=/(\d[\d,.]*\s*[kKmM]?)/.exec(stars||'')
+      stars=starMatch?starMatch[1].trim():''
+      if(!stars){
+        const m=/(\d[\d,.]*\s*[kKmM]?)\s+stars?\b/i.exec(body); stars=m?m[1].trim():''
+      }
+      const commitLinks=[...document.querySelectorAll('a[href*="/commit/"]')]
+      const commitEl=commitLinks.find(el=>text(el).length>=4 && !/^[0-9a-f]{7,40}$/i.test(text(el))) || commitLinks[0]
+      const timeEl=document.querySelector('relative-time[datetime], time[datetime]')
+      const lastCommit={
+        message: commitEl?text(commitEl).slice(0,240):'',
+        href: commitEl?.href||'',
+        date: timeEl?.getAttribute?.('datetime')||timeEl?.getAttribute?.('title')||'',
+        relative: timeEl?text(timeEl):'',
+      }
+      const forkEl=document.querySelector('#repo-network-counter, a[href$="/forks"] span, a[href$="/forks"]')
+      let forks=text(forkEl)
+      if(!/\d/.test(forks)) forks=forkEl?.getAttribute?.('aria-label')||forkEl?.getAttribute?.('title')||''
+      forks=(/(\d[\d,.]*\s*[kKmM]?)/.exec(forks||'')?.[1]||'').trim()
+      if(!forks){ const m=/(\d[\d,.]*\s*[kKmM]?)\s+forks?\b/i.exec(body); forks=m?m[1].trim():'' }
+      const licenceLink=[...document.querySelectorAll('a[href]')]
+        .find((el)=>/\/blob\/[^/]+\/LICENSE/i.test(el.href) || /licen[cs]e/i.test(text(el)) && text(el).length<80)
+      let licence=licenceLink?text(licenceLink):''
+      if(!licence){ const m=/\b(MIT|Apache(?: License)?(?: 2\.0)?|GPL(?:-3\.0|-2\.0)?|BSD(?:-3-Clause|-2-Clause)?|MPL(?:-2\.0)?|AGPL(?:-3\.0)?|Unlicense|ISC)\b[^\n]{0,20}licen[cs]e/i.exec(body); licence=m?m[0].trim():'' }
+      licence=licence.replace(/^licen[cs]e:?\s*/i,'').slice(0,80)
+      const pathParts=location.pathname.split('/').filter(Boolean)
+      const fullName=pathParts.length>=2?`${pathParts[0]}/${pathParts[1]}`:''
+      const aboutEl=[...document.querySelectorAll('h2')].find((el)=>/^about$/i.test(text(el)))
+      const aboutRoot=aboutEl?.closest('div')?.parentElement
+      const aboutP=aboutRoot ? [...aboutRoot.querySelectorAll('p')].map((el)=>text(el)).find((t)=>t.length>=10) : ''
+      const aboutText=aboutRoot ? text(aboutRoot) : ''
+      const description=(aboutP || (aboutText.replace(/^About\s*/i,'').split(/\b(?:Topics|Resources|Readme|License|Code of conduct|Security policy|Activity|Custom properties|Stars|Watchers|Forks)\b/i)[0]||'').trim()).slice(0,500)
+        || document.querySelector('meta[name="description"]')?.content || ''
       return {
-        title: document.title, url: location.href,
-        language: match?.[1] || '', percent: match?.[2] || '', text: body,
+        title: document.title, url: location.href, fullName,
+        language: match?.[1] || '', percent: match?.[2] || '',
+        stars, forks, licence, lastCommit, description, text: body,
       }
     }
     return {}
@@ -141,20 +789,837 @@ const done = (answer, steps) => ({
   state: 'done', verified: true, answer, steps, stepsTaken: steps.length, elapsedMs: 0,
 })
 
+const tokens = (v) => clean(v).toLowerCase().split(/[^a-z0-9]+/).filter((t)=>t.length>1)
+function overlapScore(term, candidate) {
+  const wanted=tokens(term); if(!wanted.length) return 0
+  const hay=new Set(tokens(candidate))
+  return wanted.filter((t)=>hay.has(t)).length / wanted.length
+}
+
+// ---- Genuine brand/model identity for price selection ----
+// Overlap alone crowned "Calus Airpods Pro" for an AirPods Pro ask:
+// it shares every model token. Identity is stricter and general:
+// a specific branded model keeps its brand/model/variant, an unknown
+// or different leading brand is a lookalike, and accessories /
+// replicas / "compatible with" listings are not the product itself
+// unless that is what was asked for. A model-only genuine title
+// ("AirPods Pro With Wireless Charging Case", no Apple word) still
+// passes; a different brand in front of the model never does.
+const KNOWN_BRANDS = new Set(('apple samsung google microsoft sony lg hp dell lenovo asus acer msi nvidia amd intel bose jbl beats sennheiser anker soundcore oraimo tecno infinix itel xiaomi huawei honor oppo vivo realme nokia motorola nothing dyson philips panasonic toshiba hisense tcl canon nikon gopro dji logitech razer corsair steelseries hyperx calus generic unbranded').split(' '))
+const BRAND_SIGNATURES = [
+  [/\b(?:airpods?|iphone|ipad|macbook|imac|homepod)\b|\bapple\s+watch\b/, ['apple']],
+  [/\bgalaxy\s*(?:buds|watch|tab|z\b|s\d|a\d)|\bgalaxybuds/, ['samsung']],
+  [/\bpixel\b/, ['google']],
+  [/\b(?:surface|xbox)\b/, ['microsoft']],
+  [/\b(?:playstation|ps5|ps4)\b|\bw[hf]-?1000xm/, ['sony']],
+  [/\bthinkpad\b/, ['lenovo']],
+  [/\b(?:rog|zenbook|vivobook)\b/, ['asus']],
+  [/\b(?:omen|pavilion)\b/, ['hp']],
+  [/\b(?:inspiron|xps|alienware)\b/, ['dell']],
+  [/\b(?:redmi|poco)\b/, ['xiaomi']],
+]
+const PRODUCT_CATEGORIES = new Set(('headphones headphone earbuds earbud earphones earphone phone smartphone laptop tablet watch speaker charger cable adapter case cover shoes shoe sneaker sneakers tv television monitor keyboard mouse console camera printer fridge freezer washing machine microwave blender kettle fan router modem drone bicycle').split(' '))
+const ACCESSORY_TOKENS = new Set(('case cover pouch sleeve strap band protector film glass holder stand dock mount skin bumper shell eartips tips cushion cushions pad pads').split(' '))
+const VARIANT_TOKENS = new Set(('pro max ultra plus mini lite fe xl xs xr se air neo prime edge fold flip note').split(' '))
+const PREFIX_DESCRIPTORS = new Set(('new latest genuine original authentic premium official wireless bluetooth smart portable rechargeable noise cancelling canceling anc tws true stereo buy shop best top quality high free shipping sale deal offer imported uk used refurbished sealed boxed electronics electronic gadget gadgets jumia konga amazon ebay aliexpress temu shein nigeria ng store shop mall the a an with and for in on of by').split(' '))
+const productTokens = (v) => clean(v).toLowerCase().split(/[^a-z0-9]+/).filter(Boolean).map((t) => ({
+  airpod: 'airpods', earbud: 'earbuds', earphone: 'earphones', headphone: 'headphones',
+  second: '2', third: '3', fourth: '4', fifth: '5', ii: '2', iii: '3', '1st': '1', '2nd': '2', '3rd': '3', '4th': '4', '5th': '5',
+}[t] || t))
+export function expectedProductBrands(term) {
+  const raw = clean(term).toLowerCase()
+  const brands = new Set(productTokens(term).filter((t) => KNOWN_BRANDS.has(t) && t !== 'generic' && t !== 'unbranded'))
+  for (const [re, found] of BRAND_SIGNATURES) if (re.test(raw)) found.forEach((b) => brands.add(b))
+  return [...brands]
+}
+export function productIdentityScore(term, title) {
+  const queryRaw = clean(term)
+  const titleRaw = clean(title)
+  if (!queryRaw || !titleRaw) return 0
+  const q = productTokens(queryRaw).filter((t) => !['genuine','original','authentic','the','a','an','buy','price','listing','product','item','generation','gen'].includes(t))
+  const t = productTokens(titleRaw)
+  if (!q.length || !t.length) return 0
+  const brands = expectedProductBrands(queryRaw)
+  const queryAccessory = q.some((x) => ACCESSORY_TOKENS.has(x) || ['charger','cable','adapter'].includes(x))
+  const titleText = ` ${t.join(' ')} `
+  if (!/\b(?:replica|clone|copy)\b/i.test(queryRaw) &&
+      /\b(?:replica|clone|imitation|lookalike|look alike|inspired by|compatible with|compatible for|replacement for|generic)\b/i.test(titleRaw)) return 0
+  if (!queryAccessory && /\bfor\b/i.test(titleRaw)) {
+    const beforeFor = productTokens(titleRaw.split(/\bfor\b/i)[0])
+    if (beforeFor.some((x) => ACCESSORY_TOKENS.has(x) || ['replacement','compatible','charger','cable','adapter','earbuds','earphones'].includes(x))) return 0
+  }
+  let core = q.filter((x) => !brands.includes(x))
+  const coreWithoutCategory = core.filter((x) => !PRODUCT_CATEGORIES.has(x))
+  if (coreWithoutCategory.length) core = coreWithoutCategory
+  const titleSet = new Set(t)
+  const corePresent = core.filter((x) => titleSet.has(x) ||
+    t.join('').includes(x) ||
+    x.split(/(?<=\D)(?=\d)|(?<=\d)(?=\D)/).every((part) => titleSet.has(part)))
+  const distinctive = /[a-z][A-Z]/.test(queryRaw) ||
+    q.some((x) => /[a-z]\d|\d[a-z]/.test(x) && !/^\d+(?:w|mah|gb|tb|hz|mp|inch)$/.test(x) && !/^usb\d?$/.test(x)) ||
+    brands.length > 0 ||
+    (core.length >= 2 && VARIANT_TOKENS.has(core[core.length - 1]) && !PRODUCT_CATEGORIES.has(core[0])) ||
+    (core.length >= 2 && /^\d+$/.test(core[core.length - 1]) && !PRODUCT_CATEGORIES.has(core[0]))
+  if (distinctive && corePresent.length < core.length) return 0
+  if (!distinctive && corePresent.length / core.length < 0.5) return 0
+  const modelHead = core.find((x) => !VARIANT_TOKENS.has(x) && !/^\d+$/.test(x)) || core[0]
+  const headIndex = t.findIndex((x) => x === modelHead || x.startsWith(modelHead) || modelHead.startsWith(x))
+  if (distinctive && headIndex > 0) {
+    const prefix = t.slice(0, headIndex).filter((x) =>
+      !PREFIX_DESCRIPTORS.has(x) && !brands.includes(x) && !PRODUCT_CATEGORIES.has(x) &&
+      !/^\d+$/.test(x) && !/^(?=.*\d)(?=.*[a-z])[a-z0-9]{4,}$/.test(x))
+    if (prefix.length) return 0
+  }
+  if (brands.length && headIndex >= 0) {
+    const foreign = t.slice(0, headIndex + 1)
+      .filter((x) => KNOWN_BRANDS.has(x) && !brands.includes(x))
+    if (foreign.length) return 0
+  }
+  if (headIndex >= 0) {
+    const queryVariants = new Set(q.filter((x) => VARIANT_TOKENS.has(x)))
+    const variantRun = []
+    for (const x of t.slice(headIndex + core.length, headIndex + core.length + 4)) {
+      if (/^\d+$/.test(x) && !variantRun.length) continue
+      if (!VARIANT_TOKENS.has(x)) break
+      variantRun.push(x)
+    }
+    if (variantRun.some((v) => !queryVariants.has(v))) return 0
+    if (queryVariants.size && ![...queryVariants].every((v) => titleSet.has(v))) return 0
+    if (!queryAccessory) {
+      const headAfterCore = t[headIndex + core.length]
+      if (headAfterCore && ACCESSORY_TOKENS.has(headAfterCore)) return 0
+      if (t.slice(0, headIndex).some((x) => ACCESSORY_TOKENS.has(x))) return 0
+    }
+  }
+  const coverage = corePresent.length / core.length
+  const exactPhrase = titleText.includes(` ${core.join(' ')} `) ? 0.2 : 0
+  const brandBonus = brands.some((b) => titleSet.has(b)) ? 0.15 : 0
+  const leadBonus = headIndex <= 1 ? 0.1 : 0
+  return Math.min(1, 0.45 + coverage * 0.25 + exactPhrase + brandBonus + leadBonus)
+}
+async function waitExtract(session, kind, predicate, attempts=4, arg={}) {
+  let result=await extract(session.page,kind,arg).catch(()=>({}))
+  for(let i=0; i<attempts && !predicate(result); i+=1){
+    await session.page.waitForTimeout?.(1200).catch(()=>{})
+    // Shops lazy-render product grids on scroll; scroll every round.
+    await extract(session.page,'scroll').catch(()=>{})
+    result=await extract(session.page,kind,arg).catch(()=>result)
+  }
+  return result
+}
+function mdnCanonicalUrl(term) {
+  const parts=term.split('.')
+  if(parts.length<2) return /^[A-Z][A-Za-z0-9_$]*$/.test(term)
+    ? `https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/${encodeURIComponent(term)}/${encodeURIComponent(term)}` : null
+  const [root,...rest]=parts
+  const leaf=rest[rest.length-1]
+  const owner=rest.includes('prototype') ? root : (rest.length>1 ? rest[rest.length-2] : root)
+  // Verified after opening by exact H1/title; this is only a fallback
+  // road when MDN search results have not rendered.
+  return `https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/${encodeURIComponent(owner)}/${encodeURIComponent(leaf)}`
+}
+const SHOP_DOMAINS={jumia:'jumia.com.ng',konga:'konga.com',amazon:'amazon.com',ebay:'ebay.com',aliexpress:'aliexpress.com',temu:'temu.com',shein:'shein.com'}
+function alternateSearchUrls(plan) {
+  const q=encodeURIComponent(plan.term)
+  return {
+    jumia:[`https://www.jumia.com.ng/?q=${q}`,`https://www.jumia.com.ng/catalog/?q=${q}&sort=price_low_to_high`,`https://jumia.com.ng/catalog/?q=${q}`],
+    konga:[`https://www.konga.com/catalogsearch/result/?q=${q}`,`https://www.konga.com/search?query=${q}&sort=price_low_to_high`,`https://konga.com/search?query=${q}`],
+    amazon:[`https://www.amazon.com/s?k=${q}&ref=nb_sb_noss`],
+    ebay:[`https://www.ebay.com/sch/i.html?_nkw=${q}&_sop=12`,`https://www.ebay.co.uk/sch/i.html?_nkw=${q}`],
+    aliexpress:[`https://www.aliexpress.com/wholesale?SearchText=${q}&SortType=price_asc`],
+    temu:[`https://www.temu.com/search_result.html?search_key=${q}&search_method=user`],
+    shein:[`https://www.shein.com/pdsearch/${q}/?ici=s1`],
+  }[plan.topic]||[]
+}
 function subscriberEvidence(text) {
   return /(\d[\d.,]*\s*[KMB]?)\s+subscribers/i.exec(text || '')?.[0] ||
     (() => { const m = /@\S+\s*[•·]\s*(\d[\d.,]*\s*[KMB]?)\s*[•·]/i.exec(text || ''); return m ? `${m[1]} subscribers` : null })()
 }
 
+export function normalizeYouTubeObservation(raw = {}) {
+  const subs = (v) => subscriberEvidence(clean(v)) || ''
+  const seenV = new Set(); const videos = []
+  for (const v of raw.videos || []) {
+    let title = clean(v.title).replace(/^(?:now playing\s+)?\d{1,2}:\d{2}(?::\d{2})?\s+/i,'').replace(/\s+\d{1,2}:\d{2}(?::\d{2})?$/,'')
+    const href = clean(v.href); if (!title || !/\/(?:watch\?|shorts\/)/.test(href)) continue
+    let id = href; try { const u=new URL(href); id=u.searchParams.get('v') || u.pathname } catch {}
+    const key = `${id}|${norm(title)}`; if (seenV.has(key) || seenV.has(norm(title))) continue
+    seenV.add(key); seenV.add(norm(title))
+    videos.push({ title, href, channel: clean(v.channel), views: clean(v.views) })
+  }
+  const seenC = new Set(); const channels = []
+  for (const c of raw.channels || []) {
+    const href=clean(c.href).replace(/\/$/,''); if (!href || seenC.has(norm(href))) continue; seenC.add(norm(href))
+    channels.push({ name:clean(c.name), handle:clean(c.handle), subscribers:subs(c.subscribers), href })
+  }
+  const header = raw.header ? { name:clean(raw.header.name), handle:clean(raw.header.handle), subscribers:subs(raw.header.subscribers), href:clean(raw.header.href||raw.url) } : null
+  return { title:clean(raw.title), url:clean(raw.url), header, channels, videos }
+}
+export function verifyYouTubeEvidence(answer, observation, selectedChannel = null) {
+  const allowedSubs = [observation?.header?.subscribers, selectedChannel?.subscribers].filter(Boolean).map(norm)
+  const claims = [...String(answer||'').matchAll(/\d[\d.,]*\s*[KMB]?\s+subscribers/gi)].map(m=>norm(m[0]))
+  if (claims.some(c=>!allowedSubs.includes(c))) return false
+  const titles = new Set((observation?.videos||[]).map(v=>norm(v.title)))
+  const listed = /(?:Visible videos|YouTube results[^\n:]*):\s*([\s\S]+)$/i.exec(answer||'')?.[1] || ''
+  const items = listed.split(/\n/).map(x=>clean(x).replace(/^\d+\.\s*/,'')).filter(Boolean)
+  if (items.some(t=>!titles.has(norm(t)))) return false
+  const channelClaim = /^Channel:\s*([^\n(]+)/im.exec(answer||'')?.[1]
+  if (channelClaim) {
+    const allowed=[observation?.header?.name, selectedChannel?.name].filter(Boolean).map(norm)
+    if (allowed.length && !allowed.includes(norm(channelClaim))) return false
+  }
+  return true
+}
+
+
+const GITHUB_RESERVED = new Set(['search','login','join','features','topics','explore','marketplace','sponsors','enterprise','pricing','solutions','resources','open-source','security','settings','notifications','orgs','users','about','contact','apps','collections','events','pulls','issues','codespaces','dashboard','new','organizations','account','customer-stories','readme','why-github','team','business','nonprofit','education','personal','mobile','desktop','cli','actions','packages'])
+export function normalizeGitHubSearchObservation(raw = {}) {
+  const seen = new Set(); const repos = []
+  const candidates = [...(raw.repos || []), ...(raw.links || []).map((l) => ({ href: l.href, text: l.text }))]
+  for (const item of candidates) {
+    let url; try { url = new URL(item.href) } catch { continue }
+    if (url.hostname !== 'github.com') continue
+    const parts = url.pathname.split('/').filter(Boolean)
+    if (parts.length !== 2) continue
+    const [owner, name] = parts
+    if (GITHUB_RESERVED.has(owner.toLowerCase()) || GITHUB_RESERVED.has(name.toLowerCase())) continue
+    const fullName = `${owner}/${name}`
+    const label = clean(item.text || item.fullName)
+    const fromCard = Boolean(item.fullName || item.owner)
+    // Bare links must name owner/repo or the repo itself; a nav or
+    // marketing link that merely contains the term is not a result.
+    if (!fromCard && norm(label) !== norm(fullName) && norm(label) !== norm(name)) continue
+    if (seen.has(norm(fullName))) continue
+    seen.add(norm(fullName))
+    repos.push({ href: url.href, fullName, owner, name, text: label, description: clean(item.description).slice(0,500), stars: clean(item.stars) })
+  }
+  return { title: clean(raw.title), url: clean(raw.url), repos }
+}
+export function parseDocsSyntaxFromText(textValue, term) {
+  const text = String(textValue || '').replace(/\\n/g, '\n').replace(/\\"/g, '"')
+  const leaf = String(term || '').split('.').pop()
+  // MDN index.json: syntax prose block id="syntax" with HTML code.
+  const syntaxBlock = /"id":"syntax"[\s\S]{0,2000}?<code>([\s\S]{0,1000}?)<\/code>/.exec(text)?.[1]
+  if (syntaxBlock) {
+    const code = syntaxBlock.replace(/<[^>]+>/g, '')
+    const cleaned = cleanDocsSyntax(code, term)
+    if (cleaned) {
+      const retBlock = /"id":"return_value"[\s\S]{0,1500}?<p>([\s\S]{0,500}?)<\/p>/.exec(text)?.[1]
+      const retText = clean((retBlock || '').replace(/<[^>]+>/g, '')) || clean(/"id":"return_value"[\s\S]{0,2000}?"value":"([^"]{10,500})"/.exec(text)?.[1] || '')
+      return { syntax: cleaned, returnValue: retText.slice(0, 500) }
+    }
+  }
+  const lines = text.split('\n').map((x) => x.trim()).filter(Boolean)
+  const syntaxAt = lines.findIndex((x) => /^#{0,3}\s*syntax$/i.test(x))
+  let syntax = ''
+  if (syntaxAt >= 0) {
+    const section = []
+    for (const line of lines.slice(syntaxAt + 1, syntaxAt + 12)) {
+      if (/^#{0,3}\s*(parameters|return value|description|examples?|specifications|browser compatibility)$/i.test(line)) break
+      if (line.includes('(') && line.length < 500) section.push(line)
+      if (section.length >= 3) break
+    }
+    syntax = [...new Set(section)].join(' ')
+  }
+  if (!syntax && leaf) {
+    const esc = leaf.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+    const found = [...text.matchAll(new RegExp(`\\b${esc}\\s*\\(([^)]{1,200})\\)`, 'g'))]
+      .map((m) => `${leaf}(${m[1].trim()})`)
+      .filter((x) => !/\b(?:if|while|for|return)\b/.test(x))
+    syntax = [...new Set(found)].slice(0, 2).join(' ')
+  }
+  let returnValue = ''
+  const retAt = lines.findIndex((x) => /^#{0,3}\s*return value$/i.test(x))
+  if (retAt >= 0) returnValue = lines.slice(retAt + 1, retAt + 4).find((x) => x.length >= 10) || ''
+  return { syntax: (cleanDocsSyntax(syntax, term) || clean(syntax)).slice(0, 1200), returnValue: clean(returnValue).slice(0, 500) }
+}
+export function parseDocsParametersFromText(textValue, names = []) {
+  const text = String(textValue || '')
+  const wanted = [...new Set((names || []).filter(Boolean))]
+  if (!wanted.length) return []
+  // index.json / page text: parameter name followed by its prose.
+  const out = []
+  for (const name of wanted) {
+    const esc = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+    const patterns = [
+      new RegExp(`\\b${esc}\\b(?:\\s+Optional)?[^A-Za-z0-9]{0,12}((?:A|An|The|Value|Function|Object)[^\\n]{20,420})`, 'i'),
+      new RegExp(`"id":"parameters"[\\s\\S]{0,6000}?\\b${esc}\\b[\\s\\S]{0,80}?<p>([\\s\\S]{20,420}?)</p>`, 'i'),
+    ]
+    for (const re of patterns) {
+      const m = re.exec(text)
+      const desc = clean((m?.[1] || '').replace(/<[^>]+>/g, ' '))
+      if (desc.length >= 20 && !/syntax|return value/i.test(desc.slice(0, 40))) { out.push({ name, description: desc.slice(0, 420) }); break }
+    }
+  }
+  return out
+}
+export function cleanDocsSyntax(value, term) {
+  const leaf = String(term || '').split('.').pop()
+  if (!leaf) return clean(value)
+  const esc = leaf.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  const found = [...String(value || '').matchAll(new RegExp(`(\\bnew\\s+)?\\b${esc}\\s*\\(([^()]{0,200})\\)`, 'g'))]
+    .map((m) => ({ full: `${m[1] ? 'new ' : ''}${leaf}(${m[2].trim()})`, params: m[2].trim() }))
+    // Signature params are identifiers/options, never example code:
+    // reject arrows, statements, and nested-call example fragments.
+    .filter(({ params }) => (!params || /^[A-Za-z_$][\w$,\s.\[\]=]*$/.test(params)) && !/=>|;/.test(params))
+  const unique = [...new Set(found.map((x) => x.full))]
+  return unique.slice(0, 3).join(' ')
+}
+export function oneSentence(value) {
+  const text = clean(value)
+  if (!text) return ''
+  return (text.match(/[^.!?]+[.!?]/g) || [text]).map((x) => x.trim()).find((x) => x.length >= 30) || text.slice(0, 300)
+}
+
+// --- Requested-field ledger renderers (pure, unit-tested) ---
+// Every field the goal asked for renders from structured evidence,
+// or as an explicit not-shown line. Missing fields make the step
+// Partial; they are never silently dropped.
+export function renderGitHubRepoReport(goal, repo, result = {}) {
+  const fields = requestedReportFields(goal)
+  const wants = (key) => fields.some((f) => f.key === key)
+  const fullName = clean(result.fullName || repo?.fullName)
+  const url = clean(result.url || repo?.href)
+  const description = clean(result.description)
+    .replace(/\s*Contribute to .*? development by creating an account on GitHub\.?$/i, '')
+    .replace(new RegExp(`\\s*-\\s*${fullName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`), '')
+  const commit = result.lastCommit || {}
+  const commitDate = commit.date ? String(commit.date).slice(0, 10) : (commit.relative || '')
+  const values = {
+    first_result: repo?.fullName ? `First repository in the results: ${repo.fullName} — selected from the first structured repository card and opened live (${repo.href || url})` : '',
+    full_name: fullName ? `Repository full name: ${fullName}` : '',
+    description: description ? `Description: ${description}` : '',
+    primary_language: result.language ? `Primary language: ${result.language}${result.percent ? ` (${result.percent})` : ''}` : '',
+    stars: result.stars ? `Star count: ${result.stars}` : '',
+    forks: result.forks ? `Fork count: ${result.forks}` : '',
+    licence: result.licence ? `Licence: ${result.licence}` : '',
+    last_commit: commit.message ? `Last commit: ${commit.message}${commitDate ? ` (${commitDate})` : ''}${commit.href ? ` — ${commit.href}` : ''}` : '',
+    url: url ? `URL: ${url}` : '',
+    final_page: url ? `Final title/URL: ${clean(result.title) || fullName} (${url})` : '',
+  }
+  const lines = [`Repository: ${fullName} (${url}).`]
+  const missing = []
+  for (const field of fields) {
+    if (!(field.key in values)) continue
+    if (values[field.key]) lines.push(values[field.key])
+    else { lines.push(`${field.label}: not shown on the repository page, so it is not claimed.`); missing.push(field.label.toLowerCase()) }
+  }
+  if (!fields.length && result.language) lines.push(values.primary_language)
+  return { lines, missing, fullName, url }
+}
+
+export function parseDocsExampleFromText(textValue) {
+  const text = String(textValue || '')
+  // Try every "example" anchor plus the whole text: the first mention
+  // is usually sidebar/intro, far from the actual code block.
+  const scopes = [text]
+  for (const m of text.matchAll(/\bexamples?\b/gi)) scopes.push(text.slice(m.index, m.index + 6000))
+  for (const scope of scopes) {
+    const code = /(?:const|let|var|function)\s+[\s\S]{20,900}?(?:console\.log\([^)]*\)[^\n]*)/.exec(scope)?.[0]
+      || /\[[^\]]{0,200}\]\s*\.[A-Za-z]+\([\s\S]{10,500}?(?:console\.log\([^)]*\)[^\n]*)/.exec(scope)?.[0]
+    if (!code) continue
+    const out = /\/\/\s*expected output:?\s*(.+)$/im.exec(code)?.[1]
+      || /console\.log\([^)]*\)[^\n]*\/\/\s*(.+)$/im.exec(code)?.[1] || ''
+    return { example: clean(code).slice(0, 900), exampleOutput: clean(out).slice(0, 300) }
+  }
+  return { example: '', exampleOutput: '' }
+}
+
+export function renderDocsReport(goal, term, target, result = {}) {
+  const fields = requestedReportFields(goal)
+  const wants = (key) => fields.some((f) => f.key === key)
+  const params = result.parameters || []
+  const paramByName = (name) => params.find((x) => norm(x.name) === norm(name))
+  const callback = paramByName('callbackFn')
+  const callbackAt = params.findIndex((x) => norm(x.name) === 'callbackfn')
+  const nested = callbackAt >= 0
+    ? params.slice(callbackAt + 1).filter((x) => !/^(thisArg|initialValue|options)$/i.test(x.name))
+    : params.filter((x) => /^(element|index|array|value|key|map|set|accumulator|currentValue|currentIndex)$/i.test(x.name))
+  const callbackLine = callback || nested.length
+    ? `Callback parameters: callbackFn${callback?.description ? ` — ${oneSentence(callback.description)}` : ''}${nested.length ? `; called with ${nested.map((x) => `${x.name}${x.description ? ` (${oneSentence(x.description)})` : ''}`).join(', ')}` : ''}`
+    : ''
+  const thisArg = paramByName('thisArg')
+  const example = clean(result.example)
+  const values = {
+    final_page: `Page title: ${clean(result.title)} (${target})`,
+    syntax: result.syntax ? `Syntax: ${result.syntax}` : '',
+    callback_parameters: callbackLine,
+    parameter_meanings: params.length
+      ? params.slice(0, 6).map((x) => `${x.name}: ${oneSentence(x.description)}`).join('\n') : '',
+    thisarg: thisArg?.description ? `thisArg: ${oneSentence(thisArg.description)}` : '',
+    return_value: result.returnValue ? `Return value: ${oneSentence(result.returnValue)}` : '',
+    example: example ? `Example: ${example}` : '',
+    example_output: result.exampleOutput ? `Example output: ${clean(result.exampleOutput)}` : '',
+    url: `URL: ${target}`,
+  }
+  const lines = []
+  const missing = []
+  const ordered = fields.length ? fields : [{ key: 'syntax', label: 'Syntax' }]
+  for (const field of ordered) {
+    if (!(field.key in values)) continue
+    if (values[field.key]) lines.push(values[field.key])
+    else { lines.push(`${field.label}: not shown on the opened MDN page, so it is not claimed.`); missing.push(field.label.toLowerCase()) }
+  }
+  if (!wants('syntax') && result.syntax) lines.unshift(values.syntax)
+  return { lines, missing }
+}
+
+export function renderPriceReport(goal, topic, card, result = {}) {
+  const fields = requestedReportFields(goal)
+  const values = {
+    listing_title: card?.title ? `Listing title: ${card.title}` : '',
+    price: card?.price ? `Price: ${card.price}` : '',
+    seller: card?.seller ? `Seller: ${card.seller}` : '',
+    availability: card?.availability ? `Availability: ${card.availability}` : '',
+    url: (card?.href || result.url) ? `URL: ${card?.href || result.url}` : '',
+    final_page: result.title ? `Final title/URL: ${result.title} (${card?.href || result.url || ''})` : '',
+  }
+  const lines = []
+  const missing = []
+  const ordered = [...fields]
+  for (const key of ['listing_title', 'price', ...(card?.seller ? ['seller'] : []), ...(card?.availability ? ['availability'] : []), 'url']) {
+    if (card && !ordered.some((f) => f.key === key)) {
+      ordered.push({ key, label: key.replace(/_/g, ' ') })
+    }
+  }
+  for (const field of ordered) {
+    if (!(field.key in values) || field.key === 'verdict') continue
+    if (values[field.key]) lines.push(values[field.key])
+    else { lines.push(`${field.label}: not shown on the ${topic} page, so it is not claimed.`); missing.push(field.label.toLowerCase()) }
+  }
+  if (card?.source) lines.push(`Price evidence: ${card.source}.`)
+  if (!lines.length && card) lines.push(values.listing_title, values.price, values.url)
+  return { lines: lines.filter(Boolean), missing }
+}
+
+export function headlineLinksFromObservation(observation, count = 5) {
+  const seen = new Set()
+  const out = []
+  const candidates = [...(observation?.headlineLinks || []),
+    ...(observation?.links || []).map((l) => ({ text: l.text || l.title, href: l.href }))]
+  for (const item of candidates) {
+    const text = clean(item?.text)
+    const href = clean(item?.href)
+    if (text.length < 25 || text.length > 220 || !href) continue
+    if (/^(home|world|news|sport|business|sign in|menu|search|cookie|privacy|back to home)\b/i.test(text)) continue
+    if (/^all\b.*\bstories$/i.test(text)) continue
+    let url
+    try { url = new URL(href) } catch { continue }
+    if (url.pathname.split('/').filter(Boolean).length < 3 && !/\/\d{4}\//.test(url.pathname)) continue
+    const key = norm(text)
+    if (seen.has(key) || seen.has(norm(href))) continue
+    seen.add(key); seen.add(norm(href))
+    out.push({ text, href })
+    if (out.length >= count) break
+  }
+  return out
+}
+
+const WEB_NAV_TITLE = /^(?:all|web|videos?|images?|news|maps?|shopping|more|search|settings|sign in|log in|privacy|terms|about|advertise|business|how search works|next|previous|related searches|people also ask)$/i
+const WEB_ENGINE_HOST = /(?:^|\.)(?:bing\.com|google\.[a-z.]+|duckduckgo\.com|search\.brave\.com|search\.yahoo\.com|ecosia\.org|mojeek\.com|startpage\.com)$/i
+function unwrapWebHref(href) {
+  try {
+    const url = new URL(href)
+    if (WEB_ENGINE_HOST.test(url.hostname)) {
+      const raw = url.searchParams.get('uddg') || url.searchParams.get('u') || url.searchParams.get('url') || ''
+      if (raw && url.pathname.startsWith('/ck/')) {
+        const payload = raw.startsWith('a1') ? raw.slice(2) : raw
+        try { return new URL(Buffer.from(payload.replace(/-/g,'+').replace(/_/g,'/'), 'base64').toString('utf8')).href } catch {}
+      }
+      if (/^https?:\/\//i.test(raw)) return new URL(raw).href
+      return ''
+    }
+    return url.href
+  } catch { return '' }
+}
+export function normalizeWebSearchObservation(raw = {}) {
+  const seen = new Set(); const results = []
+  for (const item of raw.results || []) {
+    const title = clean(item?.title)
+    const href = unwrapWebHref(clean(item?.href || item?.url))
+    if (!title || title.length < 3 || title.length > 2000 || WEB_NAV_TITLE.test(title) || !href) continue
+    let url; try { url = new URL(href) } catch { continue }
+    if (!/^https?:$/.test(url.protocol) || url.username || url.password || WEB_ENGINE_HOST.test(url.hostname)) continue
+    if (/\/(?:videos?|images?|news|maps?|shopping)\/search\b/i.test(url.pathname)) continue
+    const key = `${norm(title)}|${url.href.replace(/[?#].*$/, '')}`
+    if (seen.has(key) || seen.has(norm(title))) continue
+    seen.add(key); seen.add(norm(title))
+    results.push({ title, href: url.href, snippet: clean(item?.snippet).slice(0, 500) })
+    if (results.length >= 10) break
+  }
+  return { title: clean(raw.title), url: clean(raw.url), wall: raw.wall === true, results }
+}
+export function verifyWebSearchEvidence(answer, observation, { titlesOnly = false } = {}) {
+  const titles = new Set((observation?.results || []).map((r) => norm(r.title)))
+  const items = String(answer || '').split('\n').map((line) => clean(line))
+    .filter((line) => /^\d+\.\s+/.test(line))
+    .map((line) => clean(line.replace(/^\d+\.\s+/, '').split(/\s+—\s+https?:\/\//)[0]))
+  if (!items.length || items.some((title) => !titles.has(norm(title)) || WEB_NAV_TITLE.test(title))) return false
+  if (titlesOnly && String(answer || '').split('\n').filter(Boolean)
+    .some((line) => !/^\d+\.\s+.+/.test(line.trim()))) return false
+  return true
+}
+
+function headlineCandidates(observation) {
+  const seen = new Set()
+  return [...(observation?.headings || []), ...(observation?.links || []).map((l) => l.text)]
+    .map(clean)
+    .filter((t) => {
+      if (t.length < 25 || t.length > 220) return false
+      if (/^(home|world|news|sport|business|sign in|menu|search|cookie|privacy)\b/i.test(t)) return false
+      const key = norm(t)
+      if (seen.has(key)) return false
+      seen.add(key)
+      return true
+    })
+}
+
+// Top-story link: a real article link, never the logo/home/edition
+// link (BBC "British Broadcasting Corporation" and Guardian "Back to
+// home" both carry long aria text and hijacked the story click).
+export function pickStoryLinks(links, beforeUrl) {
+  const all = (links || []).filter((link) => storyLinkOk(link, beforeUrl))
+  const seen = new Set()
+  return all.filter((l) => { const k = norm(l.href); if (seen.has(k)) return false; seen.add(k); return true })
+}
+function storyLinkOk(link, beforeUrl) {
+  let before = null
+  try { before = new URL(beforeUrl) } catch { /* no base */ }
+  {
+    const text = clean(link?.text)
+    if (text.length < 40 || text.length > 220 || !link?.href) return false
+    if (/^(home|world|news|sport|business|sign in|menu|search|cookie|privacy)\b/i.test(text)) return false
+    if (/back to home|broadcasting corporation|\blogo\b|homepage/i.test(text)) return false
+    if (/^all\b.*\bstories$/i.test(text) || /\bsection$/i.test(text)) return false
+    let url
+    try { url = new URL(link.href, beforeUrl || undefined) } catch { return false }
+    if (before && url.origin !== before.origin) return false
+    const path = url.pathname.replace(/\/+$/, '')
+    if (!path || path === '/home') return false
+    if (before && path === before.pathname.replace(/\/+$/, '')) return false
+    // Article paths are deeper than a section/edition root.
+    return path.split('/').filter(Boolean).length >= 2
+  }
+}
+export function pickStoryLink(links, beforeUrl) {
+  return pickStoryLinks(links, beforeUrl)[0] || null
+}
+
+async function runNavigationStep({ plan, session, onProgress }) {
+  const started = Date.now()
+  const steps = []
+  const history = []
+  const progress = async (message, extra = {}) => {
+    steps.push(message)
+    await onProgress({ message, current_action: message, steps: [...steps], ...extra })
+  }
+  const wait = async (ms = 900) => { await session.page.waitForTimeout?.(ms).catch(() => {}) }
+  if (plan.url && session.navigate) {
+    await progress(`Opening ${plan.topic} live`, { current_url: plan.url })
+    await session.navigate(plan.url)
+  }
+  // Evidence-completion loop: every ordered action must verify
+  // against the page; unfinished actions retry (banner again after
+  // scroll/click, section via its real href) before honest Partial.
+  const state = plan.actions.map((action) => ({ ...action, done: false, evidence: '' }))
+  let capturedHeadlines = []
+  let capturedHeadlineLinks = []
+  let storyObservation = null
+  let sectionObservation = null
+  let bannerLabel = ''
+  let bannerSeen = false
+  for (let pass = 0; pass < 3 && state.some((a) => !a.done); pass += 1) {
+    for (const action of state) {
+      if (action.done) continue
+      if (action.kind === 'banner') {
+        await progress(pass ? 'Checking again for a banner or popup' : 'Checking for a banner or popup')
+        const result = await extract(session.page, 'dismissBanner').catch(() => ({}))
+        bannerSeen = bannerSeen || result.bannerPresent === true || result.clicked === true
+        if (result.clicked) {
+          bannerLabel = result.label || bannerLabel
+          history.push({ action: 'click', label: result.label, verified: true })
+          await wait()
+          // A second banner can replace the first; clear it too.
+          const again = await extract(session.page, 'dismissBanner').catch(() => ({}))
+          if (again.clicked) {
+            bannerLabel = again.label || bannerLabel
+            history.push({ action: 'click', label: again.label, verified: true })
+            await wait()
+          }
+          action.done = true
+          action.evidence = `dismissed by clicking "${bannerLabel}"`
+        } else if (!result.bannerPresent) {
+          action.done = true
+          action.evidence = 'none blocked the page; no dismissal was needed'
+        } else {
+          action.evidence = 'a banner was present but no safe reject/close control was visible, so nothing was accepted on your behalf'
+        }
+      } else if (action.kind === 'scroll') {
+        await progress(`Scrolling ${action.direction} on ${plan.topic}`)
+        const result = await extract(session.page, 'scroll', { direction: action.direction }).catch(() => ({}))
+        await wait(500)
+        if (result.moved || result.atEdge) {
+          action.done = true
+          action.evidence = result.moved ? `scrolled ${action.direction}` : `already at the ${action.direction === 'up' ? 'top' : 'bottom'} of the page`
+          history.push({ action: 'scroll', label: action.direction, verified: true })
+        } else {
+          action.evidence = `scrolling ${action.direction} could not be verified`
+        }
+      } else if (action.kind === 'click') {
+        await progress(`Clicking ${action.label}`)
+        // Banner recovery first if one appeared mid-task.
+        const banner = await extract(session.page, 'dismissBanner').catch(() => ({}))
+        if (banner.clicked) {
+          bannerSeen = true
+          bannerLabel = banner.label || bannerLabel
+          history.push({ action: 'click', label: banner.label, verified: true })
+          const bannerAction = state.find((a) => a.kind === 'banner')
+          if (bannerAction && !bannerAction.done) {
+            bannerAction.done = true
+            bannerAction.evidence = `dismissed by clicking "${bannerLabel}"`
+          }
+          await wait()
+        }
+        const before = await extract(session.page, 'reportPage').catch(() => ({}))
+        const clicked = await extract(session.page, 'clickLink', { label: action.label }).catch(() => ({}))
+        await wait(1400)
+        let page = await extract(session.page, 'reportPage').catch(() => ({}))
+        const reached = (p) => {
+          const label = norm(action.label)
+          return Boolean(p?.url) && (
+            norm(decodeURIComponent(p.url)).includes(label) ||
+            norm(p.title).includes(label) ||
+            (clicked.href && norm(p.url) === norm(clicked.href)))
+        }
+        if (!reached(page) && clicked.href && session.navigate &&
+            norm(clicked.href) !== norm(before.url)) {
+          // Click did not move the page: follow the exact href the
+          // page itself offered for that label — never a guessed URL.
+          await progress(`Opening the ${action.label} link directly`)
+          await session.navigate(clicked.href).catch(() => {})
+          await wait(900)
+          page = await extract(session.page, 'reportPage').catch(() => page)
+        }
+        if (clicked.clicked && reached(page)) {
+          action.done = true
+          action.evidence = `reached "${page.title}" (${page.url})`
+          history.push({ action: 'click', label: action.label, verified: true })
+          capturedHeadlines = headlineCandidates(page)
+          capturedHeadlineLinks = headlineLinksFromObservation(page, 10)
+          sectionObservation = page
+        } else {
+          action.evidence = clicked.clicked
+            ? `clicked ${action.label} but reaching it could not be verified on the final page`
+            : `no visible ${action.label} link could be found to click`
+        }
+      } else if (action.kind === 'story') {
+        await progress('Opening a top story')
+        const before = await extract(session.page, 'reportPage').catch(() => ({}))
+        if (!capturedHeadlines.length) capturedHeadlines = headlineCandidates(before)
+        if (!capturedHeadlineLinks.length) capturedHeadlineLinks = headlineLinksFromObservation(before, 10)
+        sectionObservation = sectionObservation || before
+        const candidates = pickStoryLinks([...(before.links || []), ...(before.headlineLinks || []), ...capturedHeadlineLinks], before.url).slice(0, 3)
+        if (!candidates.length) {
+          action.evidence = 'no top story link could be verified on the section page'
+        }
+        for (const storyLink of candidates) {
+          if (action.done) break
+          const clicked = await extract(session.page, 'clickLink', { label: clean(storyLink.text) }).catch(() => ({}))
+          await wait(1600)
+          let page = await extract(session.page, 'reportPage').catch(() => ({}))
+          if ((!page.url || norm(page.url) === norm(before.url)) && storyLink.href && session.navigate) {
+            // The exact href the section page itself offered — direct
+            // navigation in the same live Chrome, never a guessed URL.
+            await progress('Opening the top story link directly')
+            await session.navigate(storyLink.href).catch(() => {})
+            await wait(1200)
+            page = await extract(session.page, 'reportPage').catch(() => page)
+          }
+          let pathDepth = 0
+          try { pathDepth = new URL(page.url).pathname.split('/').filter(Boolean).length } catch {}
+          const summary = oneSentence(page.summary || page.metaDescription || page.paragraphs?.[0] || '')
+          if (page.url && norm(page.url) !== norm(before.url) && pathDepth >= 2 && clean(page.text).length > 200) {
+            action.done = true
+            storyObservation = { ...page, summary, storyText: clean(storyLink.text) }
+            action.evidence = `opened "${clean(storyLink.text)}" — final page "${page.title}" (${page.url})`
+            history.push({ action: 'click', label: clean(storyLink.text), verified: true })
+          } else {
+            action.evidence = clicked.clicked
+              ? 'clicked a top story but opening it could not be verified on the final page'
+              : 'no visible top story link could be found to click'
+            // Back to the section before trying the next candidate.
+            if (before.url && session.navigate) {
+              await session.navigate(before.url).catch(() => {})
+              await wait(700)
+            }
+          }
+        }
+      }
+    }
+  }
+  let observation = await extract(session.page, 'reportPage').catch(() => ({}))
+  // Screenshot binding: claimed headlines/banner state must be what
+  // the retained frame shows. Clear any safe reject/close banner,
+  // scroll the first claimed headline into the viewport, verify,
+  // and only then let the caller take the final screenshot.
+  const headlineCount = requestedCountBefore(plan.goal, 'headlines?') || 3
+  if (!capturedHeadlineLinks.length) capturedHeadlineLinks = headlineLinksFromObservation(sectionObservation || observation, 10)
+  const claimedHeadlines = capturedHeadlineLinks.slice(0, headlineCount)
+  let screenshotBinding = null
+  {
+    // Fundraiser/support banners often replace the cookie banner on
+    // the final article: dismiss in a loop and re-verify absence
+    // before the retained screenshot, never one click and hope.
+    let dismissedFinal = false
+    for (let i = 0; i < 4; i += 1) {
+      const banner = await extract(session.page, 'dismissBanner').catch(() => ({}))
+      if (!banner.clicked) break
+      dismissedFinal = true
+      bannerSeen = true
+      bannerLabel = banner.label || bannerLabel
+      history.push({ action: 'click', label: banner.label, verified: true })
+      const bannerAction = state.find((a) => a.kind === 'banner')
+      if (bannerAction && !bannerAction.done) {
+        bannerAction.done = true
+        bannerAction.evidence = `dismissed by clicking "${bannerLabel}"`
+      }
+      await wait(600)
+    }
+    if (dismissedFinal) observation = await extract(session.page, 'reportPage').catch(() => observation)
+    const firstHeadline = clean(storyObservation?.h1 || storyObservation?.storyText || '') ||
+      claimedHeadlines[0]?.text || capturedHeadlines[0] || ''
+    if (firstHeadline) {
+      screenshotBinding = await extract(session.page, 'bindScreenshot', { headline: firstHeadline }).catch(() => null)
+      await wait(400)
+      observation = await extract(session.page, 'reportPage').catch(() => observation)
+      if (!capturedHeadlineLinks.length) capturedHeadlineLinks = headlineLinksFromObservation(observation, 10)
+    }
+  }
+  const wall = /sign in to confirm|are you a human|captcha|verify you are|access denied|just a moment/i
+    .test(`${observation.title || ''} ${String(observation.text || '').slice(0, 2000)}`)
+  const bannerStillPresent = observation.bannerPresent === true || screenshotBinding?.bannerPresent === true
+  const usable = !wall && !bannerStillPresent && clean(observation.text).length > 200 &&
+    ((observation.headings || []).length > 0 || (observation.links || []).length > 3)
+  const sectionLabel = state.find((a) => a.kind === 'click')?.label || ''
+  const story = clean(storyObservation?.h1 || storyObservation?.storyText || '') ||
+    [...(observation.headings || []), ...(observation.links || []).map((l) => l.text)]
+    .map(clean).filter((t) => t.length >= 25 && t.length <= 220 &&
+      norm(t) !== norm(sectionLabel) &&
+      !/^(home|world|news|sport|business|sign in|menu|search|cookie|privacy)\b/i.test(t))[0] || ''
+  const storyUrl = clean(storyObservation?.url || '')
+  const storySummary = oneSentence(storyObservation?.summary || '')
+  const fields = plan.fields || []
+  const wants = (key) => fields.some((f) => f.key === key)
+  const lines = []
+  const missing = []
+  if (wants('banner') || state.some((a) => a.kind === 'banner')) {
+    const bannerAction = state.find((a) => a.kind === 'banner')
+    lines.push(bannerLabel
+      ? `Banner/popup: appeared and Biz dismissed it by clicking "${bannerLabel}".`
+      : bannerAction?.done
+        ? 'Banner/popup: none blocked the page; no dismissal was needed.'
+        : `Banner/popup: ${bannerAction?.evidence || 'recovery could not be verified'}.`)
+    if (bannerAction && !bannerAction.done) missing.push('banner recovery')
+  }
+  const verifiedActions = history.map((h) => `${h.action} "${h.label}"`)
+  if (wants('action') || verifiedActions.length) {
+    lines.push(`Action taken: ${verifiedActions.length ? verifiedActions.join('; ') : 'no verified action was recorded'}.`)
+  }
+  for (const action of state.filter((a) => a.kind === 'scroll')) {
+    lines.push(`Scroll: ${action.evidence}.`)
+    if (!action.done) missing.push(`scroll ${action.direction}`)
+  }
+  for (const action of state.filter((a) => a.kind === 'click')) {
+    lines.push(`${action.label} section: ${action.evidence}.`)
+    if (!action.done) missing.push(`${action.label} section`)
+  }
+  for (const action of state.filter((a) => a.kind === 'story')) {
+    lines.push(`Top story opened: ${action.evidence}.`)
+    if (!action.done) missing.push('top story opening')
+  }
+  if (wants('final_page') || wants('url')) {
+    const sectionUrl = clean(sectionObservation?.url || '')
+    if (sectionLabel && sectionUrl) lines.push(`${sectionLabel} section URL: ${sectionUrl}`)
+    const finalUrl = clean(storyObservation?.url || observation.url)
+    lines.push(`Final URL: ${finalUrl}`)
+    if (!finalUrl) missing.push('final URL')
+    if (state.some((a) => a.kind === 'story') && (!storyObservation?.url || norm(finalUrl) === norm(sectionUrl))) {
+      missing.push('final article URL')
+    }
+  }
+  if (wants('date')) {
+    const dateText = clean(sectionObservation?.dateText || observation.dateText || '')
+    lines.push(dateText ? `Date shown: ${dateText}` : 'Date shown: no explicit calendar date was verified on the page.')
+    if (!dateText && !/\bif any\b/i.test(plan.goal)) missing.push('date shown')
+  }
+  if (wants('headlines')) {
+    const wantUrls = /\burls?\b/i.test(plan.goal)
+    const links = claimedHeadlines.length ? claimedHeadlines
+      : headlineLinksFromObservation(sectionObservation || observation, headlineCount)
+    const headlines = links.length ? links
+      : (capturedHeadlines.length ? capturedHeadlines : headlineCandidates(observation))
+        .slice(0, headlineCount).map((text) => ({ text, href: '' }))
+    lines.push(headlines.length
+      ? `Headlines:\n${headlines.map((h, i) => `${i + 1}. ${h.text}${wantUrls && h.href ? ` — ${h.href}` : ''}`).join('\n')}`
+      : 'Headlines: no headlines could be verified on the page.')
+    if (headlines.length < headlineCount) missing.push(`${headlineCount} headlines`)
+    if (wantUrls && headlines.some((h) => !h.href)) missing.push('headline URLs')
+    if (screenshotBinding && headlines.length && !storyObservation && !screenshotBinding.headlineVisible) {
+      missing.push('screenshot showing the claimed headlines')
+    }
+  }
+  if (wants('story') || storyObservation) {
+    lines.push(story ? `Top story: ${story}` : 'Top story: no story headline could be verified on the final page.')
+    if (!story) missing.push('top story')
+    if (storyUrl) lines.push(`Story URL: ${storyUrl}`)
+    else if (state.some((a) => a.kind === 'story')) missing.push('story URL')
+    if (storySummary) lines.push(`One-sentence summary: ${storySummary}`)
+    else if (state.some((a) => a.kind === 'story')) missing.push('story summary')
+  }
+  if (wants('usability')) {
+    lines.push(usable
+      ? 'Page usable: yes — no usability issues verified on the final article; content, headings and links were readable live and no banner blocked the final screenshot.'
+      : `Page usable: not fully — ${bannerStillPresent ? 'a banner still blocked the final page' : 'final page evidence was limited or blocked'}, so usability is not claimed.`)
+    if (!usable) missing.push('page usability')
+  }
+  lines.push(`Final page: ${clean(observation.title) || 'title unavailable'} (${clean(observation.url)}).`)
+  const answer = lines.join('\n')
+  const result = missing.length
+    ? partial(`Partial — ${missing.join(', ')} could not be verified live.\n${answer}`, steps)
+    : done(answer, steps)
+  // Evidence ledger: headlines were captured live on the section page
+  // before the story opened; keep them in the observation so report
+  // completion / semantic verification can prove those claims.
+  const evidenceObservation = {
+    ...observation,
+    headlineLinks: capturedHeadlineLinks,
+    dateText: sectionObservation?.dateText || observation.dateText || '',
+    screenshotBinding,
+    ...(capturedHeadlines.length ? {
+      headings: [...new Set([...capturedHeadlines, ...(observation.headings || [])])],
+      links: [
+        ...capturedHeadlineLinks.map((h) => ({ text: h.text, href: h.href })),
+        ...(observation.links || []),
+      ],
+    } : {}),
+  }
+  return { ...result, history, observation: evidenceObservation, elapsedMs: Date.now() - started }
+}
+
 export async function runDeterministicStep({ step, session, onProgress = async () => {} }) {
   const plan = parseDeterministicStep(step)
   if (!plan || !session?.page || !session?.navigate) return null
+  if (plan.navigation) return runNavigationStep({ plan, session, onProgress })
   const started = Date.now()
   const steps = []
   const go = async (url, action) => {
     steps.push(action)
     await onProgress({ message: action, current_url: url, current_action: action, steps: [...steps] })
-    await session.navigate(url)
+    try { await session.navigate(url) } catch (error) {
+      if (!/interrupted by another navigation|ERR_TUNNEL|ERR_CONNECTION|ERR_NETWORK/i.test(error.message||'')) throw error
+      await session.page.waitForTimeout?.(1500).catch(()=>{})
+      await session.navigate(url)
+    }
     const page = await extract(session.page, 'page').catch(() => ({}))
     await onProgress({
       message: `Opened ${page.title || url}`, current_url: page.url || url,
@@ -163,33 +1628,111 @@ export async function runDeterministicStep({ step, session, onProgress = async (
     return page
   }
   try {
+    if (plan.topic === 'web') {
+      const requested = plan.requestedCount || null
+      const target = requested || plan.maxResults || 8
+      // Without an explicit count, one good engine answer is enough
+      // (fallback only on zero/wall, as before). With an explicit
+      // count, insufficient organic titles trigger recovery: broaden
+      // the query, try other engines, merge/dedupe to the count.
+      const roadsToTry = requested ? webSearchRecoveryRoads(plan) : webSearchEngineUrls(plan)
+      const roads = []
+      let merged = []
+      let lastFound = null
+      const enginesUsed = []
+      for (const road of roadsToTry) {
+        if (merged.length >= target) break
+        let found
+        try {
+          await go(road.url, `Searching ${road.label} for ${road.term}`)
+          found = normalizeWebSearchObservation(await extract(session.page, 'webSearch').catch(() => ({})))
+          for (let attempt = 0; attempt < 3 && !found.results.length && !found.wall; attempt += 1) {
+            await session.page.waitForTimeout?.(1000).catch(() => {})
+            found = normalizeWebSearchObservation(await extract(session.page, 'webSearch').catch(() => found))
+          }
+          // Lazy-rendered cards: one re-read when short of the count.
+          if (requested && found.results.length && merged.length + found.results.length < target && !found.wall) {
+            await session.page.waitForTimeout?.(1000).catch(() => {})
+            const again = normalizeWebSearchObservation(await extract(session.page, 'webSearch').catch(() => found))
+            if (again.results.length > found.results.length) found = again
+          }
+        } catch (error) {
+          roads.push(`${road.label} (${road.term}): ${error.message}`)
+          continue
+        }
+        if (!found.results.length) {
+          roads.push(found.wall ? `${road.label} showed a bot check` : `${road.label} showed no organic result cards`)
+          if (!requested) continue
+          continue
+        }
+        lastFound = found
+        const before = merged.length
+        merged = mergeWebSearchResults(merged, found.results, target, plan.term)
+        if (merged.length > before && !enginesUsed.includes(road.label)) enginesUsed.push(road.label)
+        roads.push(`${road.label} (${road.term}): ${found.results.length} organic title${found.results.length === 1 ? '' : 's'}`)
+        if (!requested) break
+      }
+      if (!merged.length) {
+        return partial(`Web search for ${plan.term} could not verify organic result titles (${roads.join('; ')}), so no titles are claimed.`, steps)
+      }
+      const results = merged.slice(0, target)
+      const exactFields = plan.titlesOnly || plan.exactTitles || plan.includeUrls || requested
+      const list = plan.titlesOnly || (plan.exactTitles && !plan.includeUrls)
+        ? results.map((r, i) => `${i + 1}. ${r.title}`).join('\n')
+        : results.map((r, i) => `${i + 1}. ${r.title} — ${r.href}${r.snippet && plan.includeSnippets ? `\n   ${r.snippet}` : ''}`).join('\n')
+      const observation = {
+        title: lastFound?.title || `Web search results for ${plan.term}`,
+        url: lastFound?.url || roadsToTry[0].url, results,
+        headings: results.map((r) => r.title),
+        links: results.map((r) => ({ text: r.title, href: r.href })),
+        text: results.map((r) => `${r.title}\n${r.snippet}`).join('\n'),
+      }
+      if (!verifyWebSearchEvidence(list, observation, { titlesOnly: plan.titlesOnly })) {
+        return { ...partial(`Web search titles for ${plan.term} did not verify against organic result cards, so none are claimed.`, steps), observation, elapsedMs: Date.now() - started }
+      }
+      if (requested && results.length < requested) {
+        const note = `Only ${results.length} of the ${requested} requested result titles could be verified after broadening the query and trying ${enginesUsed.join(', ') || 'other engines'} (${roads.join('; ')}), so this is partial — no titles were invented to fill the count.`
+        const answer = exactFields ? `${list}\n${note}` : `Web results for ${plan.term} (${enginesUsed.join(', ')}):\n${list}\n${note}`
+        return { ...partial(answer, steps), observation, elapsedMs: Date.now() - started }
+      }
+      const answer = exactFields ? list
+        : `Web results for ${plan.term} (${enginesUsed.join(', ')}):\n${list}`
+      return { ...done(answer, steps), observation, elapsedMs: Date.now() - started }
+    }
     if (plan.topic === 'youtube') {
       await go(deterministicSearchUrl(plan), `Searching YouTube for ${plan.term}`)
-      const found = await extract(session.page, 'links')
-      const channels = (found.links || []).filter((l) =>
-        /^https:\/\/www\.youtube\.com\/(@[^/?#]+|channel\/[^/?#]+)\/?$/.test(l.href))
-      const channel = channels.find((l) => norm(`${l.text} ${l.href}`).includes(norm(plan.term))) || channels[0]
-      const searchSubs = subscriberEvidence(`${channel?.text || ''} ${channel?.aria || ''} ${found.text || ''}`)
+      let found = normalizeYouTubeObservation(await extract(session.page, 'youtube').catch(() => ({})))
+      for (let attempt=0; attempt<4 && !found.videos.length && !found.channels.length; attempt+=1) {
+        await session.page.waitForTimeout?.(1200).catch(()=>{})
+        found = normalizeYouTubeObservation(await extract(session.page, 'youtube').catch(() => found))
+      }
+      const scoreChannel=(c)=>Math.max(overlapScore(plan.term,`${c.name} ${c.handle} ${c.href}`), norm(c.name)===norm(plan.term)?1:0, norm(c.handle)===norm(plan.term)?1:0)
+      const channel=[...found.channels].sort((a,b)=>scoreChannel(b)-scoreChannel(a))[0]
       const wantsChannel = /\b(?:open (?:the )?channel|subscriber|most viewed|popular|latest videos?)\b/i.test(plan.goal)
       if (!wantsChannel) {
-        // Scope obedience: a search-only ask ends on results. Opening a
-        // video invited bot walls and unsupported chapter claims.
-        const titles=[...new Set((found.links||[]).map(l=>clean(l.text)).filter(t=>t.length>12 && !/^(home|shorts|subscriptions|library|history|sign in)$/i.test(t)))].slice(0,6)
-        const evidence = titles.length && norm(found.text||titles.join(' ')).includes(norm(plan.term).slice(0,12))
-        if (!evidence) return partial(`YouTube search for ${plan.term} did not show verifiable result titles, so none are claimed.`, steps)
-        return { ...done(`YouTube results for ${plan.term} (search only; no video or channel opened): ${titles.join(' | ')}`, steps), elapsedMs: Date.now()-started }
+        const titles=found.videos.slice(0,8).map(v=>v.title)
+        if (!titles.length) return partial(`YouTube search for ${plan.term} did not show structured video-card titles, so none are claimed.`, steps)
+        const answer=`YouTube results for ${plan.term} (search only; no video or channel opened):\n${titles.map((t,i)=>`${i+1}. ${t}`).join('\n')}`
+        if (!verifyYouTubeEvidence(answer, found)) return partial(`YouTube result titles could not be verified against the visible video cards, so none are claimed.`, steps)
+        return { ...done(answer, steps), elapsedMs: Date.now()-started }
       }
-      if (!channel) return partial(`YouTube search for ${plan.term} showed no channel link to open; no subscriber or most-viewed claim is made.`, steps)
-      let channelPage = await go(channel.href, `Opening the ${plan.term} channel`)
-      let subs = subscriberEvidence(channelPage.text) || searchSubs
-      for (let attempt = 0; !subs && attempt < 4; attempt += 1) {
-        await session.page.waitForTimeout?.(1500).catch(() => {})
-        channelPage = await extract(session.page, 'page').catch(() => channelPage)
-        subs = subscriberEvidence(channelPage.text)
+      if (!channel || scoreChannel(channel)<=0) return partial(`YouTube search for ${plan.term} showed no matching structured channel card to open; no subscriber or most-viewed claim is made.`, steps)
+      await go(channel.href, `Opening the ${channel.name || plan.term} channel`)
+      let channelObs = normalizeYouTubeObservation(await extract(session.page, 'youtube').catch(() => ({})))
+      for (let attempt=0; attempt<4 && !channelObs.header?.subscribers && !channelObs.videos.length; attempt+=1) {
+        await session.page.waitForTimeout?.(1200).catch(()=>{})
+        channelObs = normalizeYouTubeObservation(await extract(session.page, 'youtube').catch(() => channelObs))
       }
+      // Header-bound only. Search-card count is fallback only for the
+      // exact selected channel href; whole-page/other-channel text never.
+      let subs = channelObs.header?.subscribers || channel.subscribers || ''
+      const chanName = channelObs.header?.name || channel.name || plan.term
       if (!/\b(?:most viewed|popular)\b/i.test(plan.goal)) {
-        if (!subs) return partial('Subscriber count was not visible on the channel page, so it is not claimed.', steps)
-        return { ...done(`Subscriber count: ${subs}. Channel opened live; no video was opened or played.`, steps), elapsedMs: Date.now()-started }
+        const titles=channelObs.videos.slice(0,5).map(v=>v.title)
+        if (!subs && !titles.length) return partial(`Channel ${chanName} opened live, but its header subscriber count and structured video titles were not visible, so none are claimed.`, steps)
+        const answer=[`Channel: ${chanName} (${channel.href}).`, subs?`Subscriber count: ${subs}.`:'Subscriber count was not visible in the channel header, so it is not claimed.', titles.length?`Visible videos:\n${titles.map((t,i)=>`${i+1}. ${t}`).join('\n')}`:'No structured video titles were visible on the channel page.'].join('\n')
+        if (!verifyYouTubeEvidence(answer, channelObs, channel)) return partial(`Channel ${chanName} opened live, but the report did not match its header/video-card evidence, so inconsistent claims are withheld.`, steps)
+        return { ...done(answer, steps), elapsedMs: Date.now()-started }
       }
       const base = new URL(channel.href).pathname.replace(/\/$/, '')
       const popularUrl = `https://www.youtube.com${base}/videos?view=0&sort=p&flow=grid`
@@ -197,21 +1740,20 @@ export async function runDeterministicStep({ step, session, onProgress = async (
       await extract(session.page, 'clickPopular').catch(() => {})
       await session.page.waitForTimeout?.(2000).catch(() => {})
       let popular = await extract(session.page, 'youtubePopular')
-      for (let attempt = 0; (!popular.firstTitle || !popular.views) && attempt < 3; attempt += 1) {
+      let popularObs = normalizeYouTubeObservation(await extract(session.page, 'youtube').catch(() => ({})))
+      for (let attempt = 0; attempt < 3 && !popularObs.videos.length; attempt += 1) {
         await session.page.waitForTimeout?.(1500).catch(() => {})
-        popular = await extract(session.page, 'youtubePopular')
+        popular = await extract(session.page, 'youtubePopular').catch(()=>popular)
+        popularObs = normalizeYouTubeObservation(await extract(session.page, 'youtube').catch(() => popularObs))
       }
-      if (!subs) subs = subscriberEvidence(popular.text)
-      const sortVerified = popular.selected || /[?&]sort=p(?:&|$)/.test(popular.url || '')
-      if (!subs || !sortVerified || !popular.firstTitle) {
-        return partial([
-          subs ? `Subscriber count: ${subs}.` : 'Subscriber count was not visible on the channel page, so it is not claimed.',
-          sortVerified && popular.firstTitle
-            ? `Most viewed video (Popular sort verified): ${popular.firstTitle}${popular.views ? ` (${popular.views})` : ''}.`
-            : 'Popular sorting could not be verified on the Videos page, so no most-viewed claim is made.',
-        ].join('\n'), steps)
-      }
-      return { ...done(`Subscriber count: ${subs}.\nMost viewed video (Popular sort verified, first video shown): ${popular.firstTitle}${popular.views ? ` (${popular.views})` : ''}.`, steps), elapsedMs: Date.now() - started }
+      const first=popularObs.videos[0]
+      const sortVerified = popular.selected || /[?&]sort=p(?:&|$)/.test(popular.url || popularObs.url || '')
+      const evidenceObs={...popularObs, header:channelObs.header}
+      const answer=[`Channel: ${chanName} (${channel.href}).`,
+        subs ? `Subscriber count: ${subs}.` : 'Subscriber count was not visible in the channel header, so it is not claimed.',
+        sortVerified && first ? `Most viewed video (Popular sort verified, first video card shown): ${first.title}${first.views ? ` (${first.views})` : ''}.` : 'Popular sorting or the first structured video card could not be verified, so no most-viewed claim is made.'].join('\n')
+      if (!subs || !sortVerified || !first || !verifyYouTubeEvidence(answer, evidenceObs, channel)) return partial(answer, steps)
+      return { ...done(answer, steps), elapsedMs: Date.now() - started }
     }
     if (plan.topic === 'wikipedia') {
       await go(deterministicSearchUrl(plan), `Searching Wikipedia for ${plan.term}`)
@@ -222,7 +1764,17 @@ export async function runDeterministicStep({ step, session, onProgress = async (
         norm(decodeURIComponent(new URL(l.href).pathname.split('/').pop())) === norm(plan.term) ||
         norm(l.text) === norm(plan.term)) || articles[0]
       if (!article) return partial(`Wikipedia search for ${plan.term} showed no article link to open; no fact is claimed.`, steps)
-      const section = plan.section || 'Economy'
+      const section = plan.section || ''
+      if (!section) {
+        // Requested-field ledger: no section requested -> article lead,
+        // never a hardcoded section (Economy hijacked first-sentence asks).
+        await go(article.href, `Opening the Wikipedia article for ${plan.term}`)
+        const lead = await extract(session.page, 'wikiLead')
+        const wantsFirst = /\bfirst sentence\b/i.test(plan.goal)
+        const quote = wantsFirst ? lead.sentence : (lead.sentence || lead.lead)
+        if (!quote || !/\/wiki\//.test(lead.url || '')) return partial(`The Wikipedia article for ${plan.term} opened, but its lead text could not be verified, so nothing is quoted.`, steps)
+        return { ...done(`${wantsFirst ? 'First sentence' : 'From the article'} (${lead.title}; ${lead.url}): ${quote}`, steps), elapsedMs: Date.now() - started }
+      }
       await go(`${article.href}#${encodeURIComponent(section.replace(/\s+/g, '_'))}`,
         `Opening ${plan.term} and scrolling to ${section}`)
       const result = await extract(session.page, 'wikiSection', { section })
@@ -232,48 +1784,342 @@ export async function runDeterministicStep({ step, session, onProgress = async (
       return { ...done(`One fact from the ${section} section: ${result.fact}`, steps), elapsedMs: Date.now() - started }
     }
     if (plan.topic === 'mdn') {
-      await go(deterministicSearchUrl(plan), `Searching MDN for ${plan.term}`)
-      const found = await extract(session.page, 'links')
-      const docs=(found.links||[]).filter(l=>/^https:\/\/developer\.mozilla\.org\/[^?#]*\/docs\//.test(l.href))
-      const doc=docs.find(l=>norm(`${l.text} ${decodeURIComponent(l.href)}`).includes(norm(plan.term))) || docs[0]
-      if(!doc) return partial(`MDN search for ${plan.term} showed no documentation page to open; no syntax is claimed.`,steps)
-      await go(doc.href, `Opening the MDN page for ${plan.term}`)
-      const result=await extract(session.page,'docsSyntax')
-      if(!result.syntax || !norm(`${result.title} ${result.text}`).includes(norm(plan.term).slice(0,16))) {
-        return partial(`Opened ${doc.href}, but the Syntax section for ${plan.term} could not be verified on the page, so no syntax is claimed.`,steps)
+      const roads = []
+      const hasDoc=(r)=>(r.links||[]).some(l=>/developer\.mozilla\.org\/[^?#]*\/docs\//.test(l.href))
+      const scoreDoc=(l)=>{
+        const label=norm(l.text), href=norm(decodeURIComponent(l.href)), wanted=norm(plan.term)
+        const hrefTail=href.split('/').filter(Boolean).pop()||''; return (label===wanted?100:0)+(hrefTail===wanted?90:0)+((wanted.length>3&&label.includes(wanted))?60:0)+((wanted.length>3&&href.includes(wanted))?40:0)+overlapScore(plan.term,`${l.text} ${l.href}`)*20
       }
-      return { ...done(`Syntax from ${result.title}: ${result.syntax}`,steps), elapsedMs:Date.now()-started }
+      const pickDoc=(found)=>{
+        const docs=(found.links||[]).filter(l=>/^https:\/\/developer\.mozilla\.org\/[^?#]*\/docs\//.test(l.href))
+        const doc=[...docs].sort((a,b)=>scoreDoc(b)-scoreDoc(a))[0]
+        return doc && scoreDoc(doc)>=40 ? doc : null
+      }
+      await go(deterministicSearchUrl(plan), `Searching MDN for ${plan.term}`)
+      let found=await waitExtract(session,'links',hasDoc)
+      let doc=pickDoc(found)
+      roads.push(doc ? 'MDN search' : 'MDN search showed no exact doc')
+      if(!doc){
+        // Alternate engines locate the exact MDN doc; the doc itself
+        // is still opened and verified on MDN. Never a link list.
+        const engines=[
+          ['Bing',`https://www.bing.com/search?q=${encodeURIComponent(`site:developer.mozilla.org ${plan.term}`)}`],
+          ['DuckDuckGo',`https://html.duckduckgo.com/html/?q=${encodeURIComponent(`site:developer.mozilla.org ${plan.term}`)}`],
+          ['Brave',`https://search.brave.com/search?q=${encodeURIComponent(`site:developer.mozilla.org ${plan.term}`)}`],
+          ['Mojeek',`https://www.mojeek.com/search?q=${encodeURIComponent(`site:developer.mozilla.org ${plan.term}`)}`],
+        ]
+        for(const [label,url] of engines){
+          if(doc) break
+          await go(url,`Searching ${label} for the exact MDN page for ${plan.term}`).catch(()=>{})
+          found=await waitExtract(session,'links',hasDoc,2)
+          doc=pickDoc(found)
+          roads.push(doc ? `${label} located the MDN doc` : `${label} showed no exact MDN doc`)
+        }
+      }
+      const target=(doc && doc.href) || mdnCanonicalUrl(plan.term)
+      if(!target) return partial(`MDN documentation for ${plan.term} could not be located (${roads.join('; ')}), so no syntax is claimed and no link list is substituted.`,steps)
+      await go(target, `Opening the MDN page for ${plan.term}`)
+      let result=await waitExtract(session,'docsSyntax',(r)=>Boolean(r.syntax),4,{term:plan.term})
+      result={...result, syntax:cleanDocsSyntax(result.syntax, plan.term)}
+      if(result.text){
+        // DOM may surface only the first signature form; merge every
+        // signature form visible in the visited page text (thisArg).
+        const parsed=parseDocsSyntaxFromText(result.text, plan.term)
+        const merged=[...new Set(`${result.syntax} ${parsed.syntax}`.split(/(?<=\))\s+(?=[A-Za-z_$][\w$]*\()/).map(x=>x.trim()).filter(Boolean))]
+        result={...result, syntax:merged.join(' '), returnValue:result.returnValue||parsed.returnValue}
+      }
+      if(!result.syntax && result.text){
+        const parsed=parseDocsSyntaxFromText(result.text, plan.term)
+        result={...result, syntax:parsed.syntax, returnValue:result.returnValue||parsed.returnValue}
+      }
+      {
+        // MDN index.json carries every signature form; merge it so
+        // thisArg forms are never dropped by a thin DOM/text read.
+        try{
+          await go(`${target.replace(/\/$/,'')}/index.json`,`Reading the MDN document data for ${plan.term}`)
+          const raw=await extract(session.page,'page').catch(()=>({}))
+          const parsed=parseDocsSyntaxFromText(raw.text||'', plan.term)
+          const merged=[...new Set(`${result.syntax||''} ${parsed.syntax}`.split(/(?<=\))\s+(?=[A-Za-z_$][\w$]*\()/).map(x=>x.trim()).filter(Boolean))]
+          result={...result, syntax:merged.join(' '), returnValue:result.returnValue||parsed.returnValue}
+          if(result.syntax) await go(target,`Returning to the MDN page for ${plan.term}`)
+        }catch{}
+      }
+      if(!result.example){
+        // MDN lazy-renders below-fold sections: Examples/code blocks
+        // do not exist in the DOM until Biz scrolls through the page.
+        for(let i=0;i<8 && !result.example;i+=1){
+          await extract(session.page,'scroll',{direction:'down'}).catch(()=>{})
+          await session.page.waitForTimeout?.(700).catch(()=>{})
+          const again=await extract(session.page,'docsSyntax',{term:plan.term}).catch(()=>({}))
+          if(again.example || (again.text||'').length>(result.text||'').length){
+            result={...result, example:again.example||result.example,
+              exampleOutput:again.exampleOutput||result.exampleOutput,
+              parameters:(again.parameters?.length?again.parameters:result.parameters),
+              text:(again.text||'').length>(result.text||'').length?again.text:result.text}
+          }
+        }
+        await extract(session.page,'scroll',{direction:'up'}).catch(()=>{})
+      }
+      const exactPage=norm(`${result.h1||''} ${result.title||''}`).includes(norm(plan.term)) || norm(decodeURIComponent(result.url||target)).includes(norm(plan.term.split('.').slice(-2).join('')))
+      if(!result.syntax || !exactPage) {
+        return partial(`Opened ${target} (title: ${result.title||'unknown'}), but the exact Syntax section for ${plan.term} could not be verified on the page (${roads.join('; ')}), so no syntax is claimed and no link list is substituted.`,steps)
+      }
+      // Merge parameter/example evidence from DOM + visited text.
+      const paramNames=[...new Set(plan.goal.match(/\b(?:callbackFn|thisArg|[A-Za-z_$][\w$]*Arg)\b/g)||[])]
+      const textParams=parseDocsParametersFromText(result.text||'', [...paramNames,'element','index','array'])
+      const mergedParams=[...(result.parameters||[])]
+      for(const tp of textParams) if(!mergedParams.some((x)=>norm(x.name)===norm(tp.name))) mergedParams.push(tp)
+      const textExample=(!result.example || !result.exampleOutput) ? parseDocsExampleFromText(result.text||'') : {}
+      result={...result, parameters:mergedParams,
+        example:result.example||textExample.example||'',
+        exampleOutput:result.exampleOutput||textExample.exampleOutput||''}
+      const rendered=renderDocsReport(plan.goal, plan.term, target, result)
+      const answer=rendered.lines.join('\n')
+      if(rendered.missing.length) return { ...partial(answer,steps), elapsedMs:Date.now()-started }
+      return { ...done(answer,steps), elapsedMs:Date.now()-started }
     }
     if (['jumia','konga','amazon','ebay','aliexpress','temu','shein'].includes(plan.topic)) {
+      // Genuine identity always, not only when the user remembered
+      // to say "genuine": brand/model/variant must match, lookalike
+      // brands and accessories score zero (see productIdentityScore).
+      const priceScore=(title,brand='')=>{
+        // Structured/card brand is identity evidence only when it is
+        // a brand, not a store name ("Apple Store NG" must not veto
+        // a genuine title; brand "Calus" must).
+        const brandTokens=productTokens(brand)
+        const expected=expectedProductBrands(plan.term)
+        const brandEvidence=brandTokens.length===1 || brandTokens.some((x)=>KNOWN_BRANDS.has(x))
+          ? brandTokens.filter((x)=>KNOWN_BRANDS.has(x) || brandTokens.length===1).join(' ')
+          : ''
+        const useBrand=brandEvidence && !expected.some((b)=>brandTokens.includes(b)) &&
+          !clean(title).toLowerCase().includes(clean(brandEvidence).toLowerCase())
+        return productIdentityScore(plan.term, useBrand ? `${brandEvidence} ${title}` : title)
+      }
+      const readPrice=async()=>{
+        const result=await waitExtract(session,'price',(r)=>r.wall || (r.cards||[]).length || r.structured?.price || (r.prices||[]).length,4)
+        let card=[...(result.cards||[])].sort((a,b)=>priceScore(b.title,b.brand)-priceScore(a.title,a.brand))[0]
+        let score=card?priceScore(card.title,card.brand):0
+        // Structured product data on the opened page outranks cards.
+        if(result.structured?.price && priceScore(result.structured.title,result.structured.brand)>=0.34){
+          card={...result.structured,seller:/^(?:information|details|info|name)$/i.test(result.structured.seller||'')?(result.seller||''):(result.structured.seller||result.seller||'')}; score=1
+        } else if((!card||score<0.34) && result.prices?.length && priceScore(`${result.h1} ${result.title}`)>=0.34){
+          card={title:clean(result.h1||result.title),price:result.prices[0],href:result.url,seller:result.seller||''}; score=1
+        }
+        return {result,card,score}
+      }
+      let sawWall=false
+      const roadsTried=[]
+      const metadataCandidates=[]
+      const productHrefs=[]
+      const ledgerMissing=()=>renderPriceReport(plan.goal, plan.topic, null, {}).lines.join('\n')
+      const wallPartial=()=>({ ...partial(`${plan.topic} showed a bot check/CAPTCHA on its search roads, and alternate same-shop roads (${[...new Set(roadsTried)].join('; ') || 'alternate search, search-engine product locate'}) could not verify a price either. Please take over in the live view to clear it — no price is guessed for ${plan.topic}.\n${ledgerMissing()}`,steps), takeover:true, reason:'bot_check' })
       await go(deterministicSearchUrl(plan), `Searching ${plan.topic} for ${plan.term}`)
-      const found=await extract(session.page,'links')
-      const result=await extract(session.page,'price')
-      if(result.wall) return partial(`${plan.topic} showed a bot check/CAPTCHA. Please take over in the live view to clear it — no price is guessed for ${plan.topic}.`,steps)
-      const product=(found.links||[]).map(l=>clean(l.text)).find(t=>t.length>15 && norm(t).includes(norm(plan.term).split('charger')[0].slice(0,8))) || (found.links||[]).map(l=>clean(l.text)).find(t=>t.length>20)
-      if(!result.prices?.length) return partial(`No visible price for ${plan.term} could be verified on ${plan.topic}, so no price is claimed.`,steps)
-      return { ...done(`${plan.topic}: ${product||plan.term} — visible price ${result.prices[0]} (page: ${result.title}). Nothing was bought or added to a cart.`,steps), elapsedMs:Date.now()-started }
+      let {result,card,score}=await readPrice()
+      if(result.wall) { sawWall=true; roadsTried.push(`${plan.topic} main search bot check`) }
+      if(!card || score<0.34){
+        for(const url of alternateSearchUrls(plan)){
+          await go(url,`Trying another ${plan.topic} search road for ${plan.term}`).catch(()=>{})
+          ;({result,card,score}=await readPrice())
+          if(result.wall) { sawWall=true; roadsTried.push(`${plan.topic} alternate search bot check`); continue }
+          if(card && score>=0.34) break
+        }
+      }
+      if(!card || score<0.34){
+        // Search fallback only to LOCATE product pages on the SAME
+        // named shop (never substitute another shop); a price is
+        // claimed only after opening that shop page itself. Try
+        // several candidates: the first hit is often a category or
+        // stale listing whose page shows no matching price.
+        const domain=SHOP_DOMAINS[plan.topic]
+        const unwrap=(href)=>{try{const u=new URL(href)
+          const raw=u.searchParams.get('u')||u.searchParams.get('url')||u.searchParams.get('uddg')||''
+          if(raw){const dec=(()=>{try{return Buffer.from(raw.replace(/^a1/,'').replace(/-/g,'+').replace(/_/g,'/'),'base64').toString('utf8')}catch{return ''}})()
+            if(/^https?:\/\//.test(dec))return dec
+            try{const d=decodeURIComponent(raw); if(/^https?:\/\//.test(d))return d}catch{}}
+        }catch{}return href}
+        const candidateScore=(l)=>{
+          const slug=(()=>{try{return decodeURIComponent(new URL(l.href).pathname).replace(/[-_/]+/g,' ')}catch{return ''}})()
+          const labelScore=Math.max(priceScore(l.text),priceScore(l.aria||''))
+          const slugScore=priceScore(slug)
+          // A lookalike slug (calus-airpods-pro, airpods-pro-case)
+          // vetoes a clean-looking label; an abbreviated slug that
+          // simply omits the model does not.
+          const modelHead=productTokens(plan.term).find((x)=>!KNOWN_BRANDS.has(x) && !VARIANT_TOKENS.has(x))
+          if(modelHead && productTokens(slug).some((x)=>x===modelHead||x.startsWith(modelHead)) && slugScore===0) return 0
+          return Math.max(labelScore,slugScore)
+        }
+        const brandTerm=(()=>{const b=expectedProductBrands(plan.term)[0]; return b && !new RegExp(`\\b${b}\\b`,'i').test(plan.term) ? `${b[0].toUpperCase()+b.slice(1)} ${plan.term}` : plan.term})()
+        const searches=[
+          ...(brandTerm!==plan.term?[
+            `https://www.bing.com/search?q=${encodeURIComponent(`site:${domain} "${brandTerm}" price Nigeria`)}`,
+            `https://html.duckduckgo.com/html/?q=${encodeURIComponent(`site:${domain} "${brandTerm}" NGN`)}`,
+            `https://search.brave.com/search?q=${encodeURIComponent(`site:${domain} genuine ${brandTerm} price`)}`,
+          ]:[]),
+          `https://www.bing.com/search?q=${encodeURIComponent(`site:${domain} "${plan.term}" ₦ price`)}`,
+          `https://html.duckduckgo.com/html/?q=${encodeURIComponent(`site:${domain} "${plan.term}" NGN`)}`,
+          `https://www.bing.com/search?q=${encodeURIComponent(`site:${domain} ${plan.term}`)}`,
+          `https://html.duckduckgo.com/html/?q=${encodeURIComponent(`site:${domain} ${plan.term} price`)}`,
+          `https://www.bing.com/search?q=${encodeURIComponent(`site:${domain} "${plan.term}" buy price Nigeria`)}`,
+          `https://search.brave.com/search?q=${encodeURIComponent(`site:${domain} ${plan.term} price`)}`,
+          `https://lite.duckduckgo.com/lite/?q=${encodeURIComponent(`site:${domain} ${plan.term}`)}`,
+          `https://www.mojeek.com/search?q=${encodeURIComponent(`site:${domain} ${plan.term} price`)}`,
+        ]
+        const tried=new Set()
+        const priceIn=(t)=>/(?:₦|NGN|US\$|\$|£|€)\s?[\d,]+(?:\.\d{2})?/.exec(t||'')?.[0] || ''
+        for(const searchUrl of searches){
+          if(card && score>=0.34) break
+          if(sawWall && metadataCandidates.length) break
+          await go(searchUrl,`Searching the web for a ${plan.topic} product page for ${plan.term}`).catch(()=>{})
+          const found=await waitExtract(session,'links',(r)=>(r.links||[]).some(l=>unwrap(l.href).includes(domain)),3)
+          const candidates=(found.links||[]).map(l=>({...l,href:unwrap(l.href)}))
+            .filter(l=>l.href.includes(domain) && !tried.has(l.href) && candidateScore(l)>=0.34)
+            .sort((a,b)=>candidateScore(b)-candidateScore(a)).slice(0,3)
+          // Same-shop search metadata is a verified road of its own:
+          // exact shop product URL + matching title + price in the
+          // result card/snippet. Kept for after direct opening, so a
+          // bot wall on the product page does not erase evidence the
+          // search card itself displayed.
+          for(const l of (found.links||[]).map(x=>({...x,href:unwrap(x.href)})).filter(x=>x.href.includes(domain))){
+            if(/\/(?:product|item|dp|itm)\/|\.html(?:[?#]|$)/i.test(l.href) && candidateScore(l)>=0.34 && !productHrefs.includes(l.href)) productHrefs.push(l.href)
+            const metaPrice=priceIn(`${l.snippet||''} ${l.cardText||''} ${l.aria||''}`)
+            const metaTitle=clean(l.text).replace(new RegExp(`\\s*[-|]\\s*${plan.topic}.*$`,'i'),'')
+            if(metaPrice && priceScore(metaTitle)>=0.5 && /\/(?:product|item|dp|itm)\/|\.html(?:[?#]|$)/i.test(l.href) &&
+               !metadataCandidates.some((x)=>x.href===l.href)){
+              metadataCandidates.push({title:metaTitle,price:metaPrice,href:l.href,seller:'',
+                source:`verified from same-shop (${domain}) search-result metadata for the exact listing URL; direct page was bot-walled`})
+            }
+          }
+          for(const candidate of candidates){
+            tried.add(candidate.href)
+            roadsTried.push(`${plan.topic} product page via search`)
+            await go(candidate.href,`Opening the ${plan.topic} product page found by search`).catch(()=>{})
+            ;({result,card,score}=await readPrice())
+            if(result.wall) { sawWall=true; continue }
+            if(card && score>=0.34) break
+          }
+        }
+      }
+      if(!card || score<0.34){
+        // Alternate same-shop metadata roads before takeover: AMP /
+        // output / mobile variants of the exact product URLs found,
+        // where JSON-LD/meta price data often renders without the
+        // bot wall. Same shop only, never a substitute shop.
+        const variantUrls=[]
+        for(const meta of [...metadataCandidates.slice(0,3), ...productHrefs.slice(0,3).map(href=>({href}))]){
+          try{
+            const u=new URL(meta.href)
+            variantUrls.push(`${u.origin}${u.pathname}${u.pathname.endsWith('/')?'':'/'}amp/`)
+            variantUrls.push(`${meta.href}${meta.href.includes('?')?'&':'?'}output=1`)
+            if(u.hostname.startsWith('www.')) variantUrls.push(`${u.protocol}//m.${u.hostname.slice(4)}${u.pathname}`)
+          }catch{}
+        }
+        for(const url of [...new Set(variantUrls)].slice(0,6)){
+          if(card && score>=0.34) break
+          roadsTried.push(`${plan.topic} same-shop metadata variant`)
+          await go(url,`Trying a same-shop metadata road on ${plan.topic} for ${plan.term}`).catch(()=>{})
+          ;({result,card,score}=await readPrice())
+          if(result.wall) { sawWall=true; card=null; score=0; continue }
+          if(card && score>=0.34) card={...card,source:card.source||`verified from same-shop (${SHOP_DOMAINS[plan.topic]}) product metadata variant`}
+        }
+      }
+      if((!card || score<0.34) && metadataCandidates.length){
+        card=metadataCandidates.sort((a,b)=>priceScore(b.title)-priceScore(a.title))[0]
+        score=priceScore(card.title)
+        result={...result,title:card.title,url:card.href,wall:false}
+        roadsTried.push(`${plan.topic} same-shop search metadata`)
+      }
+      if(!card || score<0.34){
+        // End back on the named shop, not on a search engine: the
+        // owner takeover (exam bot-check criterion) happens there.
+        await go(deterministicSearchUrl(plan),`Returning to ${plan.topic} search for ${plan.term}`).catch(()=>{})
+        const back=await extract(session.page,'price').catch(()=>({}))
+        roadsTried.push(`${plan.topic} same-shop metadata variants/search metadata`)
+        if(back.wall || sawWall) return wallPartial()
+        return partial(`No genuine matching listing for ${plan.term} could be verified on ${plan.topic} after waiting/scrolling for render, alternate ${plan.topic} search roads, and search-to-product fallbacks on ${plan.topic} itself, so no price is claimed and no other model is substituted. Please take over in the live view if the shop needs interaction.\n${ledgerMissing()}`,steps)
+      }
+      const rendered=renderPriceReport(plan.goal, plan.topic, card, result)
+      const answer=`${plan.topic}:\n${rendered.lines.join('\n')}\nNothing was bought or added to a cart.`
+      if(rendered.missing.length) return { ...partial(answer,steps), elapsedMs:Date.now()-started }
+      return { ...done(answer,steps), elapsedMs:Date.now()-started }
     }
-    // GitHub: search first, open the FIRST matching repository result.
-    // Never guess github.com/<term> (that 404s for alphatekx-ai; the
-    // real repo is codeking481-droid/ALphatekx-ai).
+    // GitHub: search first, open the FIRST structured repository
+    // result card. Never guess github.com/<term>, and never follow
+    // marketing/nav links (enterprise/startups) that merely contain
+    // the term as a substring.
+    const ghRoads=[]
+    const exactRepo=/^[A-Za-z0-9][A-Za-z0-9_.-]{0,38}\/[A-Za-z0-9_.-]{1,100}$/.test(plan.term) ? plan.term : ''
     await go(deterministicSearchUrl(plan), `Searching GitHub repositories for ${plan.term}`)
-    const found = await extract(session.page, 'links')
-    const repos = (found.links || []).filter((l) => {
-      try {
-        const u = new URL(l.href)
-        const parts = u.pathname.split('/').filter(Boolean)
-        return u.hostname === 'github.com' && parts.length === 2 &&
-          !['search', 'login', 'join', 'features', 'topics', 'explore', 'marketplace', 'sponsors'].includes(parts[0])
-      } catch { return false }
-    })
-    const repo = repos.find((l) => norm(new URL(l.href).pathname).includes(norm(plan.term))) || repos[0]
-    if (!repo) return partial(`GitHub repository search for ${plan.term} showed no repository result to open; no language is claimed.`, steps)
-    await go(repo.href, `Opening the first matching repository ${new URL(repo.href).pathname.slice(1)}`)
-    const result = await extract(session.page, 'githubLanguage')
-    if (!result.language || !result.percent) {
-      return partial(`Opened ${repo.href}, but its main language percentage was not visible, so it is not claimed.`, steps)
+    let ghFound = normalizeGitHubSearchObservation(
+      await waitExtract(session,'githubSearch',(r)=>(r.repos||[]).length>0,5))
+    if(!ghFound.repos.length){
+      ghRoads.push('GitHub repository search showed no structured result cards')
+      await go(`https://github.com/search?q=${encodeURIComponent(plan.term)}&type=Repositories`,
+        `Retrying GitHub repository search for ${plan.term}`).catch(()=>{})
+      ghFound = normalizeGitHubSearchObservation(
+        await waitExtract(session,'githubSearch',(r)=>(r.repos||[]).length>0,4))
     }
-    return { ...done(`Repository: ${new URL(repo.href).pathname.slice(1)} (${repo.href}).\nThe main language of the repository is ${result.language} (${result.percent}).`, steps), elapsedMs: Date.now() - started }
+    if(!ghFound.repos.length){
+      // Search engines only LOCATE a repository; it is opened and
+      // verified on GitHub itself.
+      for(const [label,url] of [
+        ['Bing',`https://www.bing.com/search?q=${encodeURIComponent(`site:github.com ${plan.term} repository`)}`],
+        ['DuckDuckGo',`https://html.duckduckgo.com/html/?q=${encodeURIComponent(`site:github.com ${plan.term}`)}`],
+      ]){
+        if(ghFound.repos.length) break
+        await go(url,`Searching ${label} for a GitHub repository matching ${plan.term}`).catch(()=>{})
+        const located=await waitExtract(session,'links',(r)=>(r.links||[]).some(l=>/github\.com\//.test(l.href)),3)
+        ghFound=normalizeGitHubSearchObservation(located)
+        ghRoads.push(ghFound.repos.length?`${label} located a repository`:`${label} located no repository`)
+      }
+    }
+    const repoScore=(r)=>{const term=norm(plan.term); const name=norm(r.name), full=norm(r.fullName), desc=norm(r.description||'')
+      const [wantOwner,wantName]=plan.term.split('/').map(norm)
+      return (exactRepo && full===term?200:0)+(exactRepo && name===wantName?120:0)+(exactRepo && norm(r.owner)===wantOwner?60:0)
+        +(name===term?100:0)+(full.includes(term)?70:0)+(name.includes(term)?60:0)+(desc.includes(term)?25:0)+overlapScore(plan.term,`${r.fullName} ${r.description||''}`)*20}
+    let repo = exactRepo
+      ? (ghFound.repos.find((r)=>norm(r.fullName)===norm(exactRepo)) || ghFound.repos.find((r)=>repoScore(r)>=25) || null)
+      : (ghFound.repos.find((r)=>repoScore(r)>=25) || null) // first structured card in DOM order
+    if (!repo && exactRepo) {
+      // User supplied the exact owner/repo: opening that exact path
+      // is not a guess; final full name is verified on the page
+      // (renames redirect, e.g. ente-io/ente -> ente/ente).
+      repo={href:`https://github.com/${exactRepo}`, fullName:exactRepo, owner:exactRepo.split('/')[0], name:exactRepo.split('/')[1]}
+      ghRoads.push('search showed no exact card; opened the exact owner/repo supplied')
+    }
+    if (!repo) return partial(`GitHub repository search for ${plan.term} showed no relevant structured repository result to open (unrelated results were rejected rather than substituted) (${ghRoads.join('; ')}); no repository claim is made.`, steps)
+    await go(repo.href, `Opening the first matching repository ${repo.fullName}`)
+    let result = await waitExtract(session,'githubRepo',(r)=>Boolean(r.stars||r.lastCommit?.message||r.language),4)
+    // Node-side evidence parse from visited page text as backstop.
+    if(!result.stars){
+      const m=/(\d[\d,.]*\s*[kKmM]?)\s+stars?\b/i.exec(result.text||'')
+      if(m) result={...result,stars:m[1].trim()}
+    }
+    if(!result.language){
+      const m=/Languages\s+([A-Za-z#+.]+)\s+([\d.]+%)/i.exec(result.text||'')
+      if(m) result={...result,language:m[1],percent:m[2]}
+    }
+    if(!result.forks){ const m=/(\d[\d,.]*\s*[kKmM]?)\s+forks?\b/i.exec(result.text||''); if(m) result={...result,forks:m[1].trim()} }
+    if(!result.licence){ const m=/\b(MIT|Apache(?: License)?(?: 2\.0)?|GPL(?:-3\.0|-2\.0)?|BSD(?:-3-Clause|-2-Clause)?|MPL(?:-2\.0)?|AGPL(?:-3\.0)?|Unlicense|ISC)\b[^\n]{0,20}licen[cs]e/i.exec(result.text||''); if(m) result={...result,licence:m[0].trim()} }
+    // Selected structured card is evidence too: stars/description
+    // shown on the first result card verify those fields even when
+    // the opened repo page renders thin.
+    if(!result.stars && repo.stars) result={...result,stars:repo.stars}
+    if(!result.description && repo.description){
+      const cardDesc=clean(repo.description).replace(new RegExp(`^${repo.fullName.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')}\\s*`,'i'),'')
+        .replace(/\s+\d[\d,.]*\s*[kKmM]?\s*(?:stars?|★).*$/i,'').trim()
+      if(cardDesc.length>=10) result={...result,description:cardDesc.slice(0,500)}
+    }
+    if(!result.fullName) result={...result,fullName:repo.fullName}
+    if(!result.url) result={...result,url:repo.href}
+    const rendered=renderGitHubRepoReport(plan.goal, repo, result)
+    const observation={...result, structuredFields:{
+      first_result:`${repo.fullName} — selected from the first structured repository card and opened live (${repo.href})`,
+      full_name:result.fullName, description:result.description, stars:result.stars,
+      last_commit:result.lastCommit?.message ? `${result.lastCommit.message}${result.lastCommit.date?` (${String(result.lastCommit.date).slice(0,10)})`:''}` : '',
+      url:result.url,
+    }}
+    if(rendered.missing.length) return { ...partial(`Opened ${rendered.fullName}, but ${rendered.missing.join(', ')} could not be verified on the repository page.\n${rendered.lines.join('\n')}`,steps), observation, elapsedMs:Date.now()-started }
+    return { ...done(rendered.lines.join('\n'), steps), observation, elapsedMs: Date.now() - started }
   } catch (error) {
     return partial(`Deterministic ${plan.topic} step could not verify its evidence (${error.message}); no unsupported claim is made.`, steps)
   }

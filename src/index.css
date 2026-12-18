@@ -6,14 +6,14 @@
 
 @layer base {
   :root {
-    --background: 150 20% 97%;
-    --foreground: 150 24% 8%;
+    --background: 42 24% 97%;
+    --foreground: 60 6% 9%;
     --card: 0 0% 100%;
-    --card-foreground: 150 24% 8%;
+    --card-foreground: 60 6% 9%;
     --popover: 0 0% 100%;
     --popover-foreground: 150 24% 8%;
-    --primary: 165 100% 39.22%;
-    --primary-foreground: 150 24% 8%;
+    --primary: 154 58% 27%;
+    --primary-foreground: 0 0% 100%;
     --secondary: 145 22% 93%;
     --secondary-foreground: 150 24% 8%;
     --muted: 145 20% 94%;
@@ -22,7 +22,7 @@
     --accent-foreground: 150 24% 8%;
     --destructive: 0 84.24% 60.20%;
     --destructive-foreground: 0 0% 100%;
-    --border: 145 14% 82%;
+    --border: 42 12% 86%;
     --input: 145 18% 80%;
     --ring: 165 100% 39.22%;
     --radius: 0.875rem;
@@ -38,13 +38,13 @@
     --chart-4: 144.71 32.69% 20.39%;
     --chart-5: 37.69 92.13% 50.20%;
 
-    --sidebar-background: 150 18% 95%;
+    --sidebar-background: 42 14% 93%;
     --sidebar-foreground: 150 24% 8%;
     --sidebar-primary: 165 100% 39.22%;
     --sidebar-primary-foreground: 150 24% 8%;
     --sidebar-accent: 145 35% 92%;
     --sidebar-accent-foreground: 150 24% 8%;
-    --sidebar-border: 145 14% 82%;
+    --sidebar-border: 42 12% 86%;
     --sidebar-ring: 165 100% 39.22%;
   }
 
@@ -218,8 +218,8 @@ button, a, summary { -webkit-tap-highlight-color: transparent; }
   backdrop-filter: blur(14px);
 }
 .dark .biz-glass {
-  border-color: rgb(255 255 255 / 0.14);
-  background: linear-gradient(165deg, rgb(255 255 255 / 0.075), rgb(255 255 255 / 0.028) 55%, rgb(0 200 120 / 0.035));
+  border-color: rgb(255 255 255 / 0.09);
+  background: linear-gradient(165deg, rgb(255 255 255 / 0.055), rgb(255 255 255 / 0.022) 55%, rgb(0 200 120 / 0.028));
 }
 
 .biz-composer {
@@ -229,14 +229,14 @@ button, a, summary { -webkit-tap-highlight-color: transparent; }
   backdrop-filter: blur(16px);
 }
 .dark .biz-composer {
-  border-color: rgb(255 255 255 / 0.16);
-  background: linear-gradient(180deg, rgb(255 255 255 / 0.085), rgb(255 255 255 / 0.045));
+  border-color: rgb(255 255 255 / 0.11);
+  background: linear-gradient(180deg, rgb(255 255 255 / 0.065), rgb(255 255 255 / 0.035));
 }
 
 .biz-hero {
   position: relative;
-  height: clamp(92px, 25dvh, 280px);
-  width: min(430px, 94vw, calc(clamp(92px, 25dvh, 280px) * 1.5));
+  height: clamp(84px, 21.5dvh, 232px);
+  width: min(380px, 92vw, calc(clamp(84px, 21.5dvh, 232px) * 1.5));
   margin-inline: auto;
   pointer-events: none;
   flex-shrink: 1;
@@ -307,29 +307,29 @@ button, a, summary { -webkit-tap-highlight-color: transparent; }
   padding-block: clamp(10px, 2.2dvh, 24px);
 }
 .biz-greeting {
-  font-size: clamp(24px, min(8.6vw, 5.2dvh), 44px);
+  font-size: clamp(24px, min(8.2vw, 4.9dvh), 40px);
   line-height: 1.12; letter-spacing: -0.03em; font-weight: 600;
   max-width: 100%; text-wrap: balance; overflow-wrap: break-word;
 }
-.biz-subtitle { font-size: clamp(14px, min(4.6vw, 2.6dvh), 20px); line-height: 1.35; }
+.biz-subtitle { font-size: clamp(14px, min(4.4vw, 2.4dvh), 18px); line-height: 1.4; letter-spacing: -0.01em; }
 .biz-cards {
   display: grid; grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: clamp(10px, 2.8vw, 18px); width: 100%;
   margin-top: clamp(12px, 2.8dvh, 34px);
 }
 .biz-card {
-  min-height: clamp(104px, 20dvh, 210px);
-  padding: clamp(16px, 3.4dvh, 36px) clamp(10px, 2.4vw, 18px) clamp(14px, 2.6dvh, 26px);
-  border-radius: clamp(18px, 5vw, 26px);
+  min-height: clamp(98px, 16.5dvh, 164px);
+  padding: clamp(15px, 2.8dvh, 28px) clamp(10px, 2.2vw, 18px) clamp(13px, 2.2dvh, 22px);
+  border-radius: clamp(18px, 5vw, 24px);
 }
 .biz-card-icon {
-  width: clamp(42px, min(15vw, 8.6dvh), 72px);
-  height: clamp(42px, min(15vw, 8.6dvh), 72px);
-  border-radius: clamp(14px, 4vw, 22px);
+  width: clamp(40px, min(13.5vw, 7.6dvh), 60px);
+  height: clamp(40px, min(13.5vw, 7.6dvh), 60px);
+  border-radius: clamp(13px, 3.6vw, 19px);
 }
 .biz-card-icon svg { width: 52%; height: 52%; }
 .biz-card-label {
-  margin-top: auto; padding-top: clamp(10px, 3dvh, 32px);
+  margin-top: auto; padding-top: clamp(9px, 2.2dvh, 22px);
   font-size: clamp(11.5px, min(3.55vw, 2.1dvh), 16px);
   line-height: 1.25; font-weight: 500; overflow-wrap: break-word; max-width: 100%;
 }
@@ -377,7 +377,7 @@ button, a, summary { -webkit-tap-highlight-color: transparent; }
 
 /* One clean premium sponsored box below the latest answer. Never repeated. */
 .biz-sponsored {
-  border: 1px solid rgb(255 255 255 / 0.14);
+  border: 1px solid rgb(255 255 255 / 0.09);
   border-radius: 22px;
   padding: 1.15rem 1.25rem;
   background:
@@ -466,7 +466,7 @@ button, a, summary { -webkit-tap-highlight-color: transparent; }
   width: 100dvw; height: 100dvh; max-width: none; max-height: none;
   margin: 0; border: 0; border-radius: 0;
   display: flex; flex-direction: column;
-  background: #202124;
+  background: linear-gradient(180deg, #0a0e11, #060809);
   padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
 }
 .biz-browser-shell--expanded .biz-live-frame--browser,
@@ -482,7 +482,7 @@ button, a, summary { -webkit-tap-highlight-color: transparent; }
   object-fit: contain;
 }
 .biz-browser-shell--expanded .biz-live-status,
-.biz-browser-shell:fullscreen .biz-live-status { flex-shrink: 0; background: hsl(var(--card)); }
+.biz-browser-shell:fullscreen .biz-live-status { flex-shrink: 0; background: hsl(var(--card)); border-top: 1px solid rgb(255 255 255 / 0.08); font-size: 12.5px; letter-spacing: -0.01em; }
 .biz-browser-shell--expanded .biz-browser-controls,
 .biz-browser-shell:fullscreen .biz-browser-controls {
   flex-shrink: 0; max-height: 40dvh; overflow-y: auto; background: hsl(var(--card));

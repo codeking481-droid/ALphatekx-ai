@@ -46,7 +46,7 @@ export default function AppShell() {
 
   return (
     <div className="biz-shell flex h-[100dvh] w-full overflow-hidden bg-background text-foreground">
-      <aside className="hidden w-[300px] shrink-0 border-r border-border/60 bg-sidebar xl:w-[320px] lg:block">
+      <aside className="hidden w-[272px] shrink-0 border-r border-border/50 bg-sidebar xl:w-[288px] lg:block">
         <SidebarNav pendingApprovals={pendingApprovals} />
       </aside>
 

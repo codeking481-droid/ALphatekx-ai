@@ -399,7 +399,9 @@ test('Biz Browser uses Google search as the last resort when DuckDuckGo is unava
   const result = await browsePublicPage({
     topic: 'a unique product',
     search: async () => { throw new Error('Tavily is not configured') },
-    fallbackSearch: async () => { throw new Error('DuckDuckGo is unavailable') },
+    fallbackSearch: async () => { throw new Error('DuckDuckGo search was challenged') },
+    alternateSearch: async () => { throw new Error('alternate search challenged') },
+    directProbe: async () => null,
     resolveHost: publicDns,
     launchBrowser: async () => browser,
   })

@@ -4,6 +4,7 @@ import { Check, Loader2, ShieldCheck, Trash2, X } from "lucide-react";
 
 import { api, boundedPoll } from "@/api/client";
 import { cleanLabel, humanStatus } from "@/lib/clean-label";
+import { approvalState, sortApprovals } from "@/lib/approval-state";
 import { useComputerAgent } from "@/components/computer/ComputerAgentContext";
 
 const TERMINAL_JOB_STATES = new Set(["completed", "failed", "cancelled", "waiting_approval"]);
@@ -22,6 +23,7 @@ export default function Approvals() {
   const [revokingToolId, setRevokingToolId] = useState(null);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  const [cardErrors, setCardErrors] = useState({});
   const [computerPreviews, setComputerPreviews] = useState({});
   const [previewBusy, setPreviewBusy] = useState({});
   const [computerAfter, setComputerAfter] = useState({});
@@ -40,6 +42,7 @@ export default function Approvals() {
       setItems(approvalData.items || []);
       setPermissions(permissionData.items || []);
       setSkillApprovals(skillApprovalData.items || []);
+      setDecisions({});
       setError("");
     } catch (requestError) {
       setError(requestError.message || "Approvals couldn't be loaded.");
@@ -141,11 +144,17 @@ export default function Approvals() {
   const reissue = async (approval) => {
     setBusyId(approval.id);
     setError("");
+    setNotice("");
+    setCardErrors((current) => ({ ...current, [approval.id]: "" }));
     try {
       await api.approvals.reissue(approval.id);
+      setNotice("Approval reissued. You can now approve, reject, or delete it.");
       await refresh();
     } catch (requestError) {
-      setError(requestError.message || "This approval could not be reissued. Ask Biz again for a fresh one.");
+      const message = requestError.message || "This approval could not be reissued. Ask Biz again for a fresh one.";
+      setCardErrors((current) => ({ ...current, [approval.id]: message }));
+      setError(message);
+      await refresh().catch(() => {});
     } finally {
       setBusyId(null);
     }
@@ -154,6 +163,8 @@ export default function Approvals() {
   const decide = async (approval, decision) => {
     setBusyId(approval.id);
     setError("");
+    setNotice("");
+    setCardErrors((current) => ({ ...current, [approval.id]: "" }));
     try {
       const rememberForWorkspace = decision === "approved" && rememberSelections[approval.id] === true;
       let beforeScreenshot = null;
@@ -189,9 +200,15 @@ export default function Approvals() {
           }
         });
       }
+      setNotice(decision === "approved"
+        ? "Approved. Biz is continuing the exact action."
+        : "Rejected. Nothing ran.");
       await refresh();
     } catch (requestError) {
-      setError(requestError.message || "The approval decision couldn't be saved.");
+      const message = requestError.message || "The approval decision couldn't be saved.";
+      setCardErrors((current) => ({ ...current, [approval.id]: message }));
+      setError(message);
+      await refresh().catch(() => {});
     } finally {
       setBusyId(null);
     }
@@ -213,18 +230,38 @@ export default function Approvals() {
   const decideSkill = async (approval, decision) => {
     setBusySkillId(approval.id);
     setError("");
+    setNotice("");
     try {
       await api.skills.decideApproval(approval.id, decision);
+      setNotice(decision === "approved" ? "Skill approved." : "Skill approval rejected. Nothing was installed.");
       await refresh();
     } catch (requestError) {
       setError(requestError.message || "The skill approval couldn't be saved.");
+      await refresh().catch(() => {});
+    } finally {
+      setBusySkillId(null);
+    }
+  };
+
+  const deleteSkillApproval = async (approval) => {
+    if (!window.confirm("Delete this skill approval? Nothing will be installed.")) return;
+    setBusySkillId(approval.id);
+    setError("");
+    setNotice("");
+    try {
+      await api.skills.removeApproval(approval.id);
+      setSkillApprovals((current) => current.filter((item) => item.id !== approval.id));
+      setNotice("Skill approval deleted.");
+    } catch (requestError) {
+      setError(requestError.message || "Skill approval couldn't be deleted.");
     } finally {
       setBusySkillId(null);
     }
   };
 
   const deleteApproval = async (approval) => {
-    if (!window.confirm("Delete this resolved approval from your history? This cannot be undone.")) return;
+    const state = approvalState(approval);
+    if (!window.confirm(state.deletePrompt)) return;
     setDeleteBusyId(approval.id);
     setError("");
     setNotice("");
@@ -232,18 +269,22 @@ export default function Approvals() {
       await api.approvals.remove(approval.id);
       setItems((current) => current.filter((item) => item.id !== approval.id));
       setRecent((current) => current.filter((item) => item.id !== approval.id));
-      setNotice("Approval history item deleted.");
+      setNotice(state.canDismiss ? "Approval dismissed and deleted. Nothing ran." : "Approval deleted.");
     } catch (requestError) {
-      setError(requestError.message || "Approval history couldn't be deleted.");
+      const message = requestError.message || "Approval couldn't be deleted.";
+      setCardErrors((current) => ({ ...current, [approval.id]: message }));
+      setError(message);
     } finally {
       setDeleteBusyId(null);
     }
   };
 
-  const displayedItems = [
+  const displayedItems = sortApprovals([
     ...items,
     ...recent.filter((recentItem) => !items.some((item) => item.id === recentItem.id)),
-  ];
+  ]);
+  const pendingCount = displayedItems.filter((item) => approvalState(item).pending).length;
+  const expiredCount = displayedItems.filter((item) => approvalState(item).expired).length;
 
   return (
     <div className="mx-auto w-full max-w-3xl px-4 py-6 pb-[calc(3rem+env(safe-area-inset-bottom))] sm:px-8 sm:py-12">
@@ -253,7 +294,7 @@ export default function Approvals() {
         </span>
         <div>
           <h1 className="text-[30px] font-semibold leading-tight tracking-[-0.03em]">Approvals</h1>
-          <p className="mt-1 text-sm text-muted-foreground">Review pending requests and see past tool decisions.</p>
+          <p className="mt-1 text-sm text-muted-foreground">Approve, reject, reissue, or delete requests. {pendingCount} pending{expiredCount ? ` · ${expiredCount} expired` : ""}.</p>
         </div>
       </div>
 
@@ -291,26 +332,30 @@ export default function Approvals() {
 
       {skillApprovals.length > 0 && (
         <section className="mb-6 space-y-3">
-          <h2 className="text-sm font-semibold">Skills awaiting approval</h2>
+          <h2 className="text-sm font-semibold">Skill approvals</h2>
           {skillApprovals.map((approval) => (
             <article key={approval.id} className="biz-glass rounded-[24px] p-4 sm:p-5">
               <p className="text-sm font-medium">
                 {approval.action === "install" ? "Install" : "Enable"} skill: {approval.name}
               </p>
               <p className="mt-1 text-xs text-muted-foreground">
-                Requested tools: {(approval.tools || []).map(cleanLabel).join(", ")}. Tool permissions and per-action approvals still apply.
+                {humanStatus(approval.status)} · Requested tools: {(approval.tools || []).map(cleanLabel).join(", ")}. Tool permissions and per-action approvals still apply.
               </p>
+              {approval.status === "expired" && (
+                <p className="mt-2 text-xs text-muted-foreground">Expired before a decision. Nothing was installed. Delete it and upload again if you still want this skill.</p>
+              )}
               {approval.markdown && (
                 <pre className="mt-3 max-h-72 overflow-auto whitespace-pre-wrap break-words rounded-xl border border-border/70 bg-background/70 p-3 text-xs">
                   {approval.markdown}
                 </pre>
               )}
-              <div className="mt-4 flex gap-2">
+              <div className="mt-4 flex flex-wrap gap-2">
+                {approval.can_decide !== false && approval.status === "pending" && (<>
                 <button
                   type="button"
                   disabled={busySkillId === approval.id}
                   onClick={() => decideSkill(approval, "approved")}
-                  className="inline-flex items-center gap-1.5 rounded-xl bg-primary px-3 py-2 text-xs font-semibold text-white disabled:opacity-50"
+                  className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl bg-primary px-4 py-2 text-[13px] font-bold text-[#04120b] disabled:opacity-50"
                 >
                   {busySkillId === approval.id ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Check className="h-3.5 w-3.5" />}
                   Approve skill
@@ -319,10 +364,20 @@ export default function Approvals() {
                   type="button"
                   disabled={busySkillId === approval.id}
                   onClick={() => decideSkill(approval, "denied")}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-border px-3 py-2 text-xs font-medium text-muted-foreground hover:bg-accent disabled:opacity-50"
+                  className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-border px-4 py-2 text-[13px] font-medium text-muted-foreground hover:bg-accent disabled:opacity-50"
                 >
                   <X className="h-3.5 w-3.5" />
-                  Deny
+                  Reject
+                </button>
+                </>)}
+                <button
+                  type="button"
+                  disabled={busySkillId === approval.id}
+                  onClick={() => deleteSkillApproval(approval)}
+                  className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-destructive/30 px-3 py-2 text-xs font-medium text-destructive hover:bg-destructive/10 disabled:opacity-50"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                  Delete
                 </button>
               </div>
             </article>
@@ -339,26 +394,27 @@ export default function Approvals() {
           {displayedItems.map((approval) => {
             const job = jobs[approval.id];
             const decision = decisions[approval.id];
-            const pending = approval.status === "pending" && new Date(approval.expires_at) > new Date();
-            const resolved = approval.can_delete === true;
+            const state = approvalState(approval);
+            const pending = state.pending;
+            const resolved = state.canDelete;
             return (
               <article key={approval.id} className="biz-glass rounded-[24px] p-4 sm:p-5">
                 <div className="flex flex-wrap items-start justify-between gap-3">
                   <div className="min-w-0">
                     <p className="break-words text-[15px] font-medium">{cleanLabel(approval.description)}</p>
                     <p className="mt-1 text-xs text-muted-foreground">
-                      {cleanLabel(approval.tool_name || approval.tool_id) || "Biz action"} · Expires {new Date(approval.expires_at).toLocaleString()}
+                      {cleanLabel(approval.tool_name || approval.tool_id) || "Biz action"} · {state.expired ? "Expired" : "Expires"} {new Date(approval.expires_at).toLocaleString()}
                     </p>
                   </div>
                   <div className="flex items-center gap-2">
                     <span className="rounded-full bg-muted px-2.5 py-1 text-[11px] text-muted-foreground">
-                      {humanStatus(job?.status || (pending ? "pending" : approval.status === "pending" ? "expired" : approval.status))}
+                      {humanStatus(job?.status || state.status)}
                     </span>
                     {resolved && (
                       <button
                         type="button"
-                        aria-label={`Delete approval history: ${approval.description}`}
-                        title="Delete resolved approval"
+                        aria-label={`${state.deleteLabel}: ${approval.description}`}
+                        title={state.deleteLabel}
                         disabled={deleteBusyId === approval.id}
                         onClick={() => deleteApproval(approval)}
                         className="rounded-md p-1.5 text-muted-foreground hover:bg-destructive/10 hover:text-destructive disabled:opacity-50"
@@ -454,15 +510,42 @@ export default function Approvals() {
                   </p>
                 )}
                 {decision && !job && <p className="mt-3 text-xs text-muted-foreground">Decision recorded: {decision}.</p>}
+                {cardErrors[approval.id] && (
+                  <p role="alert" className="mt-3 rounded-xl border border-destructive/25 bg-destructive/[0.06] px-3 py-2 text-xs text-destructive">
+                    {cardErrors[approval.id]}
+                  </p>
+                )}
+                {state.approvedInFlight && (
+                  <p className="mt-3 text-xs text-muted-foreground">Approved and {approval.execution_status}. Delete is unavailable until this task finishes.</p>
+                )}
 
-                {!decision && !pending && (approval.status === "expired" || approval.status === "pending") && approval.execution_status === "pending_approval" && (
+                {!decision && state.stale && (
                   <div className="mt-4">
-                    <p className="mb-2 text-xs text-muted-foreground">This approval expired before you decided. Nothing ran. Reissue the exact same action for a fresh decision window.</p>
-                    <button type="button" disabled={busyId === approval.id} onClick={() => reissue(approval)}
-                      className="inline-flex items-center gap-1.5 rounded-xl bg-primary px-3 py-2 text-xs font-semibold text-white disabled:opacity-50">
-                      {busyId === approval.id ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : null}
-                      Reissue approval
+                    <p className="mb-2 text-xs text-muted-foreground">This approval is stale because its task ended. Nothing will run. Dismiss and delete it, or ask Biz again.</p>
+                    <button type="button" disabled={deleteBusyId === approval.id} onClick={() => deleteApproval(approval)}
+                      className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-destructive/30 px-4 py-2 text-[13px] font-medium text-destructive hover:bg-destructive/10 disabled:opacity-50">
+                      {deleteBusyId === approval.id ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Trash2 className="h-3.5 w-3.5" />}
+                      Dismiss &amp; delete
                     </button>
+                  </div>
+                )}
+                {!decision && state.expired && (
+                  <div className="mt-4">
+                    <p className="mb-2 text-xs text-muted-foreground">This approval expired before you decided. Nothing ran. Reissue the exact same action for a fresh decision window, or dismiss and delete it.</p>
+                    <div className="flex flex-wrap gap-2">
+                      {state.canReissue && (
+                        <button type="button" disabled={busyId === approval.id || deleteBusyId === approval.id} onClick={() => reissue(approval)}
+                          className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl bg-primary px-4 py-2 text-[13px] font-semibold text-[#04120b] disabled:opacity-50">
+                          {busyId === approval.id ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : null}
+                          Reissue approval
+                        </button>
+                      )}
+                      <button type="button" disabled={busyId === approval.id || deleteBusyId === approval.id} onClick={() => deleteApproval(approval)}
+                        className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-destructive/30 px-4 py-2 text-[13px] font-medium text-destructive hover:bg-destructive/10 disabled:opacity-50">
+                        {deleteBusyId === approval.id ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Trash2 className="h-3.5 w-3.5" />}
+                        Dismiss &amp; delete
+                      </button>
+                    </div>
                   </div>
                 )}
                 {!decision && pending && (
@@ -481,28 +564,46 @@ export default function Approvals() {
                         Always allow file writes in this workspace
                       </label>
                     )}
-                    <div className="flex gap-2">
+                    <div className="flex flex-wrap gap-2">
                       <button
                         type="button"
-                        disabled={busyId === approval.id ||
+                        disabled={busyId === approval.id || deleteBusyId === approval.id ||
                           (approval.tool_id?.startsWith("computer_") &&
                             (computerAgentStatus !== "connected" || !computerPreviews[approval.id]?.screenshot?.data))}
                         onClick={() => decide(approval, "approved")}
-                        className="inline-flex items-center gap-1.5 rounded-xl bg-primary px-3 py-2 text-xs font-semibold text-white disabled:opacity-50"
+                        className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl bg-primary px-4 py-2 text-[13px] font-bold text-[#04120b] disabled:opacity-50"
                       >
                         {busyId === approval.id ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Check className="h-3.5 w-3.5" />}
                         Approve
                       </button>
                       <button
                         type="button"
-                        disabled={busyId === approval.id}
+                        disabled={busyId === approval.id || deleteBusyId === approval.id}
                         onClick={() => decide(approval, "denied")}
-                        className="inline-flex items-center gap-1.5 rounded-lg border border-border px-3 py-2 text-xs font-medium text-muted-foreground hover:bg-accent disabled:opacity-50"
+                        className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-border px-4 py-2 text-[13px] font-medium text-muted-foreground hover:bg-accent disabled:opacity-50"
                       >
                         <X className="h-3.5 w-3.5" />
-                        Deny
+                        Reject
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busyId === approval.id || deleteBusyId === approval.id}
+                        onClick={() => deleteApproval(approval)}
+                        className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-destructive/30 px-4 py-2 text-[13px] font-medium text-destructive hover:bg-destructive/10 disabled:opacity-50"
+                      >
+                        {deleteBusyId === approval.id ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Trash2 className="h-3.5 w-3.5" />}
+                        Dismiss &amp; delete
                       </button>
                     </div>
+                  </div>
+                )}
+                {!pending && !state.expired && !state.stale && state.canDelete && (
+                  <div className="mt-4">
+                    <button type="button" disabled={deleteBusyId === approval.id} onClick={() => deleteApproval(approval)}
+                      className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-destructive/30 px-3 py-2 text-xs font-medium text-destructive hover:bg-destructive/10 disabled:opacity-50">
+                      {deleteBusyId === approval.id ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Trash2 className="h-3.5 w-3.5" />}
+                      Delete
+                    </button>
                   </div>
                 )}
               </article>

@@ -3,7 +3,7 @@ const ACCENT_STORAGE_KEY = "alphatekx-accent";
 const DESIGN_STORAGE_KEY = "alphatekx-design";
 
 export const ACCENT_OPTIONS = [
-  { value: "emerald", label: "System", light: "165 100% 39.22%", dark: "165 100% 39.22%" },
+  { value: "emerald", label: "System", light: "154 58% 27%", dark: "165 100% 39.22%" },
   { value: "ocean", label: "Ocean", light: "211 88% 48%", dark: "211 92% 64%" },
   { value: "violet", label: "Violet", light: "263 78% 53%", dark: "263 86% 68%" },
   { value: "rose", label: "Rose", light: "345 78% 48%", dark: "345 82% 65%" },
@@ -31,9 +31,9 @@ function isDesign(value) {
 export function getTheme() {
   try {
     const theme = localStorage.getItem(STORAGE_KEY);
-    return ["dark", "light", "system"].includes(theme) ? theme : "dark";
+    return ["dark", "light", "system"].includes(theme) ? theme : "light";
   } catch {
-    return "dark";
+    return "light";
   }
 }
 
@@ -102,20 +102,20 @@ function hslContrastForeground(value) {
 function getAccentPalette(primary, isDark, isSystem) {
   if (isSystem) {
     return {
-      surface: isDark ? "145 25% 12%" : "145 35% 92%",
-      surfaceForeground: isDark ? "147.69 100% 97.45%" : "150 24% 8%",
-      border: isDark ? "138.46 17.81% 20%" : "145 14% 82%",
-      strong: isDark ? "165 100% 70%" : "165 100% 30%",
+      surface: isDark ? "145 25% 12%" : "120 12% 92%",
+      surfaceForeground: isDark ? "147.69 100% 97.45%" : "60 6% 9%",
+      border: isDark ? "138.46 17.81% 20%" : "42 12% 86%",
+      strong: isDark ? "165 100% 70%" : "154 58% 27%",
       hueRotation: "15deg",
-      background: isDark ? "150 16.67% 7.06%" : "150 20% 97%",
+      background: isDark ? "150 16.67% 7.06%" : "42 24% 97%",
       card: isDark ? "144 20% 4.90%" : "0 0% 100%",
-      secondary: isDark ? "150 20% 13.73%" : "145 22% 93%",
-      muted: isDark ? "138.46 17.81% 14.31%" : "145 20% 94%",
-      mutedForeground: isDark ? "147 11.63% 66.27%" : "147 11.63% 36%",
-      borderColor: isDark ? "138.46 17.81% 14.31%" : "145 14% 82%",
-      input: isDark ? "150 32.69% 20.39%" : "145 18% 80%",
-      foreground: isDark ? "147.69 100% 97.45%" : "150 24% 8%",
-      sidebarBackground: isDark ? "144 20% 4.90%" : "150 18% 95%",
+      secondary: isDark ? "150 20% 13.73%" : "42 14% 93%",
+      muted: isDark ? "138.46 17.81% 14.31%" : "60 10% 94%",
+      mutedForeground: isDark ? "147 11.63% 66.27%" : "60 5% 38%",
+      borderColor: isDark ? "138.46 17.81% 14.31%" : "42 12% 86%",
+      input: isDark ? "150 32.69% 20.39%" : "42 12% 84%",
+      foreground: isDark ? "147.69 100% 97.45%" : "60 6% 9%",
+      sidebarBackground: isDark ? "144 20% 4.90%" : "42 14% 93%",
       charts: [
         "165 100% 39.22%",
         "163.57 100% 32.94%",

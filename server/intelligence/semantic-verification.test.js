@@ -292,3 +292,10 @@ test('owner attempt2: fallback readback URLs and comma view counts are supported
   assert.equal(ev.accepted, false)
   assert.equal(ev.partial, true)
 })
+
+test('browser titles mentioning video are not an artifact-creation claim', () => {
+  const claims = extractClaims('Guest test completed: Public browser. YouTube results for deep sea volcanoes (search only; no video opened): Deepest Ocean Eruption Recorded.')
+  assert.ok(!claims.some((c) => c.type === 'artifact'), JSON.stringify(claims))
+  const created = extractClaims('I created the video file for you.')
+  assert.ok(created.some((c) => c.type === 'artifact'))
+})

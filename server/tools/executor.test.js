@@ -33,26 +33,32 @@ function createApprovalDatabase(toolId = 'test-approval-decision') {
         async query(sql, values = []) {
           if (sql === 'BEGIN' || sql === 'COMMIT' || sql === 'ROLLBACK') return { rowCount: 0, rows: [] }
           if (sql.includes('SELECT a.id, a.tool_execution_id')) {
-            if (state.approvalStatus !== 'pending' || state.agentStatus !== 'running') return { rowCount: 0, rows: [] }
             return {
               rowCount: 1,
               rows: [{
                 id: 'approval-1',
                 tool_execution_id: 'execution-1',
+                approval_status: state.approvalStatus,
+                description: null,
+                expires_at: state.expiresAt || new Date(Date.now() + 60 * 60_000),
+                tool_status: state.toolStatus,
+                tool_result: state.result,
+                tool_error: null,
                 tool_id: toolId,
                 input: { value: 'approved' },
                 agent_run_id: 'run-1',
                 agent_status: state.agentStatus,
+                agent_input: {},
               }],
             }
           }
           if (sql.includes('UPDATE approval_requests')) {
-            state.approvalStatus = values[1]
-            return { rowCount: 1, rows: [] }
+            state.approvalStatus = sql.includes("status = 'expired'") ? 'expired' : values[1]
+            return { rowCount: 1, rows: [{ id: 'approval-1' }] }
           }
           if (sql.includes('UPDATE tool_executions SET status')) {
-            state.toolStatus = values[1]
-            return { rowCount: 1, rows: [] }
+            state.toolStatus = sql.includes("status = 'cancelled'") ? 'cancelled' : values[1]
+            return { rowCount: 1, rows: [{ id: 'execution-1' }] }
           }
           if (sql.includes('INSERT INTO tool_permission_grants')) {
             state.grants.push(values)
@@ -185,15 +191,19 @@ test('tool execution requires an agent run', async () => {
   }
 })
 
-test('approval history deletion only removes resolved records with no active job', async () => {
+test('approval deletion dismisses pending/expired safely, blocks in-flight, and is idempotent', async () => {
   const createDatabase = (state) => ({
     async connect() {
       return {
         async query(sql) {
           if (['BEGIN', 'COMMIT', 'ROLLBACK'].includes(sql)) return { rowCount: 0, rows: [] }
-          if (sql.includes('SELECT a.id, a.status, e.status')) {
-            return { rowCount: 1, rows: [{ id: 'approval-1', ...state }] }
+          if (sql.includes('SELECT a.id, a.status, a.expires_at')) {
+            return state.missing ? { rowCount: 0, rows: [] } : { rowCount: 1, rows: [{ id: 'approval-1', execution_id: 'execution-1', agent_run_id: 'run-1', agent_status: 'waiting_approval', has_running_job: false, ...state }] }
           }
+          if (sql.startsWith('UPDATE approval_requests')) { state.siblingsExpired = true; return { rowCount: 1, rows: [] } }
+          if (sql.startsWith('UPDATE tool_executions')) { state.executionsCancelled = true; return { rowCount: 1, rows: [] } }
+          if (sql.startsWith('UPDATE jobs')) { state.jobsCancelled = true; return { rowCount: 1, rows: [] } }
+          if (sql.startsWith('UPDATE agent_runs')) { state.agentCancelled = true; return { rowCount: 1, rows: [] } }
           if (sql.startsWith('DELETE FROM approval_requests')) {
             state.deleted = true
             return { rowCount: 1, rows: [] }
@@ -206,25 +216,38 @@ test('approval history deletion only removes resolved records with no active job
     },
   })
 
-  const pending = { status: 'pending', execution_status: 'pending_approval', has_active_job: true }
-  await assert.rejects(
-    deleteResolvedApproval({ userId: 'user-1', approvalId: 'approval-1', database: createDatabase(pending) }),
-    (error) => error.status === 409,
+  const pending = { status: 'pending', execution_status: 'pending_approval', expires_at: new Date(Date.now() + 60_000) }
+  const dismissed = await deleteResolvedApproval({ userId: 'user-1', approvalId: 'approval-1', database: createDatabase(pending) })
+  assert.deepEqual(dismissed, { deleted: true, dismissed: true, status: 'pending' })
+  assert.equal(pending.deleted, true)
+  assert.equal(pending.executionsCancelled, true)
+  assert.equal(pending.jobsCancelled, true)
+  assert.equal(pending.agentCancelled, true)
+
+  const expired = { status: 'pending', execution_status: 'pending_approval', expires_at: new Date(Date.now() - 60_000) }
+  assert.deepEqual(
+    await deleteResolvedApproval({ userId: 'user-1', approvalId: 'approval-1', database: createDatabase(expired) }),
+    { deleted: true, dismissed: true, status: 'expired' },
   )
 
-  const active = { status: 'approved', execution_status: 'running', has_active_job: false }
+  const active = { status: 'approved', execution_status: 'running', expires_at: new Date(Date.now() + 60_000) }
   await assert.rejects(
     deleteResolvedApproval({ userId: 'user-1', approvalId: 'approval-1', database: createDatabase(active) }),
-    (error) => error.status === 409,
+    (error) => error.status === 409 && error.code === 'approval_in_flight',
   )
 
-  const denied = { status: 'denied', execution_status: 'cancelled', has_active_job: false }
-  assert.equal(await deleteResolvedApproval({
+  const denied = { status: 'denied', execution_status: 'cancelled', expires_at: new Date(Date.now() + 60_000) }
+  assert.deepEqual(await deleteResolvedApproval({
     userId: 'user-1',
     approvalId: 'approval-1',
     database: createDatabase(denied),
-  }), true)
+  }), { deleted: true, dismissed: false, status: 'denied' })
   assert.equal(denied.deleted, true)
+
+  assert.deepEqual(
+    await deleteResolvedApproval({ userId: 'user-1', approvalId: 'gone', database: createDatabase({ missing: true }) }),
+    { deleted: true, already_deleted: true },
+  )
 })
 
 test('tool execution forwards the durable chat job ID to the tool', async () => {
@@ -991,5 +1014,30 @@ test('expired approval reissues the exact action; decided approval cannot', asyn
       userId: 'user-1', approvalId: 'approval-exp',
       database: makeDb('approved', new Date(Date.now() - 60_000)),
     }), /cannot be reissued/)
+  } finally { unregister() }
+})
+
+
+test('approval decisions are idempotent and opposite/expired decisions are explicit', async () => {
+  const unregister = createTool('test-approval-decision')
+  try {
+    const deniedDb = createApprovalDatabase()
+    const first = await decideApproval({ userId: 'user-1', approvalId: 'approval-1', decision: 'denied', database: deniedDb })
+    assert.equal(first.status, 'denied')
+    const again = await decideApproval({ userId: 'user-1', approvalId: 'approval-1', decision: 'denied', database: deniedDb })
+    assert.equal(again.alreadyDecided, true)
+    await assert.rejects(
+      decideApproval({ userId: 'user-1', approvalId: 'approval-1', decision: 'approved', database: deniedDb }),
+      (error) => error.status === 409 && error.code === 'approval_already_decided',
+    )
+
+    const expiredDb = createApprovalDatabase()
+    expiredDb.state.expiresAt = new Date(Date.now() - 60_000)
+    await assert.rejects(
+      decideApproval({ userId: 'user-1', approvalId: 'approval-1', decision: 'approved', database: expiredDb }),
+      (error) => error.status === 410 && error.code === 'approval_expired' && error.canReissue === true,
+    )
+    assert.equal(expiredDb.state.approvalStatus, 'expired')
+    assert.equal(expiredDb.state.toolStatus, 'pending_approval')
   } finally { unregister() }
 })

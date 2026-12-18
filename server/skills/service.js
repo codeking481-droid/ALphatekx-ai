@@ -159,32 +159,61 @@ export async function removeSkill({ userId, name, database = pool, skillsDir = c
 
 export async function listSkillApprovals({ userId, database = pool }) {
   const { rows } = await database.query(
-    `SELECT id, name, action, markdown, source, expires_at, created_at
+    `SELECT id, name, action, markdown, source, status, expires_at, created_at
      FROM skill_install_requests
-     WHERE user_id = $1 AND status = 'pending' AND expires_at > now()
-     ORDER BY created_at`,
+     WHERE user_id = $1
+     ORDER BY CASE WHEN status = 'pending' AND expires_at > now() THEN 0
+                   WHEN status = 'pending' THEN 1 ELSE 2 END, created_at DESC
+     LIMIT 100`,
     [userId],
   )
-  return rows.map((row) => ({
-    ...row,
-    tools: parseSkillMarkdown(row.markdown).tools,
-  }))
+  return rows.map((row) => {
+    const expired = row.status === 'pending' && new Date(row.expires_at) <= new Date()
+    return {
+      ...row,
+      stored_status: row.status,
+      status: expired ? 'expired' : row.status,
+      can_decide: row.status === 'pending' && !expired,
+      can_delete: true,
+      tools: parseSkillMarkdown(row.markdown).tools,
+    }
+  })
 }
 
 export async function decideSkillApproval({ userId, approvalId, decision, database = pool, skillsDir = config.skillsDir }) {
   if (!['approved', 'denied'].includes(decision)) throw httpError(400, 'Decision must be approved or denied.')
   const client = await database.connect()
+  let transactionCommitted = false
   try {
     await client.query('BEGIN')
     const { rows } = await client.query(
-      `SELECT id, name, action, markdown, source, status, supporting_files
+      `SELECT id, name, action, markdown, source, status, expires_at, supporting_files
        FROM skill_install_requests
-       WHERE id = $1 AND user_id = $2 AND status = 'pending' AND expires_at > now()
+       WHERE id = $1 AND user_id = $2
        FOR UPDATE`,
       [approvalId, userId],
     )
     const request = rows[0]
-    if (!request) throw httpError(404, 'Pending skill approval not found or expired.')
+    if (!request) throw httpError(404, 'Skill approval not found. It may already have been deleted.')
+    if (['approved', 'denied'].includes(request.status)) {
+      if (request.status !== decision) {
+        throw Object.assign(new Error(`This skill approval was already ${request.status}; that decision cannot be changed.`), {
+          status: 409, code: 'approval_already_decided', approvalStatus: request.status,
+        })
+      }
+      await client.query('COMMIT'); transactionCommitted = true
+      return { status: decision, skill: null, alreadyDecided: true }
+    }
+    if (request.status !== 'pending' || new Date(request.expires_at) <= new Date()) {
+      await client.query(
+        "UPDATE skill_install_requests SET status = 'expired', decided_at = COALESCE(decided_at, now()) WHERE id = $1 AND user_id = $2 AND status = 'pending'",
+        [approvalId, userId],
+      )
+      await client.query('COMMIT'); transactionCommitted = true
+      throw Object.assign(new Error('This skill approval expired before you decided. Nothing was installed. Delete it and upload the skill again if you still want it.'), {
+        status: 410, code: 'approval_expired', approvalStatus: 'expired',
+      })
+    }
     let skill = null
     if (decision === 'approved') {
       if (request.action === 'install') {
@@ -225,8 +254,46 @@ export async function decideSkillApproval({ userId, approvalId, decision, databa
       resourceId: approvalId,
       details: { name: request.name, action: request.action },
     }, client)
-    await client.query('COMMIT')
+    await client.query('COMMIT'); transactionCommitted = true
     return { status: decision, skill }
+  } catch (error) {
+    if (!transactionCommitted) await client.query('ROLLBACK').catch(() => {})
+    throw error
+  } finally {
+    client.release()
+  }
+}
+
+
+export async function deleteSkillApproval({ userId, approvalId, database = pool }) {
+  const client = await database.connect()
+  try {
+    await client.query('BEGIN')
+    const { rows } = await client.query(
+      `SELECT id, name, action, status, expires_at
+       FROM skill_install_requests
+       WHERE id = $1 AND user_id = $2
+       FOR UPDATE`,
+      [approvalId, userId],
+    )
+    const request = rows[0]
+    if (!request) {
+      await client.query('COMMIT')
+      return { deleted: true, already_deleted: true }
+    }
+    await client.query(
+      'DELETE FROM skill_install_requests WHERE id = $1 AND user_id = $2',
+      [approvalId, userId],
+    )
+    await audit({
+      userId,
+      event: 'skill.approval.deleted',
+      resourceType: 'skill_approval',
+      resourceId: approvalId,
+      details: { name: request.name, action: request.action, status: request.status },
+    }, client)
+    await client.query('COMMIT')
+    return { deleted: true, dismissed: request.status === 'pending' }
   } catch (error) {
     await client.query('ROLLBACK')
     throw error

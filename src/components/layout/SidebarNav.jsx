@@ -78,13 +78,13 @@ export default function SidebarNav({ onNavigate, onClose, pendingApprovals = 0 }
                   onClick={onNavigate}
                   aria-current={active ? "page" : undefined}
                   className={cn(
-                    "biz-sidebar-item flex min-h-[clamp(44px,6.4dvh,52px)] items-center gap-3.5 rounded-2xl px-3.5 py-2 text-[clamp(15px,2.3dvh,17px)] font-medium tracking-[-0.01em] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                    "biz-sidebar-item flex min-h-[clamp(42px,5.9dvh,48px)] items-center gap-3 rounded-[14px] px-3.5 py-2 text-[clamp(14.5px,2.15dvh,15.5px)] font-medium tracking-[-0.01em] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
                     active
                       ? "bg-primary/[0.13] text-foreground"
                       : "text-foreground/90 hover:bg-accent/70 hover:text-foreground"
                   )}
                 >
-                  <Icon className="h-[clamp(22px,3.4dvh,26px)] w-[clamp(22px,3.4dvh,26px)] shrink-0 text-primary" strokeWidth={1.65} aria-hidden="true" />
+                  <Icon className={cn("h-[clamp(20px,3.1dvh,22px)] w-[clamp(20px,3.1dvh,22px)] shrink-0", active ? "text-primary" : "text-muted-foreground")} strokeWidth={1.7} aria-hidden="true" />
                   <span className="min-w-0 flex-1 truncate">{item.label}</span>
                   {badge !== null && (
                     <span
@@ -106,11 +106,11 @@ export default function SidebarNav({ onNavigate, onClose, pendingApprovals = 0 }
           to="/settings"
           onClick={onNavigate}
           aria-label={`Account settings for ${name}`}
-          className="biz-sidebar-account flex items-center gap-3.5 rounded-[20px] border border-border/60 bg-card/80 px-4 py-4 shadow-[0_12px_32px_-20px_rgb(0_0_0/0.9)] transition-colors hover:border-primary/35 hover:bg-accent/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          className="biz-sidebar-account flex items-center gap-3 rounded-[18px] border border-border/50 bg-card/60 px-3.5 py-3 shadow-[0_12px_32px_-20px_rgb(0_0_0/0.9)] transition-colors hover:border-primary/35 hover:bg-accent/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
         >
           <span
             aria-hidden="true"
-            className="biz-sidebar-avatar flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-[#0b3d2a] text-[15px] font-bold tracking-wide text-white ring-1 ring-inset ring-primary/35"
+            className="biz-sidebar-avatar flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-[#0b3d2a] text-[15px] font-bold tracking-wide text-white ring-1 ring-inset ring-primary/35"
           >
             {accountInitials(name === "Your account" ? "" : name, email === "Signed in" ? "" : email)}
           </span>

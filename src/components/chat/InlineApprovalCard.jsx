@@ -1,7 +1,8 @@
 import React, { useEffect, useState } from "react";
-import { Check, Loader2, Pencil, X } from "lucide-react";
+import { Check, Loader2, Pencil, RotateCcw, Trash2, X } from "lucide-react";
 import { useComputerAgent } from "@/components/computer/ComputerAgentContext";
 import { cleanLabel, humanStatus } from "@/lib/clean-label";
+import { approvalState } from "@/lib/approval-state";
 
 const EDITABLE_TOOL_IDS = new Set([
   "linkedin_post",
@@ -22,21 +23,23 @@ const EDITABLE_TOOL_IDS = new Set([
 
 
 
-export default function InlineApprovalCard({ approval, onDecide, onEdit }) {
+export default function InlineApprovalCard({ approval, onDecide, onEdit, onDelete, onReissue }) {
   const [editing, setEditing] = useState(false);
   const [editedInput, setEditedInput] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
   const [beforeScreenshot, setBeforeScreenshot] = useState(null);
   const computerAgent = useComputerAgent();
   const isComputerAction = approval.tool_id?.startsWith("computer_") && approval.tool_id !== "computer_screenshot";
   const isCoderPreview = ["coder_build_project", "github_push", "cloudflare_deploy"].includes(approval.tool_id);
   const canEdit = EDITABLE_TOOL_IDS.has(approval.tool_id) && approval.input;
+  const state = approvalState(approval);
   const effectiveStatus = approval.result_partial && approval.execution_status === "completed"
     ? "partial"
-    : ["failed", "completed", "cancelled"].includes(approval.execution_status)
-      ? approval.execution_status : approval.status;
-  const decided = effectiveStatus && effectiveStatus !== "pending";
+    : ["failed", "completed", "cancelled"].includes(approval.execution_status) && approval.status === "approved"
+      ? approval.execution_status : state.status;
+  const decided = !state.pending;
 
   useEffect(() => {
     setEditedInput(JSON.stringify(approval.input || {}, null, 2));
@@ -82,6 +85,34 @@ export default function InlineApprovalCard({ approval, onDecide, onEdit }) {
       await onDecide(approval, decision, screenshot);
     } catch (requestError) {
       setError(requestError.message || "The approval decision couldn't be saved.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const remove = async () => {
+    if (!onDelete || !window.confirm(state.deletePrompt)) return;
+    setBusy(true);
+    setError("");
+    try {
+      await onDelete(approval);
+      setNotice(state.canDismiss ? "Dismissed and deleted. Nothing ran." : "Deleted.");
+    } catch (requestError) {
+      setError(requestError.message || "This approval couldn't be deleted.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const reissue = async () => {
+    if (!onReissue) return;
+    setBusy(true);
+    setError("");
+    try {
+      await onReissue(approval);
+      setNotice("Reissued. You can now approve, reject, or delete it.");
+    } catch (requestError) {
+      setError(requestError.message || "This approval couldn't be reissued.");
     } finally {
       setBusy(false);
     }
@@ -174,7 +205,15 @@ export default function InlineApprovalCard({ approval, onDecide, onEdit }) {
           />
         </div>
       )}
-      {error && <p role="alert" className="px-3.5 pt-2 text-xs text-destructive">{error}</p>}
+      {error && <p role="alert" className="mx-3.5 mt-3 rounded-xl border border-destructive/25 bg-destructive/[0.06] px-3 py-2 text-xs text-destructive">{error}</p>}
+      {notice && <p role="status" className="mx-3.5 mt-3 rounded-xl border border-primary/25 bg-primary/[0.07] px-3 py-2 text-xs">{notice}</p>}
+      {(state.expired || state.stale) && (
+        <p className="px-3.5 pt-3 text-xs leading-relaxed text-muted-foreground">
+          {state.expired
+            ? "This approval expired before a decision, so nothing ran. Reissue the exact action or dismiss and delete it."
+            : "This approval is stale because its task ended, so nothing will run. Dismiss and delete it, or ask Biz again."}
+        </p>
+      )}
       {!decided ? (
         <div className="flex flex-wrap gap-2 p-3.5">
           {editing ? (
@@ -197,6 +236,11 @@ export default function InlineApprovalCard({ approval, onDecide, onEdit }) {
               <button type="button" disabled={busy} onClick={() => decide("denied")} className="inline-flex min-h-[44px] items-center gap-1.5 rounded-full border border-border px-3.5 py-2 text-[13px] font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-50">
                 <X className="h-3.5 w-3.5" />Reject
               </button>
+              {onDelete && (
+                <button type="button" disabled={busy} onClick={remove} className="inline-flex min-h-[44px] items-center gap-1.5 rounded-full border border-destructive/30 px-3.5 py-2 text-[13px] font-medium text-destructive transition-colors hover:bg-destructive/10 disabled:opacity-50">
+                  <Trash2 className="h-3.5 w-3.5" />Dismiss &amp; delete
+                </button>
+              )}
               {canEdit && (
                 <button type="button" disabled={busy} onClick={() => setEditing(true)} className="inline-flex min-h-[44px] items-center gap-1.5 rounded-full border border-border px-3.5 py-2 text-[13px] font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-50">
                   <Pencil className="h-3.5 w-3.5" />Edit
@@ -205,14 +249,31 @@ export default function InlineApprovalCard({ approval, onDecide, onEdit }) {
             </>
           )}
         </div>
-      ) : effectiveStatus === "completed" || effectiveStatus === "partial" ? null : (
-        <p role="status" className="px-3.5 py-3 text-xs text-muted-foreground">
-          {effectiveStatus === "approved" ? "Approved. Biz is continuing the action." :
-            effectiveStatus === "denied" ? "Ok, cancelled. What next?" :
-              effectiveStatus === "awaiting_local_agent" ? "Approved. Waiting for your computer to run it." :
-              effectiveStatus === "failed" ? "This action failed. Biz has recorded why." :
-              humanStatus(effectiveStatus)}
-        </p>
+      ) : (
+        <div className="px-3.5 py-3">
+          {!(effectiveStatus === "completed" || effectiveStatus === "partial") && (
+            <p role="status" className="text-xs text-muted-foreground">
+              {effectiveStatus === "approved" ? "Approved. Biz is continuing the action." :
+                effectiveStatus === "denied" ? "Rejected. Nothing ran." :
+                  effectiveStatus === "awaiting_local_agent" ? "Approved. Waiting for your computer to run it." :
+                  effectiveStatus === "failed" ? "This action failed. Biz has recorded why." :
+                  effectiveStatus === "deleted" ? "Deleted. Nothing ran from this approval." :
+                  humanStatus(effectiveStatus)}
+            </p>
+          )}
+          <div className="mt-3 flex flex-wrap gap-2">
+            {state.expired && state.canReissue && onReissue && (
+              <button type="button" disabled={busy} onClick={reissue} className="inline-flex min-h-[44px] items-center gap-1.5 rounded-full bg-primary px-4 py-2 text-[13px] font-bold text-[#04120b] disabled:opacity-50">
+                {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RotateCcw className="h-3.5 w-3.5" />}Reissue approval
+              </button>
+            )}
+            {state.canDelete && onDelete && effectiveStatus !== "deleted" && (
+              <button type="button" disabled={busy} onClick={remove} className="inline-flex min-h-[44px] items-center gap-1.5 rounded-full border border-destructive/30 px-3.5 py-2 text-[13px] font-medium text-destructive hover:bg-destructive/10 disabled:opacity-50">
+                {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Trash2 className="h-3.5 w-3.5" />}{state.deleteLabel}
+              </button>
+            )}
+          </div>
+        </div>
       )}
     </section>
   );

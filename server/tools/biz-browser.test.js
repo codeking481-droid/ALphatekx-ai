@@ -161,7 +161,7 @@ const fakeFramePublisher = async ({ streamId }) => ({
   close: () => {},
 })
 
-test('daemon offline falls back to Playwright and says so in progress and result', async () => {
+test('desktop offline falls back to live browser and says so in progress and result', async () => {
   const unregister = registerBizBrowserTool({
     useDesktopDaemon: true,
     bizComputer: {
@@ -183,16 +183,17 @@ test('daemon offline falls back to Playwright and says so in progress and result
       onProgress: async (item) => progress.push(item),
     })
     assert.equal(result.lane, 'playwright')
-    assert.match(result.fallback_notice, /daemon is offline.*Playwright browser instead/)
-    assert.match(result.steps[0], /daemon is offline/)
-    assert.ok(progress.some((item) => /daemon is offline.*Playwright/.test(item.message)))
+    assert.match(result.fallback_notice, /desktop view was unavailable.*live browser/)
+    assert.doesNotMatch(result.fallback_notice, /daemon|Playwright/)
+    assert.match(result.steps[0], /desktop view was unavailable/)
+    assert.ok(progress.some((item) => /desktop view was unavailable.*live browser/.test(item.message)))
     assert.equal(tool.verifyResult(result), true)
   } finally {
     unregister()
   }
 })
 
-test('Playwright failure falls back to web search and says so, without a screenshot claim', async () => {
+test('browser failure falls back to web search and says so, without a screenshot claim', async () => {
   let fallbackCalls = 0
   const unregister = registerBizBrowserTool({
     launchBrowser: async () => { throw new Error('Failed to launch Chromium: missing libnss3') },
@@ -213,7 +214,7 @@ test('Playwright failure falls back to web search and says so, without a screens
       onProgress: async (item) => progress.push(item),
     })
     assert.equal(result.lane, 'web_search')
-    assert.match(result.fallback_notice, /Playwright browser could not open the page, so I used web search instead/)
+    assert.match(result.fallback_notice, /Biz Browser could not open the page, so I used web search instead/)
     assert.match(result.fallback_notice, /not an opened page/)
     assert.equal(result.screenshot, '')
     assert.match(result.text, /Example pricing/)
@@ -266,13 +267,16 @@ test('read-only browse needs no approval; consequential browser actions do', () 
   assert.equal(bizBrowserRequiresApproval({ action: 'task', goal: 'Complete 3 browser steps in order, showing each page live, and report every answer. Constraints: do not log in; do not buy or pay for anything; do not submit, send, or post anything.' }), false)
   assert.equal(bizBrowserRequiresApproval({ action: 'task', goal: 'order the cheapest plan and report the total' }), true)
   assert.equal(bizBrowserRequiresApproval({ action: 'task', goal: 'do the thing' }), true)
+  // Report-field nouns are not actions.
+  assert.equal(bizBrowserRequiresApproval({ action: 'task', goal: 'search for ente, open the first relevant repository result, and report description, stars, last commit, URL from the opened repository page' }), false)
+  assert.equal(bizBrowserRequiresApproval({ action: 'task', goal: 'browse GitHub live. Find the main "ente" repository. Report exactly: (3) its most recent commit (message and date/time as shown)' }), false)
+  assert.equal(bizBrowserRequiresApproval({ action: 'task', goal: 'message the seller and report the reply' }), true)
 })
 
-test('extractive rescue labels subscriber count and most-viewed title', () => {
+test('extractive rescue never uses whole-page YouTube text', () => {
   const answer = extractiveStepAnswer(
-    { topic: 'youtube', goal: 'tell me the subscriber count and the title of the most viewed video' },
-    { title: 'Alphatekxai - YouTube', text: '3K subscribers\n6.5K views', headings: ['Alphatekxai', 'Videos', 'I FOUND 10 FREE AI VIDEO GENERATORS?! (2026 Tutorial)'], links: [] },
+    { topic: 'youtube', goal: 'tell me the subscriber count and visible titles' },
+    { title: 'MrBeast - YouTube', url:'https://www.youtube.com/@MrBeast', text: '80.4K subscribers\n531M subscribers', headings: ['MrBeast'], links: [{text:'Chapter One'}] },
   )
-  assert.match(answer, /Subscriber count: 3K subscribers/)
-  assert.match(answer, /Most viewed video visible: I FOUND 10 FREE AI VIDEO GENERATORS/)
+  assert.equal(answer, null)
 })

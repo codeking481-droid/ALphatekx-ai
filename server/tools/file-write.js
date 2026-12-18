@@ -26,7 +26,15 @@ export function registerFileWriteTool({ workspaceDir = config.workspaceDir } = {
         userId,
         relativePath: input.path,
       })
-      return target.exists
+      if (!target.exists) return false
+      // Rewriting identical content is a no-op (idempotent rerun of a
+      // creation request), not a change needing approval.
+      try {
+        const existing = await readFile(target.path, 'utf8')
+        return existing !== input.content
+      } catch {
+        return true
+      }
     },
     retrySafe: false,
     approvalScope: getWorkspaceApprovalScope(workspaceDir),
@@ -48,7 +56,11 @@ export function registerFileWriteTool({ workspaceDir = config.workspaceDir } = {
         userId,
         relativePath: input.path,
       })
-      if (target.exists) {
+      const unchanged = target.exists &&
+        await readFile(target.path, 'utf8').catch(() => null) === input.content
+      if (unchanged) {
+        // Idempotent rerun: verified in place, nothing rewritten.
+      } else if (target.exists) {
         const temporaryPath = createWorkspaceTemporaryPath(path.dirname(target.path))
         try {
           await writeFile(temporaryPath, input.content, { encoding: 'utf8', flag: 'wx', mode: 0o600 })
@@ -70,7 +82,7 @@ export function registerFileWriteTool({ workspaceDir = config.workspaceDir } = {
         path: target.relativePath,
         bytes,
         sha256,
-        action: target.exists ? 'updated' : 'created',
+        action: unchanged ? 'unchanged' : target.exists ? 'updated' : 'created',
         url,
         ...(isHtml ? { previewUrl: `/api/workspace/files/preview?path=${encodeURIComponent(target.relativePath)}` } : {}),
       }
@@ -79,7 +91,7 @@ export function registerFileWriteTool({ workspaceDir = config.workspaceDir } = {
       typeof result.path === 'string' &&
       Number.isInteger(result.bytes) &&
       /^[a-f0-9]{64}$/.test(result.sha256) &&
-      ['created', 'updated'].includes(result.action) &&
+      ['created', 'updated', 'unchanged'].includes(result.action) &&
       typeof result.url === 'string' &&
       (path.extname(result.path).toLowerCase() !== '.html' || typeof result.previewUrl === 'string')),
   })

@@ -66,7 +66,7 @@ function BrowserStepCards({ presentation }) {
   return (
     <section aria-label="Biz Browser pages visited" className="mt-3 space-y-2">
       {steps.map((step, index) => (
-        <figure key={`${step.url}-${index}`} className="overflow-hidden rounded-2xl border border-primary/25 bg-card/80">
+        <figure key={`${step.url}-${index}`} className="overflow-hidden rounded-2xl border border-white/10 bg-card/80">
           <figcaption className="flex items-center gap-2 px-3 py-2 text-[12px] text-foreground">
             <span className={`h-2 w-2 shrink-0 rounded-full ${step.verified ? "bg-primary" : "bg-amber-400"}`} />
             <span className="min-w-0 truncate font-medium">{index + 1}. {step.title || step.topic}</span>
@@ -92,7 +92,7 @@ function BrowserResultCards({ presentation }) {
     if (!query) query = url.searchParams.get("search_query") || url.searchParams.get("q") || "";
   } catch { /* keep defaults */ }
   return (
-    <section aria-label="Biz Browser results" className="mt-3 overflow-hidden rounded-2xl border border-primary/25 bg-card/80">
+    <section aria-label="Biz Browser results" className="mt-3 overflow-hidden rounded-2xl border border-white/10 bg-card/80">
       <div className="bg-[#202124] px-2.5 pt-2">
         <div className="flex h-8 items-end gap-2 overflow-hidden">
           <div className="flex min-w-0 max-w-[72%] items-center gap-2 rounded-t-lg bg-[#35363a] px-3 py-1.5 text-[11px] text-white">
@@ -133,8 +133,8 @@ function BrowserResultCards({ presentation }) {
               className="flex gap-3 rounded-xl border border-border/70 bg-background/40 p-2 transition-colors hover:bg-accent">
               {thumb && <img src={thumb} alt="" loading="lazy" className="h-14 w-24 shrink-0 rounded-lg object-cover" />}
               <span className="min-w-0 self-center">
-                <span className="block truncate text-[14px] font-semibold text-foreground">{item.title}</span>
-                <span className="block truncate text-[12px] text-muted-foreground">
+                <span className="block break-words text-[14px] font-semibold text-foreground">{item.title}</span>
+                <span className="block break-all text-[12px] text-muted-foreground">
                   {[item.kind === "channel" ? "Channel" : item.channel, item.meta].filter(Boolean).join(" · ")}
                 </span>
               </span>
@@ -151,7 +151,7 @@ function BrowserResultCards({ presentation }) {
   );
 }
 
-export default function MessageItem({ message, onApprovalDecision, onApprovalEdit, onRetry, retryDisabled = false, animateIn = false }) {
+export default function MessageItem({ message, onApprovalDecision, onApprovalEdit, onApprovalDelete, onApprovalReissue, onRetry, retryDisabled = false, animateIn = false }) {
   const [copied, setCopied] = useState(false);
   const isUser = message.role === "user";
   const attachments = message.attachments || [];
@@ -185,7 +185,7 @@ export default function MessageItem({ message, onApprovalDecision, onApprovalEdi
             </div>
           )}
           {message.content && (
-            <div className="whitespace-pre-wrap break-words rounded-[26px] bg-[#262a31] px-4 py-3 sm:px-5 sm:py-3.5 text-[16px] leading-[1.45] text-white shadow-[0_16px_36px_-24px_rgb(0_0_0/0.9)] sm:text-[17px]">
+            <div className="whitespace-pre-wrap break-words rounded-[22px] bg-[#212b26] px-4 py-2.5 sm:px-[18px] sm:py-3 text-[15.5px] leading-[1.5] tracking-[-0.01em] text-white shadow-[0_14px_32px_-24px_rgb(0_0_0/0.9)] ring-1 ring-inset ring-white/[0.06] sm:text-[16px]">
               {message.content}
             </div>
           )}
@@ -269,6 +269,8 @@ export default function MessageItem({ message, onApprovalDecision, onApprovalEdi
             approval={message.approval}
             onDecide={onApprovalDecision}
             onEdit={onApprovalEdit}
+            onDelete={onApprovalDelete}
+            onReissue={onApprovalReissue}
           />
         )}
         {motionGraphicId && (

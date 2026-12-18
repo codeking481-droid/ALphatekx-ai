@@ -230,7 +230,7 @@ export function createGuestService({
           text: typeof page.text === 'string'
             ? page.text.replace(page.agent?.answer || '', '').trim().slice(0, 12_000)
             : '',
-          summary: page.agent?.answer || '',
+          summary: (page.step_results?.length > 1 ? shared.reply : page.agent?.answer) || '',
           verified_page: page.verified_page !== false && !page.partial,
           ...(page.step_results ? { step_results: page.step_results } : {}),
           ...(page.fallback_notice ? { fallback_notice: page.fallback_notice } : {}),
@@ -327,7 +327,7 @@ export function createGuestService({
       }
     }
 
-    return { reply: summarizeResults(results), results }
+    return { reply: summarizeResults(results, cleanMessage), results }
   }
 
   return { processMessage, getArtifact }
@@ -448,7 +448,12 @@ function guestTopicFromPlan(message) {
   return null
 }
 
-function summarizeResults(results) {
+function summarizeResults(results, message = '') {
+  if (/\btitles?\s+only\b|\bonly\s+(?:the\s+)?titles?\b/i.test(message)) {
+    const titles = String(results.browser?.summary || '').split('\n').map((line) => line.trim())
+      .filter((line) => /^\d+\.\s+.+/.test(line))
+    if (titles.length) return titles.join('\n')
+  }
   const labels = {
     motion: 'Motion graphic',
     linkedin: 'LinkedIn drafts',

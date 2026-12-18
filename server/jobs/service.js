@@ -42,6 +42,13 @@ export async function submitChatJob({ userId, message, conversationId = null, pr
     [userId, idempotencyKey],
   )
   if (!existing.rows[0]) throw new Error('The chat job could not be submitted.')
+  // A fresh send must never resurrect a cancelled/failed job as its
+  // result (false "Task cancelled" on a new prompt). Re-submit under a
+  // derived key; true double-taps of a live/completed job still dedupe.
+  if (['cancelled', 'failed'].includes(existing.rows[0].status) && idempotencyKey) {
+    return submitChatJob({ userId, message, conversationId, projectId, attachments, clarificationAnswers, requestId, timezone, automationRunId, computerMode, directMode, notBefore, initialProgress, database,
+      idempotencyKey: `${idempotencyKey}:retry:${existing.rows[0].id}` })
+  }
   return { ...existing.rows[0], deduplicated: true }
 }
 

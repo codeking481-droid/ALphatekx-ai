@@ -8,6 +8,8 @@ import {
   openBizBrowserAgentSession,
   performBizBrowserAction,
   pickFallbackResult,
+  probeDirectSiteCandidates,
+  searchAlternateWeb,
   searchDuckDuckGo,
   selectBizBrowserSearchResult,
   showBizCursor,
@@ -18,6 +20,7 @@ import {
 import { createAgentControl, extractObservation } from '../computer/agent-loop.js'
 import { createRecipeStore, runBrowserTaskWithRecipes } from '../computer/browser-recipes.js'
 import { parseDeterministicStep, runDeterministicStep } from '../computer/deterministic-browser-steps.js'
+import { completeBrowserReport } from '../computer/browser-report.js'
 import { invokeWithProviderFallback } from '../intelligence/error-recovery.js'
 import { selectProvider } from '../intelligence/provider-selector.js'
 import { providerRegistry } from '../providers/registry.js'
@@ -25,14 +28,15 @@ import { createBizBrowserFramePublisher, getBizBrowserLiveFrameUrl } from '../co
 import { log } from '../observability/logger.js'
 import { bizComputer } from '../biz-computer.js'
 import { getFreeEvidence } from '../computer/biz-browser.js'
+import { resolveKnownSiteUrl } from '../computer/site-resolution.js'
 
 const desktopToolMode = (options) => options.useDesktopDaemon ??
   (!options.launchBrowser && !options.createFramePublisher && !options.fallbackSearch)
 
 export const DAEMON_OFFLINE_NOTICE =
-  'Biz Computer daemon is offline, so I used the Playwright browser instead of the desktop. The page below was opened in Playwright, not on the Oracle desktop.'
+  'The desktop view was unavailable, so Biz used its live browser instead. The page below was opened live in Biz Browser.'
 export const SEARCH_FALLBACK_NOTICE =
-  'The Playwright browser could not open the page, so I used web search instead. These are search results, not an opened page, and no screenshot was captured.'
+  'Biz Browser could not open the page, so I used web search instead. These are search results, not an opened page, and no screenshot was captured.'
 
 
 const CONSEQUENTIAL_GOAL = /\b(?:submit|send|post|publish|delete|remove|pay|buy|purchase|checkout|log\s*in|sign\s*in|sign\s*up|upload|book|order|subscribe|unsubscribe|like|follow|comment|message|email|apply|register|confirm|approve|accept)\b/i
@@ -45,7 +49,15 @@ function stripNegatedConsequential(goal) {
     // Idioms are not actions: "steps in order" must not read as
     // ordering a product (this alone forced approval on the exact
     // multi-site hard prompt and broke guest/signed-in parity).
-    .replace(/\bin\s+order(?:\s+to)?\b/gi, ' ')
+    .replace(/\bin\s+(?:page\s+)?order(?:\s+to)?\b/gi, ' ')
+    .replace(/\bpage\s+order\b/gi, ' ')
+    // Report-field nouns are not actions: "most recent commit
+    // (message and date)", "top post headline", "order status"
+    // must stay read-only. A consequential verb only counts when it
+    // is used as an action, not as the name of a field to report.
+    .replace(/\b(?:commit|latest|recent|top|blog|news|product|listing)\s+(?:message|post|comment|order)\b/gi, ' ')
+    .replace(/\b(?:message|post|comment|email|order)\s+(?:and\s+date|date|title|headline|status|url|count|text)\b/gi, ' ')
+    .replace(/\([^)]*\b(?:message|post|comment|email|order)\b[^)]*\)/gi, ' ')
     .replace(/\b(?:do\s+not|don't|never|no)\s+(?:log\s*in|sign\s*in|sign\s*up|buy|purchase|pay|checkout|check\s+out|add[^.;]*?to\s+(?:a\s+)?cart|submit|send|post|publish|delete|remove|upload|book|order|subscribe|unsubscribe|like|follow|comment|message|email|apply|register|confirm|approve|accept)\b[^.;]*/gi, ' ')
 }
 
@@ -66,6 +78,9 @@ export function bizBrowserRequiresApproval(input) {
 // page in front of Biz already contains the evidence, answer from
 // the observation instead of discarding the step as generic failure.
 export function extractiveStepAnswer(step, observation) {
+  // YouTube whole-page text mixes other channels/chapters; structured
+  // renderer extraction in deterministic steps is the only authority.
+  if (/youtube/i.test(`${step?.topic||''} ${observation?.url||''}`)) return null
   const text = String(observation?.text || '')
   const lines = text.split('\n').map((l) => l.trim()).filter(Boolean)
   const facts = []
@@ -89,6 +104,50 @@ export function extractiveStepAnswer(step, observation) {
     ...facts,
     'Read directly from the live page shown in the screenshot; anything not visible on that page is not claimed.',
   ].join('\n')
+}
+
+// Screenshot binding: the retained frame must show the claimed
+// headlines and the claimed banner state, or be retaken after
+// scrolling/dismissing — never a frame that contradicts the answer
+// (Guardian support banner over claimed World headlines).
+export async function bindClaimedScreenshot(page, answer) {
+  const text = String(answer || '')
+  const headline = /^\s*1\.\s+(.+?)(?:\s+—\s+https?:\/\/|$)/m.exec(
+    text.split(/headlines?:/i)[1] || '')?.[1]?.trim() ||
+    /^top story:\s*(.+)$/im.exec(text)?.[1]?.trim() || ''
+  const bannerClaimedGone = /banner\/popup:\s*(?:appeared and Biz dismissed|none blocked)/i.test(text)
+  if (!headline && !bannerClaimedGone) return { bound: true, headlineVisible: null, bannerPresent: null }
+  try {
+    return await page.evaluate(({ headline: wanted, bannerClaimedGone: gone }) => {
+      const clean = (v) => String(v || '').replace(/\s+/g, ' ').trim()
+      const visible = (el) => { const r=el.getBoundingClientRect(); const st=getComputedStyle(el); return r.width>0 && r.height>0 && st.visibility!=='hidden' && st.display!=='none' }
+      if (gone) {
+        const safe = /^(?:reject(?:\s+(?:all|cookies?))?|decline(?:\s+all)?|only\s+necessary|necessary\s+only|essential\s+only|(?:close|dismiss|hide|collapse)(?:\s+(?:the|this|that))?(?:\s+[\w-]+){0,3}?\s*(?:banner|popup|dialog|overlay|message|appeal|fundrais\w*|support|cookie)?|close|dismiss|no\s+thanks|not\s+now|maybe\s+later|continue\s+reading|×|✕)$/i
+        for (let i = 0; i < 4; i += 1) {
+          const pick = [...document.querySelectorAll('button, a[href], [role="button"]')]
+            .filter(visible)
+            .find((el) => safe.test(clean(el.innerText || el.getAttribute('aria-label') || '')))
+          if (!pick) break
+          pick.click()
+        }
+      }
+      let headlineVisible = null
+      if (wanted) {
+        const el = [...document.querySelectorAll('a[href], h1, h2, h3')]
+          .find((node) => clean(node.innerText).toLowerCase().includes(wanted.toLowerCase().slice(0, 60)))
+        if (el) {
+          el.scrollIntoView({ block: 'center' })
+          const r = el.getBoundingClientRect()
+          headlineVisible = r.bottom > 0 && r.top < window.innerHeight
+        } else headlineVisible = false
+      }
+      const blocking = (el) => { const r=el.getBoundingClientRect(); const st=getComputedStyle(el); return visible(el) && !/ad-slot|banner-ad|top-banner-ad|dfp-ad/i.test(`${el.className} ${el.id}`) && !el.closest('header,nav,[role="navigation"],[role="banner"]') && (st.position==='fixed'||st.position==='sticky'||el.getAttribute('role')==='dialog'||el.getAttribute('aria-modal')==='true') && r.width>=window.innerWidth*0.5 && r.height>=40 && r.bottom>0 && r.top<window.innerHeight }
+      const bannerPresent = Boolean([...document.querySelectorAll('[role="dialog"], [aria-modal="true"], [class*="cookie" i], [id*="cookie" i], [class*="consent" i], [class*="popup" i], [class*="banner" i], [class*="fundrais" i], [id*="fundrais" i]')].some(blocking))
+      return { bound: headlineVisible !== false && !(gone && bannerPresent), headlineVisible, bannerPresent }
+    }, { headline, bannerClaimedGone })
+  } catch {
+    return { bound: false, headlineVisible: false, bannerPresent: null }
+  }
 }
 
 export function registerBizBrowserTool(options = {}) {
@@ -184,7 +243,7 @@ export function registerBizBrowserTool(options = {}) {
         let result = null
         try {
           result = action === 'open'
-            ? await (options.bizComputer || bizComputer).browse(await resolveTargetUrl(input, userId, database, signal), input.search_text, userId)
+            ? await (options.bizComputer || bizComputer).browse(await resolveTargetUrl(input, userId, database, signal, options), input.search_text, userId)
             : await (options.bizComputer || bizComputer).performAction({
                 action,
                 target: input.target,
@@ -388,7 +447,7 @@ export function registerBizBrowserTool(options = {}) {
 async function executeAgentTask({ input, userId, database, signal, onProgress, jobId, options }) {
   const startedAt = Date.now()
   const sendProgress = typeof onProgress === 'function' ? onProgress : async () => {}
-  const startUrl = await resolveTargetUrl(input, userId, database, signal)
+  const startUrl = await resolveTargetUrl(input, userId, database, signal, options)
   const streamId = randomUUID()
   const streamUrl = `/api/computer/live/${encodeURIComponent(streamId)}`
   const liveFrameUrl = getBizBrowserLiveFrameUrl(streamId, jobId)
@@ -434,7 +493,10 @@ async function executeAgentTask({ input, userId, database, signal, onProgress, j
     // read-only work must not inherit a stale profile either. Account
     // identity still owns the stream/job; only the browser profile is
     // ephemeral, exactly like guest.
-    userId: (multiStep || deterministicSteps) && jobId ? `shared-job:${jobId}` : userId,
+    // Exact guest parity for every read-only task: fresh per-job
+    // profile, never the account's stale browser profile. Account
+    // identity still owns stream/job/approvals around the engine.
+    userId: jobId && !bizBrowserRequiresApproval(input) ? `shared-job:${jobId}` : userId,
     startUrl,
     framePublisher,
     signal,
@@ -472,7 +534,12 @@ async function executeAgentTask({ input, userId, database, signal, onProgress, j
           message: `Step ${index + 1} of ${taskSteps.length}: opening ${step.topic || new URL(stepUrl).hostname} live.`,
           steps: [`Opening ${step.topic || stepUrl}`],
         })
-        await session.navigate(stepUrl)
+        // A shop home page can tunnel-fail/bot-wall while its search
+        // road still works; never let step-entry navigation kill the
+        // whole multi-step task or discard earlier verified steps.
+        await session.navigate(stepUrl).catch(async (error) => {
+          await sendProgress({ stage:'biz_browser', lane:'browser', ...streamMeta, agent_state:'agent', current_url:stepUrl, current_action:`${step.topic || 'Site'} home page did not load (${error.message}); trying its search road directly`, message:`${step.topic || 'Site'} home page did not load; trying search directly.`, steps:[`Home page failed, search road next`] })
+        })
       }
       const stepEvidence = []
       // Multi-site shared engine: deterministic search-first road for
@@ -500,7 +567,10 @@ async function executeAgentTask({ input, userId, database, signal, onProgress, j
         goal: step.goal,
         startUrl: stepUrl,
         userId,
-        store: options.recipeStore ?? (database?.query ? createRecipeStore(database) : null),
+        // Guest has no database/recipe store; signed-in read-only
+        // work must not replay a saved recipe either — same road.
+        // Recipes remain only for consequential/approval work.
+        store: options.recipeStore ?? (!bizBrowserRequiresApproval(input) ? null : (database?.query ? createRecipeStore(database) : null)),
         planner,
         control,
         signal,
@@ -513,7 +583,8 @@ async function executeAgentTask({ input, userId, database, signal, onProgress, j
           return sendProgress({ ...streamMeta, ...progress })
         },
       })
-      const stepObservation = await extractObservation(session.page).catch(() => ({}))
+      const rawStepObservation = await extractObservation(session.page).catch(() => ({}))
+      const stepObservation = { ...rawStepObservation, ...(stepResult.observation || {}) }
       if (taskSteps.length === 1 && (['max_steps', 'planner_failed', 'unverified_done'].includes(stepResult.state) ||
           /without verified completion|could not produce a valid/i.test(stepResult.answer || ''))) {
         const rescued = extractiveStepAnswer(step, stepObservation)
@@ -521,19 +592,19 @@ async function executeAgentTask({ input, userId, database, signal, onProgress, j
           stepResult = { ...stepResult, state: 'done', verified: true, answer: rescued, rescued: true }
         }
       }
-      // Preserve facts seen live mid-step (e.g. "3K subscribers" on the
-      // channel card) even when the final page no longer shows them.
-      const evidenceText = [
-        ...stepEvidence,
-        stepObservation.text || '',
-        ...(stepObservation.headings || []),
-        ...(stepObservation.links || []).map((link) => link.text || link.title || ''),
-        ...(stepObservation.elements || []).map((element) => element.name || ''),
-      ].join('\n')
-      const seenSubs = /(\d[\d.,]*\s*[KMB]?)\s+subscribers/i.exec(evidenceText)?.[0]
-      if (seenSubs && /subscriber/i.test(step.goal || '') &&
-          !new RegExp(seenSubs.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i').test(stepResult.answer || '')) {
-        stepResult = { ...stepResult, answer: `${stepResult.answer || ''}\nSubscriber count seen live: ${seenSubs}.`.trim() }
+      // No unbound subscriber append: first count in whole-page/progress
+      // text may belong to another channel (531M header vs 80.4K leak).
+      // Report completeness: planner "done" text must not omit
+      // requested fields (banner/action/section/story/usability).
+      stepResult = { ...stepResult, answer: completeBrowserReport({
+        goal: step.goal, answer: stepResult.answer,
+        history: stepResult.history || [], steps: stepResult.steps || [],
+        observation: stepObservation, verified: stepResult.verified === true,
+      }) }
+      const binding = await bindClaimedScreenshot(session.page, stepResult.answer)
+      if (!binding.bound && stepResult.state === 'done') {
+        stepResult = { ...stepResult, state: 'partial', verified: false,
+          answer: `${stepResult.answer}\nScreenshot binding: the retained frame could not be bound to the claimed headlines/banner state, so this is partial.` }
       }
       const stepScreenshot = await session.screenshot().catch(() => null)
       stepResults.push({
@@ -541,6 +612,7 @@ async function executeAgentTask({ input, userId, database, signal, onProgress, j
         goal: step.goal,
         state: stepResult.state,
         verified: stepResult.verified === true && stepResult.state === 'done',
+        ...(stepResult.takeover ? { takeover: true, reason: stepResult.reason || 'bot_check' } : {}),
         answer: stepResult.answer || '',
         title: stepObservation.title || '',
         url: stepObservation.url || stepUrl,
@@ -563,6 +635,7 @@ async function executeAgentTask({ input, userId, database, signal, onProgress, j
       const anyPartial = stepResults.some((s) => !s.verified)
       result = {
         ...result,
+        ...(stepResults.some((s) => s.takeover) ? { takeover_needed: true } : {}),
         state: anyPartial ? 'partial' : 'done',
         verified: !anyPartial,
         answer: stepResults.map((s, i) =>
@@ -604,8 +677,15 @@ async function executeAgentTask({ input, userId, database, signal, onProgress, j
         } catch { /* frame stays on wall; cards still delivered */ }
       }
     }
-    const observation = await extractObservation(session.page)
-    const screenshot = await session.screenshot()
+    let observation = await extractObservation(session.page)
+    let screenshot = await session.screenshot()
+    const afterShot = await extractObservation(session.page).catch(() => null)
+    if (afterShot && (afterShot.url !== observation.url || afterShot.title !== observation.title)) {
+      // Final proof must show the final page, not an earlier frame:
+      // page moved during capture, so bind to the new observation.
+      observation = afterShot
+      screenshot = await session.screenshot()
+    }
     // Meaningful = the retained frame shows real content. A verified-live
     // page or any content-bearing page keeps its screenshot even when
     // result cards are also shown; only a blank wall frame is suppressed.
@@ -646,7 +726,7 @@ async function executeAgentTask({ input, userId, database, signal, onProgress, j
     return {
       lane: 'playwright',
       title: observation.title || result.fallbackTitle || new URL(observation.url).hostname,
-      url: openedFallbackUrl || observation.url,
+      url: observation.url || openedFallbackUrl,
       screenshot: `data:image/jpeg;base64,${screenshot.toString('base64')}`,
       screenshot_meaningful: screenshotMeaningful,
       text: [result.answer, '', observation.text].join('\n').slice(0, 12_000),
@@ -660,6 +740,7 @@ async function executeAgentTask({ input, userId, database, signal, onProgress, j
       free_evidence: evidence.evidence,
       steps: result.steps,
       partial,
+      ...(result.takeover_needed || result.takeover ? { takeover_needed: true } : {}),
       verified_page: !partial,
       ...(Array.isArray(result.stepResults) ? {
         step_results: result.stepResults,
@@ -684,24 +765,99 @@ async function executeAgentTask({ input, userId, database, signal, onProgress, j
   }
 }
 
-async function resolveTargetUrl(input, userId, database, signal) {
-  const direct = normalizeBizBrowserUrl(input.url || input.topic)
+/**
+ * Site-name -> URL resolution fountain (Task 9 lesson). Roads in
+ * order: explicit URL/domain, known site/edition direct navigation,
+ * web-search tool, DuckDuckGo, alternate search (Bing / DDG Lite),
+ * verified direct-domain candidates. A challenged search engine is
+ * one blocked road, never a dead end; the final error names every
+ * road tried and asks only for the exact domain.
+ */
+export async function resolveBizBrowserTargetUrl(input, {
+  userId,
+  database,
+  signal,
+  searchTool,
+  fallbackSearch = searchDuckDuckGo,
+  alternateSearch = searchAlternateWeb,
+  directProbe = probeDirectSiteCandidates,
+  fetchImpl,
+  resolveHost,
+} = {}) {
+  const direct = normalizeBizBrowserUrl(input?.url || input?.topic)
   if (direct) return direct
-  const topic = typeof input.topic === 'string' ? input.topic.trim() : ''
+  const topic = typeof input?.topic === 'string' ? input.topic.trim() : ''
   if (!topic) throw new Error('Provide a public website URL or site name to open.')
-  const searchTool = getTool('web_search')
-  let searchResult
-  if (searchTool) {
+  const known = resolveKnownSiteUrl(topic)
+  if (known) return known
+
+  const roads = []
+  const candidates = []
+  const trySearch = async (label, run) => {
     try {
-      searchResult = await searchTool.execute({ input: { query: topic, max_results: 5 }, userId, database, signal })
+      const searchResult = await run()
+      const results = searchResult?.results || []
+      candidates.push(...results)
+      if (!results.length) {
+        roads.push(`${label} returned no results`)
+        return null
+      }
+      try {
+        const selected = selectBizBrowserSearchResult(topic, results)
+        if (selected?.url) return selected.url
+        roads.push(`${label} results did not identify one exact site`)
+      } catch (error) {
+        roads.push(`${label}: ${error.message}`)
+      }
     } catch (error) {
       if (signal?.aborted) throw signal.reason || error
+      roads.push(`${label}: ${error.message}`)
     }
+    return null
   }
-  if (!searchResult?.results?.length) searchResult = await searchDuckDuckGo(topic)
-  const selected = selectBizBrowserSearchResult(topic, searchResult.results || [])
-  if (!selected?.url) throw new Error(`Biz Browser could not identify one exact public site for “${topic}”. Search candidates: ${(searchResult.results || []).slice(0, 4).map((item) => `${item.title} (${item.url})`).join('; ') || 'none found'}. Provide the exact domain.`)
-  return selected.url
+
+  const tool = searchTool === undefined ? getTool('web_search') : searchTool
+  if (tool) {
+    const url = await trySearch('web search', () =>
+      tool.execute({ input: { query: topic, max_results: 5 }, userId, database, signal }))
+    if (url) return url
+  }
+  const duckUrl = await trySearch('DuckDuckGo', () =>
+    fallbackSearch(topic, { signal, resolveHost, fetchImpl }))
+  if (duckUrl) return duckUrl
+  const alternateUrl = await trySearch('alternate search', () =>
+    alternateSearch(topic, { signal, resolveHost, fetchImpl }))
+  if (alternateUrl) return alternateUrl
+
+  try {
+    const probed = await directProbe(topic, { signal, resolveHost, fetchImpl, corroboratingUrls: candidates.map((item) => item?.url).filter(Boolean) })
+    if (probed?.url) return probed.url
+    roads.push('direct domain candidates did not verify as this site')
+  } catch (error) {
+    if (signal?.aborted) throw signal.reason || error
+    roads.push(`direct navigation: ${error.message}`)
+  }
+
+  const seen = [...new Set(candidates.map((item) => `${item.title || item.url} (${item.url})`))].slice(0, 4)
+  throw new Error(
+    `Biz Browser could not identify one exact public site for “${topic}” after trying: ${roads.join('; ')}. ` +
+    `${seen.length ? `Search candidates: ${seen.join('; ')}. ` : ''}` +
+    'Give Biz the exact domain (for example example.com) and it will open it directly and continue the same task.',
+  )
+}
+
+async function resolveTargetUrl(input, userId, database, signal, options = {}) {
+  return resolveBizBrowserTargetUrl(input, {
+    userId,
+    database,
+    signal,
+    ...(options.searchTool !== undefined ? { searchTool: options.searchTool } : {}),
+    ...(options.fallbackSearch ? { fallbackSearch: options.fallbackSearch } : {}),
+    ...(options.alternateSearch ? { alternateSearch: options.alternateSearch } : {}),
+    ...(options.directProbe ? { directProbe: options.directProbe } : {}),
+    ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
+    ...(options.resolveHost ? { resolveHost: options.resolveHost } : {}),
+  })
 }
 
 function isScreenshot(value) {

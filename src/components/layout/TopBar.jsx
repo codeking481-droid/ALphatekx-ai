@@ -28,11 +28,11 @@ export default function TopBar({ onMenu, pendingApprovals = 0 }) {
         className="flex min-w-0 items-center gap-2.5 rounded-2xl py-1 pr-2 text-left transition-transform active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring lg:hidden"
       >
         <ColourfulHamburger className="h-11 w-11" />
-        <span className="font-heading text-[30px] font-bold leading-none tracking-[-0.03em] text-foreground">Biz</span>
+        <span className="font-heading text-[27px] font-bold leading-none tracking-[-0.03em] text-foreground">Biz</span>
       </button>
       <span className="hidden min-w-0 items-center gap-2.5 lg:flex" aria-hidden="true">
         <BizAnimatedAvatar variant="typing" className="h-10 w-10 rounded-full ring-1 ring-primary/50" />
-        <span className="text-sm font-medium text-muted-foreground">Biz is here</span>
+        <span className="text-[13px] font-medium tracking-[-0.01em] text-muted-foreground">Biz is here</span>
       </span>
 
       <div className="flex shrink-0 items-center gap-2 sm:gap-3">
@@ -53,7 +53,7 @@ export default function TopBar({ onMenu, pendingApprovals = 0 }) {
               : "Notifications and approvals"
           }
           title="Notifications and approvals"
-          className="relative flex h-11 w-11 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          className="relative flex h-10 w-10 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
         >
           <Bell className="h-6 w-6" strokeWidth={1.8} aria-hidden="true" />
           {pendingApprovals > 0 && (
@@ -69,7 +69,7 @@ export default function TopBar({ onMenu, pendingApprovals = 0 }) {
           to="/settings"
           aria-label={name ? `Profile and settings for ${name}` : "Profile and settings"}
           title="Profile and settings"
-          className="flex h-11 w-11 items-center justify-center rounded-full bg-[#9fb3c8] text-[13px] font-bold tracking-wide text-[#10202f] ring-1 ring-white/20 transition-transform hover:scale-[1.03] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          className="flex h-10 w-10 items-center justify-center rounded-full bg-[#123528] text-[12.5px] font-bold tracking-wide text-[#d9ffe9] ring-1 ring-primary/30 transition-transform hover:scale-[1.03] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
         >
           <span aria-hidden="true">{accountInitials(name, email)}</span>
         </Link>

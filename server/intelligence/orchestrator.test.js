@@ -7,7 +7,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { ProviderError } from '../providers/errors.js'
 import { config } from '../config.js'
-import { registerTool } from '../tools/registry.js'
+import { getTool, registerTool } from '../tools/registry.js'
 import { encryptCredential } from '../integrations/credential-vault.js'
 import { registerWebSearchTool } from '../tools/web-search.js'
 import { registerFileTools } from '../tools/file-tools.js'
@@ -1105,7 +1105,7 @@ test('Biz Browser approval resume returns verified browsing evidence when synthe
       database,
     })
 
-    assert.match(resumed.reply, /Biz Computer opened \[Dreamina\]/)
+    assert.match(resumed.reply, /Biz Browser opened \[Dreamina\]/)
     assert.match(resumed.reply, /The page advertises a free plan/)
     assert.equal(resumed.screenshot, screenshot)
     assert.equal(calls.some(({ stage }) => stage === 'synthesis'), false)
@@ -1401,6 +1401,203 @@ test('connected image MCP requests execute without an AI planner and return a re
   } finally {
     unregister()
     if (savedFileId) await rm(path.join(config.uploadDir, savedFileId), { force: true })
+  }
+})
+
+test('composite image + caption file completes both artifacts with no skill hijack', async () => {
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/rXcAAAAASUVORK5CYII=', 'base64')
+  let imagePrompt = null
+  const unregister = registerTool({
+    id: 'mcp_image_composite', name: 'Generate image', connector: 'mcp',
+    description: 'Generate an image from a text prompt.',
+    inputSchema: { type: 'object', properties: { prompt: { type: 'string', minLength: 1 } }, required: ['prompt'], additionalProperties: false },
+    permissions: ['tool:read'], readOnly: true, requiresApproval: false, retrySafe: true,
+    validate: (input) => typeof input?.prompt === 'string' && input.prompt.trim().length > 0,
+    execute: async ({ input, userId, database: fileDatabase }) => {
+      imagePrompt = input.prompt
+      const file = await saveUpload({ userId, database: fileDatabase, file: { originalname: 'generated-a-blue-robot.png', mimetype: 'image/png', buffer: png, size: png.length } })
+      return { content: [{ type: 'text', text: 'Image created.' }], imageArtifact: { fileId: file.id, name: file.name, previewUrl: `${file.url}/preview`, downloadUrl: file.url } }
+    },
+    verifyResult: (result) => result?.imageArtifact?.fileId != null,
+  })
+  const database = createDatabase()
+  const { registry, calls } = createRegistry({ ids: [] })
+  const userHash = createHash('sha256').update(USER_ID).digest('hex')
+  const captionPath = path.join(config.workspaceDir, 'users', userHash, 'a-blue-robot-holding-a-sign-that-says-biz-caption-request1.txt')
+  let savedFileId = null
+  try {
+    const result = await request({
+      database, registry,
+      message: 'Generate an image of a blue robot holding a sign that says BIZ, then save a short caption for it as a text file.',
+      skillResolver: async () => [{ name: 'motion-graphics', version: '1.0.0', description: 'Create motion graphics, animated text, images and files.', keywords: ['image', 'file', 'caption', 'robot'], tools: ['motion_graphics_create'], body: 'Create an animation.', enabled: true }],
+    })
+    assert.equal(imagePrompt, 'a blue robot holding a sign that says BIZ')
+    assert.equal(result.skill, null)
+    assert.equal(calls.length, 0)
+    assert.match(result.reply, /^Image created\./)
+    assert.match(result.reply, /!\[Generated image\]\(\/api\/files\/[a-f0-9-]{36}\/preview\)/)
+    assert.match(result.reply, /Caption: BIZ is here!/)
+    assert.match(result.reply, /Created and verified `a-blue-robot-holding-a-sign-that-says-biz-caption-request1\.txt`/)
+    assert.match(result.reply, /\[Download a-blue-robot-holding-a-sign-that-says-biz-caption-request1\.txt\]\(\/api\/workspace\/files\?path=/)
+    assert.doesNotMatch(result.reply, /Partial|motion-graphics/)
+    assert.deepEqual(database.state.toolExecutions.map((e) => e.toolId), ['mcp_image_composite', 'file_write'])
+    assert.match(await readFile(captionPath, 'utf8'), /^BIZ is here!/)
+    savedFileId = database.state.generatedFiles[0]?.id || null
+  } finally {
+    unregister()
+    await rm(captionPath, { force: true })
+    if (savedFileId) await rm(path.join(config.uploadDir, savedFileId), { force: true })
+  }
+})
+
+test('read-only repo exploration runs coder explore/search with inferred project, no missing-detail dead end', async () => {
+  const unregisterCoderTools = registerCoderTools()
+  const database = createDatabase()
+  const { registry } = createRegistry({ ids: [] })
+  try {
+    const result = await request({
+      database,
+      registry,
+      message: 'Look at my ALphatekx-ai repository, find where browser tasks are routed, and explain the files involved. Do not change code.',
+      skillResolver: async () => [{ name: 'motion-graphics', version: '1.0.0', description: 'Create motion graphics and browser animations.', keywords: ['browser', 'files'], tools: ['motion_graphics_create'], body: 'Create an animation.', enabled: true }],
+    })
+    assert.equal(result.skill, null)
+    assert.doesNotMatch(result.reply, /required detail was missing|missing required information/i)
+    assert.match(result.reply, /No code was changed/)
+    assert.match(result.reply, /server\/(?:intelligence|computer|tools)\/[a-z-]+\.js:\d+/)
+    assert.deepEqual(
+      database.state.toolExecutions.map((e) => e.toolId),
+      ['coder_explore', 'coder_search', 'coder_search'],
+    )
+    assert.ok(database.state.toolExecutions.every((e) => e.status === 'completed' || e.status === 'verified' || !e.error))
+  } finally {
+    unregisterCoderTools()
+  }
+})
+
+test('small JS project creation scaffolds, runs test and shows files, no missing-detail dead end', async () => {
+  const unregisterCoderTools = registerCoderTools()
+  const database = createDatabase()
+  const { registry, calls } = createRegistry({ ids: [] })
+  const userHash = createHash('sha256').update(USER_ID).digest('hex')
+  const projectDir = path.join(config.workspaceDir, 'users', userHash, 'biz-coding-test')
+  await rm(projectDir, { recursive: true, force: true })
+  try {
+    const result = await request({
+      database,
+      registry,
+      message: 'Create a small JavaScript project called biz-coding-test with a function add(a,b), a test for it, run the test, and show me the files.',
+      skillResolver: async () => [{ name: 'motion-graphics', version: '1.0.0', description: 'Create motion graphics, code and files.', keywords: ['javascript', 'project', 'files'], tools: ['motion_graphics_create'], body: 'Create an animation.', enabled: true }],
+    })
+    assert.equal(result.skill, null)
+    assert.equal(calls.length, 0)
+    assert.doesNotMatch(result.reply, /required detail was missing|missing required information|Partial/i)
+    assert.match(result.reply, /Created \*\*biz-coding-test\*\* and the test passed/)
+    assert.match(result.reply, /export function add\(a, b\)/)
+    assert.match(result.reply, /assert\.equal\(add\(2, 3\), 5\)/)
+    assert.match(result.reply, /\[Download\]\(\/api\/workspace\/files\?path=biz-coding-test%2Fsrc%2Findex\.js\)/)
+    assert.match(result.reply, /Test result: \*\*passed\*\*/)
+    assert.deepEqual(
+      database.state.toolExecutions.map((e) => e.toolId),
+      ['file_write', 'file_write', 'file_write', 'file_write', 'coder_run_checks'],
+    )
+    assert.match(await readFile(path.join(projectDir, 'src/index.js'), 'utf8'), /return a \+ b/)
+    // Idempotent rerun: identical files + safe test, no approval pause.
+    const rerun = await request({
+      database,
+      registry,
+      message: 'Create a small JavaScript project called biz-coding-test with a function add(a,b), a test for it, run the test, and show me the files.',
+      skillResolver: async () => [],
+    })
+    assert.match(rerun.reply, /test passed/)
+    assert.doesNotMatch(rerun.reply, /Partial|approval/i)
+  } finally {
+    unregisterCoderTools()
+    await rm(projectDir, { recursive: true, force: true })
+  }
+})
+
+
+test('existing-project edit prepares exact diff for approval, no skill hijack, then applies and tests pass', async () => {
+  const unregisterCoderTools = registerCoderTools()
+  const database = createDatabase()
+  const { registry, calls } = createRegistry({ ids: [] })
+  const userHash = createHash('sha256').update(USER_ID).digest('hex')
+  const projectDir = path.join(config.workspaceDir, 'users', userHash, 'biz-coding-test')
+  await rm(projectDir, { recursive: true, force: true })
+  try {
+    await request({
+      database, registry,
+      message: 'Create a small JavaScript project called biz-coding-test with a function add(a,b), a test for it, run the test, and show me the files.',
+      skillResolver: async () => [],
+    })
+    const result = await request({
+      database, registry,
+      message: 'In biz-coding-test, add a multiply(a,b) function and a test for it, run tests, show changed files.',
+      skillResolver: async () => [
+        { name: 'manage-linkedin', version: '1.0.0', description: 'Manage LinkedIn posts, tests and files.', keywords: ['test', 'files', 'add'], tools: ['linkedin_create_post'], body: 'Post to LinkedIn.', enabled: true },
+        { name: 'motion-graphics', version: '1.0.0', description: 'Create motion graphics and code files.', keywords: ['files'], tools: ['motion_graphics_create'], body: 'Animate.', enabled: true },
+      ],
+    })
+    assert.equal(result.skill, null)
+    assert.equal(calls.length, 0)
+    assert.doesNotMatch(result.reply, /invalid JSON|required detail|manage-linkedin|motion-graphics/i)
+    assert.match(result.reply, /Prepared the exact patch/)
+    assert.match(result.reply, /Nothing is applied yet/)
+    assert.match(result.reply, /\+export function multiply/)
+    assert.match(result.reply, /multiply\(3, 4\), 12/)
+    assert.match(result.reply, /Staging checks passed/)
+    // Live file untouched before approval.
+    assert.doesNotMatch(await readFile(path.join(projectDir, 'src/index.js'), 'utf8'), /multiply/)
+    const approval = database.state.approvals.at(-1)
+    const execution = database.state.toolExecutions.find((e) => e.toolId === 'coder_apply_patch')
+    assert.ok(approval)
+    assert.equal(execution.status, 'pending_approval')
+    assert.match(JSON.stringify(approval), /exact diff and check results are in the approval preview/)
+    // Approve: execute the exact stored apply input, then resume.
+    const applied = await getTool('coder_apply_patch').execute({ userId: USER_ID, input: execution.input })
+    assert.equal(applied.status, 'applied')
+    const run = database.state.agentRuns.at(-1)
+    database.state.pendingApprovalContext = {
+      approval_status: 'approved',
+      tool_status: 'completed',
+      tool_id: execution.toolId,
+      tool_input: execution.input,
+      agent_run_id: run.id,
+      agent_status: 'running',
+      input: run.input,
+    }
+    const resumed = await resumeExecutionAfterApproval({
+      userId: USER_ID,
+      approvalId: approval.id,
+      approvalResult: {
+        status: 'verified',
+        result: applied,
+        verification: { method: 'Patch applied; after-hashes verified.' },
+        evidence: [{ kind: 'tool_execution', toolId: 'coder_apply_patch', status: 'verified' }],
+        agentRunId: run.id,
+      },
+      registry,
+      database,
+    })
+    assert.doesNotMatch(resumed.reply, /Partial|invalid JSON|required detail/i)
+    assert.match(resumed.reply, /Added `multiply\(a, b\)` and its test to \*\*biz-coding-test\*\* and the tests passed/)
+    assert.match(resumed.reply, /export function multiply/)
+    assert.match(resumed.reply, /Test result: \*\*passed\*\*/)
+    assert.match(await readFile(path.join(projectDir, 'src/index.js'), 'utf8'), /return a \* b/)
+    assert.match(await readFile(path.join(projectDir, 'test/index.test.js'), 'utf8'), /multiply\(3, 4\), 12/)
+    // Idempotent rerun: already present -> tests run, no approval.
+    const approvalsBefore = database.state.approvals.length
+    const rerun = await request({
+      database, registry,
+      message: 'In biz-coding-test, add a multiply(a,b) function and a test for it, run tests, show changed files.',
+      skillResolver: async () => [],
+    })
+    assert.equal(database.state.approvals.length, approvalsBefore)
+    assert.doesNotMatch(rerun.reply, /Partial|invalid JSON/i)
+  } finally {
+    unregisterCoderTools()
+    await rm(projectDir, { recursive: true, force: true })
   }
 })
 

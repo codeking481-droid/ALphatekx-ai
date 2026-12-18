@@ -110,9 +110,9 @@ test('search results are cached per user and query for one minute', async () => 
     return {
       provider: 'tavily',
       results: Array.from({ length: 10 }, (_, index) => ({
-        title: `Result ${index + 1}`,
+        title: `Unique cache query result ${index + 1}`,
         url: `https://example.com/${index + 1}`,
-        content: `Snippet ${index + 1}`,
+        content: `Unique cache query snippet ${index + 1}`,
       })),
     }
   }
@@ -165,7 +165,7 @@ test('connected read-only Pipedream web search is tried before Tavily', async ()
       assert.deepEqual(input, { query: 'SkinSnap competitors', count: 10 })
       return {
         structuredContent: {
-          results: [{ title: 'Competitor list', url: 'https://example.com/competitors', snippet: 'A real provider snippet.' }],
+          results: [{ title: 'SkinSnap competitors list', url: 'https://example.com/competitors', snippet: 'SkinSnap competitors compared.' }],
         },
       }
     },
@@ -182,7 +182,7 @@ test('connected read-only Pipedream web search is tried before Tavily', async ()
 
   assert.equal(result.provider, 'pipedream')
   assert.equal(result.results[0].url, 'https://example.com/competitors')
-  assert.equal(result.results[0].snippet, 'A real provider snippet.')
+  assert.equal(result.results[0].snippet, 'SkinSnap competitors compared.')
   assert.equal(pipedreamCalls, 1)
   assert.equal(tavilyCalls, 0)
 })
@@ -197,7 +197,8 @@ test('missing Tavily falls back to DuckDuckGo instead of fabricating results', a
       now: 70_000,
       tavilySearch: async () => assert.fail('Tavily must not run without its key'),
       duckDuckGoSearch: async () => { throw new Error('offline') },
-    }), /Tavily is not configured; DuckDuckGo fallback failed\. No results were invented/)
+      alternateSearch: async () => { throw new Error('offline') },
+    }), /Tavily is not configured; DuckDuckGo: offline; alternate search: offline\. No results were invented/)
   } finally {
     if (previousKey === undefined) delete process.env.TAVILY_API_KEY
     else process.env.TAVILY_API_KEY = previousKey
@@ -247,7 +248,7 @@ test('web search uses the user-scoped encrypted Tavily key without exposing it',
     now: 72_000,
     tavilySearch: async ({ apiKey: key }) => {
       receivedKey = key
-      return { results: [{ title: 'Result', url: 'https://example.com', content: 'Verified result.' }] }
+      return { results: [{ title: 'Unique user key search query', url: 'https://example.com', content: 'Unique user key search query verified.' }] }
     },
   })
 
@@ -265,8 +266,9 @@ test('provider failures return a plain next step instead of fabricated results',
       userId: 'network-failure-user',
       now: 75_000,
       tavilySearch: async () => { throw new Error('network unreachable') },
-      duckDuckGoSearch: async () => { throw new Error('network unreachable') },
-    }), /Tavily search failed; DuckDuckGo fallback failed\. No results were invented/)
+      duckDuckGoSearch: async () => { throw new Error('DuckDuckGo search was challenged') },
+      alternateSearch: async () => { throw new Error('Bing search was challenged') },
+    }), /Tavily search failed; DuckDuckGo: DuckDuckGo search was challenged; alternate search: Bing search was challenged\. No results were invented/)
   } finally {
     if (previousKey === undefined) delete process.env.TAVILY_API_KEY
     else process.env.TAVILY_API_KEY = previousKey
@@ -289,7 +291,8 @@ test('web search rejects empty input and refuses non-HTTPS or credential-bearing
         ],
       }),
       duckDuckGoSearch: async () => { throw new Error('offline') },
-    }), /Tavily search failed; DuckDuckGo fallback failed\. No results were invented/)
+      alternateSearch: async () => { throw new Error('offline') },
+    }), /Tavily search failed; DuckDuckGo: offline; alternate search: offline\. No results were invented/)
   } finally {
     if (previousKey === undefined) delete process.env.TAVILY_API_KEY
     else process.env.TAVILY_API_KEY = previousKey
@@ -392,4 +395,115 @@ test('restricted search subprocess starts and rejects invalid input without netw
     child.send({ query: '', maxResults: 1 })
   })
   assert.deepEqual(message, { type: 'error', message: 'The web search query is invalid.' })
+})
+
+test('DuckDuckGo challenged falls through to alternate search road', async () => {
+  const previousKey = process.env.TAVILY_API_KEY
+  delete process.env.TAVILY_API_KEY
+  try {
+    const result = await executeWebSearch({
+      input: { query: 'unique challenged fallback query' },
+      userId: 'challenged-fallback-user',
+      now: 90_000,
+      duckDuckGoSearch: async () => {
+        throw new Error('DuckDuckGo search was challenged (bot/anomaly check) and returned no results.')
+      },
+      alternateSearch: async () => ({
+        provider: 'bing',
+        results: [{ title: 'Unique challenged fallback query', url: 'https://example.com/', snippet: 'Unique challenged fallback query result.' }],
+      }),
+    })
+    assert.equal(result.provider, 'bing')
+    assert.equal(result.results[0].url, 'https://example.com/')
+  } finally {
+    if (previousKey === undefined) delete process.env.TAVILY_API_KEY
+    else process.env.TAVILY_API_KEY = previousKey
+  }
+})
+
+test('explicit count recovery broadens quoted query and merges engines to requested count', async () => {
+  const previousKey = process.env.TAVILY_API_KEY
+  delete process.env.TAVILY_API_KEY
+  const ddgQueries = []
+  try {
+    const result = await executeWebSearch({
+      input: { query: '"deep sea volcanoes"', max_results: 5 },
+      userId: 'count-recovery-user',
+      now: 95_000,
+      duckDuckGoSearch: async (query) => {
+        ddgQueries.push(query)
+        return { provider: 'duckduckgo-lite', results: query.startsWith('"')
+          ? [{ title: 'Deep sea volcanoes one', url: 'https://example.org/1', snippet: 'deep sea volcanoes' }]
+          : [
+              { title: 'Deep sea volcanoes one', url: 'https://example.org/1?utm_source=x', snippet: 'deep sea volcanoes' },
+              { title: 'Deep sea volcanoes two', url: 'https://example.org/2', snippet: 'deep sea volcanoes' },
+              { title: 'Deep sea volcanoes three', url: 'https://example.org/3', snippet: 'deep sea volcanoes' },
+            ] }
+      },
+      alternateSearch: async (query, options) => {
+        assert.equal(options.minResults, 5)
+        return { provider: 'bing+duckduckgo-lite', results: [
+          { title: 'Deep sea volcanoes three', url: 'https://www.example.org/3/', snippet: 'deep sea volcanoes' },
+          { title: 'Deep sea volcanoes four', url: 'https://example.org/4', snippet: 'deep sea volcanoes' },
+          { title: 'Deep sea volcanoes five', url: 'https://example.org/5', snippet: 'deep sea volcanoes' },
+        ] }
+      },
+    })
+    assert.deepEqual(ddgQueries, ['"deep sea volcanoes"', 'deep sea volcanoes'])
+    assert.equal(result.results.length, 5)
+    assert.equal(result.partial, false)
+    assert.equal(result.requestedCount, 5)
+    assert.deepEqual(result.results.map((r) => r.title), ['Deep sea volcanoes one', 'Deep sea volcanoes two', 'Deep sea volcanoes three', 'Deep sea volcanoes four', 'Deep sea volcanoes five'])
+  } finally {
+    if (previousKey === undefined) delete process.env.TAVILY_API_KEY
+    else process.env.TAVILY_API_KEY = previousKey
+  }
+})
+
+test('explicit count still short renders honest partial, no invented fill', async () => {
+  const previousKey = process.env.TAVILY_API_KEY
+  delete process.env.TAVILY_API_KEY
+  try {
+    const result = await executeWebSearch({
+      input: { query: '"obscure quoted topic"', max_results: 5 },
+      userId: 'count-partial-user',
+      now: 96_000,
+      duckDuckGoSearch: async () => ({ provider: 'duckduckgo-lite',
+        results: [{ title: 'Obscure quoted topic only', url: 'https://example.org/only', snippet: 'obscure quoted topic' }] }),
+      alternateSearch: async () => ({ provider: 'bing',
+        results: [{ title: 'Obscure quoted topic only', url: 'https://example.org/only', snippet: 'obscure quoted topic' }] }),
+    })
+    assert.equal(result.results.length, 1)
+    assert.equal(result.partial, true)
+    assert.match(renderWebSearchResults(result), /Only 1 of the 5 requested/)
+    assert.match(renderWebSearchResults(result), /no results were invented/)
+  } finally {
+    if (previousKey === undefined) delete process.env.TAVILY_API_KEY
+    else process.env.TAVILY_API_KEY = previousKey
+  }
+})
+
+test('exact titles first five URLs preserves full phrase and renders URLs as text', async () => {
+  assert.deepEqual(parseWebSearchRequest('Search web for deep sea volcanoes list exact titles first five URLs'), {
+    query: 'deep sea volcanoes', clarificationQuestion: null, maxResults: 5, includeUrls: true, exactTitles: true,
+  })
+  const result = await executeWebSearch({
+    input: { query: 'deep sea volcanoes', max_results: 5 }, userId: 'relevance-user', now: 97_000,
+    duckDuckGoSearch: async () => ({ provider: 'duckduckgo', results: [
+      { title: 'DeepL Translator', url: 'https://www.deepl.com/translator', snippet: 'Translate text' },
+      { title: 'Deep sea fishing', url: 'https://example.org/fishing', snippet: 'Deep sea trips' },
+      { title: 'Deep-sea volcanoes | NOAA', url: 'https://oceanexplorer.noaa.gov/deep-sea-volcanoes', snippet: 'Underwater volcanoes' },
+      { title: 'Submarine volcano', url: 'https://en.wikipedia.org/wiki/Submarine_volcano', snippet: 'A volcano on the ocean floor' },
+    ] }),
+    alternateSearch: async () => ({ provider: 'bing', results: [
+      { title: 'Underwater volcanoes explained', url: 'https://example.org/underwater-volcanoes', snippet: 'Deep sea volcanoes and vents' },
+      { title: 'Volcanoes beneath the sea', url: 'https://example.org/beneath-sea', snippet: 'Deep ocean volcanoes' },
+      { title: 'Ocean volcanoes', url: 'https://example.org/ocean-volcanoes', snippet: 'Deep sea volcanic systems' },
+    ] }),
+  })
+  assert.equal(result.results.length, 5)
+  assert.doesNotMatch(result.results.map((r) => r.title).join(' '), /DeepL|fishing/)
+  const rendered = renderWebSearchResults(result, { includeUrls: true, exactTitles: true })
+  assert.match(rendered, /^1\. Deep-sea volcanoes \| NOAA — https:\/\/oceanexplorer\.noaa\.gov/m)
+  assert.doesNotMatch(rendered, /\]\(https:/); assert.doesNotMatch(rendered, /Underwater volcanoes\n|A volcano on the ocean floor/); assert.match(renderWebSearchResults(result, { includeUrls: true, includeSnippets: true }), /Underwater volcanoes/)
 })
