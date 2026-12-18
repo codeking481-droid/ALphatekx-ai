@@ -47,6 +47,7 @@ export const CANONICAL_FIELDS = [
   ['verdict', 'Cheaper verdict', /\bwhich is cheaper\b|\bcheaper\b[^.;]{0,40}\bby how much\b/i],
   ['date', 'Date shown', /\bdate shown\b|\bdate on the page\b|\bwhat date\b/i],
   ['url', 'URL', /\b(?:exact\s+)?(?:repository\s+|listing\s+|article\s+|page\s+|mdn\s+)?url\b|\burls?\b/i],
+  ['first_sentence', 'Opening sentence', /\b(?:opening|first|lead)\s+sentence\b|\bquote the (?:opening|first)\b/i],
   ['subscriber_count', 'Subscriber count', /\bsubscriber count\b|\bhow many subscribers\b/i],
   ['video_titles', 'Video titles', /\b(?:first\s+\w+\s+)?(?:video\s+)?titles?\b/i],
 ]
@@ -176,6 +177,7 @@ function fieldCovered(field, base) {
     case 'summary': return /summary:\s*\S/i.test(text)
     case 'usability': return /page usable:|no usability issues|usability issues/i.test(text)
     case 'action': return /action taken:|dismissed|clicked|scrolled/i.test(text)
+    case 'first_sentence': return /from the article|first sentence|opening sentence/i.test(text) && text.length > 80
     case 'subscriber_count': return /subscriber count:\s*[\d]/i.test(text)
     case 'video_titles': return /visible videos:|youtube results|most viewed video/i.test(text)
     default: {

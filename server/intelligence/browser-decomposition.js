@@ -101,7 +101,8 @@ const INSTRUCTION_TOKENS = new Set([
   'repository', 'repo', 'channel', 'video', 'videos', 'story', 'headline',
   'headlines', 'section', 'article', 'product', 'item', 'items', 'genuine',
   'same', 'different', 'two', 'both', 'each', 'every', 'any', 'all', 'what',
-  'which', 'how', 'many', 'much', 'when', 'where', 'who', 'why', 'do', 'not',
+  'which', 'whichever', 'whatever', 'whomever', 'wherever', 'whenever',
+  'how', 'many', 'much', 'when', 'where', 'who', 'why', 'do', 'not',
   'dont', 'never', 'no', 'and', 'or', 'for', 'on', 'in', 'at', 'to', 'of',
   'with', 'from', 'then', 'after', 'before', 'now', 'also', 'too', 'again',
   'scroll', 'click', 'dismiss', 'close', 'banner', 'popup', 'price', 'prices',
@@ -172,6 +173,7 @@ const FIELD_LABELS = new Map([
   ['usability', 'usability'], ['summary', 'summary'], ['date shown', 'date'],
   ['syntax', 'syntax'], ['return value', 'return_value'],
   ['example', 'example'], ['cheaper verdict', 'verdict'],
+  ['opening sentence', 'first_sentence'], ['first sentence', 'first_sentence'],
 ])
 
 function normalizeFields(rawFields, message) {
@@ -179,9 +181,16 @@ function normalizeFields(rawFields, message) {
   const add = (key, label) => {
     if (key && !fields.some((field) => field.key === key)) fields.push({ key, label })
   }
+  const SYNONYMS = { stars: 'star', forks: 'fork', licence: 'license', license: 'licence', subscribers: 'subscriber' }
   for (const raw of Array.isArray(rawFields) ? rawFields.slice(0, 16) : []) {
     const label = clean(raw, 80)
     if (!label || isInstructionOnlyQuery(label) && label.length < 4) continue
+    // Model-proposed fields must be grounded in the user's words:
+    // a Wikipedia ask must not gain a "first repository" field.
+    const labelTokens = normTokens(label).filter((t) => t.length > 2)
+    const grounded = labelTokens.length > 0 && labelTokens.every((t) =>
+      isGroundedInMessage(t, message) || (SYNONYMS[t] && isGroundedInMessage(SYNONYMS[t], message)))
+    if (!grounded) continue
     const key = FIELD_LABELS.get(label.toLowerCase()) ||
       requestedReportFields(label)[0]?.key ||
       `field:${label.toLowerCase()}`
