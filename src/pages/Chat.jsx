@@ -21,6 +21,7 @@ import { shouldClearBrowserProgress, terminalJobResponse } from "@/lib/job-resul
 import { shouldShowBizComputerMonitor } from "@/components/chat/biz-computer-monitor-state.js";
 
 const PENDING_JOB_KEY = "biz-pending-job-v1";
+const COMPUTER_MODE_KEY = "biz-computer-mode-v1";
 
 function savePendingJob(pending) {
   try {
@@ -87,7 +88,13 @@ export default function Chat() {
   const [jobSteps, setJobSteps] = useState([]);
   const [bizBrowserProgress, setBizBrowserProgress] = useState(null);
   const [coderBuildProgress, setCoderBuildProgress] = useState(null);
-  const [computerMode, setComputerMode] = useState(/** @type {"laptop" | "biz"} */ ("laptop"));
+  const [computerMode, setComputerModeState] = useState(() => {
+    try { return /** @type {"laptop" | "biz"} */ (localStorage.getItem(COMPUTER_MODE_KEY) === "biz" ? "biz" : "laptop"); } catch { return "laptop"; }
+  });
+  const setComputerMode = useCallback((mode) => {
+    setComputerModeState(mode);
+    try { localStorage.setItem(COMPUTER_MODE_KEY, mode); } catch {}
+  }, []);
   const [, setBuddyJobStage] = useState("");
   const [, setBuddyDone] = useState(false);
   const [showAds, setShowAds] = useState(false);
@@ -305,9 +312,23 @@ export default function Chat() {
 
   useEffect(() => {
     if (!conversationId) {
+      // New chat truly clears: a cancelled/finished job from the old
+      // chat must not resurrect here, and its poll must not write into
+      // the fresh chat. Biz Computer mode is preserved (persisted).
       loadedIdRef.current = null;
+      activePollRef.current?.abort();
+      activePollRef.current = null;
+      resumedJobRef.current = null;
       setMessages([]);
+      setValue("");
       setLoading(false);
+      setSending(false);
+      setActiveJobId(null);
+      setJobProgress("");
+      setJobSteps([]);
+      setBizBrowserProgress(null);
+      setCoderBuildProgress(null);
+      setFailedSend(null);
       setError("");
       return;
     }
@@ -517,6 +538,7 @@ export default function Chat() {
     setJobProgress("Stopping…");
     try {
       const job = await api.jobs.cancel(activeJobId);
+      savePendingJob(null);
       setJobProgress(job.message || job.progress?.message || "Stopping…");
     } catch (requestError) {
       setError(requestError.message || "The task couldn't be cancelled.");
@@ -670,8 +692,7 @@ export default function Chat() {
       if (!pending) {
         try {
           const { items = [] } = await api.jobs.active();
-          const active = items.find((job) =>
-            !conversationId || !job.conversation_id || job.conversation_id === conversationId);
+          const active = items.find((job) => (job.conversation_id || null) === (conversationId || null));
           if (active) {
             pending = {
               jobId: active.id,
@@ -682,7 +703,7 @@ export default function Chat() {
         } catch {}
       }
       if (!alive || !pending || resumedJobRef.current === pending.jobId) return;
-      if (pending.conversationId && conversationId && pending.conversationId !== conversationId) return;
+      if ((pending.conversationId || null) !== (conversationId || null)) return;
       resumedJobRef.current = pending.jobId;
       const assistantId = `assistant-resumed-${pending.jobId}`;
       setMessages((previous) => {
@@ -757,6 +778,7 @@ export default function Chat() {
           client_message_id: globalThis.crypto?.randomUUID
             ? globalThis.crypto.randomUUID()
             : `voice-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`,
+          computer_mode: computerMode,
           timezone: userTimezone(),
           attachments: [],
         }, {
@@ -790,7 +812,7 @@ export default function Chat() {
         setSending(false);
       }
     },
-    [applyJobResult, conversationId, navigate, selectedProjectId]
+    [applyJobResult, computerMode, conversationId, navigate, selectedProjectId]
   );
 
   const handleRetryMessage = useCallback((assistantMessageId) => {

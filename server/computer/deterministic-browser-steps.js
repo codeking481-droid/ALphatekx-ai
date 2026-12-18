@@ -9,6 +9,7 @@
 import { splitInstructionClause } from './query-clause.js'
 import { requestedReportFields, requestedCountBefore } from './browser-report.js'
 import { broadenWebSearchQueries, mergeWebSearchResults, parseWebSearchOutputRequest } from './web-search-recovery.js'
+import { canonicalSiteTopic } from './site-resolution.js'
 import { abortableDelay, isCancellationError, raceCancellation, throwIfStopped, waitWhileTakeover } from './cancellation.js'
 
 const clean = (v) => String(v || '').replace(/\s+/g, ' ').trim()
@@ -26,7 +27,7 @@ export function stripInstructionClauses(value) {
 // evidence-completion loop. Search-topic steps keep their proven
 // roads unless the goal is explicitly banner+section navigation.
 export function parseNavigationStep(step) {
-  const topic = clean(step?.topic).toLowerCase()
+  const topic = canonicalSiteTopic(step?.topic)
   const goal = clean(step?.goal)
   if (!goal) return null
   const actions = []
@@ -155,7 +156,7 @@ function webSearchTerm(goal, stepUrl) {
 export function parseDeterministicStep(step) {
   const navigation = parseNavigationStep(step)
   if (navigation) return navigation
-  const topic = clean(step?.topic).toLowerCase()
+  const topic = canonicalSiteTopic(step?.topic)
   const goal = clean(step?.goal)
   const urlEngine = webEngineFromUrl(step?.url)
   const goalEngine = /\b(?:duckduckgo|ddg)\s+lite\b/i.test(goal) ? 'duckduckgo-lite'
@@ -265,7 +266,16 @@ export function webSearchRecoveryRoads(plan) {
 }
 
 // One evaluate callback, switched by kind, so unit tests can fake it.
+const extractGateContext = new WeakMap()
+export function setExtractGateContext(page, context) {
+  if (page && context) extractGateContext.set(page, context)
+}
 async function extract(page, kind, arg = {}) {
+  const gate = extractGateContext.get(page)
+  if (gate?.control) {
+    await waitWhileTakeover({ page, control: gate.control, signal: gate.signal, onProgress: gate.onProgress })
+    throwIfStopped(gate.signal, gate.control)
+  }
   return page.evaluate(({ kind: k, arg: a }) => {
     const text = (el) => (el?.innerText || el?.textContent || '').replace(/\s+/g, ' ').trim()
     const links = [...document.querySelectorAll('a[href]')].map((el) => {
@@ -513,6 +523,7 @@ async function extract(page, kind, arg = {}) {
     }
     if (k === 'clickLink') {
       const wanted = String(a.label || '').trim().toLowerCase()
+      const wantedHref = String(a.href || '').trim()
       const visible = (el) => {
         const r = el.getBoundingClientRect()
         const style = getComputedStyle(el)
@@ -527,6 +538,7 @@ async function extract(page, kind, arg = {}) {
         let value = label === wanted ? 100
           : (label.startsWith(`${wanted} `) || label.endsWith(` ${wanted}`)) && label.length <= wanted.length + 12 ? 40
           : label.includes(wanted) && label.length <= wanted.length + 20 ? 10 : 0
+        if (wantedHref && el.href === wantedHref) value += 1000
         if (!value) return 0
         if (el.closest('header, nav, [role="navigation"]')) value += 25
         if (el.tagName === 'A' && el.href) {
@@ -1392,11 +1404,14 @@ async function runNavigationStep({ plan, session, onProgress, signal = null, con
     steps.push(message)
     await onProgress({ message, current_action: message, steps: [...steps], ...extra })
   }
-  const wait = async (ms = 900) => { await abortableDelay(ms, signal, control) }
+  setExtractGateContext(session.page, { control, signal, onProgress })
+  const wait = async (ms = 900) => { await abortableDelay(ms, signal, control); await waitWhileTakeover({ page: session.page, control, signal, onProgress }) }
   await waitWhileTakeover({ page: session.page, control, signal, onProgress })
   if (plan.url && session.navigate) {
     await progress(`Opening ${plan.topic} live`, { current_url: plan.url })
+    await waitWhileTakeover({ page: session.page, control, signal, onProgress })
     await session.navigate(plan.url)
+    await waitWhileTakeover({ page: session.page, control, signal, onProgress })
   }
   // Evidence-completion loop: every ordered action must verify
   // against the page; unfinished actions retry (banner again after
@@ -1500,13 +1515,13 @@ async function runNavigationStep({ plan, session, onProgress, signal = null, con
         if (!capturedHeadlines.length) capturedHeadlines = headlineCandidates(before)
         if (!capturedHeadlineLinks.length) capturedHeadlineLinks = headlineLinksFromObservation(before, 10)
         sectionObservation = sectionObservation || before
-        const candidates = pickStoryLinks([...(before.links || []), ...(before.headlineLinks || []), ...capturedHeadlineLinks], before.url).slice(0, 3)
+        const candidates = pickStoryLinks([...(before.headlineLinks || []), ...capturedHeadlineLinks, ...(before.links || [])], before.url).slice(0, 3)
         if (!candidates.length) {
           action.evidence = 'no top story link could be verified on the section page'
         }
         for (const storyLink of candidates) {
           if (action.done) break
-          const clicked = await extract(session.page, 'clickLink', { label: clean(storyLink.text) }).catch(() => ({}))
+          const clicked = await extract(session.page, 'clickLink', { label: clean(storyLink.text), href: clean(storyLink.href) }).catch(() => ({}))
           await wait(1600)
           let page = await extract(session.page, 'reportPage').catch(() => ({}))
           if ((!page.url || norm(page.url) === norm(before.url)) && storyLink.href && session.navigate) {
@@ -1520,7 +1535,18 @@ async function runNavigationStep({ plan, session, onProgress, signal = null, con
           let pathDepth = 0
           try { pathDepth = new URL(page.url).pathname.split('/').filter(Boolean).length } catch {}
           const summary = oneSentence(page.summary || page.metaDescription || page.paragraphs?.[0] || '')
-          if (page.url && norm(page.url) !== norm(before.url) && pathDepth >= 2 && clean(page.text).length > 200) {
+          const identityOk = (() => {
+            try {
+              const want = new URL(storyLink.href, before.url)
+              const got = new URL(page.url)
+              if (want.origin === got.origin && want.pathname.replace(/\/+$/, '') === got.pathname.replace(/\/+$/, '')) return true
+            } catch {}
+            const wantTokens = new Set(norm(storyLink.text).split(/[^a-z0-9]+/).filter((t) => t.length > 3))
+            const gotTokens = new Set(norm(`${page.h1 || ''} ${page.title || ''}`).split(/[^a-z0-9]+/).filter(Boolean))
+            const hits = [...wantTokens].filter((t) => gotTokens.has(t)).length
+            return wantTokens.size > 0 && hits / wantTokens.size >= 0.6
+          })()
+          if (identityOk && page.url && norm(page.url) !== norm(before.url) && pathDepth >= 2 && clean(page.text).length > 200) {
             action.done = true
             storyObservation = { ...page, summary, storyText: clean(storyLink.text) }
             action.evidence = `opened "${clean(storyLink.text)}" — final page "${page.title}" (${page.url})`
@@ -1591,7 +1617,10 @@ async function runNavigationStep({ plan, session, onProgress, signal = null, con
   const storyUrl = clean(storyObservation?.url || '')
   const storySummary = oneSentence(storyObservation?.summary || '')
   const fields = plan.fields || []
-  const wants = (key) => fields.some((f) => f.key === key)
+  const wants = (key) => fields.some((f) => f.key === key ||
+    (key === 'usability' && /usab/i.test(f.label || '')) ||
+    (key === 'story' && /\b(?:top|first|main|latest|lead)\s+(?:story|headline|article)/i.test(f.label || '')) ||
+    (key === 'banner' && /banner|popup|consent/i.test(f.label || '')))
   const lines = []
   const missing = []
   if (wants('banner') || state.some((a) => a.kind === 'banner')) {
@@ -1698,6 +1727,7 @@ export async function runDeterministicStep({ step, session, onProgress = async (
   if (!plan || !session?.page || !session?.navigate) return null
   session.__bizSignal = signal
   session.__bizControl = control
+  setExtractGateContext(session.page, { control, signal, onProgress })
   if (plan.navigation) return runNavigationStep({ plan, session, onProgress, signal, control })
   const started = Date.now()
   const steps = []

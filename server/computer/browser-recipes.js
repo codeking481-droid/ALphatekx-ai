@@ -33,7 +33,7 @@ import {
   verifyStep,
 } from './agent-loop.js'
 import { log } from '../observability/logger.js'
-import { abortableDelay, combineCancellation, isCancellationError, throwIfStopped } from './cancellation.js'
+import { abortableDelay, combineCancellation, isCancellationError, throwIfStopped, waitWhileTakeover } from './cancellation.js'
 
 const RECIPE_ACTIONS = new Set(['click', 'type', 'select', 'press', 'scroll', 'navigate', 'wait'])
 const SENSITIVE_LABEL = /\b(password|passcode|otp|one[- ]time (?:code|password)|card number|cvv|cvc|secret|api[- ]?key|access token|ssn|social security|bank account|routing number)\b/i
@@ -340,6 +340,7 @@ export async function replayRecipe({
     steps.push(description)
     await emit(description, { current_action: description })
     try {
+      await waitWhileTakeover({ page, control, signal, onProgress: emit, showCursor })
       throwIfStopped(signal, control)
       await executeAction(page, action, element, { showCursor, navigate, cursorDelayMs, typeDelayMs, signal: combineCancellation(signal, control), control })
     } catch (error) {

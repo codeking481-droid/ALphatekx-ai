@@ -120,7 +120,35 @@ export async function executeTakeoverInput(page, item, showCursor = async () => 
     await showCursor(page, x, y).catch(() => {})
     await page.mouse.click(x, y)
   } else if (item.kind === 'type') {
-    await page.keyboard.type(item.text, { delay: 10 })
+    // Typing must visibly land in a field. A takeover click may have
+    // focused a non-editable element (or no click happened yet), in
+    // which case raw keyboard.type goes nowhere the owner can see.
+    // Focus the current editable, else the best visible search/text
+    // field, then type at a visible pace.
+    await page.evaluate?.(() => {
+      const visible = (el) => {
+        const r = el.getBoundingClientRect(); const st = getComputedStyle(el)
+        return r.width > 0 && r.height > 0 && st.visibility !== 'hidden' && st.display !== 'none' && !el.disabled && !el.readOnly
+      }
+      const editable = (el) => Boolean(el && visible(el) && (
+        el.isContentEditable || el.tagName === 'TEXTAREA' ||
+        (el.tagName === 'INPUT' && /^(?:text|search|email|url|tel|number|password|)$/i.test(el.type || 'text'))))
+      if (editable(document.activeElement)) return true
+      const candidates = [...document.querySelectorAll('input, textarea, [contenteditable="true"]')]
+        .filter(editable)
+        .sort((a, b) => {
+          const score = (el) => (/search|query|q\b/i.test(`${el.type} ${el.name} ${el.id} ${el.placeholder} ${el.getAttribute('aria-label') || ''}`) ? 2 : 0) +
+            (el.getBoundingClientRect().top < window.innerHeight ? 1 : 0)
+          return score(b) - score(a)
+        })
+      const target = candidates[0]
+      if (!target) return false
+      target.scrollIntoView({ block: 'center' })
+      target.focus()
+      try { target.setSelectionRange?.(target.value?.length || 0, target.value?.length || 0) } catch {}
+      return document.activeElement === target
+    }).catch(() => false)
+    await page.keyboard.type(item.text, { delay: 35 })
   } else if (item.kind === 'key') {
     await page.keyboard.press(item.key)
   } else if (item.kind === 'scroll') {

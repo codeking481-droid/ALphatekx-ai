@@ -19,7 +19,11 @@ export const KNOWN_SITES = new Map(Object.entries({
   amazon: 'https://www.amazon.com/',
   ebay: 'https://www.ebay.com/',
   jumia: 'https://www.jumia.com.ng/',
+  'jumia nigeria': 'https://www.jumia.com.ng/',
+  'jumia ng': 'https://www.jumia.com.ng/',
   konga: 'https://www.konga.com/',
+  'konga nigeria': 'https://www.konga.com/',
+  'konga ng': 'https://www.konga.com/',
   twitter: 'https://x.com/',
   x: 'https://x.com/',
   instagram: 'https://www.instagram.com/',
@@ -228,4 +232,24 @@ export function pageMatchesSiteName(topic, { title = '', url = '', text = '' } =
 
 function cleanLength(value) {
   return String(value || '').replace(/\s+/g, ' ').trim().length
+}
+
+const COUNTRY_SUFFIXES = new Set(['nigeria', 'ng', 'ghana', 'kenya', 'uk', 'usa', 'us'])
+/** Canonical topic for a named site: country/edition aliases collapse
+ * to the shop/site identity every lane keys on ("Jumia Nigeria" is
+ * the jumia price topic, never an unknown site). */
+export function canonicalSiteTopic(value) {
+  const name = normalizeSiteName(value).replace(/^the\s+/, '')
+  if (!name) return ''
+  if (KNOWN_SITES.has(name) && !name.includes(' ')) return name
+  const words = name.split(' ')
+  for (let length = words.length - 1; length >= 1; length -= 1) {
+    const prefix = words.slice(0, length).join(' ')
+    const suffix = words.slice(length)
+    if ((KNOWN_SITES.has(prefix) || KNOWN_SITES.has(`the ${prefix}`)) &&
+        suffix.every((word) => COUNTRY_SUFFIXES.has(word) || EDITION_SUFFIXES.has(word))) {
+      return prefix
+    }
+  }
+  return name
 }

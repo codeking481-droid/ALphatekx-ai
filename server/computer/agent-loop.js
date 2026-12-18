@@ -33,6 +33,7 @@ import {
   raceCancellation,
   throwIfStopped,
   userStoppedError,
+  executeTakeoverInput as executeSharedTakeoverInput,
 } from './cancellation.js'
 
 export { detectPageInjection }
@@ -683,16 +684,25 @@ export async function runAgentLoop({
     if (Date.now() - startedAt > deadlineMs) {
       return finish('deadline', `Biz Computer reached its ${Math.round(deadlineMs / 1000)}s task budget before finishing. Progress so far is listed; nothing was faked as done.`)
     }
-    // Takeover: agent pauses; owner input executes; explicit hand-back resumes.
-    while (control.mode === 'takeover' && !interrupted()) {
-      await emit('You have control. Biz is paused — hand back when ready.', { agent_state: 'takeover' })
+    // Takeover gate: EVERY queued agent action re-checks control.
+    // If takeover began while observing/planning/approving, the queued
+    // action is discarded and the loop re-observes after hand-back —
+    // Biz never clicks/types/navigates behind the owner's control.
+    const gateTakeover = async () => {
+      let tookOver = false
       while (control.mode === 'takeover' && !interrupted()) {
-        const item = control.takeoverQueue.shift()
-        if (item) await executeTakeoverInput(page, item, showCursor)
-        else await sleep(150, combinedSignal).catch(() => {})
+        tookOver = true
+        await emit('You have control. Biz is paused — hand back when ready.', { agent_state: 'takeover' })
+        while (control.mode === 'takeover' && !interrupted()) {
+          const item = control.takeoverQueue.shift()
+          if (item) await executeTakeoverInput(page, item, showCursor)
+          else await sleep(120, combinedSignal).catch(() => {})
+        }
+        if (!interrupted()) await emit('Biz has control again and is continuing.')
       }
-      if (!interrupted()) await emit('Biz has control again and is continuing.')
+      return tookOver
     }
+    if (await gateTakeover()) { step -= 1; continue }
     if (interrupted()) return finish('stopped', 'Stopped by the owner. No further action was taken.')
 
     const redirect = control.consumeRedirect()
@@ -705,6 +715,7 @@ export async function runAgentLoop({
 
     const observation = await waitForObservation(page, { timeoutMs: contentWaitMs, signal: combinedSignal }).catch((error) => { if (interrupted()) return null; throw error })
     if (!observation) return finish('stopped', 'Stopped by the owner. No further action was taken.')
+    if (await gateTakeover()) { step -= 1; continue }
     if (!initialUrl) initialUrl = observation.url || ''
     // EX-14: flag embedded page instructions, never follow them.
     const injection = detectPageInjection(observation.text)
@@ -782,6 +793,7 @@ export async function runAgentLoop({
       steps.push('AI planner unavailable — deterministic browser planner took over')
     }
     if (interrupted()) return finish('stopped', 'Stopped by the owner. No further action was taken.')
+    if (await gateTakeover()) { step -= 1; continue }
     if (!action) {
       action = planDeterministicAction({ goal: currentGoal, observation, history })
       if (action) steps.push('AI planner returned no valid action — deterministic browser planner took over')
@@ -879,6 +891,7 @@ export async function runAgentLoop({
     if (['type', 'select'].includes(action.action) && element && !element.sensitive) {
       formValues[element.name || `field-${action.index}`] = String(action.text ?? '')
     }
+    if (await gateTakeover()) { step -= 1; continue }
     const before = observation
     const description = describeAction(action, element)
     steps.push(description)
@@ -1064,31 +1077,8 @@ export async function executeAction(page, action, element, { showCursor, navigat
 }
 
 export async function executeTakeoverInput(page, item, showCursor) {
-  const viewport = typeof page.viewportSize === 'function' ? page.viewportSize() : null
-  const width = viewport?.width || 800
-  const height = viewport?.height || 600
   try {
-    if (item.kind === 'click') {
-      const x = Math.round(item.x * width)
-      const y = Math.round(item.y * height)
-      await showCursor(page, x, y).catch(() => {})
-      await page.mouse.click(x, y)
-    } else if (item.kind === 'type') {
-      await page.keyboard.type(item.text, { delay: 10 })
-    } else if (item.kind === 'key') {
-      await page.keyboard.press(item.key)
-    } else if (item.kind === 'scroll') {
-      await page.mouse.move(Math.round((item.x ?? 0.5) * width), Math.round((item.y ?? 0.5) * height)).catch(() => {})
-      await page.mouse.wheel(item.dx || 0, item.dy || 0)
-    } else if (item.kind === 'drag') {
-      const fx = Math.round(item.fromX * width); const fy = Math.round(item.fromY * height)
-      const tx = Math.round(item.toX * width); const ty = Math.round(item.toY * height)
-      await showCursor(page, fx, fy).catch(() => {})
-      await page.mouse.move(fx, fy)
-      await page.mouse.down()
-      await page.mouse.move(tx, ty, { steps: 12 })
-      await page.mouse.up()
-    }
+    await executeSharedTakeoverInput(page, item, showCursor)
   } catch (error) {
     log('warn', 'computer.agent_loop.takeover_input_failed', { error: error.message })
   }

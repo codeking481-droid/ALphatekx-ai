@@ -6,6 +6,8 @@ import {
   raceCancellation,
   throwIfStopped,
   userStoppedError,
+  executeTakeoverInput,
+  waitWhileTakeover,
 } from './cancellation.js'
 import { createAgentControl, executeAction } from './agent-loop.js'
 import { runDeterministicStep } from './deterministic-browser-steps.js'
@@ -108,4 +110,35 @@ test('executeAction checks stop before clicking/typing', async () => {
     /Stopped by the user/,
   )
   assert.equal(clicks, 0)
+})
+
+test('takeover typing focuses an editable field before typing visibly', async () => {
+  const calls = []
+  const page = {
+    evaluate: async () => { calls.push('focus-editable'); return true },
+    keyboard: { type: async (text, opts) => calls.push(['type', text, opts.delay]) },
+  }
+  await executeTakeoverInput(page, { kind: 'type', text: 'hello' })
+  assert.deepEqual(calls, ['focus-editable', ['type', 'hello', 35]])
+})
+
+test('deterministic queued extracts pause during takeover until handback', async () => {
+  const control = createAgentControl()
+  let evaluates = 0
+  const session = {
+    page: { evaluate: async () => { evaluates += 1; return { title: 'x', url: 'https://example.com', links: [], text: 'x'.repeat(300) } } },
+    navigate: async () => { control.handle({ action: 'takeover' }); return {} },
+    screenshot: async () => Buffer.from('x'),
+  }
+  const run = runDeterministicStep({
+    step: { topic: 'jumia nigeria', goal: 'search for AirPods Pro, report price' },
+    session, control, signal: combineCancellation(null, control),
+  })
+  await new Promise((resolve) => setTimeout(resolve, 250))
+  const during = evaluates
+  await new Promise((resolve) => setTimeout(resolve, 250))
+  assert.equal(evaluates, during, 'no queued deterministic extract ran during takeover')
+  control.handle({ action: 'handback' })
+  setTimeout(() => control.handle({ action: 'stop' }), 50)
+  await run.catch(() => null)
 })

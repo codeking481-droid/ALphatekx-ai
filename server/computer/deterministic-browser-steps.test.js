@@ -734,3 +734,12 @@ test('price cards choose genuine Apple listing over cheaper Calus lookalike', as
   assert.match(result.answer, /₦300,000/)
   assert.doesNotMatch(result.answer, /Calus|₦18,000|Case Cover/)
 })
+
+test('Jumia Nigeria and Konga Nigeria resolve to known shop topics', () => {
+  const jumia = parseDeterministicStep({ topic: 'Jumia Nigeria', goal: 'search for AirPods Pro, report price' })
+  const konga = parseDeterministicStep({ topic: 'Konga Nigeria', goal: 'search for AirPods Pro, report price' })
+  assert.equal(jumia.topic, 'jumia')
+  assert.equal(konga.topic, 'konga')
+  assert.match(deterministicSearchUrl(jumia), /jumia\.com\.ng\/catalog/)
+  assert.match(deterministicSearchUrl(konga), /konga\.com\/search/)
+})

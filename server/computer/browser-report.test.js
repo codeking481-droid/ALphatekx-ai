@@ -108,3 +108,12 @@ test('owner variants: first repository + evidence contract, usability issues', (
   const guardian = requestedReportFields('Report the banner action you took, the headlines you saw, any usability issues, and the final URL').map((f) => f.key)
   assert.ok(guardian.includes('usability') && guardian.includes('final_page'))
 })
+
+test('Guardian usability/story evidence is never contradicted', () => {
+  const report = completeBrowserReport({
+    goal: 'open Guardian World, open first story, report whether the page was usable and first story headline',
+    answer: 'Top story opened: opened "Egypt leaders agree a new Gaza police force plan" — final page "Egypt leaders" (https://www.theguardian.com/world/2026/dec/18/egypt).\nPage usable: yes — no banner blocked the final screenshot.',
+    observation: { title: 'Egypt leaders', url: 'https://www.theguardian.com/world/2026/dec/18/egypt', text: 'x'.repeat(400), headings: ['Egypt leaders agree a new Gaza police force plan'], links: [{ text: 'World' }], bannerPresent: false },
+  })
+  assert.doesNotMatch(report, /not shown \/ not verified|not fully/)
+})

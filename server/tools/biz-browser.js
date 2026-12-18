@@ -29,7 +29,7 @@ import { log } from '../observability/logger.js'
 import { bizComputer } from '../biz-computer.js'
 import { getFreeEvidence } from '../computer/biz-browser.js'
 import { resolveKnownSiteUrl } from '../computer/site-resolution.js'
-import { combineCancellation, isCancellationError, raceCancellation, throwIfStopped } from '../computer/cancellation.js'
+import { combineCancellation, isCancellationError, raceCancellation, throwIfStopped, waitWhileTakeover } from '../computer/cancellation.js'
 
 const desktopToolMode = (options) => options.useDesktopDaemon ??
   (!options.launchBrowser && !options.createFramePublisher && !options.fallbackSearch)
@@ -497,6 +497,14 @@ async function executeAgentTask({ input, userId, database, signal, onProgress, j
   // ONE cancellation token: durable job Stop + live-view Stop.
   const combinedSignal = combineCancellation(signal, control)
   throwIfStopped(combinedSignal, control)
+  const gateTakeover = async (session) => {
+    if (!session?.page) return
+    await waitWhileTakeover({
+      page: session.page, control, signal: combinedSignal,
+      onProgress: (progress) => sendProgress({ stage: 'biz_browser', lane: 'browser', ...streamMeta, ...progress }),
+    })
+    throwIfStopped(combinedSignal, control)
+  }
   try {
     framePublisher = await (options.createFramePublisher || createBizBrowserFramePublisher)({
       userId,
@@ -554,6 +562,7 @@ async function executeAgentTask({ input, userId, database, signal, onProgress, j
     const stepResults = []
     let result = null
     for (let index = 0; index < taskSteps.length; index += 1) {
+      await gateTakeover(session)
       throwIfStopped(combinedSignal, control)
       const step = taskSteps[index]
       const stepUrl = step.url ? normalizeBizBrowserUrl(step.url) || step.url : startUrl
@@ -569,6 +578,7 @@ async function executeAgentTask({ input, userId, database, signal, onProgress, j
         // A shop home page can tunnel-fail/bot-wall while its search
         // road still works; never let step-entry navigation kill the
         // whole multi-step task or discard earlier verified steps.
+        await gateTakeover(session)
         await raceCancellation(() => session.navigate(stepUrl), combinedSignal, control).catch(async (error) => {
           if (isCancellationError(error, combinedSignal) || control.stopped) throw error
           await sendProgress({ stage:'biz_browser', lane:'browser', ...streamMeta, agent_state:'agent', current_url:stepUrl, current_action:`${step.topic || 'Site'} home page did not load (${error.message}); trying its search road directly`, message:`${step.topic || 'Site'} home page did not load; trying search directly.`, steps:[`Home page failed, search road next`] })
@@ -620,6 +630,7 @@ async function executeAgentTask({ input, userId, database, signal, onProgress, j
           return sendProgress({ ...streamMeta, ...progress })
         },
       })
+      await gateTakeover(session)
       throwIfStopped(combinedSignal, control)
       if (stepResult.state === 'stopped') throwIfStopped(combinedSignal, control)
       const rawStepObservation = await raceCancellation(() => extractObservation(session.page), combinedSignal, control).catch((error) => { if (isCancellationError(error, combinedSignal)) throw error; return {} })
@@ -640,6 +651,7 @@ async function executeAgentTask({ input, userId, database, signal, onProgress, j
         history: stepResult.history || [], steps: stepResult.steps || [],
         observation: stepObservation, verified: stepResult.verified === true,
       }) }
+      await gateTakeover(session)
       throwIfStopped(combinedSignal, control)
       const binding = await raceCancellation(() => bindClaimedScreenshot(session.page, stepResult.answer), combinedSignal, control)
       if (!binding.bound && stepResult.state === 'done') {
@@ -699,6 +711,7 @@ async function executeAgentTask({ input, userId, database, signal, onProgress, j
       const top = pickFallbackResult(result.fallbackResults, query)
       if (top?.url && session.navigate) {
         try {
+          await gateTakeover(session)
           const verifySnapshot = await raceCancellation(() => session.navigate(top.url), combinedSignal, control)
           openedFallbackUrl = top.url
           const verifyShot = await session.screenshot().catch(() => null)
@@ -719,6 +732,7 @@ async function executeAgentTask({ input, userId, database, signal, onProgress, j
         } catch { /* frame stays on wall; cards still delivered */ }
       }
     }
+    await gateTakeover(session)
     throwIfStopped(combinedSignal, control)
     let observation = await raceCancellation(() => extractObservation(session.page), combinedSignal, control)
     let screenshot = await session.screenshot()

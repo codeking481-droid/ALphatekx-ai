@@ -13,7 +13,7 @@
 // data through execution and reporting (goal ledger), not re-parsed
 // from prose by each road.
 
-import { KNOWN_SITES, resolveKnownSiteUrl } from '../computer/site-resolution.js'
+import { KNOWN_SITES, canonicalSiteTopic, resolveKnownSiteUrl } from '../computer/site-resolution.js'
 import { requestedReportFields } from '../computer/browser-report.js'
 import { createGoalLedger } from './goal-ledger.js'
 
@@ -142,7 +142,7 @@ function resolveSite(siteRaw, message) {
     return { topic: 'web', url: null }
   }
   const knownUrl = resolveKnownSiteUrl(site) || KNOWN_SITES.get(site)
-  if (knownUrl) return { topic: site, url: knownUrl }
+  if (knownUrl) return { topic: canonicalSiteTopic(site), url: knownUrl }
   const domain = /^(?:https:\/\/)?((?:www\.)?[a-z0-9-]+(?:\.[a-z0-9-]+)+(?:\/[^\s]*)?)$/i.exec(site)?.[1]
   if (domain) {
     return { topic: domain.split('/')[0].replace(/^www\./, ''), url: `https://${domain}` }

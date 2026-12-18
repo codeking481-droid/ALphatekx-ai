@@ -15,6 +15,24 @@ export const LIVE_VIDEO_STALE_MS = 8_000;
 export const LIVE_VIDEO_CANVAS_WIDTH = 1280;
 export const LIVE_VIDEO_CANVAS_HEIGHT = 800;
 
+// Takeover typing streams as the owner types: appended text and
+// backspaces are sent immediately so characters visibly enter the
+// page field, instead of waiting for Enter/Type.
+export function takeoverTypeDiff(previous, next) {
+  const before = String(previous || ""); const after = String(next || "");
+  if (after === before) return [];
+  if (after.startsWith(before)) return [{ action: "takeover_type", text: after.slice(before.length) }];
+  if (before.startsWith(after)) {
+    return Array.from({ length: before.length - after.length }, () => ({ action: "takeover_key", key: "Backspace" }));
+  }
+  let prefix = 0;
+  while (prefix < Math.min(before.length, after.length) && before[prefix] === after[prefix]) prefix += 1;
+  return [
+    ...Array.from({ length: before.length - prefix }, () => ({ action: "takeover_key", key: "Backspace" })),
+    ...(after.slice(prefix) ? [{ action: "takeover_type", text: after.slice(prefix) }] : []),
+  ];
+}
+
 export function fitFrameRect(canvasWidth, canvasHeight, frameWidth, frameHeight) {
   const scale = Math.min(canvasWidth / frameWidth, canvasHeight / frameHeight);
   const width = Math.round(frameWidth * scale);
@@ -624,13 +642,27 @@ export default function LiveVideo({
       h("div", { className: "flex gap-2" },
         h("input", {
           value: redirectText,
-          onChange: (event) => setRedirectText(event.target.value),
+          onChange: (event) => {
+            const next = event.target.value;
+            if (mode === "takeover") {
+              for (const item of takeoverTypeDiff(redirectText, next)) {
+                sendControl(item.action, "text" in item ? { text: item.text } : { key: item.key });
+              }
+            }
+            setRedirectText(next);
+          },
           placeholder: mode === "takeover" ? "Type into the page…" : "Redirect Biz… e.g. open the pricing page instead",
           "aria-label": mode === "takeover" ? "Type into the page" : "Redirect Biz",
           className: "min-w-0 flex-1 rounded-md border border-border bg-background px-2.5 py-1.5 text-[11px]",
           onKeyDown: (event) => {
-            if (event.key !== "Enter" || !redirectText.trim()) return;
-            sendControl(mode === "takeover" ? "takeover_type" : "redirect", { text: redirectText.trim() });
+            if (event.key !== "Enter") return;
+            if (mode === "takeover") {
+              sendControl("takeover_key", { key: "Enter" });
+              setRedirectText("");
+              return;
+            }
+            if (!redirectText.trim()) return;
+            sendControl("redirect", { text: redirectText.trim() });
             setRedirectText("");
             if (mode !== "takeover") setLocalMode("agent");
           },
@@ -658,12 +690,17 @@ export default function LiveVideo({
           type: "button",
           className: "rounded-md border border-border px-3 py-1.5 text-[11px] font-medium",
           onClick: () => {
+            if (mode === "takeover") {
+              sendControl("takeover_key", { key: "Enter" });
+              setRedirectText("");
+              return;
+            }
             if (!redirectText.trim()) return;
-            sendControl(mode === "takeover" ? "takeover_type" : "redirect", { text: redirectText.trim() });
+            sendControl("redirect", { text: redirectText.trim() });
             setRedirectText("");
             if (mode !== "takeover") setLocalMode("agent");
           },
-        }, mode === "takeover" ? "Type" : "Redirect"),
+        }, mode === "takeover" ? "Enter ⏎" : "Redirect"),
       ),
     ),
   );

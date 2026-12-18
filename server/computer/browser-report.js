@@ -21,7 +21,7 @@ export const CANONICAL_FIELDS = [
   ['action', 'Action taken', /\b(?:action(?:s)? (?:you )?took|what you did|how you recovered|recovery action)\b/i],
   ['story', 'Top story', /\b(?:top|first|main|latest|lead(?:ing)?)\s+(?:story|headline|article|news)\b/i],
   ['headlines', 'Headlines', /\b(?:\d{1,2}|one|two|three|four|five|six|seven|eight|nine|ten)\s+(?:\w+\s+)?headlines?\b|\bheadlines\b/i],
-  ['usability', 'Page usable', /\b(?:usable|usability|page (?:works|working|usable)|can (?:i|you) use)\b/i],
+  ['usability', 'Page usable', /\b(?:usable|usability|page (?:works|working|usable)|whether (?:the )?page (?:was|is) usable|can (?:i|you) use)\b/i],
   ['final_page', 'Final title/URL', /\b(?:final (?:page|title|url)|exact (?:page )?title|page title|urls? of the pages|pages you used|section url|url and (?:the )?title|title and (?:the )?url)\b/i],
   ['summary', 'One-sentence summary', /\b(?:one[- ]sentence\s+)?summary\b/i],
   ['story_url', 'Story URL', /\bstory\s+url\b/i],
@@ -148,11 +148,15 @@ function evidenceLines({ history = [], steps = [], observation = {} }) {
 // per key: a verified answer must never be contradicted.
 function fieldCovered(field, base) {
   const text = String(base || '')
+  const canonical = canonicalKeyForLabel(field.label)
+  if (canonical && canonical !== field.key) {
+    return fieldCovered({ ...field, key: canonical }, base)
+  }
   const low = norm(text)
   if (low.includes(norm(field.label))) return true
   switch (field.key) {
     case 'banner': return /edition indicator|international edition|banner\/popup|no dismissal was needed|dismissed/i.test(text)
-    case 'story': return /(?:top story|top headline|headline):\s*\S.{15,}/i.test(text) || (/top story|headline/i.test(text) && /['"“][^'"”]{20,}['"”]/i.test(text))
+    case 'story': return /(?:top story(?: opened)?|first story|top headline|headline):\s*\S.{15,}/i.test(text) || /opened "[^"]{20,}"/i.test(text) || (/top story|headline/i.test(text) && /['"“][^'"”]{20,}['"”]/i.test(text))
     case 'final_page': case 'url': case 'story_url': return /https?:\/\//i.test(text)
     case 'headlines': return (/headlines?:/i.test(text) && /^\s*1\.\s+\S/m.test(text)) || /(?:top story|top headline):\s*\S.{15,}/i.test(text)
     case 'full_name': return /repository:\s*[\w.-]+\/[\w.-]+/i.test(text) || /full name:\s*[\w.-]+\/[\w.-]+/i.test(text)
@@ -177,7 +181,7 @@ function fieldCovered(field, base) {
     case 'verdict': return /verdict:/i.test(text)
     case 'date': return /date shown:\s*\S|date:\s*\S/i.test(text)
     case 'summary': return /summary:\s*\S/i.test(text)
-    case 'usability': return /page usable:|no usability issues|usability issues/i.test(text)
+    case 'usability': return /page usable:|no usability issues|usability issues|usable: yes|no banner blocked/i.test(text)
     case 'action': return /action taken:|dismissed|clicked|scrolled/i.test(text)
     case 'first_sentence': return /from the article|first sentence|opening sentence/i.test(text) && text.length > 80
     case 'subscriber_count': return /subscriber count:\s*[\d]/i.test(text)
@@ -200,7 +204,12 @@ export function completeBrowserReport({ goal, answer, history = [], steps = [], 
       .filter((line) => /^\d+\.\s+.+/.test(line)).join('\n')
   }
   const base = String(answer || '').split('\n').map((line) => line.trim()).filter(Boolean).join('\n')
-  const fields = requestedReportFields(goal)
+  const rawFields = requestedReportFields(goal)
+  const fields = []
+  for (const field of rawFields) {
+    const key = canonicalKeyForLabel(field.label) || field.key
+    if (!fields.some((f) => f.key === key)) fields.push({ ...field, key })
+  }
   if (!fields.length) return base
   const lines = evidenceLines({ history, steps, observation })
   const corpus = norm(`${base}\n${lines.join('\n')}\n${observation.text || ''}`)
@@ -212,7 +221,7 @@ export function completeBrowserReport({ goal, answer, history = [], steps = [], 
   const bannerSeen = /cookie|consent|popup|banner/i.test(lines.join(' ')) || Boolean(dismiss)
   const wall = /sign in to confirm|are you a human|captcha|verify you are|access denied|just a moment/i
     .test(`${observation.title || ''} ${String(observation.text || '').slice(0, 2000)}`)
-  const usable = verified && !wall && clean(observation.text).length > 200 &&
+  const usable = verified && !wall && observation.bannerPresent !== true && clean(observation.text).length > 200 &&
     ((observation.headings || []).length > 0 || (observation.links || []).length > 3)
   const story = [...(observation.headings || []), ...(observation.links || []).map((l) => l.text || l.title)]
     .map(clean).filter((t) => t.length >= 25 && t.length <= 220 &&

@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
-import { mapContainClick } from './LiveVideo.js'
+import { mapContainClick, takeoverTypeDiff } from './LiveVideo.js'
 
 test('expanded takeover click maps through contain-fit bars exactly', () => {
   // Square expanded shell, 1280x800 page: bars top/bottom.
@@ -34,4 +34,10 @@ test('every Biz Browser surface can expand full screen, clean and uncropped', as
   assert.match(css, /object-fit: contain/)
   // Controls/status stay in flow below the frame when expanded.
   assert.match(css, /biz-browser-controls/)
+})
+
+test('takeover typing streams appends and backspaces immediately', () => {
+  assert.deepEqual(takeoverTypeDiff('hel', 'hell'), [{ action: 'takeover_type', text: 'l' }])
+  assert.deepEqual(takeoverTypeDiff('hell', 'hel'), [{ action: 'takeover_key', key: 'Backspace' }])
+  assert.deepEqual(takeoverTypeDiff('', 'hi'), [{ action: 'takeover_type', text: 'hi' }])
 })
