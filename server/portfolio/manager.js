@@ -20,6 +20,7 @@ import {
   createGoalLedger, ledgerSummary, mapExecutionState, resumeLedger,
 } from '../intelligence/goal-ledger.js'
 import { parseScheduleIntent } from '../intelligence/scheduling.js'
+import { reconcileExpiredApprovals } from '../jobs/expired-approvals.js'
 
 function text(value, max = 500) {
   return String(value ?? '').trim().slice(0, max)
@@ -64,7 +65,7 @@ function lastRunSummary(run) {
 }
 
 /** One automation row (+ its runs) as a control-room card + ledger. */
-export function automationCard(automation, runs = [], { projectName = null, now = new Date() } = {}) {
+export function automationCard(automation, runs = [], { projectName = null, now = new Date(), approvalsById = new Map() } = {}) {
   const sorted = [...runs].sort((a, b) =>
     new Date(b.started_at || b.created_at || 0) - new Date(a.started_at || a.created_at || 0))
   const last = lastRunSummary(sorted[0])
@@ -74,8 +75,12 @@ export function automationCard(automation, runs = [], { projectName = null, now 
   const finished = maxRuns !== null && runsDone >= maxRuns && !running
   const overdue = automation.status === 'active' && automation.next_run_at &&
     new Date(automation.next_run_at) <= now
+  const lastApproval = last?.approvalId ? approvalsById.get(last.approvalId) : null
+  const lastApprovalExpired = lastApproval?.effectiveStatus === 'expired'
   const blocker = overdue
     ? { kind: 'overdue', message: 'Due now — worker will run it or skip a stale slot and recompute the next run.', next: 'No action needed; refresh in a minute.' }
+    : lastApprovalExpired
+    ? { kind: 'approval_expired', message: 'Blocked — approval expired. Nothing ran.', next: 'Reissue the exact action or dismiss it in Approvals.', approvalId: last.approvalId }
     : automation.status === 'paused'
     ? { kind: 'paused', message: 'Paused by owner.', next: 'Resume to continue on schedule.' }
     : last?.approvalId && last.status !== 'done'
@@ -135,7 +140,7 @@ export function automationCard(automation, runs = [], { projectName = null, now 
       running: Boolean(running),
     },
     blocker,
-    approvals: last?.approvalId ? [{ id: last.approvalId, status: 'pending' }] : [],
+    approvals: last?.approvalId ? [{ id: last.approvalId, status: lastApproval?.effectiveStatus || 'pending' }] : [],
     ledger: ledgerSummary(ledger),
   }
 }
@@ -150,6 +155,8 @@ export function workflowCard(workflow, runs = [], { projectName = null, now = ne
     ? { kind: 'overdue', message: 'Due now — worker will run it or skip a stale slot and recompute the next run.', next: 'No action needed; refresh in a minute.' }
     : approvalStatus !== 'approved'
     ? { kind: 'approval', message: 'Exact graph hash not approved yet.', next: 'Review the steps and approve the exact graph.' }
+    : last?.status === 'blocked'
+      ? { kind: 'approval_expired', message: 'Blocked — approval expired. Nothing ran.', next: 'Reissue the exact action or dismiss it in Approvals.' }
     : last?.status === 'awaiting_approval'
       ? { kind: 'approval', message: 'A run step is waiting for approval.', next: 'Approve or decline in Approvals.' }
       : last?.error
@@ -217,10 +224,17 @@ export function buildPortfolio({
   const projectNames = new Map(projects.map((p) => [p.id, p.name]))
   const runsByAutomation = groupBy(automationRuns, 'automation_id')
   const runsByWorkflow = groupBy(workflowRuns, 'workflow_id')
+  const effectiveApprovalStatus = (item) => item.status === 'pending' &&
+      item.expires_at && new Date(item.expires_at) <= now ? 'expired' : item.status
+  const approvalsById = new Map(approvals.map((item) => [item.id, {
+    ...item, effectiveStatus: effectiveApprovalStatus(item),
+  }]))
+  const approvalsByAgentRun = groupBy(
+    approvals.filter((item) => item.agent_run_id), 'agent_run_id')
   const automationCards = automations
     .filter((item) => item.status !== 'deleted')
     .map((item) => automationCard(item, runsByAutomation.get(item.id) || [], {
-      projectName: projectNames.get(item.project_id) || null, now,
+      projectName: projectNames.get(item.project_id) || null, now, approvalsById,
     }))
   const workflowCards = workflows
     .filter((item) => item.status !== 'deleted')
@@ -255,28 +269,54 @@ export function buildPortfolio({
   })
 
   const background = jobs
-    .filter((job) => ['queued', 'running', 'waiting_approval'].includes(job.status))
+    .filter((job) => ['queued', 'running', 'waiting_approval', 'blocked'].includes(job.status))
     .map((job) => {
       const checkpoint = job.progress?.checkpoint || job.progress?.partial || null
       const resumed = resumeLedger(checkpoint?.goalLedger || checkpoint)
+      const directApproval = job.approval_id ? approvalsById.get(job.approval_id) : null
+      const runApprovals = job.agent_run_id ? (approvalsByAgentRun.get(job.agent_run_id) || []) : []
+      const expiredApproval = directApproval?.effectiveStatus === 'expired' ? directApproval
+        : runApprovals.find((item) => effectiveApprovalStatus(item) === 'expired')
+      const hasLiveApproval = runApprovals.some((item) => effectiveApprovalStatus(item) === 'pending')
+      const blockedExpired = job.status === 'blocked' ||
+        (job.status === 'waiting_approval' && expiredApproval &&
+          (directApproval || !hasLiveApproval))
+      const status = blockedExpired ? 'blocked' : job.status
+      const blocker = blockedExpired ? {
+        kind: 'approval_expired',
+        message: 'Blocked — approval expired. Nothing ran.',
+        next: 'Reissue the exact action or dismiss it in Approvals.',
+        approvalId: expiredApproval?.id || job.approval_id || job.progress?.approval_id || null,
+      } : status === 'waiting_approval' ? {
+        kind: 'approval', message: 'Background task waiting for approval.',
+        next: 'Approve or decline in Approvals.',
+        approvalId: job.approval_id || null,
+      } : null
       return {
         id: job.id,
-        status: job.status,
+        status,
+        storedStatus: job.status,
+        approvalId: blocker?.approvalId || job.approval_id || null,
+        approvalStatus: blockedExpired ? 'expired' : status === 'waiting_approval' ? 'pending' : null,
+        blocker,
         message: text(job.message || job.input?.message || job.progress?.message || 'Background task', 300),
-        stage: job.progress?.stage || job.status,
-        progressMessage: text(job.progress?.message || '', 300) || null,
+        stage: blockedExpired ? 'approval_expired' : job.progress?.stage || status,
+        progressMessage: blockedExpired
+          ? 'Blocked — approval expired. Nothing ran. Reissue the exact action or dismiss it in Approvals.'
+          : text(job.progress?.message || '', 300) || null,
         projectId: job.input?.project_id || job.project_id || null,
         ledger: resumed ? ledgerSummary(resumed) : null,
-        resumePoint: resumed
-          ? { current: ledgerSummary(resumed).current?.title || null, verdict: resumed.verdict }
-          : { current: job.progress?.message || null, verdict: 'partial' },
+        resumePoint: blockedExpired
+          ? { current: 'Approval expired', verdict: 'blocked' }
+          : resumed
+            ? { current: ledgerSummary(resumed).current?.title || null, verdict: resumed.verdict }
+            : { current: job.progress?.message || null, verdict: 'partial' },
         updatedAt: iso(job.updated_at),
         leaveChatSafe: true,
       }
     })
 
-  const effectiveApproval = (item) => item.status === 'pending' &&
-      item.expires_at && new Date(item.expires_at) <= now ? 'expired' : item.status
+  const effectiveApproval = effectiveApprovalStatus
   const approvalCard = (item) => ({
     id: item.id,
     description: text(item.description, 500),
@@ -301,8 +341,8 @@ export function buildPortfolio({
   const blockers = [
     ...automationCards.filter((c) => c.blocker).map((c) => ({ source: c.name, ...c.blocker })),
     ...workflowCards.filter((c) => c.blocker).map((c) => ({ source: c.name, ...c.blocker })),
-    ...background.filter((j) => j.status === 'waiting_approval')
-      .map((j) => ({ source: j.message, kind: 'approval', message: 'Background task waiting for approval.', next: 'Approve or decline in Approvals.' })),
+    ...background.filter((j) => j.blocker)
+      .map((j) => ({ source: j.message, ...j.blocker })),
   ]
   const nextRuns = [...automationCards, ...workflowCards]
     .filter((card) => card.status === 'active' && card.nextRunAt)
@@ -316,7 +356,10 @@ export function buildPortfolio({
       pausedAutomations: automationCards.filter((c) => c.status === 'paused').length,
       activeWorkflows: workflowCards.filter((c) => c.status === 'active').length,
       pausedWorkflows: workflowCards.filter((c) => c.status === 'paused' || c.status === 'draft').length,
-      backgroundJobs: background.length,
+      backgroundJobs: background.filter((j) => j.status !== 'blocked').length,
+      backgroundTotal: background.length,
+      blockedBackgroundJobs: background.filter((j) => j.status === 'blocked').length,
+      waitingApprovalJobs: background.filter((j) => j.status === 'waiting_approval').length,
       pendingApprovals: approvalCounts?.pending ?? approvalsQueue.length,
       expiredApprovals: approvalCounts?.expired ?? expiredApprovalsQueue.length,
       blockers: blockers.length,
@@ -380,9 +423,14 @@ export function planManagerTick(portfolio, {
     }
   }
   for (const job of portfolio.background || []) {
-    actions.push({ type: job.status === 'waiting_approval' ? 'wait_approval' : 'resume_background',
+    actions.push({
+      type: job.status === 'blocked' ? 'blocked_expired_approval'
+        : job.status === 'waiting_approval' ? 'wait_approval' : 'resume_background',
       id: job.id, kind: 'job', name: job.message,
-      note: 'Leave-chat safe: the durable job continues/resumes from its checkpoint without the chat open.' })
+      note: job.status === 'blocked'
+        ? 'Approval expired; nothing ran and nothing resumes until the exact action is reissued and approved.'
+        : 'Leave-chat safe: the durable job continues/resumes from its checkpoint without the chat open.',
+    })
   }
   for (const approval of portfolio.expiredApprovalsQueue || []) {
     reports.push({ klass: 'digest', dedupeKey: `approval-expired:${approval.id}`,
@@ -469,6 +517,15 @@ export function buildLinkedIn30DayMockProof({
 
 /** Defensive DB read for the control room / portfolio endpoint. */
 export async function getPortfolio({ userId, database = pool, now = new Date() } = {}) {
+  // Control-room truth first: expired approvals block their paused work
+  // before any counts/labels are read. Derivation below still covers a
+  // reconciliation hiccup, and nothing executes here.
+  await reconcileExpiredApprovals({ database, now, userId }).catch((error) => {
+    log('warn', 'portfolio.expired_approval_reconcile.failed', {
+      userId, error: { name: error.name, code: error.code || null,
+        message: text(error.message, 300) },
+    })
+  })
   const read = async (label, sql, values = [userId]) => {
     try {
       const { rows } = await database.query(sql, values)
@@ -485,8 +542,8 @@ export async function getPortfolio({ userId, database = pool, now = new Date() }
     await Promise.all([
       read('projects', 'SELECT id, name, description, created_at, updated_at FROM projects WHERE user_id = $1 ORDER BY updated_at DESC LIMIT 100'),
       read('tasks', 'SELECT id, project_id, title, status, dependencies, updated_at FROM tasks WHERE user_id = $1 ORDER BY updated_at DESC LIMIT 300'),
-      read('jobs', `SELECT id, status, progress, input, created_at, updated_at FROM jobs
-        WHERE user_id = $1 AND status IN ('queued','running','waiting_approval')
+      read('jobs', `SELECT id, status, progress, input, approval_id, agent_run_id, created_at, updated_at FROM jobs
+        WHERE user_id = $1 AND status IN ('queued','running','waiting_approval','blocked')
         ORDER BY updated_at DESC LIMIT 50`),
       read('automations', `SELECT a.*, (SELECT count(*)::integer FROM automation_runs r WHERE r.automation_id = a.id) AS runs_done
         FROM automations a WHERE a.user_id = $1 AND a.status <> 'deleted' ORDER BY a.updated_at DESC LIMIT 100`),
@@ -497,10 +554,13 @@ export async function getPortfolio({ userId, database = pool, now = new Date() }
         WHERE w.user_id = $1 AND w.status <> 'deleted' ORDER BY w.updated_at DESC LIMIT 100`),
       read('workflow_runs', `SELECT id, workflow_id, status, error, started_at, completed_at, created_at
         FROM workflow_runs WHERE user_id = $1 ORDER BY created_at DESC LIMIT 300`),
-      read('approvals', `SELECT id, description, status, created_at, expires_at FROM approval_requests
-        WHERE user_id = $1 AND (status = 'expired' OR status = 'pending')
-        ORDER BY CASE WHEN status='pending' AND (expires_at IS NULL OR expires_at > now()) THEN 0 ELSE 1 END,
-          created_at DESC LIMIT 50`),
+      read('approvals', `SELECT a.id, a.description, a.status, a.created_at, a.expires_at,
+          e.agent_run_id
+        FROM approval_requests a
+        LEFT JOIN tool_executions e ON e.id = a.tool_execution_id
+        WHERE a.user_id = $1 AND (a.status = 'expired' OR a.status = 'pending')
+        ORDER BY CASE WHEN a.status='pending' AND (a.expires_at IS NULL OR a.expires_at > now()) THEN 0 ELSE 1 END,
+          a.created_at DESC LIMIT 50`),
       read('approval_counts', `SELECT
           count(*) FILTER (WHERE status='pending' AND (expires_at IS NULL OR expires_at > now()))::integer AS pending,
           count(*) FILTER (WHERE status='expired' OR (status='pending' AND expires_at <= now()))::integer AS expired

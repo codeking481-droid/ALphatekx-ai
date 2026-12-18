@@ -1196,7 +1196,7 @@ export default function Chat() {
   );
 }
 
-const TERMINAL_JOB_STATES = new Set(["completed", "failed", "cancelled", "waiting_approval"]);
+const TERMINAL_JOB_STATES = new Set(["completed", "failed", "cancelled", "waiting_approval", "blocked"]);
 
 async function pollJob(jobId, signal, onUpdate) {
   // Resumable progress streaming first (Last-Event-ID resume on

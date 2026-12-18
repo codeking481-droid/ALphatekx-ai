@@ -11,6 +11,7 @@
 import { pool } from '../db/pool.js'
 import { log } from '../observability/logger.js'
 import { processDueAutomations } from '../automations/service.js'
+import { reconcileExpiredApprovals } from '../jobs/expired-approvals.js'
 import {
   processDueWorkflows, processQueuedWorkflowRuns, recoverWorkflowRuns,
 } from '../workflows/service.js'
@@ -23,6 +24,7 @@ export async function runManagerTick({
   dispatch = null,
 } = {}) {
   const run = dispatch || (async () => {
+    const expiredApprovals = await reconcileExpiredApprovals({ database, now })
     const automations = await processDueAutomations({
       database, now,
       ...(runAutomationStep ? { runStep: runAutomationStep } : {}),
@@ -30,7 +32,7 @@ export async function runManagerTick({
     const queuedWorkflows = await processQueuedWorkflowRuns({ database, wrapUser })
     const dueWorkflows = await processDueWorkflows({ database, now, wrapUser })
     const recoveredWorkflows = await recoverWorkflowRuns({ database, now, wrapUser })
-    return { automations, queuedWorkflows, dueWorkflows, recoveredWorkflows }
+    return { expiredApprovals: [expiredApprovals], automations, queuedWorkflows, dueWorkflows, recoveredWorkflows }
   })
   const result = await run()
   const counts = Object.fromEntries(Object.entries(result)

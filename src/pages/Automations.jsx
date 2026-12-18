@@ -160,7 +160,7 @@ export default function Automations() {
     { label: "Paused", value: (summary.pausedAutomations || 0) + (summary.pausedWorkflows || 0) },
     { label: "Background now", value: summary.backgroundJobs || 0 },
     { label: "Needs approval", value: summary.pendingApprovals || 0, accent: true },
-    { label: "Expired approvals", value: summary.expiredApprovals || 0 },
+    { label: "Blocked · expired", value: summary.blockedBackgroundJobs || 0 },
     { label: "Next run", value: summary.nextRunAt ? fmt(summary.nextRunAt) : "—", small: true },
   ], [summary]);
 
@@ -294,14 +294,15 @@ export default function Automations() {
               {background.length > 0 && (
                 <div className={`${card} p-3.5`}>
                   <h3 className="flex items-center gap-1.5 text-xs font-semibold">
-                    <Clock3 className="h-3.5 w-3.5" /> Running in background
+                    <Clock3 className="h-3.5 w-3.5" /> Background work
                   </h3>
                   <ul className="mt-2 space-y-2">
                     {background.map((job) => (
                       <li key={job.id} className="text-xs">
                         <span className="font-medium">{job.message}</span>
                         <span className="block text-muted-foreground">
-                          {job.stage} · {job.progressMessage || "Leave the chat — Biz continues and resumes from its checkpoint."}
+                          {job.status === "blocked" ? "Blocked — approval expired" : job.stage} · {job.progressMessage || "Leave the chat — Biz continues and resumes from its checkpoint."}
+                          {job.status === "blocked" && <>{" "}<Link to="/approvals" className="font-medium underline">Reissue or dismiss</Link></>}
                         </span>
                       </li>
                     ))}

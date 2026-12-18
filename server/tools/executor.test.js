@@ -204,6 +204,7 @@ test('approval deletion dismisses pending/expired safely, blocks in-flight, and 
           if (sql.startsWith('UPDATE tool_executions')) { state.executionsCancelled = true; return { rowCount: 1, rows: [] } }
           if (sql.startsWith('UPDATE jobs')) { state.jobsCancelled = true; return { rowCount: 1, rows: [] } }
           if (sql.startsWith('UPDATE agent_runs')) { state.agentCancelled = true; return { rowCount: 1, rows: [] } }
+          if (sql.startsWith('UPDATE workflow_step_runs') || sql.startsWith('UPDATE workflow_runs')) return { rowCount: 1, rows: [] }
           if (sql.startsWith('DELETE FROM approval_requests')) {
             state.deleted = true
             return { rowCount: 1, rows: [] }
@@ -991,12 +992,13 @@ test('expired approval reissues the exact action; decided approval cannot', asyn
                 id: 'approval-exp', status: approvalStatus, expires_at: expiresAt,
                 description: serializeApprovalDescription(tool, { value: 'exact' }),
                 tool_status: 'pending_approval', tool_id: tool.id,
-                input: { value: 'exact' }, agent_status: 'waiting_approval',
+                input: { value: 'exact' }, agent_run_id: 'run-exp', agent_status: 'blocked',
               }] }
             }
             if (sql.includes('UPDATE approval_requests')) {
               return { rowCount: 1, rows: [{ id: 'approval-exp', status: 'pending', expires_at: new Date(Date.now() + 1800_000) }] }
             }
+            if (/^\s*UPDATE (agent_runs|jobs|workflow_step_runs|workflow_runs)/.test(sql)) return { rowCount: 1, rows: [] }
             if (sql.includes('INSERT INTO audit_logs')) return { rowCount: 1, rows: [] }
             assert.fail(`Unexpected query: ${sql}`)
           },

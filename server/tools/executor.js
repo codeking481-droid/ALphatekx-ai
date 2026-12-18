@@ -23,7 +23,7 @@ export function approvalLifecycle(row = {}, now = new Date()) {
   const effectiveStatus = expired ? 'expired' : row.status
   const executionStatus = row.execution_status || row.tool_status || null
   const agentStatus = row.agent_status || null
-  const agentActive = !agentStatus || ['running', 'waiting_approval'].includes(agentStatus)
+  const agentActive = !agentStatus || ['running', 'waiting_approval', 'blocked'].includes(agentStatus)
   const canDecide = effectiveStatus === 'pending' && executionStatus === 'pending_approval' && agentActive
   const canReissue = effectiveStatus === 'expired' && executionStatus === 'pending_approval' && agentActive
   const approvedInFlight = effectiveStatus === 'approved' && ['queued', 'running'].includes(executionStatus)
@@ -349,7 +349,7 @@ export async function reissueExpiredApproval({ userId, approvalId, database = po
     await client.query('BEGIN')
     const { rows } = await client.query(
       `SELECT a.id, a.status, a.expires_at, a.description, e.status AS tool_status,
-              e.tool_id, e.input, r.status AS agent_status
+              e.tool_id, e.input, r.id AS agent_run_id, r.status AS agent_status
        FROM approval_requests a
        JOIN tool_executions e ON e.id = a.tool_execution_id
        JOIN agent_runs r ON r.id = e.agent_run_id AND r.user_id = a.user_id
@@ -362,12 +362,12 @@ export async function reissueExpiredApproval({ userId, approvalId, database = po
     const expired = approval.status === 'expired' ||
       (approval.status === 'pending' && new Date(approval.expires_at) <= new Date())
     if (!expired && approval.status === 'pending' && approval.tool_status === 'pending_approval' &&
-        ['waiting_approval', 'running'].includes(approval.agent_status)) {
+        ['waiting_approval', 'running', 'blocked'].includes(approval.agent_status)) {
       await client.query('COMMIT')
       return { id: approval.id, status: 'pending', expires_at: approval.expires_at, reissued: false, alreadyPending: true }
     }
     if (!expired || approval.tool_status !== 'pending_approval' ||
-        !['waiting_approval', 'running'].includes(approval.agent_status)) {
+        !['waiting_approval', 'running', 'blocked'].includes(approval.agent_status)) {
       throw Object.assign(new Error(
         'This approval cannot be reissued — it was already decided or its task ended. Ask Biz again and a fresh approval will be created.'),
         { status: 409 })
@@ -382,6 +382,36 @@ export async function reissueExpiredApproval({ userId, approvalId, database = po
        SET status = 'pending', decided_at = NULL, expires_at = now() + ($2 * interval '1 minute')
        WHERE id = $1 RETURNING id, status, expires_at`,
       [approvalId, approvalWindowMinutes(approval.tool_id)],
+    )
+    // Revive only the paused containers; the exact action still needs
+    // a fresh approval decision before anything can execute.
+    await client.query(
+      `UPDATE agent_runs SET status = 'waiting_approval'
+       WHERE id = $1 AND status = 'blocked'`,
+      [approval.agent_run_id],
+    )
+    await client.query(
+      `UPDATE jobs
+       SET status = 'waiting_approval', updated_at = now(),
+           progress = COALESCE(progress, '{}'::jsonb) || jsonb_build_object(
+             'stage', 'awaiting_approval',
+             'message', 'Waiting for approval before using the requested tool.',
+             'blocked_reason', NULL, 'approval_id', $2::uuid)
+       WHERE user_id = $1 AND status = 'blocked'
+         AND (approval_id = $2 OR agent_run_id = $3)`,
+      [userId, approvalId, approval.agent_run_id],
+    )
+    await client.query(
+      `UPDATE workflow_step_runs SET status = 'awaiting_approval', error = NULL, updated_at = now()
+       WHERE user_id = $1 AND approval_id = $2 AND status = 'blocked'`,
+      [userId, approvalId],
+    )
+    await client.query(
+      `UPDATE workflow_runs wr SET status = 'awaiting_approval', error = NULL, updated_at = now()
+       WHERE wr.user_id = $1 AND wr.status = 'blocked'
+         AND EXISTS (SELECT 1 FROM workflow_step_runs s
+                     WHERE s.workflow_run_id = wr.id AND s.approval_id = $2)`,
+      [userId, approvalId],
     )
     await audit({
       userId, event: 'tool.approval.reissued', resourceType: 'approval_request',
@@ -862,16 +892,28 @@ export async function deleteResolvedApproval({ userId, approvalId, database = po
         `UPDATE jobs
          SET status = 'cancelled', cancel_requested_at = now(), completed_at = now(), updated_at = now(),
              progress = '{"stage":"cancelled","message":"Approval dismissed and deleted by you. Nothing ran."}'::jsonb
-         WHERE user_id = $1 AND status IN ('waiting_approval', 'queued')
-           AND (approval_id = $2 OR (status = 'waiting_approval' AND agent_run_id = $3))`,
+         WHERE user_id = $1 AND status IN ('waiting_approval', 'queued', 'blocked')
+           AND (approval_id = $2 OR (status IN ('waiting_approval', 'blocked') AND agent_run_id = $3))`,
         [userId, approvalId, approval.agent_run_id],
       )
       await client.query(
         `UPDATE agent_runs
          SET status = 'cancelled', completed_at = now(),
              result = '{"status":"cancelled","reason":"approval_dismissed"}'::jsonb
-         WHERE id = $1 AND status IN ('queued', 'running', 'waiting_approval')`,
+         WHERE id = $1 AND status IN ('queued', 'running', 'waiting_approval', 'blocked')`,
         [approval.agent_run_id],
+      )
+      await client.query(
+        `UPDATE workflow_step_runs SET status = 'cancelled', completed_at = now(), updated_at = now()
+         WHERE user_id = $1 AND approval_id = $2 AND status IN ('awaiting_approval', 'blocked')`,
+        [userId, approvalId],
+      )
+      await client.query(
+        `UPDATE workflow_runs wr SET status = 'cancelled', completed_at = now(), updated_at = now()
+         WHERE wr.user_id = $1 AND wr.status IN ('awaiting_approval', 'blocked')
+           AND EXISTS (SELECT 1 FROM workflow_step_runs s
+                       WHERE s.workflow_run_id = wr.id AND s.approval_id = $2)`,
+        [userId, approvalId],
       )
     }
     await client.query(

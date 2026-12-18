@@ -24,7 +24,7 @@ import { getOwnedJob } from './service.js'
 // streamJobEvents is an async generator with injectable lookup/sleep
 // for tests; the HTTP route in server/http/app.js is a thin SSE shell.
 
-export const TERMINAL_JOB_STATUSES = new Set(['completed', 'failed', 'cancelled', 'waiting_approval'])
+export const TERMINAL_JOB_STATUSES = new Set(['completed', 'failed', 'cancelled', 'waiting_approval', 'blocked'])
 
 export function jobEventId(job) {
   const signature = JSON.stringify([job.id, job.status, job.progress ?? null, job.updated_at ?? null])

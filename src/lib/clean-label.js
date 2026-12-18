@@ -22,6 +22,8 @@ export function humanStatus(status) {
     failed: "Failed",
     cancelled: "Cancelled",
     waiting_approval: "Waiting for approval",
+    blocked: "Blocked — approval expired",
+    approval_expired: "Approval expired",
     awaiting_local_agent: "Waiting for your computer",
     expired: "Expired",
   };

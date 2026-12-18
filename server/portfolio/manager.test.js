@@ -128,3 +128,30 @@ test('overdue automation card says due now with last result progress', () => {
   assert.equal(card.progress.label, 'Due now')
   assert.equal(card.lastResult.status, 'done')
 })
+
+test('background truth: expired approval blocks stale waiting job, pending 0 expired 8', () => {
+  const approvals = Array.from({ length: 8 }, (_, i) => ({
+    id: `expired-${i}`, description: `Action ${i}`, status: 'pending',
+    created_at: now, expires_at: '2026-12-17T08:00:00Z', agent_run_id: `run-${i}`,
+  }))
+  const jobs = Array.from({ length: 7 }, (_, i) => ({
+    id: `job-${i}`, status: 'waiting_approval', approval_id: `expired-${i}`,
+    agent_run_id: `run-${i}`, updated_at: now,
+    input: { message: `Task ${i}` },
+    progress: { stage: 'awaiting_approval', message: 'Waiting for approval before using the requested tool.' },
+  }))
+  const portfolio = buildPortfolio({
+    now, jobs, approvals, approvalCounts: { pending: 0, expired: 8 },
+  })
+  assert.equal(portfolio.summary.pendingApprovals, 0)
+  assert.equal(portfolio.summary.expiredApprovals, 8)
+  assert.equal(portfolio.summary.backgroundJobs, 0)
+  assert.equal(portfolio.summary.blockedBackgroundJobs, 7)
+  assert.equal(portfolio.summary.waitingApprovalJobs, 0)
+  assert.ok(portfolio.background.every((job) =>
+    job.status === 'blocked' && job.stage === 'approval_expired' &&
+    job.blocker.kind === 'approval_expired' && /Nothing ran/.test(job.progressMessage)))
+  const tick = planManagerTick(portfolio, { now })
+  assert.equal(tick.actions.filter((a) => a.type === 'blocked_expired_approval').length, 7)
+  assert.ok(!tick.actions.some((a) => a.type === 'wait_approval' || a.type === 'resume_background'))
+})

@@ -7,7 +7,7 @@ import { cleanLabel, humanStatus } from "@/lib/clean-label";
 import { approvalState, sortApprovals } from "@/lib/approval-state";
 import { useComputerAgent } from "@/components/computer/ComputerAgentContext";
 
-const TERMINAL_JOB_STATES = new Set(["completed", "failed", "cancelled", "waiting_approval"]);
+const TERMINAL_JOB_STATES = new Set(["completed", "failed", "cancelled", "waiting_approval", "blocked"]);
 
 export default function Approvals() {
   const [items, setItems] = useState([]);

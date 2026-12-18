@@ -9,7 +9,7 @@
 // bounded polling function takes over. The job itself is durable
 // server-side either way; this module only decides how we watch it.
 
-export const TERMINAL_JOB_STATES = new Set(['completed', 'failed', 'cancelled', 'waiting_approval'])
+export const TERMINAL_JOB_STATES = new Set(['completed', 'failed', 'cancelled', 'waiting_approval', 'blocked'])
 
 // Incremental SSE parser: feed text chunks, get complete events.
 // Handles split lines/chunks, comments (': ping'), multi-line data.
