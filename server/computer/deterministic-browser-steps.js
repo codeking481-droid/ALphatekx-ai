@@ -408,7 +408,8 @@ async function extract(page, kind, arg = {}) {
       return { title:document.title, url:location.href, header, channels, videos }
     }
     if (k === 'bindYouTubeHeader') {
-      const root=document.querySelector('yt-page-header-renderer, ytd-c4-tabbed-header-renderer, #channel-header, ytd-channel-header-renderer')
+      const root=document.querySelector('yt-page-header-renderer, yt-page-header-view-model, ytd-c4-tabbed-header-renderer, #channel-header, ytd-channel-header-renderer, [class*="page-header-view-model"]')
+        || [...document.querySelectorAll('div,section')].find((el)=>{const t=text(el);return /@[\\w.-]+/.test(t)&&/\\d[\\d.,]*\\s*[KMB]?\\s+subscribers/i.test(t)&&el.getBoundingClientRect().height<420})
       if (!root) return { bound:false, headerVisible:false, subscribers:'', name:'' }
       root.scrollIntoView({ block:'start' })
       const r=root.getBoundingClientRect()

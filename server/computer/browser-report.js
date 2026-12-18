@@ -73,6 +73,8 @@ export function requestedReportFields(goal) {
   const text = clean(goal)
     .replace(/;?\s*visible evidence only;?\s*never substitute\/invent another channel,? title,? count or fact\.?/gi, '')
     .replace(/;?\s*never substitute an unrelated repository\.?/gi, '')
+    .replace(/;?\s*open the first structured result in page order;?/gi, '')
+    .replace(/;?\s*visible evidence only;?\s*say explicitly if a field is not shown;?/gi, '')
   const fields = []
   const add = (key, label) => {
     if (!fields.some((f) => f.key === key)) fields.push({ key, label })
