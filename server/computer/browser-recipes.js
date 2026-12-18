@@ -33,12 +33,13 @@ import {
   verifyStep,
 } from './agent-loop.js'
 import { log } from '../observability/logger.js'
+import { abortableDelay, combineCancellation, isCancellationError, throwIfStopped } from './cancellation.js'
 
 const RECIPE_ACTIONS = new Set(['click', 'type', 'select', 'press', 'scroll', 'navigate', 'wait'])
 const SENSITIVE_LABEL = /\b(password|passcode|otp|one[- ]time (?:code|password)|card number|cvv|cvc|secret|api[- ]?key|access token|ssn|social security|bank account|routing number)\b/i
 const SECRET_TEXT = /(?:\bBearer\s+\S+|\b(?:\d[ -]?){13,19}\b|[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,})/
 const MAX_STEPS = 24
-const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+const sleep = (ms, signal = null) => abortableDelay(ms, signal)
 
 export function siteHostOf(url) {
   try {
@@ -282,7 +283,7 @@ export async function replayRecipe({
       while (control.mode === 'takeover' && !control.stopped && !signal?.aborted) {
         const item = control.takeoverQueue.shift()
         if (item) await executeTakeoverInput(page, item, showCursor)
-        else await sleep(150)
+        else await sleep(150, combineCancellation(signal, control)).catch(() => {})
       }
     }
     const redirect = control.consumeRedirect()
@@ -339,11 +340,18 @@ export async function replayRecipe({
     steps.push(description)
     await emit(description, { current_action: description })
     try {
-      await executeAction(page, action, element, { showCursor, navigate, cursorDelayMs, typeDelayMs })
+      throwIfStopped(signal, control)
+      await executeAction(page, action, element, { showCursor, navigate, cursorDelayMs, typeDelayMs, signal: combineCancellation(signal, control), control })
     } catch (error) {
+      if (isCancellationError(error, signal) || control.stopped) {
+        return { ok: false, reason: 'stopped', state: 'stopped', answer: 'Stopped by the owner. No further action was taken.', steps, history, verified: false, elapsedMs: Date.now() - startedAt }
+      }
       return stale(`step ${index + 1} failed: ${error.message.slice(0, 160)}`)
     }
-    await sleep(stepDelayMs)
+    await sleep(stepDelayMs, combineCancellation(signal, control)).catch(() => {})
+    if (control.stopped || signal?.aborted) {
+      return { ok: false, reason: 'stopped', state: 'stopped', answer: 'Stopped by the owner. No further action was taken.', steps, history, verified: false, elapsedMs: Date.now() - startedAt }
+    }
     const after = await extractObservation(page)
     const verified = verifyStep({
       action,

@@ -148,10 +148,10 @@ function fieldCovered(field, base) {
   const low = norm(text)
   if (low.includes(norm(field.label))) return true
   switch (field.key) {
-    case 'banner': return /edition indicator|international edition|banner\/popup|no dismissal was needed|dismissed it by clicking/i.test(text)
-    case 'story': return /top story|headline/i.test(text) && /['"“][^'"”]{20,}['"”]|top story:\s*\S.{20,}/i.test(text)
+    case 'banner': return /edition indicator|international edition|banner\/popup|no dismissal was needed|dismissed/i.test(text)
+    case 'story': return /(?:top story|top headline|headline):\s*\S.{15,}/i.test(text) || (/top story|headline/i.test(text) && /['"“][^'"”]{20,}['"”]/i.test(text))
     case 'final_page': case 'url': case 'story_url': return /https?:\/\//i.test(text)
-    case 'headlines': return /headlines?:/i.test(text) && /^\s*1\.\s+\S/m.test(text)
+    case 'headlines': return (/headlines?:/i.test(text) && /^\s*1\.\s+\S/m.test(text)) || /(?:top story|top headline):\s*\S.{15,}/i.test(text)
     case 'full_name': return /repository:\s*[\w.-]+\/[\w.-]+/i.test(text) || /full name:\s*[\w.-]+\/[\w.-]+/i.test(text)
     case 'description': return /description:\s*\S/i.test(text)
     case 'primary_language': return /(?:primary|main) language[^:\n]*:\s*\S|main language of the repository is/i.test(text)
@@ -174,8 +174,8 @@ function fieldCovered(field, base) {
     case 'verdict': return /verdict:/i.test(text)
     case 'date': return /date shown:\s*\S|date:\s*\S/i.test(text)
     case 'summary': return /summary:\s*\S/i.test(text)
-    case 'usability': return /page usable:/i.test(text)
-    case 'action': return /action taken:/i.test(text)
+    case 'usability': return /page usable:|no usability issues|usability issues/i.test(text)
+    case 'action': return /action taken:|dismissed|clicked|scrolled/i.test(text)
     case 'subscriber_count': return /subscriber count:\s*[\d]/i.test(text)
     case 'video_titles': return /visible videos:|youtube results|most viewed video/i.test(text)
     default: {

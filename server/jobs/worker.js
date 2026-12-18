@@ -15,6 +15,7 @@ import {
   completeGuestJob,
   failGuestJob,
   heartbeatGuestJob,
+  markGuestJobCancelled,
   storeGuestArtifactDb,
 } from '../guest/jobs.js'
 import { createGuestService } from '../guest/service.js'
@@ -23,6 +24,7 @@ import { shouldAutoRetry } from '../observability/never-dead-end.js'
 
 const LEASE_MS = 30_000
 const HEARTBEAT_MS = 5_000
+const CANCEL_POLL_MS = 250
 const MAX_JOB_DURATION_MS = 15 * 60_000
 
 export function createJobWorker({
@@ -32,6 +34,7 @@ export function createJobWorker({
   pollIntervalMs = 1_000,
   leaseMs = LEASE_MS,
   heartbeatMs = HEARTBEAT_MS,
+  cancelPollMs = CANCEL_POLL_MS,
   maxJobDurationMs = MAX_JOB_DURATION_MS,
   claim = claimNextJob,
   heartbeat = heartbeatJob,
@@ -48,6 +51,7 @@ export function createJobWorker({
   heartbeatGuest = heartbeatGuestJob,
   completeGuest = completeGuestJob,
   failGuest = failGuestJob,
+  cancelGuest = markGuestJobCancelled,
   processGuest = null,
   maxGuestDurationMs = 10 * 60_000,
 }) {
@@ -59,6 +63,7 @@ export function createJobWorker({
     if (!job) return false
     const input = typeof job.input === 'string' ? JSON.parse(job.input) : job.input
     let leaseLost = false
+    let guestCancelRequested = false
     let lastGuestProgress = null
     const guestController = new AbortController()
     const guestDeadline = setTimeout(() => {
@@ -67,11 +72,24 @@ export function createJobWorker({
         { name: 'AbortError', code: 'GUEST_TIMEOUT', retryable: true }))
     }, maxGuestDurationMs)
     guestDeadline.unref?.()
-    const timer = setInterval(async () => {
-      const ok = await heartbeatGuest({ jobId: job.id, workerId: laneId, leaseMs, database }).catch(() => false)
-      if (!ok) leaseLost = true
-    }, heartbeatMs)
+    const guestHeartbeat = async () => {
+      const lease = await heartbeatGuest({ jobId: job.id, workerId: laneId, leaseMs, database }).catch(() => null)
+      if (!lease) { leaseLost = true; return }
+      // Back-compat: injected heartbeats may return boolean.
+      if (lease === true) return
+      if (lease.cancelRequested && !guestController.signal.aborted) {
+        guestCancelRequested = true
+        guestController.abort(Object.assign(new Error('Task cancelled by the user.'), {
+          name: 'AbortError', code: 'USER_STOPPED', userStopped: true, retryable: false,
+        }))
+      }
+    }
+    const timer = setInterval(guestHeartbeat, heartbeatMs)
     timer.unref?.()
+    // Fast cancel discovery, separate from the lease heartbeat and
+    // never skipped because a heartbeat is in flight.
+    const guestCancelTimer = setInterval(guestHeartbeat, cancelPollMs)
+    guestCancelTimer.unref?.()
     try {
       const run = processGuest || (({ message, timezone, requestId, onProgress, signal, jobId }) =>
         createGuestService({
@@ -99,7 +117,7 @@ export function createJobWorker({
         ])
         break
        } catch (error) {
-        if (leaseLost || !shouldAutoRetry(error, { attempt, maxAttempts: 3 })) throw error
+        if (leaseLost || guestCancelRequested || guestController.signal.aborted || !shouldAutoRetry(error, { attempt, maxAttempts: 3 })) throw error
         lastGuestProgress = { stage: 'recovering', message: `That road hit a snag (${String(error.message || 'error').slice(0, 120)}). Biz is trying another road automatically — attempt ${attempt + 1} of 3.` }
         void heartbeatGuest({ jobId: job.id, workerId: laneId, leaseMs, progress: lastGuestProgress, database }).catch(() => {})
        }
@@ -121,7 +139,9 @@ export function createJobWorker({
         : result
       if (!leaseLost) await completeGuest({ jobId: job.id, workerId: laneId, result: guardedResult, database })
     } catch (error) {
-      if (!leaseLost) {
+      if (guestCancelRequested && !leaseLost) {
+        await cancelGuest({ jobId: job.id, workerId: laneId, database }).catch(() => {})
+      } else if (!leaseLost) {
         const enriched = lastGuestProgress && !error.partial
           ? Object.assign(error, { partial: lastGuestProgress }) : error
         await failGuest({ jobId: job.id, workerId: laneId, error: enriched, database }).catch(() => {})
@@ -131,6 +151,7 @@ export function createJobWorker({
       })
     } finally {
       clearInterval(timer)
+      clearInterval(guestCancelTimer)
       clearTimeout(guestDeadline)
     }
     return true
@@ -206,6 +227,27 @@ export function createJobWorker({
       }
     }, heartbeatMs)
     heartbeatTimer.unref?.()
+    // Fast cancel discovery (250ms), independent of heartbeatBusy.
+    let cancelPollBusy = false
+    const cancelTimer = setInterval(async () => {
+      if (cancelPollBusy || controller.signal.aborted) return
+      cancelPollBusy = true
+      try {
+        const lease = await heartbeat({ jobId: job.id, workerId: laneId, leaseMs, database })
+        if (!lease) {
+          leaseLost = true
+          controller.abort(new Error('The worker lease was lost.'))
+        } else if (lease.cancelRequested) {
+          cancelRequested = true
+          controller.abort(Object.assign(new Error('Task cancelled by the user.'), {
+            name: 'AbortError', code: 'USER_STOPPED', userStopped: true, retryable: false,
+          }))
+        }
+      } catch { /* lease heartbeat owns failure handling */ } finally {
+        cancelPollBusy = false
+      }
+    }, cancelPollMs)
+    cancelTimer.unref?.()
     const timeout = setTimeout(() => {
       controller.abort(Object.assign(new Error('The task exceeded the 15 minute worker limit.'), {
         name: 'AbortError',
@@ -227,7 +269,8 @@ export function createJobWorker({
       const input = parseJobInput(job.input)
       for (let attempt = 1; ; attempt += 1) {
        try {
-      await withUserContext({ userId: job.user_id, database }, async (userRegistry) => {
+      await Promise.race([
+      withUserContext({ userId: job.user_id, database }, async (userRegistry) => {
         if (job.approval_id) {
           const approvalResult = await runApprovedTool({
             userId: job.user_id,
@@ -276,7 +319,12 @@ export function createJobWorker({
             onProgress: update,
           })
         }
-      })
+      }),
+      new Promise((_, reject) => {
+        if (controller.signal.aborted) reject(controller.signal.reason)
+        else controller.signal.addEventListener('abort', () => reject(controller.signal.reason), { once: true })
+      }),
+      ])
         break
        } catch (error) {
         // Approval executions are consequential: never auto-repeat.
@@ -334,6 +382,7 @@ export function createJobWorker({
       }
     } finally {
       clearInterval(heartbeatTimer)
+      clearInterval(cancelTimer)
       clearTimeout(timeout)
     }
     return true

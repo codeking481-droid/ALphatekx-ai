@@ -183,6 +183,7 @@ import {
 } from '../automations/service.js'
 import { guestFileCsp, guestService } from '../guest/service.js'
 import {
+  cancelGuestJob,
   createGuestToken,
   getGuestArtifactDb,
   getGuestJob,
@@ -581,6 +582,33 @@ app.get('/api/guest/jobs/:jobId', async (req, res, next) => {
       return res.status(404).json({ error: 'Guest job not found or expired.', requestId: req.requestId })
     }
     res.json(job)
+  } catch (error) {
+    next(error)
+  }
+})
+
+app.post('/api/guest/jobs/:jobId/cancel', requireObjectBody, async (req, res, next) => {
+  try {
+    if (!isUuid(req.params.jobId)) {
+      return res.status(404).json({ error: 'Guest job not found or expired.', requestId: req.requestId })
+    }
+    const token = req.get('x-guest-token') || req.body?.guest_token || ''
+    if (!isValidGuestToken(token)) {
+      return res.status(401).json({ error: 'The guest session is missing.', requestId: req.requestId })
+    }
+    const cancelled = await cancelGuestJob({ token, jobId: req.params.jobId, database: pool })
+    if (!cancelled) {
+      return res.status(404).json({ error: 'Guest job not found or expired.', requestId: req.requestId })
+    }
+    res.status(cancelled.cancel_outcome === 'cancel_requested' ? 202 : 200).json({
+      id: cancelled.id,
+      status: cancelled.status,
+      already_finished: cancelled.already_finished === true,
+      cancel_outcome: cancelled.cancel_outcome,
+      message: cancelled.cancel_outcome === 'cancel_requested'
+        ? 'Stopping…'
+        : cancelled.already_finished ? 'This task already finished; there was nothing to cancel.' : 'Task cancelled.',
+    })
   } catch (error) {
     next(error)
   }

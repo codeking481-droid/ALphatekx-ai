@@ -57,7 +57,8 @@ import { parseCalendarRequest } from '../tools/calendar.js'
 import { parseWebSearchRequest, renderWebSearchResults } from '../tools/web-search.js'
 import { normalizeBizBrowserUrl } from '../computer/biz-browser.js'
 import { parseNaturalBrowserRequest } from './browser-intent.js'
-import { forwardSharedBrowserProgress, priceVerdict, runSharedBrowserEngine, sharedBrowserIntent } from './shared-browser-engine.js'
+import { browserIntentEntityProblem, forwardSharedBrowserProgress, priceVerdict, runSharedBrowserEngine, sharedBrowserIntent } from './shared-browser-engine.js'
+import { decomposeBrowserRequest, looksLikeBrowserTask } from './browser-decomposition.js'
 import { resolveTaskOutputReferences } from './task-output-references.js'
 import { formatRecentMessages, parseRecentMessagesRequest } from './conversation-history.js'
 import { BIZ_CORE_SYSTEM_PROMPT, generateBizCoreResponse } from './biz-core.js'
@@ -406,11 +407,57 @@ export async function processChatRequest({
     (!earlyBrowserIntent && (/\blinkedin\b[\s\S]{0,80}\b(?:draft|write|create|post|schedule|publish)\b/i.test(intentMessage) ||
     /\b(?:motion\s+graphic|animation|animate)\b/i.test(intentMessage))) ||
     /\b(?:schedule\s+(?:it|this|that|a|an|the|for)|every\s+(?:day|week|morning|hour))\b/i.test(intentMessage)
-  if (earlyBrowserIntent && !compositeDeliverable &&
-      sharedBrowserIntent(intentMessage, { history: context.messages || [] })) {
+  // Semantic decomposition first for browser-shaped work: the model
+  // proposes a typed goal contract (entity, fields, selection,
+  // actions), the host validates grounding, deterministic roads
+  // execute. Regex intent is the fallback, itself entity-gated, so
+  // paraphrases can never search instruction words.
+  let semanticBrowserIntent = null
+  // Simple clean deterministic searches/opens keep the zero-model guest
+  // road; semantic decomposition is for missing/garbage entities and
+  // complex multi-field or multi-step paraphrases.
+  const needsSemanticDecomposition = !earlyBrowserIntent ||
+    Boolean(browserIntentEntityProblem(earlyBrowserIntent)) ||
+    (earlyBrowserIntent.steps?.length || 0) > 1 ||
+    intentMessage.length > 160 ||
+    /\b(?:compare|cheaper|banner|top story|first (?:result|repository|listed)|section|report|fields?|dismiss|scroll)\b/i.test(intentMessage)
+  if (!codingExploration && !codingCreation && !codingEdit && !compositeDeliverable &&
+      needsSemanticDecomposition &&
+      looksLikeBrowserTask(intentMessage, earlyBrowserIntent)) {
+    semanticBrowserIntent = await decomposeBrowserRequest({
+      message: intentMessage,
+      history: context.messages || [],
+      registry,
+      provider: selectProvider(registry, { routeClass: 'speed' }),
+      invoke: invokeWithProviderFallback,
+      userId,
+      requestId,
+      database,
+      signal,
+    }).catch(() => null)
+    if (semanticBrowserIntent && !sharedBrowserIntent(intentMessage, { intent: semanticBrowserIntent })) {
+      semanticBrowserIntent = null
+    }
+  }
+  const browserIntent = semanticBrowserIntent || earlyBrowserIntent
+  if (!browserIntent && !compositeDeliverable && looksLikeBrowserTask(intentMessage, earlyBrowserIntent) &&
+      earlyBrowserIntent && browserIntentEntityProblem(earlyBrowserIntent)) {
+    return persistRecentHistoryReply({
+      userId, requestId, conversationId,
+      projectId: context.projectId || projectId,
+      message,
+      reply: 'I could not tell exactly what to search for from that wording, so I did not search the instruction words or guess. Tell me the exact channel, topic, repository or product name and I will browse it live.',
+      count: 0, attachments, activeTask: context.activeTask, database, signal, jobId, workerId,
+      auditEvent: 'conversation.browser.entity_clarification',
+      auditDetails: { request_id: requestId },
+      progressMessage: 'Browser entity needs clarification.',
+    })
+  }
+  if (browserIntent && !compositeDeliverable &&
+      sharedBrowserIntent(intentMessage, { intent: browserIntent, history: context.messages || [] })) {
     await onProgress({ stage: 'biz_browser', message: 'Biz is browsing live for you…' })
     const shared = await runSharedBrowserEngine({
-      intent: earlyBrowserIntent,
+      intent: browserIntent,
       userId,
       database,
       jobId,
@@ -419,8 +466,8 @@ export async function processChatRequest({
     })
     if (shared) {
       log('info', 'routing.shared_browser_engine', {
-        requestId, topic: earlyBrowserIntent.topic,
-        steps: earlyBrowserIntent.steps?.length || 1, partial: shared.partial,
+        requestId, topic: browserIntent.topic,
+        steps: browserIntent.steps?.length || 1, partial: shared.partial, decomposition: shared.decomposition,
       })
       return persistRecentHistoryReply({
         userId,
@@ -438,8 +485,8 @@ export async function processChatRequest({
         workerId,
         auditEvent: 'conversation.browser.shared_engine',
         auditDetails: {
-          request_id: requestId, topic: earlyBrowserIntent.topic,
-          steps: earlyBrowserIntent.steps?.length || 1, partial: shared.partial,
+          request_id: requestId, topic: browserIntent.topic,
+          steps: browserIntent.steps?.length || 1, partial: shared.partial, decomposition: shared.decomposition,
         },
         progressMessage: shared.partial
           ? 'Browser task finished with partial evidence.'

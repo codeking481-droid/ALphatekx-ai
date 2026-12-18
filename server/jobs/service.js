@@ -130,7 +130,7 @@ export async function heartbeatJob({ jobId, workerId, leaseMs = 30_000, progress
   let progressUpdate = ''
   if (progress) {
     parameters.push(JSON.stringify(progress))
-    progressUpdate = ', progress = $4::jsonb'
+    progressUpdate = ', progress = CASE WHEN cancel_requested_at IS NULL THEN $4::jsonb ELSE progress END'
   }
   const { rows } = await database.query(
     `UPDATE jobs
@@ -148,7 +148,8 @@ export async function heartbeatJob({ jobId, workerId, leaseMs = 30_000, progress
 export async function setJobProgress({ jobId, workerId, progress, database = pool }) {
   await database.query(
     `UPDATE jobs SET progress = $3::jsonb, updated_at = now()
-     WHERE id = $1 AND lease_owner = $2 AND status = 'running'`,
+     WHERE id = $1 AND lease_owner = $2 AND status = 'running'
+       AND cancel_requested_at IS NULL`,
     [jobId, workerId, JSON.stringify(progress)],
   )
 }
@@ -165,7 +166,8 @@ export async function failJob({ jobId, workerId, error, partial = null, database
          progress = $4::jsonb,
          lease_owner = NULL, lease_expires_at = NULL, heartbeat_at = NULL,
          completed_at = now(), updated_at = now()
-     WHERE id = $1 AND lease_owner = $2 AND status = 'running'`,
+     WHERE id = $1 AND lease_owner = $2 AND status = 'running'
+       AND cancel_requested_at IS NULL`,
     [
       jobId,
       workerId,
@@ -283,7 +285,7 @@ export async function cancelOwnedJob({ userId, jobId, database = pool }) {
     if (job.status === 'running') {
       await client.query(
         `UPDATE jobs SET cancel_requested_at = now(),
-           progress = '{"stage":"cancelling","message":"Cancellation requested."}'::jsonb,
+           progress = progress || '{"stage":"cancelling","message":"Stopping…"}'::jsonb,
            updated_at = now()
          WHERE id = $1`,
         [jobId],

@@ -22,7 +22,8 @@ import {
 } from '../intelligence/week-plan-personalization.js'
 import { extractLinkedInTopic } from '../intelligence/linkedin-post-intent.js'
 import { parseNaturalBrowserRequest } from '../intelligence/browser-intent.js'
-import { forwardSharedBrowserProgress, runSharedBrowserEngine } from '../intelligence/shared-browser-engine.js'
+import { browserIntentEntityProblem, forwardSharedBrowserProgress, runSharedBrowserEngine } from '../intelligence/shared-browser-engine.js'
+import { decomposeBrowserRequest, looksLikeBrowserTask } from '../intelligence/browser-decomposition.js'
 import { failureEnvelope } from '../observability/never-dead-end.js'
 
 export const GUEST_ARTIFACT_TTL_MS = 15 * 60 * 1000
@@ -116,7 +117,8 @@ export function createGuestService({
     const wantsLinkedIn = /\blinkedin\b/i.test(cleanMessage) &&
       /\b(?:draft|write|create|post|schedule|publish)\b/i.test(cleanMessage)
     const guestBrowserIntent = parseNaturalBrowserRequest(cleanMessage)
-    const wantsBrowser = Boolean(guestBrowserIntent) || /\b(?:browse|open|visit|go to)\b/i.test(cleanMessage)
+    const wantsBrowser = Boolean(guestBrowserIntent) || looksLikeBrowserTask(cleanMessage, guestBrowserIntent) ||
+      /\b(?:browse|open|visit|go to)\b/i.test(cleanMessage)
     const requestedUrl = wantsBrowser ? extractGuestUrl(cleanMessage) : null
     // Multi-intent: "plan am for me and draft 3 LinkedIn posts about it"
     // must produce BOTH the plan and the drafts, not LinkedIn only.
@@ -202,7 +204,29 @@ export function createGuestService({
       }
     }
 
-    if (wantsBrowser && guestBrowserIntent?.action === 'task') {
+    let semanticGuestIntent = null
+    // Deterministic guest road is the protected checkpoint: semantic
+    // decomposition only rescues missing/garbage-entity parses.
+    if (looksLikeBrowserTask(cleanMessage, guestBrowserIntent) && !wantsMotion && !wantsLinkedIn &&
+        (!guestBrowserIntent || browserIntentEntityProblem(guestBrowserIntent))) {
+      semanticGuestIntent = await decomposeBrowserRequest({
+        message: cleanMessage,
+        registry,
+        provider: selectProvider(registry, { routeClass: 'speed' }),
+        invoke: invokeWithProviderFallback,
+        requestId,
+        database,
+        signal,
+      }).catch(() => null)
+    }
+    const effectiveGuestIntent = semanticGuestIntent || guestBrowserIntent
+    if (wantsBrowser && effectiveGuestIntent?.action === 'task' &&
+        browserIntentEntityProblem(effectiveGuestIntent)) {
+      results.browser = {
+        status: 'failed',
+        error: 'I could not tell exactly what to search for from that wording, so I did not search the instruction words or guess. Tell me the exact channel, topic, repository or product name.',
+      }
+    } else if (wantsBrowser && effectiveGuestIntent?.action === 'task') {
       progress('biz_browser', 'Biz is browsing live for you…')
       try {
         // Guest runs the shared engine that signed-in Biz now inherits
@@ -210,7 +234,7 @@ export function createGuestService({
         // database, no account tools. The stream identity is scoped to
         // this one guest job so only its token holder can watch/control.
         const shared = await runSharedBrowserEngine({
-          intent: guestBrowserIntent,
+          intent: effectiveGuestIntent,
           userId: jobId ? `guest-job:${jobId}` : `guest-${createId()}`,
           database: null,
           jobId,

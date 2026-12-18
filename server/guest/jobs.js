@@ -54,7 +54,7 @@ export async function claimNextGuestJob({ workerId, leaseMs = 30_000, database =
        SELECT id FROM guest_jobs
        WHERE expires_at > now()
          AND (status = 'queued'
-           OR (status = 'running' AND attempts < 3
+           OR (status = 'running' AND cancel_requested_at IS NULL AND attempts < 3
                AND (lease_expires_at IS NULL OR lease_expires_at <= now())))
        ORDER BY CASE WHEN status = 'queued' THEN 0 ELSE 1 END, created_at
        LIMIT 1
@@ -79,15 +79,64 @@ export async function heartbeatGuestJob({ jobId, workerId, leaseMs = 30_000, pro
   let progressUpdate = ''
   if (progress) {
     params.push(JSON.stringify(progress))
-    progressUpdate = ', progress = $4::jsonb'
+    progressUpdate = ', progress = CASE WHEN cancel_requested_at IS NULL THEN $4::jsonb ELSE progress END'
   }
-  const { rowCount } = await database.query(
+  const { rows } = await database.query(
     `UPDATE guest_jobs
      SET heartbeat_at = now(),
          lease_expires_at = now() + ($3 * interval '1 millisecond'),
          updated_at = now() ${progressUpdate}
-     WHERE id = $1 AND lease_owner = $2 AND status = 'running'`,
+     WHERE id = $1 AND lease_owner = $2 AND status = 'running'
+     RETURNING cancel_requested_at`,
     params,
+  )
+  return rows[0] ? { cancelRequested: Boolean(rows[0].cancel_requested_at) } : null
+}
+
+export async function cancelGuestJob({ token, jobId, database = pool }) {
+  const tokenHash = hashGuestToken(token)
+  const { rows } = await database.query(
+    `SELECT id, status FROM guest_jobs
+     WHERE id = $1 AND token_hash = $2 AND expires_at > now()`,
+    [jobId, tokenHash],
+  )
+  const job = rows[0]
+  if (!job) return null
+  if (['completed', 'failed', 'cancelled'].includes(job.status)) {
+    return { ...job, already_finished: true, cancel_outcome: 'already_finished' }
+  }
+  if (job.status === 'running') {
+    await database.query(
+      `UPDATE guest_jobs
+       SET cancel_requested_at = now(),
+           progress = progress || '{"stage":"cancelling","message":"Stopping…"}'::jsonb,
+           updated_at = now()
+       WHERE id = $1 AND token_hash = $2`,
+      [jobId, tokenHash],
+    )
+    return { ...job, already_finished: false, cancel_outcome: 'cancel_requested' }
+  }
+  await database.query(
+    `UPDATE guest_jobs
+     SET status = 'cancelled', cancel_requested_at = now(),
+         progress = '{"stage":"cancelled","message":"Task cancelled."}'::jsonb,
+         completed_at = now(), updated_at = now()
+     WHERE id = $1 AND token_hash = $2`,
+    [jobId, tokenHash],
+  )
+  return { ...job, status: 'cancelled', already_finished: false, cancel_outcome: 'cancelled' }
+}
+
+export async function markGuestJobCancelled({ jobId, workerId, database = pool }) {
+  const { rowCount } = await database.query(
+    `UPDATE guest_jobs
+     SET status = 'cancelled',
+         progress = '{"stage":"cancelled","message":"Task cancelled."}'::jsonb,
+         lease_owner = NULL, lease_expires_at = NULL, heartbeat_at = NULL,
+         completed_at = now(), updated_at = now()
+     WHERE id = $1 AND lease_owner = $2 AND status = 'running'
+       AND cancel_requested_at IS NOT NULL`,
+    [jobId, workerId],
   )
   return rowCount > 0
 }
@@ -99,7 +148,7 @@ export async function completeGuestJob({ jobId, workerId, result, database = poo
          progress = '{"stage":"completed","message":"Biz finished."}'::jsonb,
          lease_owner = NULL, lease_expires_at = NULL, heartbeat_at = NULL,
          completed_at = now(), updated_at = now()
-     WHERE id = $1 AND lease_owner = $2 AND status = 'running'`,
+     WHERE id = $1 AND lease_owner = $2 AND status = 'running' AND cancel_requested_at IS NULL`,
     [jobId, workerId, JSON.stringify(result)],
   )
   return rowCount > 0
@@ -114,7 +163,7 @@ export async function failGuestJob({ jobId, workerId, error, database = pool }) 
          progress = $4::jsonb,
          lease_owner = NULL, lease_expires_at = NULL, heartbeat_at = NULL,
          completed_at = now(), updated_at = now()
-     WHERE id = $1 AND lease_owner = $2 AND status = 'running'`,
+     WHERE id = $1 AND lease_owner = $2 AND status = 'running' AND cancel_requested_at IS NULL`,
     [jobId, workerId, JSON.stringify(envelope),
       JSON.stringify({
         stage: 'failed', message, retryable: envelope.retryable,
@@ -125,6 +174,15 @@ export async function failGuestJob({ jobId, workerId, error, database = pool }) 
 }
 
 export async function recoverStaleGuestJobs({ database = pool } = {}) {
+  await database.query(
+    `UPDATE guest_jobs
+     SET status = 'cancelled',
+         progress = '{"stage":"cancelled","message":"Task cancelled."}'::jsonb,
+         lease_owner = NULL, lease_expires_at = NULL, heartbeat_at = NULL,
+         completed_at = now(), updated_at = now()
+     WHERE status = 'running' AND cancel_requested_at IS NOT NULL
+       AND (lease_expires_at IS NULL OR lease_expires_at <= now())`,
+  )
   const { rows } = await database.query(
     `UPDATE guest_jobs
      SET status = CASE WHEN attempts >= 3 THEN 'failed' ELSE 'queued' END,
@@ -137,7 +195,7 @@ export async function recoverStaleGuestJobs({ database = pool } = {}) {
          lease_owner = NULL, lease_expires_at = NULL, heartbeat_at = NULL,
          completed_at = CASE WHEN attempts >= 3 THEN now() ELSE NULL END,
          updated_at = now()
-     WHERE status = 'running'
+     WHERE status = 'running' AND cancel_requested_at IS NULL
        AND (lease_expires_at IS NULL OR lease_expires_at <= now())
      RETURNING id, status`,
   )

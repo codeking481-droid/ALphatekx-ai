@@ -11,10 +11,34 @@ import { parseNaturalBrowserRequest } from './browser-intent.js'
 import { registerBizBrowserTool, bizBrowserRequiresApproval } from '../tools/biz-browser.js'
 import { getTool } from '../tools/registry.js'
 import { failureEnvelope } from '../observability/never-dead-end.js'
+import { isInstructionOnlyQuery } from './browser-decomposition.js'
+import { parseDeterministicStep } from '../computer/deterministic-browser-steps.js'
+
+export function browserIntentEntityProblem(intent) {
+  // Host gate: no lane may search an instruction fragment. Every
+  // deterministic step's extracted term and every semantic query must
+  // be a real entity/topic; "only", "first listed", "The" fail here
+  // whatever phrasing produced them.
+  const steps = Array.isArray(intent?.steps) && intent.steps.length
+    ? intent.steps : [intent]
+  for (const step of steps) {
+    if (!step) continue
+    if (step.query && isInstructionOnlyQuery(step.query)) return step.query
+    const plan = parseDeterministicStep(step)
+    if (plan?.term && isInstructionOnlyQuery(plan.term)) return plan.term
+    // Term == topic is garbage only for named-site searches ("search
+    // github for github"); a bare domain/URL open legitimately has
+    // the domain as both topic and term.
+    if (plan?.term && plan.topic && plan.term.toLowerCase() === String(plan.topic).toLowerCase() &&
+        !['web'].includes(plan.topic) && !step.url && !String(plan.topic).includes('.')) return plan.term
+  }
+  return null
+}
 
 export function sharedBrowserIntent(message, options = {}) {
-  const intent = parseNaturalBrowserRequest(message, options)
+  const intent = options.intent || parseNaturalBrowserRequest(message, options)
   if (!intent?.topic) return null
+  if (browserIntentEntityProblem(intent)) return null
   const input = {
     action: intent.action || 'open',
     topic: intent.topic,
@@ -72,6 +96,12 @@ export function priceVerdict(stepResults) {
 }
 export function renderSharedBrowserReply(page) {
   if (Array.isArray(page?.step_results) && page.step_results.length > 1) {
+    // Trivial step answers must not bury a richer verified agent answer.
+    const stepText = page.step_results.map((s) => String(s.answer || '').trim()).join(' ')
+    const agentAnswer = String(page.agent?.answer || '').trim()
+    if (agentAnswer.length > stepText.length + 40 && page.step_results.every((s) => s.verified)) {
+      return agentAnswer
+    }
     const lines = page.step_results.map((step, index) =>
       `${index + 1}. ${step.topic} — page: ${step.title || step.url}\n${normalizeStepAnswer(step)}`)
     const allVerified = page.step_results.every((step) => step.verified)
@@ -114,6 +144,11 @@ export function sharedBrowserPresentation(page) {
       ...(step.takeover ? { takeover: true } : {}),
       screenshot: typeof step.screenshot === 'string' && step.screenshot.startsWith('data:image/')
         ? step.screenshot : null,
+      ...(Array.isArray(step.evidence_screenshots) ? {
+        evidenceScreenshots: step.evidence_screenshots
+          .filter((item) => typeof item?.screenshot === 'string' && item.screenshot.startsWith('data:image/'))
+          .map((item) => ({ label: String(item.label || '').slice(0, 120), url: String(item.url || ''), screenshot: item.screenshot })),
+      } : {}),
     })),
     results: [],
   }
@@ -130,12 +165,16 @@ export async function runSharedBrowserEngine({
   jobId = null, signal = null, onProgress = async () => {},
   execute = null,
 } = {}) {
-  const shared = intent ? { intent, input: {
-    action: intent.action || 'open', topic: intent.topic,
-    ...(intent.url ? { url: intent.url } : {}),
-    ...(intent.goal ? { goal: intent.goal } : {}),
-    ...(intent.steps ? { steps: intent.steps } : {}),
-  } } : sharedBrowserIntent(message)
+  const shared = intent
+    ? (browserIntentEntityProblem(intent) ? null : { intent, input: {
+      action: intent.action || 'open', topic: intent.topic,
+      ...(intent.url ? { url: intent.url } : {}),
+      ...(intent.goal ? { goal: intent.goal } : {}),
+      ...(intent.steps ? { steps: intent.steps } : {}),
+      ...(intent.target ? { target: intent.target } : {}),
+      ...(intent.direction ? { direction: intent.direction } : {}),
+    } })
+    : sharedBrowserIntent(message)
   if (!shared) return null
   const run = execute || (async (input) => {
     try { registerBizBrowserTool() } catch { /* already registered */ }
@@ -161,6 +200,8 @@ export async function runSharedBrowserEngine({
         ? page.screenshot : null,
       partial: page.partial === true,
       stepResults: page.step_results || null,
+      goalLedger: shared.intent.goalLedger || null,
+      decomposition: shared.intent.decomposition || 'deterministic',
     }
   } catch (error) {
     if (signal?.aborted) throw error

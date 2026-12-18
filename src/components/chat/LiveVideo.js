@@ -195,12 +195,14 @@ export default function LiveVideo({
   currentTitle = "",
   guestToken = null,
   fallbackScreenshot = null,
+  onStop = null,
 }) {
   const { shellRef, expanded, toggleExpanded } = useExpandableBrowser();
   const canvasRef = useRef(null);
   const socketRef = useRef(null);
   const [redirectText, setRedirectText] = useState("");
   const [localMode, setLocalMode] = useState(null);
+  const [stopping, setStopping] = useState(false);
   const mode = localMode || agentState;
   const sendControl = useCallback((action, extra = {}) => {
     const socket = socketRef.current;
@@ -210,6 +212,18 @@ export default function LiveVideo({
     }
     return false;
   }, []);
+  const handleStop = useCallback(async () => {
+    if (stopping) return;
+    setStopping(true);
+    setLocalMode("stopping");
+    sendControl("stop");
+    try {
+      await onStop?.();
+    } catch {
+      setStopping(false);
+      setLocalMode(null);
+    }
+  }, [onStop, sendControl, stopping]);
   const [connectionState, setConnectionState] = useState(streamId && jobId ? "connecting" : "failed");
   const [connectionError, setConnectionError] = useState(
     !jobId ? "Missing jobId; the viewer cannot be authenticated to this chat job." : "",
@@ -499,7 +513,7 @@ export default function LiveVideo({
       }),
     ),
     statusBar,
-    agentState && connectionState !== "ended" && h(
+    (agentState || onStop) && connectionState !== "ended" && h(
       "div",
       { className: "biz-browser-controls space-y-2 px-3 py-2" },
       mode === "paused_approval" && pendingAction && h(
@@ -533,9 +547,10 @@ export default function LiveVideo({
             }, "Hand back to Biz"),
         h("button", {
           type: "button",
-          className: "rounded-md border border-destructive/50 px-3 py-1.5 text-[11px] font-medium text-destructive",
-          onClick: () => { sendControl("stop"); setLocalMode("stopped"); },
-        }, "Stop"),
+          disabled: stopping || mode === "stopped",
+          className: "rounded-md border border-destructive/50 px-3 py-1.5 text-[11px] font-medium text-destructive disabled:opacity-50",
+          onClick: () => { void handleStop(); },
+        }, stopping ? "Stopping…" : mode === "stopped" ? "Stopped" : "Stop"),
       ),
       h("p", { className: "h-4 truncate text-[11px] leading-4 text-muted-foreground" },
         mode === "takeover" ? "You have control — tap the screen to click." : "\u00a0"),
@@ -603,12 +618,13 @@ export function BizBrowserPreview({
   currentUrl = "",
   currentTitle = "",
   guestToken = null,
+  onStop = null,
 }) {
   const { shellRef, expanded, toggleExpanded } = useExpandableBrowser();
   if (streamId && streamOpen && jobId) {
     return h(LiveVideo, {
       streamId, jobId, liveFrameUrl, steps, onStreamEnded,
-      agentState, pendingAction, currentAction, currentUrl, currentTitle, guestToken, fallbackScreenshot,
+      agentState, pendingAction, currentAction, currentUrl, currentTitle, guestToken, fallbackScreenshot, onStop,
     });
   }
   const fallbackError = connectionError || (streamId && streamOpen && !jobId
@@ -621,7 +637,12 @@ export function BizBrowserPreview({
     { ref: shellRef, "aria-label": "Biz Computer screenshot", className: `biz-browser-shell mt-4 overflow-hidden rounded-xl border border-primary/25 bg-card/80 ${expanded ? "biz-browser-shell--expanded" : ""}` },
     h("div", { className: "flex items-center gap-2 bg-[#35363a] px-3 py-1.5 text-[11px] text-white/90" },
       h("span", { className: "min-w-0 flex-1 truncate" }, currentUrl ? `🔒 ${currentUrl}` : "Biz Computer"),
-      fallbackScreenshot && h(ExpandBrowserButton, { expanded, onToggle: toggleExpanded })),
+      fallbackScreenshot && h(ExpandBrowserButton, { expanded, onToggle: toggleExpanded }),
+      onStop && h("button", {
+        type: "button",
+        className: "shrink-0 rounded-md border border-destructive/50 px-2.5 py-1 text-[11px] font-medium text-destructive",
+        onClick: () => { void onStop(); },
+      }, "Stop")),
     fallbackScreenshot && h("div", { className: "biz-live-frame biz-live-frame--browser bg-[#202124]" },
       h("img", {
         src: fallbackScreenshot,

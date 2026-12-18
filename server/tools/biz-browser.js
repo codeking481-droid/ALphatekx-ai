@@ -29,6 +29,7 @@ import { log } from '../observability/logger.js'
 import { bizComputer } from '../biz-computer.js'
 import { getFreeEvidence } from '../computer/biz-browser.js'
 import { resolveKnownSiteUrl } from '../computer/site-resolution.js'
+import { combineCancellation, isCancellationError, raceCancellation, throwIfStopped } from '../computer/cancellation.js'
 
 const desktopToolMode = (options) => options.useDesktopDaemon ??
   (!options.launchBrowser && !options.createFramePublisher && !options.fallbackSearch)
@@ -115,10 +116,13 @@ export async function bindClaimedScreenshot(page, answer) {
   const headline = /^\s*1\.\s+(.+?)(?:\s+—\s+https?:\/\/|$)/m.exec(
     text.split(/headlines?:/i)[1] || '')?.[1]?.trim() ||
     /^top story:\s*(.+)$/im.exec(text)?.[1]?.trim() || ''
-  const bannerClaimedGone = /banner\/popup:\s*(?:appeared and Biz dismissed|none blocked)/i.test(text)
-  if (!headline && !bannerClaimedGone) return { bound: true, headlineVisible: null, bannerPresent: null }
+  const bannerClaimedGone = /banner\/popup:\s*(?:appeared and Biz dismissed|none blocked)/i.test(text) &&
+    !/still blocked the final page/i.test(text)
+  const subscriberClaim = /subscriber count:\s*(\d[\d.,]*\s*[KMB]?\s+subscribers)/i.exec(text)?.[1] || ''
+  const channelClaim = /^Channel:\s*([^\n(]+)/im.exec(text)?.[1]?.trim() || ''
+  if (!headline && !bannerClaimedGone && !subscriberClaim) return { bound: true, headlineVisible: null, bannerPresent: null }
   try {
-    return await page.evaluate(({ headline: wanted, bannerClaimedGone: gone }) => {
+    return await page.evaluate(({ headline: wanted, bannerClaimedGone: gone, subscriberClaim: subsWanted, channelClaim: channelWanted }) => {
       const clean = (v) => String(v || '').replace(/\s+/g, ' ').trim()
       const visible = (el) => { const r=el.getBoundingClientRect(); const st=getComputedStyle(el); return r.width>0 && r.height>0 && st.visibility!=='hidden' && st.display!=='none' }
       if (gone) {
@@ -143,8 +147,20 @@ export async function bindClaimedScreenshot(page, answer) {
       }
       const blocking = (el) => { const r=el.getBoundingClientRect(); const st=getComputedStyle(el); return visible(el) && !/ad-slot|banner-ad|top-banner-ad|dfp-ad/i.test(`${el.className} ${el.id}`) && !el.closest('header,nav,[role="navigation"],[role="banner"]') && (st.position==='fixed'||st.position==='sticky'||el.getAttribute('role')==='dialog'||el.getAttribute('aria-modal')==='true') && r.width>=window.innerWidth*0.5 && r.height>=40 && r.bottom>0 && r.top<window.innerHeight }
       const bannerPresent = Boolean([...document.querySelectorAll('[role="dialog"], [aria-modal="true"], [class*="cookie" i], [id*="cookie" i], [class*="consent" i], [class*="popup" i], [class*="banner" i], [class*="fundrais" i], [id*="fundrais" i]')].some(blocking))
-      return { bound: headlineVisible !== false && !(gone && bannerPresent), headlineVisible, bannerPresent }
-    }, { headline, bannerClaimedGone })
+      let subscriberBound = null
+      if (subsWanted) {
+        const root = document.querySelector('yt-page-header-renderer, ytd-c4-tabbed-header-renderer, #channel-header, ytd-channel-header-renderer')
+        if (root) {
+          root.scrollIntoView({ block: 'start' })
+          const r = root.getBoundingClientRect()
+          const rootText = clean(root.innerText || root.textContent)
+          subscriberBound = r.bottom > 0 && r.top < window.innerHeight &&
+            rootText.toLowerCase().includes(subsWanted.toLowerCase()) &&
+            (!channelWanted || rootText.toLowerCase().includes(channelWanted.toLowerCase()))
+        } else subscriberBound = false
+      }
+      return { bound: headlineVisible !== false && !(gone && bannerPresent) && subscriberBound !== false, headlineVisible, bannerPresent, subscriberBound }
+    }, { headline, bannerClaimedGone, subscriberClaim, channelClaim })
   } catch {
     return { bound: false, headlineVisible: false, bannerPresent: null }
   }
@@ -173,7 +189,16 @@ export function registerBizBrowserTool(options = {}) {
             properties: {
               topic: { type: 'string', minLength: 1, maxLength: 400 },
               url: { type: 'string', minLength: 1, maxLength: 2_000 },
-              goal: { type: 'string', minLength: 1, maxLength: 500 },
+              goal: { type: 'string', minLength: 1, maxLength: 900 },
+              kind: { type: 'string', enum: ['search', 'navigate', 'open'] },
+              query: { type: 'string', maxLength: 200 },
+              entity: { type: 'string', maxLength: 200 },
+              section: { type: 'string', maxLength: 60 },
+              selection: { type: 'string', enum: ['first_result', 'exact_match', 'most_relevant', 'top_story', 'none'] },
+              actions: { type: 'array', items: { type: 'string' }, maxItems: 8 },
+              fields: { type: 'array', maxItems: 16, items: { type: 'object', properties: { key: { type: 'string' }, label: { type: 'string' } }, required: ['key', 'label'], additionalProperties: false } },
+              outputFormat: { type: 'string', enum: ['normal', 'titles_only', 'titles_and_urls', 'exact_titles'] },
+              count: { type: 'integer', minimum: 1, maximum: 20 },
             },
             required: ['goal'],
             additionalProperties: false,
@@ -212,7 +237,7 @@ export function registerBizBrowserTool(options = {}) {
       if (action === 'task') {
         const stepsValid = input.steps === undefined || (Array.isArray(input.steps) &&
           input.steps.length >= 1 && input.steps.length <= 6 && input.steps.every((step) =>
-            step && typeof step.goal === 'string' && step.goal.trim().length > 0 && step.goal.length <= 500 &&
+            step && typeof step.goal === 'string' && step.goal.trim().length > 0 && step.goal.length <= 900 &&
             ((typeof step.topic === 'string' && step.topic.trim().length > 0 && step.topic.length <= 400) ||
               (typeof step.url === 'string' && normalizeBizBrowserUrl(step.url) && step.url.length <= 2_000))))
         return stepsValid && typeof input.goal === 'string' && input.goal.trim().length > 0 && input.goal.length <= 500 &&
@@ -306,11 +331,13 @@ export function registerBizBrowserTool(options = {}) {
       const streamUrl = `/api/computer/live/${encodeURIComponent(streamId)}`
       const liveFrameUrl = getBizBrowserLiveFrameUrl(streamId, jobId)
       let framePublisher
+      const openControl = createAgentControl()
+      const openSignal = combineCancellation(signal, openControl)
       let streamUnavailable = false
       let streamUnavailableReason = null
       log('info', 'computer.biz_browser_stream.requested', { userId, jobId, streamId, streamUrl, liveFrameUrl })
       await onProgress({
-        stage: 'biz_browser', lane: 'browser',
+        stage: 'biz_browser', lane: 'browser', agent_state: 'agent',
         message: 'Preparing Biz Computer Live Video.',
         stream_id: streamId,
         streamId,
@@ -327,8 +354,9 @@ export function registerBizBrowserTool(options = {}) {
           streamId,
           secret: config.authSecret,
           apiUrl: config.bizBrowserStreamApiUrl,
-          signal,
+          signal: openSignal,
         })
+        framePublisher.onControl?.((message) => openControl.handle(message))
       } catch (error) {
         streamUnavailable = true
         streamUnavailableReason = error.message || 'The live video publisher could not be started.'
@@ -358,7 +386,7 @@ export function registerBizBrowserTool(options = {}) {
           topic: input.topic,
           url: input.url,
           userId,
-          signal,
+          signal: openSignal,
           onProgress,
           framePublisher,
           streamId,
@@ -390,14 +418,14 @@ export function registerBizBrowserTool(options = {}) {
         // Playwright lane failed: degrade to web search, said out loud.
         // Policy/verification failures (private URL, wrong site) are NOT
         // degraded — search must not launder a blocked or unverified target.
-        if (signal?.aborted || !isSearchFallbackEligible(error)) throw error
+        if (openSignal?.aborted || openControl.stopped || !isSearchFallbackEligible(error)) throw error
         log('warn', 'computer.biz_browser.playwright_failed_search_fallback', { userId, error: error.message })
         await onProgress({ stage: 'biz_browser', lane: 'browser', message: SEARCH_FALLBACK_NOTICE, steps: [SEARCH_FALLBACK_NOTICE] })
         const query = input.topic || input.url
         let searchResult = null
         if (searchTool) {
           searchResult = await searchTool.execute({
-            input: { query, max_results: 5 }, userId, database, signal,
+            input: { query, max_results: 5 }, userId, database, signal: openSignal,
           }).catch(() => null)
         }
         if (!searchResult?.results?.length) {
@@ -466,6 +494,9 @@ async function executeAgentTask({ input, userId, database, signal, onProgress, j
   })
   let framePublisher = null
   const control = createAgentControl()
+  // ONE cancellation token: durable job Stop + live-view Stop.
+  const combinedSignal = combineCancellation(signal, control)
+  throwIfStopped(combinedSignal, control)
   try {
     framePublisher = await (options.createFramePublisher || createBizBrowserFramePublisher)({
       userId,
@@ -473,7 +504,7 @@ async function executeAgentTask({ input, userId, database, signal, onProgress, j
       streamId,
       secret: config.authSecret,
       apiUrl: config.bizBrowserStreamApiUrl,
-      signal,
+      signal: combinedSignal,
     })
     framePublisher.onControl?.((message) => control.handle(message))
   } catch (error) {
@@ -499,7 +530,7 @@ async function executeAgentTask({ input, userId, database, signal, onProgress, j
     userId: jobId && !bizBrowserRequiresApproval(input) ? `shared-job:${jobId}` : userId,
     startUrl,
     framePublisher,
-    signal,
+    signal: combinedSignal,
     launchBrowser: options.launchBrowser,
     resolveHost: options.resolveHost,
   })
@@ -508,7 +539,7 @@ async function executeAgentTask({ input, userId, database, signal, onProgress, j
     const planner = options.planner || (async (messages, { signal: plannerSignal } = {}) => {
       const provider = selectProvider(registry, { routeClass: 'speed' })
       const completion = await invokeWithProviderFallback(
-        registry, provider, { messages }, { userId, database, signal: plannerSignal || signal },
+        registry, provider, { messages }, { userId, database, signal: plannerSignal || combinedSignal },
       )
       return completion.result.text
     })
@@ -523,6 +554,7 @@ async function executeAgentTask({ input, userId, database, signal, onProgress, j
     const stepResults = []
     let result = null
     for (let index = 0; index < taskSteps.length; index += 1) {
+      throwIfStopped(combinedSignal, control)
       const step = taskSteps[index]
       const stepUrl = step.url ? normalizeBizBrowserUrl(step.url) || step.url : startUrl
       if (index > 0 && session.navigate) {
@@ -537,7 +569,8 @@ async function executeAgentTask({ input, userId, database, signal, onProgress, j
         // A shop home page can tunnel-fail/bot-wall while its search
         // road still works; never let step-entry navigation kill the
         // whole multi-step task or discard earlier verified steps.
-        await session.navigate(stepUrl).catch(async (error) => {
+        await raceCancellation(() => session.navigate(stepUrl), combinedSignal, control).catch(async (error) => {
+          if (isCancellationError(error, combinedSignal) || control.stopped) throw error
           await sendProgress({ stage:'biz_browser', lane:'browser', ...streamMeta, agent_state:'agent', current_url:stepUrl, current_action:`${step.topic || 'Site'} home page did not load (${error.message}); trying its search road directly`, message:`${step.topic || 'Site'} home page did not load; trying search directly.`, steps:[`Home page failed, search road next`] })
         })
       }
@@ -549,12 +582,16 @@ async function executeAgentTask({ input, userId, database, signal, onProgress, j
         ? await runDeterministicStep({
             step,
             session,
+            signal: combinedSignal,
+            control,
             onProgress: async (progress) => {
               if (progress?.message) stepEvidence.push(String(progress.message))
+              throwIfStopped(combinedSignal, control)
               const shot = await session.screenshot().catch(() => null)
+              throwIfStopped(combinedSignal, control)
               return sendProgress({
                 stage: 'biz_browser', lane: 'browser', ...streamMeta,
-                agent_state: 'agent', live_stream_unavailable: false,
+                agent_state: control.stopped ? 'stopped' : 'agent', live_stream_unavailable: false,
                 ...progress,
                 ...(shot ? { screenshot: `data:image/jpeg;base64,${shot.toString('base64')}` } : {}),
               })
@@ -573,7 +610,7 @@ async function executeAgentTask({ input, userId, database, signal, onProgress, j
         store: options.recipeStore ?? (!bizBrowserRequiresApproval(input) ? null : (database?.query ? createRecipeStore(database) : null)),
         planner,
         control,
-        signal,
+        signal: combinedSignal,
         navigate: session.navigate,
         showCursor: showBizCursor,
         onProgress: (progress) => {
@@ -583,7 +620,9 @@ async function executeAgentTask({ input, userId, database, signal, onProgress, j
           return sendProgress({ ...streamMeta, ...progress })
         },
       })
-      const rawStepObservation = await extractObservation(session.page).catch(() => ({}))
+      throwIfStopped(combinedSignal, control)
+      if (stepResult.state === 'stopped') throwIfStopped(combinedSignal, control)
+      const rawStepObservation = await raceCancellation(() => extractObservation(session.page), combinedSignal, control).catch((error) => { if (isCancellationError(error, combinedSignal)) throw error; return {} })
       const stepObservation = { ...rawStepObservation, ...(stepResult.observation || {}) }
       if (taskSteps.length === 1 && (['max_steps', 'planner_failed', 'unverified_done'].includes(stepResult.state) ||
           /without verified completion|could not produce a valid/i.test(stepResult.answer || ''))) {
@@ -601,10 +640,11 @@ async function executeAgentTask({ input, userId, database, signal, onProgress, j
         history: stepResult.history || [], steps: stepResult.steps || [],
         observation: stepObservation, verified: stepResult.verified === true,
       }) }
-      const binding = await bindClaimedScreenshot(session.page, stepResult.answer)
+      throwIfStopped(combinedSignal, control)
+      const binding = await raceCancellation(() => bindClaimedScreenshot(session.page, stepResult.answer), combinedSignal, control)
       if (!binding.bound && stepResult.state === 'done') {
         stepResult = { ...stepResult, state: 'partial', verified: false,
-          answer: `${stepResult.answer}\nScreenshot binding: the retained frame could not be bound to the claimed headlines/banner state, so this is partial.` }
+          answer: `${stepResult.answer}\nScreenshot binding: the retained frame could not be bound to the claimed headlines/banner/subscriber state, so this is partial.` }
       }
       const stepScreenshot = await session.screenshot().catch(() => null)
       stepResults.push({
@@ -617,6 +657,7 @@ async function executeAgentTask({ input, userId, database, signal, onProgress, j
         title: stepObservation.title || '',
         url: stepObservation.url || stepUrl,
         screenshot: stepScreenshot ? `data:image/jpeg;base64,${stepScreenshot.toString('base64')}` : null,
+        ...(Array.isArray(stepResult.evidenceScreenshots) ? { evidence_screenshots: stepResult.evidenceScreenshots } : {}),
       })
       await sendProgress({
         stage: 'biz_browser', lane: 'browser', ...streamMeta,
@@ -629,7 +670,7 @@ async function executeAgentTask({ input, userId, database, signal, onProgress, j
         steps: stepResult.steps || [],
       })
       result = stepResult
-      if (signal?.aborted) break
+      throwIfStopped(combinedSignal, control)
     }
     if (taskSteps.length > 1) {
       const anyPartial = stepResults.some((s) => !s.verified)
@@ -652,18 +693,19 @@ async function executeAgentTask({ input, userId, database, signal, onProgress, j
     // Partial stays honest and the blank frame is suppressed.
     let openedFallbackUrl = null
     let fallbackVerifiedLive = false
+    throwIfStopped(combinedSignal, control)
     if (taskSteps.length === 1 && result.state === 'partial' && Array.isArray(result.fallbackResults) && result.fallbackResults.length) {
       const query = /search (?:for )?(.+?)(?:,| and report| and open| then|$)/i.exec(input.goal)?.[1]?.trim() || input.goal
       const top = pickFallbackResult(result.fallbackResults, query)
       if (top?.url && session.navigate) {
         try {
-          const verifySnapshot = await session.navigate(top.url)
+          const verifySnapshot = await raceCancellation(() => session.navigate(top.url), combinedSignal, control)
           openedFallbackUrl = top.url
           const verifyShot = await session.screenshot().catch(() => null)
           const gate = verifiedLiveEvidence({
             snapshot: verifySnapshot && typeof verifySnapshot === 'object' && 'text' in verifySnapshot
               ? verifySnapshot
-              : await waitForPageContent(session.page, { timeoutMs: 9_000, signal }),
+              : await waitForPageContent(session.page, { timeoutMs: 9_000, signal: combinedSignal }),
             screenshotBytes: verifyShot?.length || 0,
           })
           if (gate.verified) {
@@ -677,8 +719,10 @@ async function executeAgentTask({ input, userId, database, signal, onProgress, j
         } catch { /* frame stays on wall; cards still delivered */ }
       }
     }
-    let observation = await extractObservation(session.page)
+    throwIfStopped(combinedSignal, control)
+    let observation = await raceCancellation(() => extractObservation(session.page), combinedSignal, control)
     let screenshot = await session.screenshot()
+    throwIfStopped(combinedSignal, control)
     const afterShot = await extractObservation(session.page).catch(() => null)
     if (afterShot && (afterShot.url !== observation.url || afterShot.title !== observation.title)) {
       // Final proof must show the final page, not an earlier frame:
@@ -716,10 +760,10 @@ async function executeAgentTask({ input, userId, database, signal, onProgress, j
     // visibly browsed again, never answered from cache as text only.
     const minLiveVisibleMs = options.minLiveVisibleMs ?? 1_500
     const remainingVisibleMs = minLiveVisibleMs - (Date.now() - startedAt)
-    if (remainingVisibleMs > 0 && !signal?.aborted) {
+    if (remainingVisibleMs > 0 && !combinedSignal?.aborted && !control.stopped) {
       await new Promise((resolve) => {
         const timer = setTimeout(resolve, remainingVisibleMs)
-        signal?.addEventListener?.('abort', () => { clearTimeout(timer); resolve() }, { once: true })
+        combinedSignal?.addEventListener?.('abort', () => { clearTimeout(timer); resolve() }, { once: true })
       })
     }
     const partial = !fallbackVerifiedLive && (result.state === 'partial' || result.verified === false)

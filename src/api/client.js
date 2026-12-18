@@ -405,6 +405,12 @@ export const api = {
       signal,
       headers: { 'x-guest-token': guestToken },
     }),
+    cancel: (id, guestToken) => request(`/api/guest/jobs/${encodeURIComponent(id)}/cancel`, {
+      method: 'POST',
+      credentials: 'omit',
+      headers: { 'x-guest-token': guestToken },
+      body: {},
+    }),
     file: async (path) => {
       if (typeof path !== 'string' || !/^\/api\/guest\/files\/[a-f0-9-]{36}(?:\?preview=1)?$/i.test(path)) {
         throw new Error('The guest file URL is invalid.')

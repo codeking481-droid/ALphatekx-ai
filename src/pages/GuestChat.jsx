@@ -214,6 +214,7 @@ export default function GuestChat() {
   const [busy, setBusy] = useState(false)
   const [progress, setProgress] = useState('')
   const [browserProgress, setBrowserProgress] = useState(null)
+  const [activeGuestJobId, setActiveGuestJobId] = useState(null)
   const sessionRef = useRef(loadGuestSession() || {})
   const pollRef = useRef(null)
   const [ageConfirmed18, setAgeConfirmed18] = useState(() => { try { return localStorage.getItem('biz-age-18') === 'yes' } catch { return false } })
@@ -295,6 +296,7 @@ export default function GuestChat() {
   async function pollGuestJob(jobId, assistantId) {
     const controller = new AbortController()
     pollRef.current = controller
+    setActiveGuestJobId(jobId)
     setBusy(true)
     try {
       const job = await boundedPoll({
@@ -325,7 +327,7 @@ export default function GuestChat() {
       }
       setMessages((current) => current.map((item) =>
         item.id === assistantId
-          ? { ...item, content: `${job.error?.message || 'Guest task failed.'} Tap Retry to send it again.`, loading: false, failed: true, retryJobId: jobId }
+          ? { ...item, content: job.status === 'cancelled' ? 'Stopped. No further action was taken.' : `${job.error?.message || 'Guest task failed.'} Tap Retry to send it again.`, loading: false, failed: job.status !== 'cancelled', retryJobId: jobId }
           : item))
       saveSession({ pending: null })
     } catch (error) {
@@ -338,6 +340,7 @@ export default function GuestChat() {
           : item))
     } finally {
       if (pollRef.current === controller) pollRef.current = null
+      setActiveGuestJobId(null)
       setBusy(false)
       setProgress('')
       setBrowserProgress(null)
@@ -353,6 +356,13 @@ export default function GuestChat() {
     return () => pollRef.current?.abort()
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
+
+  async function cancelGuestJob() {
+    const jobId = activeGuestJobId || sessionRef.current.pending?.jobId
+    if (!jobId || !sessionRef.current.token) return
+    setProgress('Stopping…')
+    await api.guest.cancel(jobId, sessionRef.current.token)
+  }
 
   async function submitMessage(event) {
     event.preventDefault()
@@ -462,6 +472,7 @@ export default function GuestChat() {
                               currentUrl={browserProgress.current_url || browserProgress.currentUrl || ''}
                               currentTitle={browserProgress.current_title || browserProgress.currentTitle || ''}
                               guestToken={sessionRef.current.token || null}
+                              onStop={activeGuestJobId ? cancelGuestJob : null}
                             />
                           )}
                         </>

@@ -9,6 +9,7 @@
 import { splitInstructionClause } from './query-clause.js'
 import { requestedReportFields, requestedCountBefore } from './browser-report.js'
 import { broadenWebSearchQueries, mergeWebSearchResults, parseWebSearchOutputRequest } from './web-search-recovery.js'
+import { abortableDelay, isCancellationError, raceCancellation, throwIfStopped } from './cancellation.js'
 
 const clean = (v) => String(v || '').replace(/\s+/g, ' ').trim()
 const norm = (v) => clean(v).toLowerCase().replace(/[^a-z0-9]+/g, '')
@@ -29,6 +30,21 @@ export function parseNavigationStep(step) {
   const goal = clean(step?.goal)
   if (!goal) return null
   const actions = []
+  // Structured contract first: semantic decomposition actions/section
+  // are data, never re-derived from paraphrase wording.
+  const structured = Array.isArray(step?.actions) ? step.actions : []
+  structured.forEach((kind, index) => {
+    if (kind === 'dismiss_banner') actions.push({ kind: 'banner', index })
+    if (kind === 'scroll_down') actions.push({ kind: 'scroll', direction: 'down', index })
+    if (kind === 'scroll_up') actions.push({ kind: 'scroll', direction: 'up', index })
+    if (kind === 'open_top_story') actions.push({ kind: 'story', index: 100 + index })
+  })
+  if (step?.section && (structured.includes('open_section') || step?.kind === 'navigate')) {
+    actions.push({ kind: 'click', label: clean(step.section), index: 50 })
+  }
+  if (step?.selection === 'top_story' && !actions.some((a) => a.kind === 'story')) {
+    actions.push({ kind: 'story', index: 101 })
+  }
   const banner = /\b(?:dismiss|close|reject|decline|recover(?:\s+from)?)\b[^.;]{0,80}\b(?:banner|popup|pop-up|cookie|consent)\b|\b(?:banner|popup|pop-up|cookie|consent)\b[^.;]{0,80}\b(?:dismiss|close|reject|decline|recover)\b|\bif\s+(?:a\s+)?(?:cookie\s+)?(?:banner|popup|pop-up)\s+(?:appears|shows)\b/i.exec(goal)
   if (banner) actions.push({ kind: 'banner', index: banner.index })
   for (const match of goal.matchAll(/\bscroll\s+(down|up)\b/gi)) {
@@ -75,10 +91,11 @@ export function parseNavigationStep(step) {
       : null)
   if (storyOpen) actions.push({ kind: 'story', index: storyOpen.index })
   actions.sort((a, b) => a.index - b.index)
-  const fields = requestedReportFields(goal)
+  const fields = Array.isArray(step?.fields) && step.fields.length
+    ? step.fields : requestedReportFields(goal)
   const searchTopics = ['youtube', 'wikipedia', 'github', 'mdn', 'jumia', 'konga', 'amazon', 'ebay', 'aliexpress', 'temu', 'shein', 'web', 'bing', 'google', 'duckduckgo', 'brave', 'yahoo', 'ecosia', 'mojeek', 'startpage']
   const explicitNav = actions.some((a) => a.kind === 'banner') && actions.some((a) => a.kind === 'click')
-  if (actions.length < 2 && !(actions.length === 1 && fields.length >= 2)) return null
+  if (actions.length < 2 && !(actions.length === 1 && fields.length >= 2) && !(structured.length && step?.kind === 'navigate')) return null
   if (searchTopics.includes(topic) && !explicitNav) return null
   return { topic, goal, url: step?.url || null, actions, fields, navigation: true }
 }
@@ -147,7 +164,7 @@ export function parseDeterministicStep(step) {
     : /\bbrave\b/i.test(goal) ? 'brave' : null
   const webEngine = (topic === 'web' && goalEngine) ? goalEngine : WEB_TOPIC_ENGINES[topic] || urlEngine || goalEngine
   if (webEngine && (topic === 'web' || WEB_TOPIC_ENGINES[topic] || urlEngine)) {
-    const term = webSearchTerm(goal, step?.url)
+    const term = clean(step?.query || step?.entity) || webSearchTerm(goal, step?.url)
     if (!term) return null
     const output = parseWebSearchOutputRequest(goal)
     const requestedCount = output.requestedCount
@@ -164,7 +181,9 @@ export function parseDeterministicStep(step) {
   // Dotted terms are terms, not domains/sentences: Array.prototype.map
   // must survive whole (splitting on '.' searched "Array" and failed).
   const search = /\bsearch\s+(?:for\s+)?(.+)$/i.exec(goal)?.[1]
-  let term = stripInstructionClauses(search).replace(/^(?:the\s+)/i, '')
+  // Structured entity wins over prose re-parsing (paraphrase fountain).
+  let term = clean(step?.query || step?.entity) ||
+    stripInstructionClauses(search).replace(/^(?:the\s+)/i, '')
   if (!term && topic === 'mdn') {
     // "Open MDN page for Array.prototype.map, tell syntax" has no
     // "search" verb; the dotted API name anywhere is the term.
@@ -184,8 +203,16 @@ export function parseDeterministicStep(step) {
   }
   const topics = ['youtube','wikipedia','github','mdn','jumia','konga','amazon','ebay','aliexpress','temu','shein']
   if (!term || !topics.includes(topic)) return null
-  const section = /\bscroll\s+to\s+(?:the\s+)?([A-Za-z][A-Za-z -]{1,40}?)(?:\s+section)?(?:,| and\b| tell\b|$)/i.exec(goal)?.[1]
-  return { topic, term, section: clean(section), goal }
+  const section = clean(step?.section) ||
+    /\bscroll\s+to\s+(?:the\s+)?([A-Za-z][A-Za-z -]{1,40}?)(?:\s+section)?(?:,| and\b| tell\b|$)/i.exec(goal)?.[1]
+  return {
+    topic, term, section: clean(section), goal,
+    selection: step?.selection || (/\bfirst\s+(?:listed|result|repository|repo)\b/i.test(goal) ? 'first_result' : 'most_relevant'),
+    actions: Array.isArray(step?.actions) ? step.actions : [],
+    fields: Array.isArray(step?.fields) ? step.fields : [],
+    outputFormat: step?.outputFormat || 'normal',
+    ...(step?.count ? { count: step.count } : {}),
+  }
 }
 
 export function deterministicSearchUrl(plan) {
@@ -339,8 +366,20 @@ async function extract(page, kind, arg = {}) {
         if (!root) return ''
         const direct = firstText(root, ['#subscriber-count','[id="subscriber-count"]','yt-formatted-string#subscriber-count'])
         if (/subscribers/i.test(direct)) return direct
+        // Header-bound only (never whole page): modern headers render
+        // "@handle • 531M subscribers • 992 videos" as one metadata
+        // row, sometimes without the word subscribers in a child node.
+        const rootText = text(root)
+        const explicit = /\d[\d.,]*\s*[KMB]?\s+subscribers/i.exec(rootText)?.[0]
+        if (explicit) return explicit
+        const metadata = /@[\w.-]+\s*[•·]\s*(\d[\d.,]*\s*[KMB]?)\s*[•·]\s*[\d.,]+\s*[KMB]?\s+videos/i.exec(rootText)
+        if (metadata) return `${metadata[1]} subscribers`
+        const aria = [...root.querySelectorAll('[aria-label]')]
+          .map(el=>el.getAttribute('aria-label')||'').join(' ')
+        const ariaSubs = /\d[\d.,]*\s*[KMB]?\s+subscribers/i.exec(aria)?.[0]
+        if (ariaSubs) return ariaSubs
         const candidates=[...root.querySelectorAll('span,yt-formatted-string,div,p')]
-          .map(el=>text(el)).filter(t=>t.length<=80 && /\d[\d.,]*\s*[KMB]?\s+subscribers/i.test(t))
+          .map(el=>text(el)).filter(t=>t.length<=120 && /\d[\d.,]*\s*[KMB]?\s+subscribers/i.test(t))
           .sort((a,b)=>a.length-b.length)
         return candidates[0] || ''
       }
@@ -367,6 +406,18 @@ async function extract(page, kind, arg = {}) {
           views:(/([\d.,]+\s*[KMB]?\s+views)/i.exec(`${meta} ${text(card)}`)?.[1]||'') }
       }).filter(v=>v.title && /\/(?:watch\?|shorts\/)/.test(v.href))
       return { title:document.title, url:location.href, header, channels, videos }
+    }
+    if (k === 'bindYouTubeHeader') {
+      const root=document.querySelector('yt-page-header-renderer, ytd-c4-tabbed-header-renderer, #channel-header, ytd-channel-header-renderer')
+      if (!root) return { bound:false, headerVisible:false, subscribers:'', name:'' }
+      root.scrollIntoView({ block:'start' })
+      const r=root.getBoundingClientRect()
+      const headerVisible=r.bottom>0 && r.top<window.innerHeight
+      const rootText=text(root)
+      const subscribers=(/\d[\d.,]*\s*[KMB]?\s+subscribers/i.exec(rootText)?.[0]||'')
+        || ((/@[\w.-]+\s*[•·]\s*(\d[\d.,]*\s*[KMB]?)\s*[•·]\s*[\d.,]+\s*[KMB]?\s+videos/i.exec(rootText)?.[1]||'') ? `${/@[\w.-]+\s*[•·]\s*(\d[\d.,]*\s*[KMB]?)\s*[•·]\s*[\d.,]+\s*[KMB]?\s+videos/i.exec(rootText)[1]} subscribers` : '')
+      const name=text(root.querySelector('h1,#channel-name #text,ytd-channel-name #text,[class*="page-header-title"]'))
+      return { bound:headerVisible && Boolean(subscribers), headerVisible, subscribers, name, title:document.title, url:location.href }
     }
     if (k === 'youtubePopular') {
       const chips = [...document.querySelectorAll('yt-chip-cloud-chip-renderer, button, [role="tab"]')]
@@ -898,9 +949,11 @@ export function productIdentityScore(term, title) {
   return Math.min(1, 0.45 + coverage * 0.25 + exactPhrase + brandBonus + leadBonus)
 }
 async function waitExtract(session, kind, predicate, attempts=4, arg={}) {
-  let result=await extract(session.page,kind,arg).catch(()=>({}))
+  throwIfStopped(session.__bizSignal, session.__bizControl)
+  let result=await raceCancellation(() => extract(session.page,kind,arg), session.__bizSignal, session.__bizControl).catch((error) => { if (isCancellationError(error, session.__bizSignal)) throw error; return {} })
   for(let i=0; i<attempts && !predicate(result); i+=1){
-    await session.page.waitForTimeout?.(1200).catch(()=>{})
+    await abortableDelay(1200, session.__bizSignal, session.__bizControl)
+    throwIfStopped(session.__bizSignal, session.__bizControl)
     // Shops lazy-render product grids on scroll; scroll every round.
     await extract(session.page,'scroll').catch(()=>{})
     result=await extract(session.page,kind,arg).catch(()=>result)
@@ -919,9 +972,32 @@ function mdnCanonicalUrl(term) {
   return `https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/${encodeURIComponent(owner)}/${encodeURIComponent(leaf)}`
 }
 const SHOP_DOMAINS={jumia:'jumia.com.ng',konga:'konga.com',amazon:'amazon.com',ebay:'ebay.com',aliexpress:'aliexpress.com',temu:'temu.com',shein:'shein.com'}
+function productQueryVariants(term) {
+  const variants = new Set([clean(term)])
+  const withoutGeneration = clean(term).replace(/\([^)]*\)/g, ' ').replace(/\b\d+(?:st|nd|rd|th)\s+generation\b/gi, ' ').replace(/\s+/g, ' ').trim()
+  if (withoutGeneration) variants.add(withoutGeneration)
+  const brands = expectedProductBrands(term)
+  for (const brand of brands) {
+    if (!new RegExp(`\\b${brand}\\b`, 'i').test(term)) variants.add(`${brand} ${withoutGeneration || term}`)
+    variants.add(clean(term).replace(new RegExp(`\\b${brand}\\b`, 'gi'), ' ').replace(/\s+/g, ' ').trim())
+  }
+  return [...variants].filter(Boolean).slice(0, 4)
+}
 function alternateSearchUrls(plan) {
   const q=encodeURIComponent(plan.term)
-  return {
+  const variantUrls = productQueryVariants(plan.term).slice(1).flatMap((variant) => {
+    const v = encodeURIComponent(variant)
+    return {
+      jumia:[`https://www.jumia.com.ng/catalog/?q=${v}`],
+      konga:[`https://www.konga.com/search?query=${v}`,`https://www.konga.com/catalogsearch/result/?q=${v}`],
+      amazon:[`https://www.amazon.com/s?k=${v}`],
+      ebay:[`https://www.ebay.com/sch/i.html?_nkw=${v}`],
+      aliexpress:[`https://www.aliexpress.com/wholesale?SearchText=${v}`],
+      temu:[`https://www.temu.com/search_result.html?search_key=${v}`],
+      shein:[`https://www.shein.com/pdsearch/${v}/`],
+    }[plan.topic] || []
+  })
+  const base = {
     jumia:[`https://www.jumia.com.ng/?q=${q}`,`https://www.jumia.com.ng/catalog/?q=${q}&sort=price_low_to_high`,`https://jumia.com.ng/catalog/?q=${q}`],
     konga:[`https://www.konga.com/catalogsearch/result/?q=${q}`,`https://www.konga.com/search?query=${q}&sort=price_low_to_high`,`https://konga.com/search?query=${q}`],
     amazon:[`https://www.amazon.com/s?k=${q}&ref=nb_sb_noss`],
@@ -930,6 +1006,7 @@ function alternateSearchUrls(plan) {
     temu:[`https://www.temu.com/search_result.html?search_key=${q}&search_method=user`],
     shein:[`https://www.shein.com/pdsearch/${q}/?ici=s1`],
   }[plan.topic]||[]
+  return [...base, ...variantUrls]
 }
 function subscriberEvidence(text) {
   return /(\d[\d.,]*\s*[KMB]?)\s+subscribers/i.exec(text || '')?.[0] ||
@@ -1305,7 +1382,8 @@ export function pickStoryLink(links, beforeUrl) {
   return pickStoryLinks(links, beforeUrl)[0] || null
 }
 
-async function runNavigationStep({ plan, session, onProgress }) {
+async function runNavigationStep({ plan, session, onProgress, signal = null, control = null }) {
+  throwIfStopped(signal, control)
   const started = Date.now()
   const steps = []
   const history = []
@@ -1313,7 +1391,7 @@ async function runNavigationStep({ plan, session, onProgress }) {
     steps.push(message)
     await onProgress({ message, current_action: message, steps: [...steps], ...extra })
   }
-  const wait = async (ms = 900) => { await session.page.waitForTimeout?.(ms).catch(() => {}) }
+  const wait = async (ms = 900) => { await abortableDelay(ms, signal, control) }
   if (plan.url && session.navigate) {
     await progress(`Opening ${plan.topic} live`, { current_url: plan.url })
     await session.navigate(plan.url)
@@ -1330,6 +1408,7 @@ async function runNavigationStep({ plan, session, onProgress }) {
   let bannerSeen = false
   for (let pass = 0; pass < 3 && state.some((a) => !a.done); pass += 1) {
     for (const action of state) {
+      throwIfStopped(signal, control)
       if (action.done) continue
       if (action.kind === 'banner') {
         await progress(pass ? 'Checking again for a banner or popup' : 'Checking for a banner or popup')
@@ -1514,12 +1593,16 @@ async function runNavigationStep({ plan, session, onProgress }) {
   const missing = []
   if (wants('banner') || state.some((a) => a.kind === 'banner')) {
     const bannerAction = state.find((a) => a.kind === 'banner')
-    lines.push(bannerLabel
-      ? `Banner/popup: appeared and Biz dismissed it by clicking "${bannerLabel}".`
-      : bannerAction?.done
-        ? 'Banner/popup: none blocked the page; no dismissal was needed.'
-        : `Banner/popup: ${bannerAction?.evidence || 'recovery could not be verified'}.`)
-    if (bannerAction && !bannerAction.done) missing.push('banner recovery')
+    // One consistent final observation: an earlier dismissal never
+    // overrides a banner still blocking the retained final frame.
+    lines.push(bannerStillPresent
+      ? `Banner/popup: ${bannerLabel ? `Biz dismissed one banner by clicking "${bannerLabel}", but ` : ''}a banner still blocked the final page in the retained screenshot, so banner recovery is not claimed complete.`
+      : bannerLabel
+        ? `Banner/popup: appeared and Biz dismissed it by clicking "${bannerLabel}"; no banner blocked the final page.`
+        : bannerAction?.done
+          ? 'Banner/popup: none blocked the page; no dismissal was needed.'
+          : `Banner/popup: ${bannerAction?.evidence || 'recovery could not be verified'}.`)
+    if ((bannerAction && !bannerAction.done) || bannerStillPresent) missing.push('banner recovery')
   }
   const verifiedActions = history.map((h) => `${h.action} "${h.label}"`)
   if (wants('action') || verifiedActions.length) {
@@ -1606,20 +1689,27 @@ async function runNavigationStep({ plan, session, onProgress }) {
   return { ...result, history, observation: evidenceObservation, elapsedMs: Date.now() - started }
 }
 
-export async function runDeterministicStep({ step, session, onProgress = async () => {} }) {
+export async function runDeterministicStep({ step, session, onProgress = async () => {}, signal = null, control = null }) {
+  throwIfStopped(signal, control)
   const plan = parseDeterministicStep(step)
   if (!plan || !session?.page || !session?.navigate) return null
-  if (plan.navigation) return runNavigationStep({ plan, session, onProgress })
+  session.__bizSignal = signal
+  session.__bizControl = control
+  if (plan.navigation) return runNavigationStep({ plan, session, onProgress, signal, control })
   const started = Date.now()
   const steps = []
   const go = async (url, action) => {
+    throwIfStopped(signal, control)
     steps.push(action)
     await onProgress({ message: action, current_url: url, current_action: action, steps: [...steps] })
-    try { await session.navigate(url) } catch (error) {
+    try { await raceCancellation(() => session.navigate(url), signal, control) } catch (error) {
+      if (isCancellationError(error, signal) || control?.stopped) throw error
       if (!/interrupted by another navigation|ERR_TUNNEL|ERR_CONNECTION|ERR_NETWORK/i.test(error.message||'')) throw error
-      await session.page.waitForTimeout?.(1500).catch(()=>{})
-      await session.navigate(url)
+      await abortableDelay(1500, signal, control)
+      throwIfStopped(signal, control)
+      await raceCancellation(() => session.navigate(url), signal, control)
     }
+    throwIfStopped(signal, control)
     const page = await extract(session.page, 'page').catch(() => ({}))
     await onProgress({
       message: `Opened ${page.title || url}`, current_url: page.url || url,
@@ -1647,12 +1737,12 @@ export async function runDeterministicStep({ step, session, onProgress = async (
           await go(road.url, `Searching ${road.label} for ${road.term}`)
           found = normalizeWebSearchObservation(await extract(session.page, 'webSearch').catch(() => ({})))
           for (let attempt = 0; attempt < 3 && !found.results.length && !found.wall; attempt += 1) {
-            await session.page.waitForTimeout?.(1000).catch(() => {})
+            await abortableDelay(1000, signal, control)
             found = normalizeWebSearchObservation(await extract(session.page, 'webSearch').catch(() => found))
           }
           // Lazy-rendered cards: one re-read when short of the count.
           if (requested && found.results.length && merged.length + found.results.length < target && !found.wall) {
-            await session.page.waitForTimeout?.(1000).catch(() => {})
+            await abortableDelay(1000, signal, control)
             const again = normalizeWebSearchObservation(await extract(session.page, 'webSearch').catch(() => found))
             if (again.results.length > found.results.length) found = again
           }
@@ -1703,14 +1793,16 @@ export async function runDeterministicStep({ step, session, onProgress = async (
       await go(deterministicSearchUrl(plan), `Searching YouTube for ${plan.term}`)
       let found = normalizeYouTubeObservation(await extract(session.page, 'youtube').catch(() => ({})))
       for (let attempt=0; attempt<4 && !found.videos.length && !found.channels.length; attempt+=1) {
-        await session.page.waitForTimeout?.(1200).catch(()=>{})
+        await abortableDelay(1200, signal, control)
         found = normalizeYouTubeObservation(await extract(session.page, 'youtube').catch(() => found))
       }
       const scoreChannel=(c)=>Math.max(overlapScore(plan.term,`${c.name} ${c.handle} ${c.href}`), norm(c.name)===norm(plan.term)?1:0, norm(c.handle)===norm(plan.term)?1:0)
       const channel=[...found.channels].sort((a,b)=>scoreChannel(b)-scoreChannel(a))[0]
-      const wantsChannel = /\b(?:open (?:the )?channel|subscriber|most viewed|popular|latest videos?)\b/i.test(plan.goal)
+      const fieldKeys = new Set((plan.fields || []).map((f) => f.key))
+      const wantsChannel = plan.actions?.includes('open_channel') || fieldKeys.has('subscriber_count') ||
+        /\b(?:open (?:the )?channel|subscriber|most viewed|popular|latest videos?)\b/i.test(plan.goal)
       if (!wantsChannel) {
-        const titles=found.videos.slice(0,8).map(v=>v.title)
+        const titles=found.videos.slice(0, plan.count || 8).map(v=>v.title)
         if (!titles.length) return partial(`YouTube search for ${plan.term} did not show structured video-card titles, so none are claimed.`, steps)
         const answer=`YouTube results for ${plan.term} (search only; no video or channel opened):\n${titles.map((t,i)=>`${i+1}. ${t}`).join('\n')}`
         if (!verifyYouTubeEvidence(answer, found)) return partial(`YouTube result titles could not be verified against the visible video cards, so none are claimed.`, steps)
@@ -1720,29 +1812,52 @@ export async function runDeterministicStep({ step, session, onProgress = async (
       await go(channel.href, `Opening the ${channel.name || plan.term} channel`)
       let channelObs = normalizeYouTubeObservation(await extract(session.page, 'youtube').catch(() => ({})))
       for (let attempt=0; attempt<4 && !channelObs.header?.subscribers && !channelObs.videos.length; attempt+=1) {
-        await session.page.waitForTimeout?.(1200).catch(()=>{})
+        await abortableDelay(1200, signal, control)
         channelObs = normalizeYouTubeObservation(await extract(session.page, 'youtube').catch(() => channelObs))
       }
       // Header-bound only. Search-card count is fallback only for the
       // exact selected channel href; whole-page/other-channel text never.
       let subs = channelObs.header?.subscribers || channel.subscribers || ''
       const chanName = channelObs.header?.name || channel.name || plan.term
+      // Screenshot/DOM binding: retained evidence must show THIS
+      // channel header with THIS count. Scroll it into view, verify
+      // in the DOM, capture that exact frame.
+      const evidenceScreenshots = []
+      const headerBinding = await extract(session.page, 'bindYouTubeHeader').catch(() => null)
+      if (headerBinding?.subscribers && subs &&
+          norm(headerBinding.subscribers) !== norm(subs)) {
+        // Header moved/changed under us: trust only the bound header.
+        subs = headerBinding.subscribers
+        channelObs = { ...channelObs, header: { ...(channelObs.header || {}), subscribers: subs, name: headerBinding.name || chanName } }
+      }
+      if (session.screenshot) {
+        const shot = await session.screenshot().catch(() => null)
+        if (shot) evidenceScreenshots.push({
+          label: `Channel header: ${chanName}${subs ? ` — ${subs}` : ''}`,
+          url: channel.href,
+          screenshot: `data:image/jpeg;base64,${shot.toString('base64')}`,
+        })
+      }
+      const screenshotBound = Boolean(headerBinding?.bound && subs &&
+        norm(headerBinding.subscribers) === norm(subs))
       if (!/\b(?:most viewed|popular)\b/i.test(plan.goal)) {
         const titles=channelObs.videos.slice(0,5).map(v=>v.title)
         if (!subs && !titles.length) return partial(`Channel ${chanName} opened live, but its header subscriber count and structured video titles were not visible, so none are claimed.`, steps)
         const answer=[`Channel: ${chanName} (${channel.href}).`, subs?`Subscriber count: ${subs}.`:'Subscriber count was not visible in the channel header, so it is not claimed.', titles.length?`Visible videos:\n${titles.map((t,i)=>`${i+1}. ${t}`).join('\n')}`:'No structured video titles were visible on the channel page.'].join('\n')
         if (!verifyYouTubeEvidence(answer, channelObs, channel)) return partial(`Channel ${chanName} opened live, but the report did not match its header/video-card evidence, so inconsistent claims are withheld.`, steps)
-        return { ...done(answer, steps), elapsedMs: Date.now()-started }
+        const observation = { ...channelObs, structuredFields: { subscriber_count: subs, channel: chanName }, screenshotBinding: { bound: screenshotBound, headerVisible: headerBinding?.headerVisible === true } }
+        if (subs && !screenshotBound) return { ...partial(`${answer}\nScreenshot binding: the retained frame could not be bound to the channel header subscriber count, so this is partial.`, steps), observation, evidenceScreenshots, elapsedMs: Date.now()-started }
+        return { ...done(answer, steps), observation, evidenceScreenshots, elapsedMs: Date.now()-started }
       }
       const base = new URL(channel.href).pathname.replace(/\/$/, '')
       const popularUrl = `https://www.youtube.com${base}/videos?view=0&sort=p&flow=grid`
       await go(popularUrl, 'Opening Videos sorted by Popular')
       await extract(session.page, 'clickPopular').catch(() => {})
-      await session.page.waitForTimeout?.(2000).catch(() => {})
+      await abortableDelay(2000, signal, control)
       let popular = await extract(session.page, 'youtubePopular')
       let popularObs = normalizeYouTubeObservation(await extract(session.page, 'youtube').catch(() => ({})))
       for (let attempt = 0; attempt < 3 && !popularObs.videos.length; attempt += 1) {
-        await session.page.waitForTimeout?.(1500).catch(() => {})
+        await abortableDelay(1500, signal, control)
         popular = await extract(session.page, 'youtubePopular').catch(()=>popular)
         popularObs = normalizeYouTubeObservation(await extract(session.page, 'youtube').catch(() => popularObs))
       }
@@ -1752,18 +1867,59 @@ export async function runDeterministicStep({ step, session, onProgress = async (
       const answer=[`Channel: ${chanName} (${channel.href}).`,
         subs ? `Subscriber count: ${subs}.` : 'Subscriber count was not visible in the channel header, so it is not claimed.',
         sortVerified && first ? `Most viewed video (Popular sort verified, first video card shown): ${first.title}${first.views ? ` (${first.views})` : ''}.` : 'Popular sorting or the first structured video card could not be verified, so no most-viewed claim is made.'].join('\n')
-      if (!subs || !sortVerified || !first || !verifyYouTubeEvidence(answer, evidenceObs, channel)) return partial(answer, steps)
-      return { ...done(answer, steps), elapsedMs: Date.now() - started }
+      if (session.screenshot && first) {
+        const shot = await session.screenshot().catch(() => null)
+        if (shot) evidenceScreenshots.push({
+          label: `Most viewed (Popular sort): ${first.title}`,
+          url: popularUrl,
+          screenshot: `data:image/jpeg;base64,${shot.toString('base64')}`,
+        })
+      }
+      // Final retained frame returns to the bound channel header so
+      // the subscriber claim and screenshot agree; the Popular frame
+      // is kept as labelled evidence above.
+      await go(channel.href, `Returning to the ${chanName} channel header for evidence`).catch(() => {})
+      await extract(session.page, 'bindYouTubeHeader').catch(() => null)
+      const observation = { ...evidenceObs, structuredFields: { subscriber_count: subs, channel: chanName, most_viewed: first?.title || '' }, screenshotBinding: { bound: screenshotBound, headerVisible: headerBinding?.headerVisible === true } }
+      if (!subs || !sortVerified || !first || !screenshotBound || !verifyYouTubeEvidence(answer, evidenceObs, channel)) {
+        return { ...partial(screenshotBound ? answer : `${answer}\nScreenshot binding: the retained frame could not be bound to the channel header subscriber count, so this is partial.`, steps), observation, evidenceScreenshots, elapsedMs: Date.now() - started }
+      }
+      return { ...done(answer, steps), observation, evidenceScreenshots, elapsedMs: Date.now() - started }
     }
     if (plan.topic === 'wikipedia') {
       await go(deterministicSearchUrl(plan), `Searching Wikipedia for ${plan.term}`)
       const found = await extract(session.page, 'links')
       const articles = (found.links || []).filter((l) =>
         /^https:\/\/en\.wikipedia\.org\/wiki\/[^:?#]+$/.test(l.href))
-      const article = articles.find((l) =>
-        norm(decodeURIComponent(new URL(l.href).pathname.split('/').pop())) === norm(plan.term) ||
-        norm(l.text) === norm(plan.term)) || articles[0]
-      if (!article) return partial(`Wikipedia search for ${plan.term} showed no article link to open; no fact is claimed.`, steps)
+      const articleTitle = (l) => {
+        try { return decodeURIComponent(new URL(l.href).pathname.split('/').pop()).replace(/_/g, ' ') } catch { return l.text || '' }
+      }
+      const titleMatchesTerm = (title) => {
+        const cleanTitle = norm(String(title || '').replace(/\s*-\s*Wikipedia\s*$/i, '').replace(/\s*\([^)]*\)\s*$/, ''))
+        const wanted = norm(plan.term)
+        if (!cleanTitle || !wanted) return false
+        if (cleanTitle === wanted) return true
+        // Canonical title expansion: "quantum" -> "Quantum mechanics"
+        // (query tokens are the title prefix, <=2 extra title words).
+        // A different topic ("The") never matches.
+        const titleWords = cleanTitle.split(' ')
+        const wantedWords = wanted.split(' ')
+        return titleWords.length - wantedWords.length <= 2 &&
+          wantedWords.every((word, i) => titleWords[i] === word)
+      }
+      const exactArticle = articles.find((l) =>
+        titleMatchesTerm(articleTitle(l)) || norm(l.text) === norm(plan.term))
+      const sectionWanted = Boolean(plan.section)
+      const leadWanted = /\bfirst sentence\b|\blead\b/i.test(plan.goal) ||
+        (plan.fields || []).some((f) => /first sentence|lead/i.test(f.label || ''))
+      // Exact-topic semantics: a section/lead quote must come from the
+      // article actually named by the extracted topic. A merely
+      // related first hit is never quoted as that topic.
+      const article = exactArticle ||
+        (!sectionWanted && !leadWanted
+          ? articles.find((l) => overlapScore(plan.term, `${articleTitle(l)} ${l.text}`) >= 0.6)
+          : null)
+      if (!article) return partial(`Wikipedia search for ${plan.term} showed no exact article for that topic${articles[0] ? ` (first result was "${articleTitle(articles[0])}", a different topic, so it was not quoted)` : ''}; no fact is claimed.`, steps)
       const section = plan.section || ''
       if (!section) {
         // Requested-field ledger: no section requested -> article lead,
@@ -1772,13 +1928,17 @@ export async function runDeterministicStep({ step, session, onProgress = async (
         const lead = await extract(session.page, 'wikiLead')
         const wantsFirst = /\bfirst sentence\b/i.test(plan.goal)
         const quote = wantsFirst ? lead.sentence : (lead.sentence || lead.lead)
-        if (!quote || !/\/wiki\//.test(lead.url || '')) return partial(`The Wikipedia article for ${plan.term} opened, but its lead text could not be verified, so nothing is quoted.`, steps)
+        const leadTitleOk = titleMatchesTerm(lead.title) ||
+          titleMatchesTerm(decodeURIComponent(new URL(lead.url || article.href).pathname.split('/').pop()).replace(/_/g, ' '))
+        if (!quote || !/\/wiki\//.test(lead.url || '') || !leadTitleOk) return partial(`The Wikipedia article for ${plan.term} opened, but its exact topic/lead text could not be verified, so nothing is quoted.`, steps)
         return { ...done(`${wantsFirst ? 'First sentence' : 'From the article'} (${lead.title}; ${lead.url}): ${quote}`, steps), elapsedMs: Date.now() - started }
       }
       await go(`${article.href}#${encodeURIComponent(section.replace(/\s+/g, '_'))}`,
         `Opening ${plan.term} and scrolling to ${section}`)
       const result = await extract(session.page, 'wikiSection', { section })
-      if (!result.heading || !result.fact || !/\/wiki\//.test(result.url || '')) {
+      const sectionTitleOk = titleMatchesTerm(result.title) ||
+        titleMatchesTerm(decodeURIComponent(new URL(result.url || article.href).pathname.split('/').pop()).replace(/_/g, ' '))
+      if (!result.heading || !result.fact || !/\/wiki\//.test(result.url || '') || !sectionTitleOk) {
         return partial(`The ${section} section fact could not be verified on the opened Wikipedia page, so no fact is claimed.`, steps)
       }
       return { ...done(`One fact from the ${section} section: ${result.fact}`, steps), elapsedMs: Date.now() - started }
@@ -1849,7 +2009,7 @@ export async function runDeterministicStep({ step, session, onProgress = async (
         // do not exist in the DOM until Biz scrolls through the page.
         for(let i=0;i<8 && !result.example;i+=1){
           await extract(session.page,'scroll',{direction:'down'}).catch(()=>{})
-          await session.page.waitForTimeout?.(700).catch(()=>{})
+          await abortableDelay(700, signal, control)
           const again=await extract(session.page,'docsSyntax',{term:plan.term}).catch(()=>({}))
           if(again.example || (again.text||'').length>(result.text||'').length){
             result={...result, example:again.example||result.example,
@@ -2037,10 +2197,36 @@ export async function runDeterministicStep({ step, session, onProgress = async (
         if(back.wall || sawWall) return wallPartial()
         return partial(`No genuine matching listing for ${plan.term} could be verified on ${plan.topic} after waiting/scrolling for render, alternate ${plan.topic} search roads, and search-to-product fallbacks on ${plan.topic} itself, so no price is claimed and no other model is substituted. Please take over in the live view if the shop needs interaction.\n${ledgerMissing()}`,steps)
       }
+      // Screenshot binding: retained frame must show the claimed
+      // listing. Metadata-road prices end on the exact listing URL
+      // when it loads; if it walls, the price stays labelled as
+      // same-shop metadata evidence and the step is partial.
+      let priceScreenshotBound = false
+      const listingUrl = card.href || result.url
+      if (listingUrl && norm(result.url || '') !== norm(listingUrl)) {
+        await go(listingUrl, `Opening the verified ${plan.topic} listing for evidence`).catch(() => {})
+        const bound = await extract(session.page, 'price').catch(() => ({}))
+        priceScreenshotBound = !bound.wall && ((bound.cards || []).some((c) =>
+          norm(c.title) === norm(card.title) && norm(c.price) === norm(card.price)) ||
+          norm(bound.structured?.title || '') === norm(card.title) ||
+          // Card verified live on the shop's own search page (no
+          // metadata source): listing page loaded without a wall, so
+          // the retained frame is the claimed listing even when
+          // structured extraction is thin there.
+          !card.source)
+        if (bound.wall && !card.source) {
+          card = { ...card, source: `verified from same-shop (${SHOP_DOMAINS[plan.topic]}) search metadata; direct listing page was bot-walled` }
+        }
+      } else {
+        priceScreenshotBound = true
+      }
       const rendered=renderPriceReport(plan.goal, plan.topic, card, result)
       const answer=`${plan.topic}:\n${rendered.lines.join('\n')}\nNothing was bought or added to a cart.`
-      if(rendered.missing.length) return { ...partial(answer,steps), elapsedMs:Date.now()-started }
-      return { ...done(answer,steps), elapsedMs:Date.now()-started }
+      const observation = { title: result.title || card.title, url: listingUrl, structuredFields: { listing_title: card.title, price: card.price, seller: card.seller || '', availability: card.availability || '', url: listingUrl }, screenshotBinding: { bound: priceScreenshotBound } }
+      if(rendered.missing.length || !priceScreenshotBound) {
+        return { ...partial(priceScreenshotBound ? answer : `${answer}\nScreenshot binding: the retained frame could not show the claimed listing (bot wall), so the price is same-shop metadata evidence only and this is partial.`,steps), observation, elapsedMs:Date.now()-started }
+      }
+      return { ...done(answer,steps), observation, elapsedMs:Date.now()-started }
     }
     // GitHub: search first, open the FIRST structured repository
     // result card. Never guess github.com/<term>, and never follow
@@ -2076,9 +2262,14 @@ export async function runDeterministicStep({ step, session, onProgress = async (
       const [wantOwner,wantName]=plan.term.split('/').map(norm)
       return (exactRepo && full===term?200:0)+(exactRepo && name===wantName?120:0)+(exactRepo && norm(r.owner)===wantOwner?60:0)
         +(name===term?100:0)+(full.includes(term)?70:0)+(name.includes(term)?60:0)+(desc.includes(term)?25:0)+overlapScore(plan.term,`${r.fullName} ${r.description||''}`)*20}
+    // Selection semantics are explicit data: "first listed/first
+    // result" means the first structured repository card in DOM
+    // order, literally. Exact/main/official asks use relevance.
     let repo = exactRepo
       ? (ghFound.repos.find((r)=>norm(r.fullName)===norm(exactRepo)) || ghFound.repos.find((r)=>repoScore(r)>=25) || null)
-      : (ghFound.repos.find((r)=>repoScore(r)>=25) || null) // first structured card in DOM order
+      : plan.selection === 'first_result'
+        ? (ghFound.repos[0] || null)
+        : (ghFound.repos.find((r)=>repoScore(r)>=25) || null)
     if (!repo && exactRepo) {
       // User supplied the exact owner/repo: opening that exact path
       // is not a guess; final full name is verified on the page
@@ -2121,6 +2312,7 @@ export async function runDeterministicStep({ step, session, onProgress = async (
     if(rendered.missing.length) return { ...partial(`Opened ${rendered.fullName}, but ${rendered.missing.join(', ')} could not be verified on the repository page.\n${rendered.lines.join('\n')}`,steps), observation, elapsedMs:Date.now()-started }
     return { ...done(rendered.lines.join('\n'), steps), observation, elapsedMs: Date.now() - started }
   } catch (error) {
+    if (isCancellationError(error, signal) || control?.stopped) throw error
     return partial(`Deterministic ${plan.topic} step could not verify its evidence (${error.message}); no unsupported claim is made.`, steps)
   }
 }

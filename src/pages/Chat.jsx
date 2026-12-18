@@ -514,11 +514,13 @@ export default function Chat() {
   const cancelActiveJob = async () => {
     stopReplyTyping();
     if (!activeJobId) return;
+    setJobProgress("Stopping…");
     try {
       const job = await api.jobs.cancel(activeJobId);
-      setJobProgress(job.progress?.message || "Cancellation requested.");
+      setJobProgress(job.message || job.progress?.message || "Stopping…");
     } catch (requestError) {
       setError(requestError.message || "The task couldn't be cancelled.");
+      throw requestError;
     }
   };
 
@@ -1113,7 +1115,8 @@ export default function Chat() {
               {bizBrowserProgress && bizBrowserProgress.lane !== "desktop" && (
                 <BizBrowserPreview
                   streamId={bizBrowserProgress.streamId || bizBrowserProgress.stream_id}
-                  jobId={bizBrowserProgress.jobId || bizBrowserProgress.job_id}
+                  jobId={bizBrowserProgress.jobId || bizBrowserProgress.job_id || activeJobId}
+                  onStop={activeJobId ? cancelActiveJob : null}
                   liveFrameUrl={bizBrowserProgress.liveFrameUrl || bizBrowserProgress.live_frame_url}
                   streamOpen={bizBrowserProgress.stream_open !== false}
                   liveStreamUnavailable={Boolean(bizBrowserProgress.live_stream_unavailable)}

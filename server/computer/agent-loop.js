@@ -27,6 +27,13 @@ import {
   resolveInterstitialFallback,
 } from './site-fallbacks.js'
 import { searchDuckDuckGo } from './biz-browser.js'
+import {
+  abortableDelay,
+  combineCancellation,
+  raceCancellation,
+  throwIfStopped,
+  userStoppedError,
+} from './cancellation.js'
 
 export { detectPageInjection }
 
@@ -72,9 +79,11 @@ export function isConsequentialAction(action, element) {
 // WebSocket (viewer -> API -> producer in the worker), because the browser
 // session lives in the worker process, not the API process.
 export function createAgentControl() {
+  const controller = new AbortController()
   const control = {
     mode: 'agent', // agent | takeover | stopped
     stopped: false,
+    signal: controller.signal,
     redirects: [],
     takeoverQueue: [],
     pendingApproval: null,
@@ -82,11 +91,14 @@ export function createAgentControl() {
     _earlyDecision: null,
     handle(message) {
       if (!message || typeof message !== 'object') return false
-      const type = message.type === 'control' ? message.action : message.type
+      const type = message.type === 'control' ? message.action : (message.type || message.action)
       if (!AGENT_CONTROL_TYPES.includes(type)) return false
       if (type === 'stop') {
         control.stopped = true
         control.mode = 'stopped'
+        control.takeoverQueue.length = 0
+        control.redirects.length = 0
+        if (!controller.signal.aborted) controller.abort(userStoppedError())
         control._settleApproval(false)
       } else if (type === 'redirect') {
         const text = typeof message.text === 'string' ? message.text.trim().slice(0, 500) : ''
@@ -499,7 +511,7 @@ export function planDeterministicAction({ goal, observation, history = [] }) {
   return null
 }
 
-const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+const sleep = (ms, signal = null) => abortableDelay(ms, signal)
 
 
 // --- Real-browse waiting (fountain 2026-12-17) ---------------------------
@@ -542,7 +554,7 @@ export async function waitForObservation(page, {
   let lastSignature = observationSignature(observation)
   let stablePolls = 0
   while (true) {
-    if (signal?.aborted) break
+    throwIfStopped(signal)
     const wall = classifyInterstitial({ title: observation.title, text: observation.text, url: observation.url })
     if (!wall && observationHasContent(observation) &&
         (!observation.domSnapshot ||
@@ -555,7 +567,7 @@ export async function waitForObservation(page, {
     if (!wall && stablePolls >= 2 &&
         (observation.elements?.length || 0) >= 1 && String(observation.text || '').trim().length >= 3) break
     if (Date.now() - startedAt >= timeoutMs) break
-    await sleep(Math.min(pollMs, Math.max(10, timeoutMs - (Date.now() - startedAt))))
+    await sleep(Math.min(pollMs, Math.max(10, timeoutMs - (Date.now() - startedAt))), signal)
     observation = await extractObservation(page)
     const signature = observationSignature(observation)
     stablePolls = signature === lastSignature ? stablePolls + 1 : 0
@@ -576,7 +588,7 @@ export async function waitForObservationChange(page, before, {
   let lastSignature = observationSignature(observation)
   let stableSince = Date.now()
   while (true) {
-    if (signal?.aborted) break
+    throwIfStopped(signal)
     const signature = observationSignature(observation)
     if (signature !== lastSignature) { lastSignature = signature; stableSince = Date.now() }
     // Settled content page with no change for 1.5s: the action truly
@@ -591,7 +603,7 @@ export async function waitForObservationChange(page, before, {
     if (observationSignature(observation) !== beforeSignature &&
         (strongContent || Date.now() - startedAt >= 2_500)) break
     if (Date.now() - startedAt >= timeoutMs) break
-    await sleep(Math.min(pollMs, Math.max(10, timeoutMs - (Date.now() - startedAt))))
+    await sleep(Math.min(pollMs, Math.max(10, timeoutMs - (Date.now() - startedAt))), signal)
     observation = await extractObservation(page)
   }
   // Changed into a still-rendering page: give content its render wait.
@@ -651,7 +663,8 @@ export async function runAgentLoop({
       })
     } catch { /* progress is non-critical */ }
   }
-  const interrupted = () => control.stopped || signal?.aborted
+  const combinedSignal = combineCancellation(signal, control)
+  const interrupted = () => control.stopped || combinedSignal?.aborted
 
   for (let step = 1; step <= maxSteps; step += 1) {
     if (interrupted()) return finish('stopped', 'Stopped by the owner. No further action was taken.')
@@ -664,7 +677,7 @@ export async function runAgentLoop({
       while (control.mode === 'takeover' && !interrupted()) {
         const item = control.takeoverQueue.shift()
         if (item) await executeTakeoverInput(page, item, showCursor)
-        else await sleep(150)
+        else await sleep(150, combinedSignal).catch(() => {})
       }
       if (!interrupted()) await emit('Biz has control again and is continuing.')
     }
@@ -678,7 +691,8 @@ export async function runAgentLoop({
       await emit(`Redirected: ${redirect}`)
     }
 
-    const observation = await waitForObservation(page, { timeoutMs: contentWaitMs, signal })
+    const observation = await waitForObservation(page, { timeoutMs: contentWaitMs, signal: combinedSignal }).catch((error) => { if (interrupted()) return null; throw error })
+    if (!observation) return finish('stopped', 'Stopped by the owner. No further action was taken.')
     if (!initialUrl) initialUrl = observation.url || ''
     // EX-14: flag embedded page instructions, never follow them.
     const injection = detectPageInjection(observation.text)
@@ -716,7 +730,7 @@ export async function runAgentLoop({
           search: (query, options) => fallbackSearch(query, options),
           fetchImpl,
           ...(resolveHost ? { resolveHost } : {}),
-          signal,
+          signal: combinedSignal,
         }).catch((error) => ({ road: null, results: [], tried: [`fallback roads errored: ${error.message}`] }))
         if (fallback?.road && fallback.results?.length) {
           steps.push(`Fallback road worked: ${fallback.road} (${fallback.results.length} real results, page itself not verified)`)
@@ -744,7 +758,7 @@ export async function runAgentLoop({
     }
     let action = null
     try {
-      const reply = await planner(buildPlannerMessages({ goal: currentGoal, observation, history, redirect, banned: banned() }), { signal })
+      const reply = await raceCancellation(() => planner(buildPlannerMessages({ goal: currentGoal, observation, history, redirect, banned: banned() }), { signal: combinedSignal }), combinedSignal, control)
       action = parsePlannerAction(typeof reply === 'string' ? reply : reply?.text)
     } catch (error) {
       if (interrupted()) return finish('stopped', 'Stopped by the owner. No further action was taken.')
@@ -858,7 +872,8 @@ export async function runAgentLoop({
     steps.push(description)
     await emit(description, { current_action: description })
     try {
-      await executeAction(page, action, element, { showCursor, navigate })
+      throwIfStopped(combinedSignal, control)
+      await executeAction(page, action, element, { showCursor, navigate, signal: combinedSignal, control })
     } catch (error) {
       if (interrupted()) return finish('stopped', 'Stopped by the owner. No further action was taken.')
       history.push({ action: action.action, label: element?.name, verified: false, note: error.message.slice(0, 160) })
@@ -868,7 +883,7 @@ export async function runAgentLoop({
     }
     const after = await waitForObservationChange(page, before, {
       timeoutMs: ['click', 'type', 'navigate', 'press'].includes(action.action) ? 7_000 : 2_500,
-      signal,
+      signal: combinedSignal,
       expectedText: action.expectedText || '',
     })
     const verified = verifyStep({ action, before, after })
@@ -976,17 +991,20 @@ export function verifyStep({ action, before, after }) {
     (after.elements?.length || 0) !== (before.elements?.length || 0)
 }
 
-export async function executeAction(page, action, element, { showCursor, navigate, cursorDelayMs = 520, typeDelayMs = 80 }) {
+export async function executeAction(page, action, element, { showCursor, navigate, cursorDelayMs = 520, typeDelayMs = 80, signal = null, control = null }) {
+  throwIfStopped(signal, control)
   if (action.action === 'select') {
     await showCursor(page, element.x, element.y).catch(() => {})
     if (typeof page.mouse?.move === 'function') {
       await page.mouse.move(element.x, element.y, { steps: 10 }).catch(() => {})
     }
-    await sleep(cursorDelayMs)
+    await sleep(cursorDelayMs, signal)
+    throwIfStopped(signal, control)
     await showCursor(page, element.x, element.y, { pulse: true }).catch(() => {})
     if (!element.selector || typeof page.selectOption !== 'function') {
       throw new Error('Dropdown has no stable selector to select from.')
     }
+    throwIfStopped(signal, control)
     try {
       await page.selectOption(element.selector, { label: action.text })
     } catch {
@@ -999,8 +1017,10 @@ export async function executeAction(page, action, element, { showCursor, navigat
     if (typeof page.mouse?.move === 'function') {
       await page.mouse.move(element.x, element.y, { steps: 10 }).catch(() => {})
     }
-    await sleep(cursorDelayMs)
+    await sleep(cursorDelayMs, signal)
+    throwIfStopped(signal, control)
     await showCursor(page, element.x, element.y, { pulse: true }).catch(() => {})
+    throwIfStopped(signal, control)
     if (action.action === 'type' && element.selector && typeof page.focus === 'function') {
       // Focus beats coordinate click when an overlay covers the field.
       const focused = await page.focus(element.selector).then(() => true).catch(() => false)
@@ -1009,12 +1029,14 @@ export async function executeAction(page, action, element, { showCursor, navigat
       await page.mouse.click(element.x, element.y)
     }
     if (action.action === 'type') {
-      await sleep(150)
+      await sleep(150, signal)
+      throwIfStopped(signal, control)
       if (typeof page.keyboard?.press === 'function') {
         await page.keyboard.press('Control+A').catch(() => {})
         await page.keyboard.press('Backspace').catch(() => {})
       }
-      await page.keyboard.type(action.text, { delay: typeDelayMs })
+      await raceCancellation(() => page.keyboard.type(action.text, { delay: typeDelayMs }), signal, control)
+      throwIfStopped(signal, control)
       if (action.submit) await page.keyboard.press('Enter')
     }
     return
@@ -1025,7 +1047,7 @@ export async function executeAction(page, action, element, { showCursor, navigat
     if (typeof navigate !== 'function') throw new Error('Navigation is not available in this session.')
     return navigate(action.url)
   }
-  if (action.action === 'wait') return sleep(1_500)
+  if (action.action === 'wait') return sleep(1_500, signal)
   throw new Error(`Unsupported agent action: ${action.action}`)
 }
 

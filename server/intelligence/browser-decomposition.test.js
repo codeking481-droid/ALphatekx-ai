@@ -1,0 +1,140 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import {
+  isGroundedInMessage,
+  isInstructionOnlyQuery,
+  looksLikeBrowserTask,
+  parseDecompositionText,
+  validateDecomposition,
+} from './browser-decomposition.js'
+import { browserIntentEntityProblem } from './shared-browser-engine.js'
+import { parseDeterministicStep } from '../computer/deterministic-browser-steps.js'
+
+test('instruction fragments can never be entities, real topics can', () => {
+  for (const bad of ['only', 'first listed', 'The', 'first result', 'titles only', 'the channel']) {
+    assert.equal(isInstructionOnlyQuery(bad), true, bad)
+  }
+  for (const good of ['deep sea volcanoes', 'ente', 'MrBeast', 'Nigeria', 'AirPods Pro', 'Array.prototype.map', 'ente-io/ente']) {
+    assert.equal(isInstructionOnlyQuery(good), false, good)
+  }
+})
+
+test('paraphrase decomposition: titles-only YouTube keeps entity, format separate', () => {
+  const message = 'Only show me the titles for deep sea volcanoes on YouTube, do not open anything'
+  const intent = validateDecomposition({
+    isBrowserTask: true,
+    steps: [{
+      site: 'youtube', kind: 'search', query: 'deep sea volcanoes',
+      selection: 'none', actions: ['search_only'],
+      requestedFields: ['video titles'], outputFormat: 'titles_only',
+    }],
+    constraints: ['do not open anything'],
+  }, message)
+  assert.ok(intent)
+  assert.equal(intent.steps[0].query, 'deep sea volcanoes')
+  assert.equal(intent.steps[0].outputFormat, 'titles_only')
+  assert.match(intent.steps[0].goal, /search for deep sea volcanoes/)
+  assert.equal(parseDeterministicStep(intent.steps[0]).term, 'deep sea volcanoes')
+  assert.ok(intent.goalLedger.subgoals.length >= 1)
+})
+
+test('paraphrase decomposition: first listed is selection, not query', () => {
+  const message = 'On GitHub, whatever repository is listed first for ente, tell me its stars and last commit'
+  const intent = parseDecompositionText(JSON.stringify({
+    isBrowserTask: true,
+    steps: [{
+      site: 'github', kind: 'search', query: 'ente',
+      selection: 'first_result',
+      requestedFields: ['first repository in the results', 'star count', 'last commit'],
+    }],
+  }), message)
+  assert.ok(intent)
+  const plan = parseDeterministicStep(intent.steps[0])
+  assert.equal(plan.term, 'ente')
+  assert.equal(plan.selection, 'first_result')
+  assert.ok(intent.steps[0].fields.some((f) => f.key === 'stars'))
+  assert.ok(intent.steps[0].fields.some((f) => f.key === 'last_commit'))
+})
+
+test('model proposing instruction-word query is rejected by host', () => {
+  const message = 'Only show titles for volcanoes on YouTube'
+  for (const query of ['only', 'first listed', 'The', 'titles']) {
+    assert.equal(validateDecomposition({
+      isBrowserTask: true,
+      steps: [{ site: 'youtube', kind: 'search', query }],
+    }, message), null, query)
+  }
+  // Ungrounded entity (model hallucination) also rejected.
+  assert.equal(validateDecomposition({
+    isBrowserTask: true,
+    steps: [{ site: 'youtube', kind: 'search', query: 'quantum bananas' }],
+  }, message), null)
+  assert.equal(isGroundedInMessage('volcanoes', message), true)
+})
+
+test('Wikipedia exact topic + section carried as data', () => {
+  const message = 'The Wikipedia page about Nigeria — jump to Economy and quote one fact'
+  const intent = validateDecomposition({
+    isBrowserTask: true,
+    steps: [{ site: 'wikipedia', kind: 'search', query: 'Nigeria', section: 'Economy', requestedFields: ['one fact'] }],
+  }, message)
+  assert.ok(intent)
+  const plan = parseDeterministicStep(intent.steps[0])
+  assert.equal(plan.term, 'Nigeria')
+  assert.equal(plan.section, 'Economy')
+})
+
+test('Guardian navigation actions/section are structured, fields kept', () => {
+  const message = 'The Guardian international: clear any banner, go to World, open the top story, report banner action, headlines, usability and final URL'
+  const intent = validateDecomposition({
+    isBrowserTask: true,
+    steps: [{
+      site: 'guardian international', kind: 'navigate', section: 'World',
+      selection: 'top_story',
+      actions: ['dismiss_banner', 'open_section', 'open_top_story'],
+      requestedFields: ['banner action', 'headlines', 'usability', 'final URL'],
+    }],
+  }, message)
+  assert.ok(intent)
+  const plan = parseDeterministicStep(intent.steps[0])
+  assert.equal(plan.navigation, true)
+  assert.ok(plan.actions.some((a) => a.kind === 'banner'))
+  assert.ok(plan.actions.some((a) => a.kind === 'click' && a.label === 'World'))
+  assert.ok(plan.actions.some((a) => a.kind === 'story'))
+  for (const key of ['banner', 'headlines', 'usability', 'final_page']) {
+    assert.ok(intent.steps[0].fields.some((f) => f.key === key), key)
+  }
+})
+
+test('price comparison decomposes to two genuine-product steps', () => {
+  const message = 'Check Jumia and Konga for Apple AirPods Pro, which is cheaper? Do not add to cart'
+  const intent = validateDecomposition({
+    isBrowserTask: true,
+    steps: [
+      { site: 'jumia', kind: 'search', query: 'Apple AirPods Pro', requestedFields: ['listing title', 'price', 'seller', 'availability', 'URL'] },
+      { site: 'konga', kind: 'search', query: 'Apple AirPods Pro', requestedFields: ['listing title', 'price', 'seller', 'availability', 'URL'] },
+    ],
+    constraints: ['do not add to cart'],
+  }, message)
+  assert.ok(intent)
+  assert.equal(intent.steps.length, 2)
+  assert.equal(parseDeterministicStep(intent.steps[0]).term, 'Apple AirPods Pro')
+})
+
+test('entity gate catches deterministic instruction-word terms', () => {
+  assert.ok(browserIntentEntityProblem({
+    topic: 'youtube',
+    steps: [{ topic: 'youtube', goal: 'search for only, report titles' }],
+  }))
+  assert.equal(browserIntentEntityProblem({
+    topic: 'youtube',
+    steps: [{ topic: 'youtube', goal: 'search for volcanoes, report titles' }],
+  }), null)
+})
+
+test('browser-shaped gate does not hijack coding/drafting', () => {
+  assert.equal(looksLikeBrowserTask('Write a function that sorts an array'), false)
+  assert.equal(looksLikeBrowserTask('Draft a LinkedIn post about AI'), false)
+  assert.equal(looksLikeBrowserTask('Only titles for volcanoes on YouTube'), true)
+  assert.equal(looksLikeBrowserTask('Whatever is listed first for ente on GitHub'), true)
+})

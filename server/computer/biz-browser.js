@@ -34,6 +34,7 @@ import {
   resolveInterstitialFallback,
 } from './site-fallbacks.js'
 import { mergeWebSearchResults, filterWebSearchResults } from './web-search-recovery.js'
+import { raceCancellation, throwIfStopped } from './cancellation.js'
 
 export { assertPublicHttpsUrl, guardWebSockets } from './egress-guard.js'
 
@@ -935,10 +936,11 @@ export async function openBizBrowserAgentSession({
     if (extraPage === page) return
     void (async () => {
       try {
+        if (signal?.aborted) { await extraPage.close().catch(() => {}); return }
         await extraPage.waitForLoadState?.('domcontentloaded', { timeout: 5_000 }).catch(() => {})
         const target = extraPage.url?.() || ''
         await extraPage.close().catch(() => {})
-        if (/^https:\/\//i.test(target)) {
+        if (!signal?.aborted && /^https:\/\//i.test(target)) {
           await assertPublicHttpsUrl(target, resolveHost)
           await page.goto(target, { waitUntil: 'domcontentloaded', timeout: PAGE_TIMEOUT_MS }).catch(() => {})
         }
@@ -957,9 +959,23 @@ export async function openBizBrowserAgentSession({
   if (framePublisher) {
     screencast = await startBizBrowserScreencast(page, framePublisher, () => {}).catch(() => null)
   }
+  const abortSession = () => {
+    // Hard interrupt: closing the page stops goto/evaluate/type now,
+    // not at the 15s navigation timeout.
+    void page.close().catch(() => {})
+    void context.close().catch(() => {})
+  }
+  if (signal?.aborted) abortSession()
+  else signal?.addEventListener?.('abort', abortSession, { once: true })
   const navigate = async (url, { contentWaitMs = BIZ_BROWSER_CONTENT_WAIT_MS } = {}) => {
-    await assertPublicHttpsUrl(url, resolveHost)
-    await page.goto(url, { waitUntil: 'domcontentloaded', timeout: PAGE_TIMEOUT_MS })
+    throwIfStopped(signal)
+    await raceCancellation(() => assertPublicHttpsUrl(url, resolveHost), signal)
+    throwIfStopped(signal)
+    await raceCancellation(
+      () => page.goto(url, { waitUntil: 'domcontentloaded', timeout: PAGE_TIMEOUT_MS }),
+      signal,
+    )
+    throwIfStopped(signal)
     await assertPublicHttpsUrl(page.url(), resolveHost)
     // Render wait before anyone observes/classifies this page.
     return waitForPageContent(page, { timeoutMs: contentWaitMs, signal })
@@ -977,11 +993,13 @@ export async function openBizBrowserAgentSession({
     page,
     navigate,
     async screenshot() {
-      return captureSmallScreenshot(page)
+      throwIfStopped(signal)
+      return raceCancellation(() => captureSmallScreenshot(page), signal)
     },
     async close() {
       if (closed) return
       closed = true
+      signal?.removeEventListener?.('abort', abortSession)
       await screencast?.stop().catch(() => {})
       await context.close().catch(() => {})
       await browser?.close().catch(() => {})
