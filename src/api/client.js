@@ -632,6 +632,7 @@ export const api = {
     get: (id) => request(`/api/conversations/${encodeURIComponent(id)}`),
     messages: (id) => request(`/api/conversations/${encodeURIComponent(id)}/messages`),
     delete: (id) => request(`/api/conversations/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+    bulkDelete: (ids) => request('/api/conversations/bulk-delete', { method: 'POST', body: { ids } }),
   },
   upload: (file) => {
     const body = new FormData()

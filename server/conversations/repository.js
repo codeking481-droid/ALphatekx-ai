@@ -104,6 +104,116 @@ export async function deleteConversation({ userId, conversationId, database = po
   return true
 }
 
+export async function deleteConversations({ userId, conversationIds, database = pool }) {
+  const ids = [...new Set((conversationIds || []).filter((id) => typeof id === 'string' && id))]
+  if (!ids.length) return { deletedIds: [], missingIds: [], skipped: [], cancelledJobs: 0, expiredApprovals: 0 }
+  const client = await database.connect()
+  let storageKeys = []
+  let result
+  try {
+    await client.query('BEGIN')
+    const owned = await client.query(
+      'SELECT id FROM conversations WHERE user_id = $1 AND id = ANY($2::uuid[]) FOR UPDATE',
+      [userId, ids],
+    )
+    const ownedIds = owned.rows.map((row) => row.id)
+    const missingIds = ids.filter((id) => !ownedIds.includes(id))
+    if (!ownedIds.length) {
+      await client.query('COMMIT')
+      return { deletedIds: [], missingIds, skipped: [], cancelledJobs: 0, expiredApprovals: 0 }
+    }
+
+    const jobs = await client.query(
+      `SELECT id, conversation_id, agent_run_id, approval_id, status
+       FROM jobs WHERE user_id = $1 AND conversation_id = ANY($2::uuid[]) FOR UPDATE`,
+      [userId, ownedIds],
+    )
+    const runningConversationIds = [...new Set(jobs.rows.filter((job) => job.status === 'running').map((job) => job.conversation_id))]
+    const deletableIds = ownedIds.filter((id) => !runningConversationIds.includes(id))
+    const skipped = runningConversationIds.map((id) => ({ id, reason: 'running', message: 'Biz is still working in this chat, so it was kept and cancellation was requested.' }))
+
+    if (runningConversationIds.length) {
+      await client.query(
+        `UPDATE jobs SET cancel_requested_at = COALESCE(cancel_requested_at, now()),
+           progress = '{"stage":"cancelling","message":"Cancellation requested because this chat was selected for deletion."}'::jsonb,
+           updated_at = now()
+         WHERE user_id = $1 AND conversation_id = ANY($2::uuid[]) AND status = 'running'`,
+        [userId, runningConversationIds],
+      )
+    }
+
+    let cancelledJobs = 0
+    let expiredApprovals = 0
+    if (deletableIds.length) {
+      const cancellableJobs = jobs.rows.filter((job) => deletableIds.includes(job.conversation_id) && ['queued', 'waiting_approval', 'blocked'].includes(job.status))
+      const agentRunIds = [...new Set(cancellableJobs.map((job) => job.agent_run_id).filter(Boolean))]
+      const approvalIds = [...new Set(cancellableJobs.map((job) => job.approval_id).filter(Boolean))]
+
+      if (approvalIds.length || agentRunIds.length) {
+        const expired = await client.query(
+          `UPDATE approval_requests SET status = 'expired', decided_at = COALESCE(decided_at, now())
+           WHERE user_id = $1 AND status = 'pending'
+             AND (id = ANY($2::uuid[]) OR tool_execution_id IN (
+               SELECT id FROM tool_executions WHERE user_id = $1 AND agent_run_id = ANY($3::uuid[])
+             ))`,
+          [userId, approvalIds, agentRunIds],
+        )
+        expiredApprovals = expired.rowCount || 0
+      }
+      if (agentRunIds.length) {
+        await client.query(
+          `UPDATE tool_executions SET status = 'cancelled', completed_at = now()
+           WHERE user_id = $1 AND agent_run_id = ANY($2::uuid[])
+             AND status IN ('pending_approval', 'queued')`,
+          [userId, agentRunIds],
+        )
+        await client.query(
+          `UPDATE agent_runs SET status = 'cancelled', completed_at = now()
+           WHERE user_id = $1 AND id = ANY($2::uuid[])
+             AND status IN ('queued', 'waiting_approval', 'blocked')`,
+          [userId, agentRunIds],
+        )
+      }
+      const cancelled = await client.query(
+        `UPDATE jobs SET status = 'cancelled', cancel_requested_at = COALESCE(cancel_requested_at, now()),
+           progress = jsonb_build_object('stage', 'cancelled', 'message', 'Chat deleted; this task was cancelled and nothing further ran.', 'partial', progress),
+           lease_owner = NULL, lease_expires_at = NULL, heartbeat_at = NULL,
+           completed_at = now(), updated_at = now()
+         WHERE user_id = $1 AND conversation_id = ANY($2::uuid[])
+           AND status IN ('queued', 'waiting_approval', 'blocked')`,
+        [userId, deletableIds],
+      )
+      cancelledJobs = cancelled.rowCount || 0
+
+      const attachments = await client.query(
+        `SELECT a.storage_key FROM attachments a
+         JOIN conversations c ON c.id = a.conversation_id
+         WHERE c.user_id = $1 AND c.id = ANY($2::uuid[])`,
+        [userId, deletableIds],
+      )
+      storageKeys = attachments.rows.map(({ storage_key }) => storage_key)
+      const deleted = await client.query(
+        'DELETE FROM conversations WHERE user_id = $1 AND id = ANY($2::uuid[]) RETURNING id',
+        [userId, deletableIds],
+      )
+      result = { deletedIds: deleted.rows.map((row) => row.id), missingIds, skipped, cancelledJobs, expiredApprovals }
+    } else {
+      result = { deletedIds: [], missingIds, skipped, cancelledJobs, expiredApprovals }
+    }
+    await client.query('COMMIT')
+  } catch (error) {
+    await client.query('ROLLBACK')
+    throw error
+  } finally {
+    client.release()
+  }
+  await Promise.all(storageKeys.filter((key) => /^[a-f0-9-]{36}$/i.test(key)).map((storageKey) =>
+    unlink(path.join(config.uploadDir, storageKey)).catch((error) => {
+      if (error.code !== 'ENOENT') throw error
+    })))
+  return result
+}
+
 function toClientConversation(row) {
   return {
     id: row.id,

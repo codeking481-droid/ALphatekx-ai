@@ -15,7 +15,7 @@ import { randomUUID } from 'node:crypto'
 import { pool } from '../db/pool.js'
 import { config } from '../config.js'
 import { providerRegistry } from '../providers/registry.js'
-import { deleteConversation, getConversation, getMessages, listConversations } from '../conversations/repository.js'
+import { deleteConversation, deleteConversations, getConversation, getMessages, listConversations } from '../conversations/repository.js'
 import { getOwnedFile, MAX_FILE_BYTES, saveUpload } from '../files/service.js'
 import { cancelOwnedJob, getActiveJobs, getOwnedJob, getRecentJobNotifications, submitChatJob } from '../jobs/service.js'
 import { createMemory, deleteAllMemories, deleteMemory, listMemories, updateMemory } from '../memory/service.js'
@@ -1456,6 +1456,32 @@ app.get('/api/conversations', requireUser, async (req, res, next) => {
       cursor: decodeCursor(req.query.cursor),
       limit: req.query.limit,
     }))
+  } catch (error) {
+    next(error)
+  }
+})
+
+app.post('/api/conversations/bulk-delete', requireUser, async (req, res, next) => {
+  try {
+    const rawIds = Array.isArray(req.body?.ids) ? req.body.ids : null
+    if (!rawIds || rawIds.length === 0 || rawIds.length > 500 || rawIds.some((id) => !isUuid(id))) {
+      return res.status(400).json({ error: 'Select between 1 and 500 valid conversations to delete.' })
+    }
+    const ids = [...new Set(rawIds)]
+    const result = await deleteConversations({ userId: req.user.id, conversationIds: ids })
+    await audit({
+      userId: req.user.id,
+      event: 'conversations.bulk_deleted',
+      resourceType: 'conversation',
+      details: { requested: ids.length, deleted: result.deletedIds.length, skipped: result.skipped.length, missing: result.missingIds.length },
+    })
+    res.json({
+      deleted_ids: result.deletedIds,
+      missing_ids: result.missingIds,
+      skipped: result.skipped,
+      cancelled_jobs: result.cancelledJobs,
+      expired_approvals: result.expiredApprovals,
+    })
   } catch (error) {
     next(error)
   }
