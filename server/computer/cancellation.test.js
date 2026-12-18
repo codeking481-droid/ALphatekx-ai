@@ -8,6 +8,7 @@ import {
   userStoppedError,
   executeTakeoverInput,
   waitWhileTakeover,
+  runWithTakeoverFreeze,
 } from './cancellation.js'
 import { createAgentControl, executeAction } from './agent-loop.js'
 import { runDeterministicStep } from './deterministic-browser-steps.js'
@@ -112,14 +113,93 @@ test('executeAction checks stop before clicking/typing', async () => {
   assert.equal(clicks, 0)
 })
 
-test('takeover typing focuses an editable field before typing visibly', async () => {
+test('takeover typing focuses, clicks inactive field, types visibly and verifies value', async () => {
   const calls = []
+  let value = ''
+  let focused = false
   const page = {
-    evaluate: async () => { calls.push('focus-editable'); return true },
-    keyboard: { type: async (text, opts) => calls.push(['type', text, opts.delay]) },
+    evaluate: async (fn, arg) => {
+      const src = String(fn)
+      if (src.includes('wasActive') || src.includes('candidates')) {
+        calls.push('focus-editable')
+        const wasActive = focused
+        focused = true
+        return { focused: true, wasActive, before: value, x: 120, y: 40 }
+      }
+      if (arg !== undefined) { calls.push(['insert', arg]); value += arg; return true }
+      calls.push('read-value')
+      return value
+    },
+    mouse: { click: async (x, y) => calls.push(['click-field', x, y]) },
+    keyboard: { type: async (text, opts) => { calls.push(['type', text, opts.delay]); value += text } },
   }
-  await executeTakeoverInput(page, { kind: 'type', text: 'hello' })
-  assert.deepEqual(calls, ['focus-editable', ['type', 'hello', 35]])
+  const result = await executeTakeoverInput(page, { kind: 'type', text: 'hello' })
+  assert.equal(result.typed, true)
+  assert.equal(value, 'hello')
+  assert.ok(calls.some((c) => Array.isArray(c) && c[0] === 'click-field'), 'inactive field gets a real click')
+  assert.ok(calls.some((c) => Array.isArray(c) && c[0] === 'type' && c[1] === 'hello'))
+})
+
+test('takeover typing repairs only the missing suffix when first keys go nowhere', async () => {
+  let value = ''
+  let firstType = true
+  const page = {
+    evaluate: async (fn, arg) => {
+      const src = String(fn)
+      if (src.includes('wasActive') || src.includes('candidates')) return { focused: true, wasActive: true, before: value, x: 10, y: 10 }
+      if (arg !== undefined) { value += arg; return true }
+      return value
+    },
+    mouse: { click: async () => {} },
+    keyboard: {
+      type: async (text) => { if (firstType) { firstType = false; value = 'hel'; return } value += text },
+    },
+  }
+  const result = await executeTakeoverInput(page, { kind: 'type', text: 'hello' })
+  assert.equal(value, 'hello', 'missing suffix only, no duplication')
+  assert.equal(result.typed, true)
+})
+
+test('concurrent takeover gates share one drainer; neither lane advances until handback', async () => {
+  const control = createAgentControl()
+  const executed = []
+  const page = {
+    viewportSize: () => ({ width: 800, height: 600 }),
+    mouse: { click: async (x, y) => executed.push(['click', x, y]), move: async () => {}, wheel: async () => {} },
+    keyboard: { type: async () => {}, press: async () => {} },
+    evaluate: async () => true,
+  }
+  control.handle({ type: 'control', action: 'takeover' })
+  control.takeoverQueue.push({ kind: 'click', x: 0.5, y: 0.5 })
+  let laneA = false; let laneB = false
+  const a = waitWhileTakeover({ page, control }).then(() => { laneA = true })
+  const b = waitWhileTakeover({ page, control }).then(() => { laneB = true })
+  await new Promise((resolve) => setTimeout(resolve, 300))
+  assert.equal(laneA, false)
+  assert.equal(laneB, false)
+  assert.equal(executed.length, 1, 'owner input executed once by the single drainer')
+  control.handle({ type: 'control', action: 'handback' })
+  await Promise.all([a, b])
+  assert.equal(laneA, true)
+  assert.equal(laneB, true)
+})
+
+test('runWithTakeoverFreeze freezes planner/web-search result until handback and flags it stale', async () => {
+  const control = createAgentControl()
+  let releaseOp
+  const op = new Promise((resolve) => { releaseOp = resolve })
+  let settled = false
+  const run = runWithTakeoverFreeze(() => op, { page: null, control })
+    .then((value) => { settled = true; return value })
+  await new Promise((resolve) => setTimeout(resolve, 50))
+  control.handle({ type: 'control', action: 'takeover' })
+  releaseOp('stale-plan')
+  await new Promise((resolve) => setTimeout(resolve, 250))
+  assert.equal(settled, false, 'final/planner result must not advance during takeover')
+  control.handle({ type: 'control', action: 'handback' })
+  const { result, tookOverDuring } = await run
+  assert.equal(result, 'stale-plan')
+  assert.equal(tookOverDuring, true)
 })
 
 test('deterministic queued extracts pause during takeover until handback', async () => {

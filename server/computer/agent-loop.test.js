@@ -67,7 +67,7 @@ test('agent loop observes, acts, verifies, and finishes done', async () => {
   })
   assert.equal(result.state, 'done')
   assert.equal(result.verified, true)
-  assert.ok(page.calls.some(([kind, text]) => kind === 'type' && text === 'Python'))
+  assert.equal(page.calls.filter(([kind]) => kind === 'type').map(([, text]) => text).join(''), 'Python')
   assert.ok(page.calls.some(([kind, key]) => kind === 'press' && key === 'Enter'))
 })
 
@@ -216,7 +216,7 @@ test('agent loop refuses to type into a dropdown and replans to the searchbox', 
   const result = await runAgentLoop({ page, goal: 'Search for Python', planner: async () => replies.shift() })
   assert.equal(result.state, 'done')
   assert.ok(result.history.some((entry) => /not typable/.test(entry.note || '')))
-  assert.equal(page.calls.filter(([kind]) => kind === 'type').length, 1)
+  assert.equal(page.calls.filter(([kind]) => kind === 'type').map(([, text]) => text).join(''), 'Python', 'typed once into searchbox, never dropdown')
 })
 
 test('agent loop bans an element after two unverified failures', async () => {
@@ -339,7 +339,7 @@ test('provider outage: deterministic planner searches and reports, no AI-unavail
   })
   assert.equal(result.state, 'done')
   assert.match(result.answer, /alphatekx/)
-  assert.ok(page.calls.some(([kind, text]) => kind === 'type' && text === 'alphatekx'))
+  assert.equal(page.calls.filter(([kind]) => kind === 'type').map(([, text]) => text).join(''), 'alphatekx')
   // Deterministic planner unit checks: form + scroll + click.
   assert.equal(planDeterministicAction({
     goal: 'scroll down and report what is visible',

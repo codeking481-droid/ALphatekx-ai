@@ -158,7 +158,7 @@ function fieldCovered(field, base) {
     case 'banner': return /edition indicator|international edition|banner\/popup|no dismissal was needed|dismissed/i.test(text)
     case 'story': return /(?:top story(?: opened)?|first story|top headline|headline):\s*\S.{15,}/i.test(text) || /opened "[^"]{20,}"/i.test(text) || (/top story|headline/i.test(text) && /['"“][^'"”]{20,}['"”]/i.test(text))
     case 'final_page': case 'url': case 'story_url': return /https?:\/\//i.test(text)
-    case 'headlines': return (/headlines?:/i.test(text) && /^\s*1\.\s+\S/m.test(text)) || /(?:top story|top headline):\s*\S.{15,}/i.test(text)
+    case 'headlines': return (/headlines?:/i.test(text) && /^\s*1\.\s+\S/m.test(text)) || /(?:top story|top headline):\s*\S.{15,}/i.test(text) || /^\s*1\.\s+\S.{20,}/m.test(text)
     case 'full_name': return /repository:\s*[\w.-]+\/[\w.-]+/i.test(text) || /full name:\s*[\w.-]+\/[\w.-]+/i.test(text)
     case 'description': return /description:\s*\S/i.test(text)
     case 'primary_language': return /(?:primary|main) language[^:\n]*:\s*\S|main language of the repository is/i.test(text)
@@ -221,10 +221,14 @@ export function completeBrowserReport({ goal, answer, history = [], steps = [], 
   const bannerSeen = /cookie|consent|popup|banner/i.test(lines.join(' ')) || Boolean(dismiss)
   const wall = /sign in to confirm|are you a human|captcha|verify you are|access denied|just a moment/i
     .test(`${observation.title || ''} ${String(observation.text || '').slice(0, 2000)}`)
-  const usable = verified && !wall && observation.bannerPresent !== true && clean(observation.text).length > 200 &&
+  const usable = verified && !wall && observation.bannerPresent !== true &&
+    observation.screenshotBinding?.bannerPresent !== true && clean(observation.text).length > 200 &&
     ((observation.headings || []).length > 0 || (observation.links || []).length > 3)
-  const story = [...(observation.headings || []), ...(observation.links || []).map((l) => l.text || l.title)]
-    .map(clean).filter((t) => t.length >= 25 && t.length <= 220 &&
+  const nonStory = /^(?:read more|continue reading|more on this story|related|most viewed|most popular|popular|trending|opinion|live updates?)\b/i
+  const story = [observation.h1, ...(observation.headings || []),
+    ...(observation.headlineLinks || []).filter((l) => !l.rail).map((l) => l.text),
+    ...(observation.links || []).map((l) => l.text || l.title)]
+    .map(clean).filter((t) => t.length >= 25 && t.length <= 220 && !nonStory.test(t) &&
       !/^(home|world|news|sport|business|sign in|menu|search|cookie|privacy)\b/i.test(t))[0]
   const additions = []
   for (const field of fields) {
@@ -262,19 +266,27 @@ export function completeBrowserReport({ goal, answer, history = [], steps = [], 
       const count = requestedCountBefore(goal, 'headlines?') || 3
       const seen = new Set()
       const wantUrls = /\burls?\b/i.test(goal || '')
-      const headlines = [...(observation.headlineLinks || []),
+      const headlines = [...(observation.headlineLinks || []).filter((l) => !l.rail),
         ...(observation.links || []).map((l) => ({ text: l.text || l.title, href: l.href })),
         ...(observation.headings || []).map((text) => ({ text, href: '' }))]
         .map((h) => ({ text: clean(h.text), href: clean(h.href) }))
-        .filter((h) => h.text.length >= 25 && h.text.length <= 220 && !seen.has(norm(h.text)) && seen.add(norm(h.text)))
+        .filter((h) => h.text.length >= 25 && h.text.length <= 220 && !nonStory.test(h.text) &&
+          !/\/(?:live|opinion|commentisfree|most-viewed|related|more-on)(?:\/|$)/i.test(h.href) &&
+          !seen.has(norm(h.text)) && seen.add(norm(h.text)))
         .slice(0, count)
       additions.push(headlines.length
         ? `Headlines:\n${headlines.map((h, i) => `${i + 1}. ${h.text}${wantUrls && h.href ? ` — ${h.href}` : ''}`).join('\n')}`
         : 'Headlines: no headlines could be verified on the final page.')
     } else if (field.key === 'summary') {
-      const summary = clean(observation.summary || observation.metaDescription || '')
+      // Own summary only: structured/own-source summary, else a
+      // headline-grounded sentence. Meta/standfirst is never copied.
+      const own = observation.summarySource === 'own' ? clean(observation.summary) : ''
+      const headline = clean(observation.h1 || story || '')
+      const summary = own || (headline
+        ? `In short, the story focuses on ${headline.replace(/[.!?]+$/, '')[0].toLowerCase() + headline.replace(/[.!?]+$/, '').slice(1)}.`
+        : '')
       additions.push(summary
-        ? `One-sentence summary: ${(summary.match(/[^.!?]+[.!?]/g) || [summary])[0].trim()}`
+        ? `One-sentence summary: ${summary}`
         : 'One-sentence summary: not verified from the final page evidence.')
     } else if (field.key === 'story_url' || field.key === 'url') {
       additions.push(observation.url

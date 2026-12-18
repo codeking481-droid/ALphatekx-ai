@@ -33,7 +33,7 @@ import {
   verifyStep,
 } from './agent-loop.js'
 import { log } from '../observability/logger.js'
-import { abortableDelay, combineCancellation, isCancellationError, throwIfStopped, waitWhileTakeover } from './cancellation.js'
+import { abortableDelay, combineCancellation, gateTakeover, isCancellationError, registerTakeoverPage, runWithTakeoverFreeze, takeoverHappenedSince, takeoverSnapshot, throwIfStopped, waitWhileTakeover } from './cancellation.js'
 
 const RECIPE_ACTIONS = new Set(['click', 'type', 'select', 'press', 'scroll', 'navigate', 'wait'])
 const SENSITIVE_LABEL = /\b(password|passcode|otp|one[- ]time (?:code|password)|card number|cvv|cvc|secret|api[- ]?key|access token|ssn|social security|bank account|routing number)\b/i
@@ -255,6 +255,11 @@ export async function replayRecipe({
   const steps = ['Replaying the saved recipe for this task']
   const history = []
   const emit = async (message, extra = {}) => {
+    if (control.mode === 'takeover' && extra.agent_state !== 'takeover' && !control.stopped) {
+      await waitWhileTakeover({ page, control, signal, showCursor, onProgress: async (progress) => {
+        try { await onProgress({ stage: 'biz_browser', message: progress.message, agent_state: progress.agent_state, current_action: progress.current_action, steps: [...steps] }) } catch {}
+      } }).catch(() => {})
+    }
     try {
       await onProgress({
         stage: 'biz_browser',
@@ -268,6 +273,8 @@ export async function replayRecipe({
     } catch { /* progress is non-critical */ }
   }
   const stale = (note) => ({ ok: false, reason: 'stale', note, steps, history, elapsedMs: Date.now() - startedAt })
+  registerTakeoverPage(control, page)
+  const gate = () => gateTakeover({ page, control, signal, onProgress: emit, showCursor })
   // Announce the replay before the first step: the owner asked again,
   // so they must see Biz browse again live — a silent instant replay
   // that only returns the same text reads as fake/cached.
@@ -278,14 +285,7 @@ export async function replayRecipe({
 
   for (const [index, recipeStep] of recipe.steps.entries()) {
     // Owner steering wins over replay, same as in the agent loop.
-    while (control.mode === 'takeover' && !control.stopped && !signal?.aborted) {
-      await emit('You have control. Biz is paused — hand back when ready.', { agent_state: 'takeover' })
-      while (control.mode === 'takeover' && !control.stopped && !signal?.aborted) {
-        const item = control.takeoverQueue.shift()
-        if (item) await executeTakeoverInput(page, item, showCursor)
-        else await sleep(150, combineCancellation(signal, control)).catch(() => {})
-      }
-    }
+    await gate()
     const redirect = control.consumeRedirect()
     if (redirect) {
       return { ok: false, reason: 'redirected', goal: redirect, steps, history, verified: false, elapsedMs: Date.now() - startedAt }
@@ -302,7 +302,13 @@ export async function replayRecipe({
       ...(recipeStep.url ? { url: substitute(recipeStep.url, params) } : {}),
       ...(recipeStep.expectedText ? { expectedText: substitute(recipeStep.expectedText, params) } : {}),
     }
-    const observation = await extractObservation(page)
+    await gate()
+    const observationSnapshot = takeoverSnapshot(control)
+    let observation = await extractObservation(page)
+    if (takeoverHappenedSince(control, observationSnapshot) || control.mode === 'takeover') {
+      await gate()
+      observation = await extractObservation(page)
+    }
     const element = ['click', 'type', 'select'].includes(action.action)
       ? resolveRecipeElement(recipeStep, observation, params)
       : null
@@ -318,7 +324,12 @@ export async function replayRecipe({
         agent_state: 'paused_approval',
         pending_action: { action: action.action, label, reason: 'saved recipe step' },
       })
+      const approvalSnapshot = takeoverSnapshot(control)
       const approved = await control.requestApproval(action, element, approvalTimeoutMs)
+      if (takeoverHappenedSince(control, approvalSnapshot) || control.mode === 'takeover') {
+        await gate()
+        return stale(`step ${index + 1} approval was interrupted by owner takeover; re-planning from the owner's page`)
+      }
       if (control.stopped || signal?.aborted) {
         return { ok: false, reason: 'stopped', state: 'stopped', answer: 'Stopped by the owner. The pending action was not taken.', steps, history, verified: false, elapsedMs: Date.now() - startedAt }
       }
@@ -342,7 +353,7 @@ export async function replayRecipe({
     try {
       await waitWhileTakeover({ page, control, signal, onProgress: emit, showCursor })
       throwIfStopped(signal, control)
-      await executeAction(page, action, element, { showCursor, navigate, cursorDelayMs, typeDelayMs, signal: combineCancellation(signal, control), control })
+      await executeAction(page, action, element, { showCursor, navigate, cursorDelayMs, typeDelayMs, signal: combineCancellation(signal, control), control, onProgress: emit })
     } catch (error) {
       if (isCancellationError(error, signal) || control.stopped) {
         return { ok: false, reason: 'stopped', state: 'stopped', answer: 'Stopped by the owner. No further action was taken.', steps, history, verified: false, elapsedMs: Date.now() - startedAt }
@@ -350,10 +361,16 @@ export async function replayRecipe({
       return stale(`step ${index + 1} failed: ${error.message.slice(0, 160)}`)
     }
     await sleep(stepDelayMs, combineCancellation(signal, control)).catch(() => {})
+    await gate()
     if (control.stopped || signal?.aborted) {
       return { ok: false, reason: 'stopped', state: 'stopped', answer: 'Stopped by the owner. No further action was taken.', steps, history, verified: false, elapsedMs: Date.now() - startedAt }
     }
+    const afterSnapshot = takeoverSnapshot(control)
     const after = await extractObservation(page)
+    if (takeoverHappenedSince(control, afterSnapshot) || control.mode === 'takeover') {
+      await gate()
+      return stale(`step ${index + 1} verification was interrupted by owner takeover; re-planning from the owner's page`)
+    }
     const verified = verifyStep({
       action,
       before: { url: observation.url, text: observation.text, scrollY: observation.scrollY },
@@ -364,7 +381,14 @@ export async function replayRecipe({
     await emit(description, { current_action: description, recipe_replay: true })
   }
 
-  const finalObservation = await extractObservation(page)
+  await gate()
+  const finalSnapshot = takeoverSnapshot(control)
+  let finalObservation = await extractObservation(page)
+  if (takeoverHappenedSince(control, finalSnapshot) || control.mode === 'takeover') {
+    await gate()
+    finalObservation = await extractObservation(page)
+  }
+  await gate()
   const expected = substitute(recipe.verify?.expectedText, params)
   if (expected) {
     const haystack = `${finalObservation.title}\n${finalObservation.text}\n${(finalObservation.elements || []).map((el) => el.name).join('\n')}`.toLowerCase()
@@ -511,6 +535,9 @@ export async function runBrowserTaskWithRecipes({
   approvalTimeoutMs = 120_000,
   replayOptions = {},
 } = {}) {
+  registerTakeoverPage(control, page)
+  const gate = () => gateTakeover({ page, control, signal, onProgress, showCursor })
+  await gate()
   const key = userId && store ? deriveRecipeKey({ goal, startUrl }) : null
   let recipe = null
   if (key) {
@@ -533,6 +560,7 @@ export async function runBrowserTaskWithRecipes({
       approvalTimeoutMs,
       ...replayOptions,
     })
+    await gate()
     if (replay.ok) {
       await store.touchSuccess({ userId, id: recipe.id }).catch(() => {})
       return { ...replay, goal, recipe: { replayed: true, id: recipe.id } }
@@ -557,7 +585,10 @@ export async function runBrowserTaskWithRecipes({
       steps: [...replay.steps, 'Saved recipe is stale — re-learning live'],
     }).catch(() => {})
     // Heal from a clean start page, not from wherever replay stranded us.
-    if (navigate && startUrl) await navigate(startUrl).catch(() => {})
+    if (navigate && startUrl) {
+      await runWithTakeoverFreeze(() => navigate(startUrl), { page, control, signal, onProgress, showCursor }).catch(() => {})
+    }
+    await gate()
     const healed = await runAgentLoop({
       page, goal, planner, control, onProgress, signal, maxSteps, navigate, showCursor, approvalTimeoutMs,
     })
@@ -567,15 +598,18 @@ export async function runBrowserTaskWithRecipes({
         log('warn', 'computer.browser_recipes.update_failed', { error: error.message })
         return null
       })
+      await gate()
       return { ...healed, steps: [...replay.steps, 'Saved recipe was stale — healed live and updated', ...healed.steps], recipe: { replayed: false, healed: true, id: saved?.id || recipe.id } }
     }
     await store.markInvalid({ userId, id: recipe.id }).catch(() => {})
+    await gate()
     return { ...healed, steps: [...replay.steps, 'Saved recipe was stale and could not be re-learned — invalidated', ...healed.steps], recipe: { replayed: false, healed: false, invalidated: true, id: recipe.id } }
   }
 
   const result = await runAgentLoop({
     page, goal, planner, control, onProgress, signal, maxSteps, navigate, showCursor, approvalTimeoutMs,
   })
+  await gate()
   if (key) {
     const learned = buildRecipeFromRun({ goal, startUrl, result })
     if (learned) {

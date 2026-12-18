@@ -29,7 +29,7 @@ import { log } from '../observability/logger.js'
 import { bizComputer } from '../biz-computer.js'
 import { getFreeEvidence } from '../computer/biz-browser.js'
 import { resolveKnownSiteUrl } from '../computer/site-resolution.js'
-import { combineCancellation, isCancellationError, raceCancellation, throwIfStopped, waitWhileTakeover } from '../computer/cancellation.js'
+import { combineCancellation, gateTakeover, isCancellationError, raceCancellation, registerTakeoverPage, runWithTakeoverFreeze, takeoverHappenedSince, takeoverSnapshot, throwIfStopped, waitWhileTakeover } from '../computer/cancellation.js'
 
 const desktopToolMode = (options) => options.useDesktopDaemon ??
   (!options.launchBrowser && !options.createFramePublisher && !options.fallbackSearch)
@@ -127,10 +127,24 @@ export async function bindClaimedScreenshot(page, answer) {
       const visible = (el) => { const r=el.getBoundingClientRect(); const st=getComputedStyle(el); return r.width>0 && r.height>0 && st.visibility!=='hidden' && st.display!=='none' }
       if (gone) {
         const safe = /^(?:reject(?:\s+(?:all|cookies?))?|decline(?:\s+all)?|only\s+necessary|necessary\s+only|essential\s+only|(?:close|dismiss|hide|collapse)(?:\s+(?:the|this|that))?(?:\s+[\w-]+){0,3}?\s*(?:banner|popup|dialog|overlay|message|appeal|fundrais\w*|support|cookie)?|close|dismiss|no\s+thanks|not\s+now|maybe\s+later|continue\s+reading|×|✕)$/i
+        const unsafe = /accept|agree|allow\s+all|read more|subscribe|sign\s*in/i
         for (let i = 0; i < 4; i += 1) {
-          const pick = [...document.querySelectorAll('button, a[href], [role="button"]')]
+          // Scoped to banner containers first: never click a bare
+          // Close / Read more elsewhere on the article.
+          const containers = [...document.querySelectorAll('[role="dialog"], [aria-modal="true"], [class*="cookie" i], [id*="cookie" i], [class*="consent" i], [class*="popup" i], [class*="banner" i], [class*="fundrais" i], [id*="fundrais" i]')]
+            .filter((el) => visible(el) && !el.closest('header,nav,[role="navigation"],[role="banner"]'))
+          let pick = containers
+            .flatMap((root) => [...root.querySelectorAll('button, a[href], [role="button"]')])
             .filter(visible)
-            .find((el) => safe.test(clean(el.innerText || el.getAttribute('aria-label') || '')))
+            .find((el) => { const label = clean(el.innerText || el.getAttribute('aria-label') || '')
+              return safe.test(label) && !unsafe.test(label) })
+          if (!pick) {
+            const strong = /^(?:reject(?:\s+(?:all|cookies?))?|decline(?:\s+all)?|only\s+necessary|necessary\s+only|(?:close|dismiss)\s+(?:the\s+)?(?:banner|popup|dialog|cookie\w*|consent\w*|fundrais\w*|support\w*|appeal)|no\s+thanks|not\s+now)$/i
+            pick = [...document.querySelectorAll('button, a[href], [role="button"]')]
+              .filter((el) => visible(el) && !el.closest('header, nav, footer, [role="navigation"]'))
+              .find((el) => { const label = clean(el.innerText || el.getAttribute('aria-label') || '')
+                return strong.test(label) && !unsafe.test(label) })
+          }
           if (!pick) break
           pick.click()
         }
@@ -382,11 +396,13 @@ export function registerBizBrowserTool(options = {}) {
       }
       let liveSessionRetained = false
       try {
+        await gateTakeover({ page: null, control: openControl, signal: openSignal, onProgress })
         const { screenshot_bytes, ...result } = await browsePublicPage({
           topic: input.topic,
           url: input.url,
           userId,
           signal: openSignal,
+          control: openControl,
           onProgress,
           framePublisher,
           streamId,
@@ -408,6 +424,8 @@ export function registerBizBrowserTool(options = {}) {
           liveSessionDurationMs: options.liveSessionDurationMs,
           onLiveSessionRetained: () => { liveSessionRetained = true },
         })
+        await gateTakeover({ page: openControl._takeoverPage || null, control: openControl, signal: openSignal, onProgress })
+        throwIfStopped(openSignal, openControl)
         if (!isScreenshot(result.screenshot) || screenshot_bytes > 2 * 1024 * 1024) {
           throw new Error('Biz Browser returned an invalid screenshot.')
         }
@@ -420,17 +438,26 @@ export function registerBizBrowserTool(options = {}) {
         // degraded — search must not launder a blocked or unverified target.
         if (openSignal?.aborted || openControl.stopped || !isSearchFallbackEligible(error)) throw error
         log('warn', 'computer.biz_browser.playwright_failed_search_fallback', { userId, error: error.message })
+        await gateTakeover({ page: openControl._takeoverPage || null, control: openControl, signal: openSignal, onProgress })
         await onProgress({ stage: 'biz_browser', lane: 'browser', message: SEARCH_FALLBACK_NOTICE, steps: [SEARCH_FALLBACK_NOTICE] })
         const query = input.topic || input.url
         let searchResult = null
         if (searchTool) {
-          searchResult = await searchTool.execute({
-            input: { query, max_results: 5 }, userId, database, signal: openSignal,
-          }).catch(() => null)
+          const frozen = await runWithTakeoverFreeze(
+            () => searchTool.execute({ input: { query, max_results: 5 }, userId, database, signal: openSignal }),
+            { page: openControl._takeoverPage || null, control: openControl, signal: openSignal, onProgress },
+          ).catch(() => ({ result: null }))
+          searchResult = frozen.result
         }
         if (!searchResult?.results?.length) {
-          searchResult = await (options.fallbackSearch || searchDuckDuckGo)(query).catch(() => null)
+          const frozen = await runWithTakeoverFreeze(
+            () => (options.fallbackSearch || searchDuckDuckGo)(query),
+            { page: openControl._takeoverPage || null, control: openControl, signal: openSignal, onProgress },
+          ).catch(() => ({ result: null }))
+          searchResult = frozen.result
         }
+        await gateTakeover({ page: openControl._takeoverPage || null, control: openControl, signal: openSignal, onProgress })
+        throwIfStopped(openSignal, openControl)
         const results = (searchResult?.results || []).slice(0, 5)
         if (!results.length) throw error
         const notice = daemonOffline
@@ -474,8 +501,7 @@ export function registerBizBrowserTool(options = {}) {
 // live-view control channel. Consequential actions pause in the loop.
 async function executeAgentTask({ input, userId, database, signal, onProgress, jobId, options }) {
   const startedAt = Date.now()
-  const sendProgress = typeof onProgress === 'function' ? onProgress : async () => {}
-  const startUrl = await resolveTargetUrl(input, userId, database, signal, options)
+  const rawProgress = typeof onProgress === 'function' ? onProgress : async () => {}
   const streamId = randomUUID()
   const streamUrl = `/api/computer/live/${encodeURIComponent(streamId)}`
   const liveFrameUrl = getBizBrowserLiveFrameUrl(streamId, jobId)
@@ -483,28 +509,27 @@ async function executeAgentTask({ input, userId, database, signal, onProgress, j
     stream_id: streamId, streamId, stream_url: streamUrl, streamUrl,
     live_frame_url: liveFrameUrl, liveFrameUrl,
   }
-  await sendProgress({
-    stage: 'biz_browser', lane: 'browser',
-    message: `Biz Computer is starting your task live: ${input.goal}`,
-    ...streamMeta,
-    agent_state: 'agent',
-    current_url: startUrl,
-    current_action: `Opening ${new URL(startUrl).hostname} live`,
-    steps: [`Opening ${new URL(startUrl).hostname}`, `Goal: ${input.goal}`],
-  })
-  let framePublisher = null
+  // Control + live channel exist BEFORE site resolution, so a
+  // takeover during the resolution web-search/planner roads freezes
+  // them too — not only after the page opens.
   const control = createAgentControl()
-  // ONE cancellation token: durable job Stop + live-view Stop.
   const combinedSignal = combineCancellation(signal, control)
   throwIfStopped(combinedSignal, control)
-  const gateTakeover = async (session) => {
-    if (!session?.page) return
-    await waitWhileTakeover({
-      page: session.page, control, signal: combinedSignal,
-      onProgress: (progress) => sendProgress({ stage: 'biz_browser', lane: 'browser', ...streamMeta, ...progress }),
+  const gateSession = async (session) => {
+    const froze = await waitWhileTakeover({
+      page: session?.page || control._takeoverPage || null, control, signal: combinedSignal,
+      onProgress: (progress) => rawProgress({ stage: 'biz_browser', lane: 'browser', ...streamMeta, ...progress }),
     })
     throwIfStopped(combinedSignal, control)
+    return froze
   }
+  const sendProgress = async (progress) => {
+    if (control.mode === 'takeover' && progress?.agent_state !== 'takeover' && !control.stopped) {
+      await gateSession(null)
+    }
+    return rawProgress(progress)
+  }
+  let framePublisher = null
   try {
     framePublisher = await (options.createFramePublisher || createBizBrowserFramePublisher)({
       userId,
@@ -525,6 +550,20 @@ async function executeAgentTask({ input, userId, database, signal, onProgress, j
       ...streamMeta,
     })
   }
+  const startUrl = await resolveTargetUrl(input, userId, database, combinedSignal, {
+    ...options,
+    gateTakeover: () => gateSession(null),
+  })
+  await gateSession(null)
+  await sendProgress({
+    stage: 'biz_browser', lane: 'browser',
+    message: `Biz Computer is starting your task live: ${input.goal}`,
+    ...streamMeta,
+    agent_state: 'agent',
+    current_url: startUrl,
+    current_action: `Opening ${new URL(startUrl).hostname} live`,
+    steps: [`Opening ${new URL(startUrl).hostname}`, `Goal: ${input.goal}`],
+  })
   const multiStep = Array.isArray(input.steps) && input.steps.length > 1
   const deterministicSteps = (Array.isArray(input.steps)&&input.steps.length?input.steps:[{topic:input.topic,goal:input.goal}]).some((step)=>parseDeterministicStep(step))
   const session = await (options.openAgentSession || openBizBrowserAgentSession)({
@@ -539,18 +578,31 @@ async function executeAgentTask({ input, userId, database, signal, onProgress, j
     startUrl,
     framePublisher,
     signal: combinedSignal,
+    control,
+    onProgress: (progress) => sendProgress({ stage: 'biz_browser', lane: 'browser', ...streamMeta, ...progress }),
     launchBrowser: options.launchBrowser,
     resolveHost: options.resolveHost,
   })
+  registerTakeoverPage(control, session.page)
+  await gateSession(session)
   try {
     const registry = options.registry || providerRegistry
-    const planner = options.planner || (async (messages, { signal: plannerSignal } = {}) => {
-      const provider = selectProvider(registry, { routeClass: 'speed' })
-      const completion = await invokeWithProviderFallback(
-        registry, provider, { messages }, { userId, database, signal: plannerSignal || combinedSignal },
+    const planner = async (messages, { signal: plannerSignal } = {}) => {
+      // Planner road freezes under takeover; the agent loop discards
+      // the stale plan and re-observes after hand-back.
+      const { result } = await runWithTakeoverFreeze(
+        () => (options.planner || (async (msgs, opts = {}) => {
+          const provider = selectProvider(registry, { routeClass: 'speed' })
+          const completion = await invokeWithProviderFallback(
+            registry, provider, { messages: msgs }, { userId, database, signal: opts.signal || combinedSignal },
+          )
+          return completion.result.text
+        }))(messages, { signal: plannerSignal }),
+        { page: session.page, control, signal: combinedSignal,
+          onProgress: (progress) => sendProgress({ stage: 'biz_browser', lane: 'browser', ...streamMeta, ...progress }) },
       )
-      return completion.result.text
-    })
+      return result
+    }
     // Recipe-first: a saved per-user recipe replays deterministically
     // before any model call; stale recipes self-heal through the agent
     // loop and are updated/invalidated. No database handle = plain loop.
@@ -562,7 +614,7 @@ async function executeAgentTask({ input, userId, database, signal, onProgress, j
     const stepResults = []
     let result = null
     for (let index = 0; index < taskSteps.length; index += 1) {
-      await gateTakeover(session)
+      await gateSession(session)
       throwIfStopped(combinedSignal, control)
       const step = taskSteps[index]
       const stepUrl = step.url ? normalizeBizBrowserUrl(step.url) || step.url : startUrl
@@ -578,12 +630,13 @@ async function executeAgentTask({ input, userId, database, signal, onProgress, j
         // A shop home page can tunnel-fail/bot-wall while its search
         // road still works; never let step-entry navigation kill the
         // whole multi-step task or discard earlier verified steps.
-        await gateTakeover(session)
+        await gateSession(session)
         await raceCancellation(() => session.navigate(stepUrl), combinedSignal, control).catch(async (error) => {
           if (isCancellationError(error, combinedSignal) || control.stopped) throw error
           await sendProgress({ stage:'biz_browser', lane:'browser', ...streamMeta, agent_state:'agent', current_url:stepUrl, current_action:`${step.topic || 'Site'} home page did not load (${error.message}); trying its search road directly`, message:`${step.topic || 'Site'} home page did not load; trying search directly.`, steps:[`Home page failed, search road next`] })
         })
       }
+      await gateSession(session)
       const stepEvidence = []
       // Multi-site shared engine: deterministic search-first road for
       // guest AND signed-in. No signed-in-only recipe replay and no
@@ -597,7 +650,11 @@ async function executeAgentTask({ input, userId, database, signal, onProgress, j
             onProgress: async (progress) => {
               if (progress?.message) stepEvidence.push(String(progress.message))
               throwIfStopped(combinedSignal, control)
+              if (control.mode === 'takeover' && progress?.agent_state !== 'takeover') {
+                await gateSession(session)
+              }
               const shot = await session.screenshot().catch(() => null)
+              await gateSession(session)
               throwIfStopped(combinedSignal, control)
               return sendProgress({
                 stage: 'biz_browser', lane: 'browser', ...streamMeta,
@@ -630,7 +687,7 @@ async function executeAgentTask({ input, userId, database, signal, onProgress, j
           return sendProgress({ ...streamMeta, ...progress })
         },
       })
-      await gateTakeover(session)
+      await gateSession(session)
       throwIfStopped(combinedSignal, control)
       if (stepResult.state === 'stopped') throwIfStopped(combinedSignal, control)
       const rawStepObservation = await raceCancellation(() => extractObservation(session.page), combinedSignal, control).catch((error) => { if (isCancellationError(error, combinedSignal)) throw error; return {} })
@@ -651,7 +708,7 @@ async function executeAgentTask({ input, userId, database, signal, onProgress, j
         history: stepResult.history || [], steps: stepResult.steps || [],
         observation: stepObservation, verified: stepResult.verified === true,
       }) }
-      await gateTakeover(session)
+      await gateSession(session)
       throwIfStopped(combinedSignal, control)
       const binding = await raceCancellation(() => bindClaimedScreenshot(session.page, stepResult.answer), combinedSignal, control)
       if (!binding.bound && stepResult.state === 'done') {
@@ -711,39 +768,51 @@ async function executeAgentTask({ input, userId, database, signal, onProgress, j
       const top = pickFallbackResult(result.fallbackResults, query)
       if (top?.url && session.navigate) {
         try {
-          await gateTakeover(session)
+          await gateSession(session)
           const verifySnapshot = await raceCancellation(() => session.navigate(top.url), combinedSignal, control)
           openedFallbackUrl = top.url
+          await gateSession(session)
           const verifyShot = await session.screenshot().catch(() => null)
-          const gate = verifiedLiveEvidence({
+          await gateSession(session)
+          const evidenceGate = verifiedLiveEvidence({
             snapshot: verifySnapshot && typeof verifySnapshot === 'object' && 'text' in verifySnapshot
               ? verifySnapshot
-              : await waitForPageContent(session.page, { timeoutMs: 9_000, signal: combinedSignal }),
+              : await waitForPageContent(session.page, { timeoutMs: 9_000, signal: combinedSignal, control,
+                  onProgress: (progress) => sendProgress({ stage: 'biz_browser', lane: 'browser', ...streamMeta, ...progress }) }),
             screenshotBytes: verifyShot?.length || 0,
           })
-          if (gate.verified) {
+          if (evidenceGate.verified) {
             fallbackVerifiedLive = true
             result.steps = [...(result.steps || []), `Opened and verified live: ${top.title}`]
             result.answer = `${result.answer}\n\nBiz then opened ${top.title} live in the browser and verified it on the page.`
           } else {
             result.steps = [...(result.steps || []),
-              `Opened most relevant result: ${top.title} (did not verify live: ${gate.reasons.join('; ')})`]
+              `Opened most relevant result: ${top.title} (did not verify live: ${evidenceGate.reasons.join('; ')})`]
           }
         } catch { /* frame stays on wall; cards still delivered */ }
       }
     }
-    await gateTakeover(session)
-    throwIfStopped(combinedSignal, control)
-    let observation = await raceCancellation(() => extractObservation(session.page), combinedSignal, control)
-    let screenshot = await session.screenshot()
-    throwIfStopped(combinedSignal, control)
-    const afterShot = await extractObservation(session.page).catch(() => null)
-    if (afterShot && (afterShot.url !== observation.url || afterShot.title !== observation.title)) {
-      // Final proof must show the final page, not an earlier frame:
-      // page moved during capture, so bind to the new observation.
-      observation = afterShot
+    // Final capture freezes under takeover and retakes until the
+    // observation/screenshot pair is stable across a hand-back.
+    let observation
+    let screenshot
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      await gateSession(session)
+      throwIfStopped(combinedSignal, control)
+      const captureSnapshot = takeoverSnapshot(control)
+      observation = await raceCancellation(() => extractObservation(session.page), combinedSignal, control)
       screenshot = await session.screenshot()
+      throwIfStopped(combinedSignal, control)
+      const afterShot = await extractObservation(session.page).catch(() => null)
+      if (afterShot && (afterShot.url !== observation.url || afterShot.title !== observation.title)) {
+        observation = afterShot
+        screenshot = await session.screenshot()
+      }
+      const froze = await gateSession(session)
+      if (!froze && !takeoverHappenedSince(control, captureSnapshot)) break
     }
+    await gateSession(session)
+    throwIfStopped(combinedSignal, control)
     // Meaningful = the retained frame shows real content. A verified-live
     // page or any content-bearing page keeps its screenshot even when
     // result cards are also shown; only a blank wall frame is suppressed.
@@ -780,6 +849,8 @@ async function executeAgentTask({ input, userId, database, signal, onProgress, j
         combinedSignal?.addEventListener?.('abort', () => { clearTimeout(timer); resolve() }, { once: true })
       })
     }
+    await gateSession(session)
+    throwIfStopped(combinedSignal, control)
     const partial = !fallbackVerifiedLive && (result.state === 'partial' || result.verified === false)
     return {
       lane: 'playwright',
@@ -841,6 +912,7 @@ export async function resolveBizBrowserTargetUrl(input, {
   directProbe = probeDirectSiteCandidates,
   fetchImpl,
   resolveHost,
+  gateTakeover: gate = async () => {},
 } = {}) {
   const direct = normalizeBizBrowserUrl(input?.url || input?.topic)
   if (direct) return direct
@@ -853,7 +925,9 @@ export async function resolveBizBrowserTargetUrl(input, {
   const candidates = []
   const trySearch = async (label, run) => {
     try {
+      await gate()
       const searchResult = await run()
+      await gate()
       const results = searchResult?.results || []
       candidates.push(...results)
       if (!results.length) {
@@ -888,7 +962,9 @@ export async function resolveBizBrowserTargetUrl(input, {
   if (alternateUrl) return alternateUrl
 
   try {
+    await gate()
     const probed = await directProbe(topic, { signal, resolveHost, fetchImpl, corroboratingUrls: candidates.map((item) => item?.url).filter(Boolean) })
+    await gate()
     if (probed?.url) return probed.url
     roads.push('direct domain candidates did not verify as this site')
   } catch (error) {
@@ -915,6 +991,7 @@ async function resolveTargetUrl(input, userId, database, signal, options = {}) {
     ...(options.directProbe ? { directProbe: options.directProbe } : {}),
     ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
     ...(options.resolveHost ? { resolveHost: options.resolveHost } : {}),
+    ...(options.gateTakeover ? { gateTakeover: options.gateTakeover } : {}),
   })
 }
 

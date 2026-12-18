@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { deterministicSearchUrl, headlineLinksFromObservation, normalizeYouTubeObservation, parseDeterministicStep, productIdentityScore, renderDocsReport, renderGitHubRepoReport, renderPriceReport, runDeterministicStep, verifyYouTubeEvidence } from './deterministic-browser-steps.js'
+import { deterministicSearchUrl, headlineLinksFromObservation, normalizeYouTubeObservation, ownStorySummary, parseDeterministicStep, pickStoryLinks, priceQueryApplied, productIdentityScore, renderDocsReport, renderGitHubRepoReport, renderPriceReport, runDeterministicStep, verifyYouTubeEvidence } from './deterministic-browser-steps.js'
 
 function fakeSession(pages) {
   const visited = []
@@ -557,7 +557,7 @@ test('Guardian story: opens top story, summary + story URL + headlines verified'
       }
       if (kind === 'reportPage') {
         if (page==='story') return { title:'Egypt to train new police force in Gaza | The Guardian', url:'https://www.theguardian.com/world/2026/dec/18/egypt-police-gaza',
-          h1:'Egypt to train new police force in Gaza after deal', summary:'Egypt will train a new police force for Gaza under a deal with the Board of Peace, officials said on Friday.',
+          h1:'Egypt to train new police force in Gaza after deal', summary:'Standfirst must not be copied.', metaDescription:'Meta must not be copied.', standfirst:'Standfirst must not be copied.', paragraphs:['Egypt will train a new police force for Gaza under a deal with the Board of Peace, officials said on Friday.'],
           text:'story '.repeat(80), headings:['Egypt to train new police force in Gaza after deal'], links:[{text:'World',href:'https://www.theguardian.com/world'}] }
         if (page==='world') return { title:'World | The Guardian', url:'https://www.theguardian.com/world', text:'world '.repeat(80),
           headings:['World','Egypt to train new police force in Gaza after deal with Trump board','Leaders reach a major climate agreement after long talks','Markets rally as central banks signal rate cuts ahead'],
@@ -575,7 +575,8 @@ test('Guardian story: opens top story, summary + story URL + headlines verified'
   const result = await runDeterministicStep({ step: { topic:'guardian international', url:'https://www.theguardian.com/international', goal }, session })
   assert.equal(result.verified, true, result.answer)
   assert.match(result.answer, /Story URL: https:\/\/www\.theguardian\.com\/world\/2026\/dec\/18\/egypt-police-gaza/)
-  assert.match(result.answer, /One-sentence summary: Egypt will train/)
+  assert.match(result.answer, /One-sentence summary: In short, Egypt will train/)
+  assert.doesNotMatch(result.answer, /Standfirst must not|Meta must not/)
   assert.match(result.answer, /Headlines:/)
   assert.doesNotMatch(result.answer, /not verified/)
 })
@@ -742,4 +743,45 @@ test('Jumia Nigeria and Konga Nigeria resolve to known shop topics', () => {
   assert.equal(konga.topic, 'konga')
   assert.match(deterministicSearchUrl(jumia), /jumia\.com\.ng\/catalog/)
   assert.match(deterministicSearchUrl(konga), /konga\.com\/search/)
+})
+
+
+test('priceQueryApplied needs real query evidence, generic Konga page fails', () => {
+  assert.equal(priceQueryApplied({ url: 'https://www.konga.com/search?query=AirPods%20Pro' }, 'AirPods Pro'), true)
+  assert.equal(priceQueryApplied({ url: 'https://www.konga.com/', searchValue: 'AirPods Pro' }, 'AirPods Pro'), true)
+  assert.equal(priceQueryApplied({ url: 'https://www.konga.com/', heading: 'Results for AirPods Pro' }, 'AirPods Pro'), true)
+  assert.equal(priceQueryApplied({ url: 'https://www.konga.com/', title: 'Konga - Online Shopping', heading: 'Recommended for you', searchValue: '' }, 'AirPods Pro'), false)
+})
+
+test('Guardian top story: Read more/related/most-viewed/live/opinion never chosen', () => {
+  const base = 'https://www.theguardian.com/world'
+  const links = [
+    { text: 'Read more', href: 'https://www.theguardian.com/world/2026/dec/17/older-story-here', inMain: true },
+    { text: 'Related stories about the region and its long history today', href: 'https://www.theguardian.com/world/2026/dec/17/related-story-here', inMain: true },
+    { text: 'Most viewed story headline that is long enough to pass length', href: 'https://www.theguardian.com/world/2026/dec/18/most-viewed-story', rail: true },
+    { text: 'Live updates: major developments unfolding across the region', href: 'https://www.theguardian.com/world/live/2026/dec/18/live-blog', inMain: true },
+    { text: 'Opinion: why the latest decision will reshape the whole region', href: 'https://www.theguardian.com/commentisfree/2026/dec/18/opinion-piece', inMain: true },
+    { text: 'Top world story headline about the summit decision today', href: 'https://www.theguardian.com/world/2026/dec/18/top-world-story', inMain: true },
+    { text: 'Second world story headline about the election result today', href: 'https://www.theguardian.com/world/2026/dec/18/second-world-story', inMain: true },
+  ]
+  const picked = pickStoryLinks(links, base)
+  assert.equal(picked[0].href, 'https://www.theguardian.com/world/2026/dec/18/top-world-story')
+  const headlines = headlineLinksFromObservation({ headlineLinks: links }, 5)
+  assert.equal(headlines[0].text, 'Top world story headline about the summit decision today')
+  assert.ok(!headlines.some((h) => /read more|related|most viewed|live updates|opinion/i.test(h.text)))
+})
+
+test('ownStorySummary is own words from paragraphs, never meta/standfirst', () => {
+  const summary = ownStorySummary({
+    h1: 'Summit leaders agree new climate finance deal for island nations',
+    metaDescription: 'Meta description that must never be copied back to the reader.',
+    standfirst: 'Standfirst line that must never be copied back either at all.',
+    paragraphs: [
+      'Meta description that must never be copied back to the reader.',
+      'Leaders at the summit agreed a 40 billion dollar climate finance package for island nations after two weeks of talks.',
+    ],
+  })
+  assert.match(summary, /^In short,/)
+  assert.match(summary, /40 billion/)
+  assert.doesNotMatch(summary, /Meta description|Standfirst/)
 })

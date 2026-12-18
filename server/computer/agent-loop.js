@@ -34,6 +34,11 @@ import {
   throwIfStopped,
   userStoppedError,
   executeTakeoverInput as executeSharedTakeoverInput,
+  gateTakeover as sharedGateTakeover,
+  registerTakeoverPage,
+  runWithTakeoverFreeze,
+  takeoverSnapshot,
+  takeoverHappenedSince,
 } from './cancellation.js'
 
 export { detectPageInjection }
@@ -87,6 +92,20 @@ export function createAgentControl() {
     signal: controller.signal,
     redirects: [],
     takeoverQueue: [],
+    // Generation bumped on every takeover/hand-back so in-flight
+    // planner/web-search/navigation results can be detected stale.
+    takeoverEpoch: 0,
+    _takeoverListeners: new Set(),
+    onTakeover(callback) {
+      control._takeoverListeners.add(callback)
+      return () => control._takeoverListeners.delete(callback)
+    },
+    _notifyTakeover() {
+      control.takeoverEpoch += 1
+      for (const callback of [...control._takeoverListeners]) {
+        try { callback() } catch { /* listener is best-effort */ }
+      }
+    },
     pendingApproval: null,
     _approvalResolve: null,
     _earlyDecision: null,
@@ -97,6 +116,7 @@ export function createAgentControl() {
       if (type === 'stop') {
         control.stopped = true
         control.mode = 'stopped'
+        control.takeoverEpoch += 1
         control.takeoverQueue.length = 0
         control.redirects.length = 0
         if (!controller.signal.aborted) controller.abort(userStoppedError())
@@ -104,11 +124,17 @@ export function createAgentControl() {
       } else if (type === 'redirect') {
         const text = typeof message.text === 'string' ? message.text.trim().slice(0, 500) : ''
         if (text) control.redirects.push(text)
-        if (control.mode === 'takeover') control.mode = 'agent'
+        if (control.mode === 'takeover') { control.mode = 'agent'; control.takeoverEpoch += 1 }
       } else if (type === 'takeover') {
-        if (!control.stopped) control.mode = 'takeover'
+        if (!control.stopped && control.mode !== 'takeover') {
+          control.mode = 'takeover'
+          control._notifyTakeover()
+        }
       } else if (type === 'handback') {
-        if (!control.stopped) control.mode = 'agent'
+        if (!control.stopped && control.mode === 'takeover') {
+          control.mode = 'agent'
+          control.takeoverEpoch += 1
+        }
       } else if (type === 'approve' || type === 'reject') {
         // The paused_approval progress emit happens before requestApproval
         // arms its resolver; a fast owner tap must not be lost (gauntlet:
@@ -664,6 +690,21 @@ export async function runAgentLoop({
   const banned = () => [...failures.entries()].filter(([, count]) => count >= 2).map(([key]) => key)
   let currentGoal = cleanGoal
   const emit = async (message, extra = {}) => {
+    // Progress never advances behind the owner's control.
+    if (control.mode === 'takeover' && extra.agent_state !== 'takeover' && !control.stopped) {
+      await sharedGateTakeover({
+        page, control, signal: combinedSignal, showCursor,
+        onProgress: async (progress) => {
+          try {
+            await onProgress({
+              stage: 'biz_browser', message: progress.message,
+              agent_state: progress.agent_state, current_action: progress.current_action,
+              steps: [...steps],
+            })
+          } catch { /* progress is non-critical */ }
+        },
+      }).catch(() => {})
+    }
     try {
       await onProgress({
         stage: 'biz_browser',
@@ -678,31 +719,27 @@ export async function runAgentLoop({
   }
   const combinedSignal = combineCancellation(signal, control)
   const interrupted = () => control.stopped || combinedSignal?.aborted
+  registerTakeoverPage(control, page)
+  // One shared takeover gate: planner, web-search fallback, approval,
+  // action sub-steps, progress and every finish freeze here until
+  // hand-back; owner input executes through the single drainer.
+  const gateTakeover = () => sharedGateTakeover({
+    page, control, signal: combinedSignal, showCursor,
+    onProgress: (progress) => emit(progress.message, {
+      agent_state: progress.agent_state, current_action: progress.current_action,
+    }),
+  })
 
   for (let step = 1; step <= maxSteps; step += 1) {
     if (interrupted()) return finish('stopped', 'Stopped by the owner. No further action was taken.')
-    if (Date.now() - startedAt > deadlineMs) {
-      return finish('deadline', `Biz Computer reached its ${Math.round(deadlineMs / 1000)}s task budget before finishing. Progress so far is listed; nothing was faked as done.`)
-    }
     // Takeover gate: EVERY queued agent action re-checks control.
     // If takeover began while observing/planning/approving, the queued
     // action is discarded and the loop re-observes after hand-back —
     // Biz never clicks/types/navigates behind the owner's control.
-    const gateTakeover = async () => {
-      let tookOver = false
-      while (control.mode === 'takeover' && !interrupted()) {
-        tookOver = true
-        await emit('You have control. Biz is paused — hand back when ready.', { agent_state: 'takeover' })
-        while (control.mode === 'takeover' && !interrupted()) {
-          const item = control.takeoverQueue.shift()
-          if (item) await executeTakeoverInput(page, item, showCursor)
-          else await sleep(120, combinedSignal).catch(() => {})
-        }
-        if (!interrupted()) await emit('Biz has control again and is continuing.')
-      }
-      return tookOver
-    }
     if (await gateTakeover()) { step -= 1; continue }
+    if (Date.now() - startedAt > deadlineMs) {
+      return finish('deadline', `Biz Computer reached its ${Math.round(deadlineMs / 1000)}s task budget before finishing. Progress so far is listed; nothing was faked as done.`)
+    }
     if (interrupted()) return finish('stopped', 'Stopped by the owner. No further action was taken.')
 
     const redirect = control.consumeRedirect()
@@ -746,6 +783,7 @@ export async function runAgentLoop({
         steps.push(`Page hit a ${wall.kind} interstitial; trying fallback roads`)
         await emit(`The page hit a ${wall.kind}; Biz is trying another road instead of giving up.`)
         const goalQuery = /search (?:for )?(.+?)(?:,| and report| and open| then|$)/i.exec(currentGoal)?.[1]?.trim() || ''
+        const fallbackSnapshot = takeoverSnapshot(control)
         const fallback = await interstitialFallback({
           url: observation.url,
           topic: goalQuery || currentGoal,
@@ -755,6 +793,14 @@ export async function runAgentLoop({
           ...(resolveHost ? { resolveHost } : {}),
           signal: combinedSignal,
         }).catch((error) => ({ road: null, results: [], tried: [`fallback roads errored: ${error.message}`] }))
+        // Web-search fallback result is stale if the owner took over
+        // while it ran: freeze, discard, re-observe their page.
+        if (takeoverHappenedSince(control, fallbackSnapshot) || control.mode === 'takeover') {
+          await gateTakeover()
+          if (interrupted()) return finish('stopped', 'Stopped by the owner. No further action was taken.')
+          history.pop()
+          step -= 1; continue
+        }
         if (fallback?.road && fallback.results?.length) {
           steps.push(`Fallback road worked: ${fallback.road} (${fallback.results.length} real results, page itself not verified)`)
           log('warn', 'computer.agent_loop.interstitial_fallback', {
@@ -788,6 +834,7 @@ export async function runAgentLoop({
       // Provider outage must not kill a routable browser task.
       action = planDeterministicAction({ goal: currentGoal, observation, history })
       if (!action) {
+        if (await gateTakeover()) { step -= 1; continue }
         return finish('planner_failed', `Biz Computer could not plan the next step: ${error.message}. The page is left as-is; retry or take over.`)
       }
       steps.push('AI planner unavailable — deterministic browser planner took over')
@@ -801,6 +848,7 @@ export async function runAgentLoop({
     if (!action) {
       history.push({ action: 'plan', verified: false, note: 'planner returned no valid action' })
       if (step >= 3 && history.slice(-3).every((entry) => entry.action === 'plan')) {
+        if (await gateTakeover()) { step -= 1; continue }
         return finish('planner_failed', 'Biz Computer could not produce a valid next action after repeated attempts. The page is left as-is.')
       }
       continue
@@ -835,6 +883,7 @@ export async function runAgentLoop({
     // never work (live proof: planner typed into Wikipedia's language
     // <select> 4 times). Reject before acting and teach via history.
     if (action.action === 'click' && element?.kind === 'file') {
+      if (await gateTakeover()) { step -= 1; continue }
       return finish('needs_user', 'This step needs a file upload from your device, which Biz cannot do for you. Take over in the live view to choose the file, then hand back.')
     }
     if (action.action === 'select' && element && element.kind !== 'dropdown') {
@@ -860,6 +909,7 @@ export async function runAgentLoop({
     if (isConsequentialAction(action, element)) {
       const label = element?.name || action.reason || action.action
       if (rejectedKeys.has(`${action.action}:${label}`)) {
+        if (await gateTakeover()) { step -= 1; continue }
         return finish('needs_user', `You rejected ${action.action} "${label}", so Biz stopped there instead of asking again. Tell Biz what to do instead.`)
       }
       const payloadHash = formPayloadHash(formValues)
@@ -873,8 +923,17 @@ export async function runAgentLoop({
           formValues: { ...formValues }, payloadHash,
         },
       })
+      const approvalSnapshot = takeoverSnapshot(control)
       const approved = await control.requestApproval(action, element, approvalTimeoutMs)
       if (interrupted()) return finish('stopped', 'Stopped by the owner. The pending action was not taken.')
+      if (takeoverHappenedSince(control, approvalSnapshot) || control.mode === 'takeover') {
+        // Owner took control while approval was pending: freeze and
+        // discard the queued action; re-observe/re-plan after hand-back
+        // (a fresh approval is asked if it is still needed).
+        await gateTakeover()
+        if (interrupted()) return finish('stopped', 'Stopped by the owner. The pending action was not taken.')
+        step -= 1; continue
+      }
       if (!approved) {
         // Owner said no: stop honestly. Replanning let the planner propose
         // the same consequential outcome another way (Submit rejected ->
@@ -898,7 +957,7 @@ export async function runAgentLoop({
     await emit(description, { current_action: description })
     try {
       throwIfStopped(combinedSignal, control)
-      await executeAction(page, action, element, { showCursor, navigate, signal: combinedSignal, control })
+      await executeAction(page, action, element, { showCursor, navigate, signal: combinedSignal, control, onProgress: (progress) => emit(progress.message, { agent_state: progress.agent_state, current_action: progress.current_action }) })
     } catch (error) {
       if (interrupted()) return finish('stopped', 'Stopped by the owner. No further action was taken.')
       history.push({ action: action.action, label: element?.name, verified: false, note: error.message.slice(0, 160) })
@@ -906,11 +965,20 @@ export async function runAgentLoop({
       await emit(`That step failed: ${error.message.slice(0, 160)}. Biz is re-observing.`)
       continue
     }
+    const afterSnapshot = takeoverSnapshot(control)
     const after = await waitForObservationChange(page, before, {
       timeoutMs: ['click', 'type', 'navigate', 'press'].includes(action.action) ? 7_000 : 2_500,
       signal: combinedSignal,
       expectedText: action.expectedText || '',
     })
+    if (takeoverHappenedSince(control, afterSnapshot) || control.mode === 'takeover') {
+      // Owner changed the page during/after the action: verification
+      // against their page would be false evidence. Freeze, discard,
+      // re-observe and re-plan from where they left it.
+      await gateTakeover()
+      if (interrupted()) return finish('stopped', 'Stopped by the owner. No further action was taken.')
+      step -= 1; continue
+    }
     const verified = verifyStep({ action, before, after })
     if (!verified && ['click', 'type', 'select'].includes(action.action)) {
       const key = `${action.action}:${action.index}`
@@ -950,6 +1018,7 @@ export async function runAgentLoop({
       step, action: action.action, verified, url: safeHost(after.url),
     })
   }
+  await gateTakeover().catch(() => {})
   return finish('max_steps', `Biz Computer took ${maxSteps} steps without verified completion. Progress is listed honestly; take over or give a sharper goal.`)
 
   function finish(state, answer, extra = {}) {
@@ -1016,20 +1085,31 @@ export function verifyStep({ action, before, after }) {
     (after.elements?.length || 0) !== (before.elements?.length || 0)
 }
 
-export async function executeAction(page, action, element, { showCursor, navigate, cursorDelayMs = 520, typeDelayMs = 80, signal = null, control = null }) {
-  throwIfStopped(signal, control)
+export async function executeAction(page, action, element, { showCursor, navigate, cursorDelayMs = 520, typeDelayMs = 80, signal = null, control = null, onProgress = async () => {} }) {
+  // Checkpoint between every sub-step: if the owner takes over
+  // mid-action, Biz freezes (owner input executes) and only resumes
+  // the remaining sub-steps after hand-back. Returns true if a
+  // takeover froze this action, so callers can re-focus/re-observe.
+  const checkpoint = async () => {
+    throwIfStopped(signal, control)
+    const froze = await sharedGateTakeover({ page, control, signal, onProgress, showCursor })
+    throwIfStopped(signal, control)
+    return froze
+  }
+  registerTakeoverPage(control, page)
+  await checkpoint()
   if (action.action === 'select') {
     await showCursor(page, element.x, element.y).catch(() => {})
     if (typeof page.mouse?.move === 'function') {
       await page.mouse.move(element.x, element.y, { steps: 10 }).catch(() => {})
     }
     await sleep(cursorDelayMs, signal)
-    throwIfStopped(signal, control)
+    await checkpoint()
     await showCursor(page, element.x, element.y, { pulse: true }).catch(() => {})
     if (!element.selector || typeof page.selectOption !== 'function') {
       throw new Error('Dropdown has no stable selector to select from.')
     }
-    throwIfStopped(signal, control)
+    await checkpoint()
     try {
       await page.selectOption(element.selector, { label: action.text })
     } catch {
@@ -1043,9 +1123,9 @@ export async function executeAction(page, action, element, { showCursor, navigat
       await page.mouse.move(element.x, element.y, { steps: 10 }).catch(() => {})
     }
     await sleep(cursorDelayMs, signal)
-    throwIfStopped(signal, control)
+    await checkpoint()
     await showCursor(page, element.x, element.y, { pulse: true }).catch(() => {})
-    throwIfStopped(signal, control)
+    await checkpoint()
     if (action.action === 'type' && element.selector && typeof page.focus === 'function') {
       // Focus beats coordinate click when an overlay covers the field.
       const focused = await page.focus(element.selector).then(() => true).catch(() => false)
@@ -1055,24 +1135,45 @@ export async function executeAction(page, action, element, { showCursor, navigat
     }
     if (action.action === 'type') {
       await sleep(150, signal)
-      throwIfStopped(signal, control)
+      await checkpoint()
       if (typeof page.keyboard?.press === 'function') {
         await page.keyboard.press('Control+A').catch(() => {})
+        await checkpoint()
         await page.keyboard.press('Backspace').catch(() => {})
       }
-      await raceCancellation(() => page.keyboard.type(action.text, { delay: typeDelayMs }), signal, control)
-      throwIfStopped(signal, control)
+      // Type in small chunks with a takeover checkpoint between
+      // them: a long Biz type must freeze the moment the owner
+      // takes over, not keep typing behind their control.
+      const text = String(action.text || '')
+      const chunkSize = control ? 4 : Math.max(text.length, 1)
+      for (let offset = 0; offset < text.length; offset += chunkSize) {
+        if (await checkpoint()) {
+          // Owner may have moved focus; restore it before resuming.
+          if (element.selector && typeof page.focus === 'function') {
+            await page.focus(element.selector).catch(() => {})
+          }
+        }
+        await raceCancellation(
+          () => page.keyboard.type(text.slice(offset, offset + chunkSize), { delay: typeDelayMs }),
+          signal, control,
+        )
+      }
+      await checkpoint()
       if (action.submit) await page.keyboard.press('Enter')
     }
     return
   }
-  if (action.action === 'press') return page.keyboard.press(action.key)
-  if (action.action === 'scroll') return page.mouse.wheel(0, action.direction === 'up' ? -600 : 600)
+  if (action.action === 'press') { await checkpoint(); return page.keyboard.press(action.key) }
+  if (action.action === 'scroll') { await checkpoint(); return page.mouse.wheel(0, action.direction === 'up' ? -600 : 600) }
   if (action.action === 'navigate') {
     if (typeof navigate !== 'function') throw new Error('Navigation is not available in this session.')
-    return navigate(action.url)
+    const { result } = await runWithTakeoverFreeze(
+      () => navigate(action.url),
+      { page, control, signal, onProgress, showCursor },
+    )
+    return result
   }
-  if (action.action === 'wait') return sleep(1_500, signal)
+  if (action.action === 'wait') { await sleep(1_500, signal); await checkpoint(); return }
   throw new Error(`Unsupported agent action: ${action.action}`)
 }
 

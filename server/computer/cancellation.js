@@ -108,6 +108,136 @@ export async function raceCancellation(operation, signal = null, control = null)
   }
 }
 
+/** Monotonic takeover generation. Every takeover/hand-back bumps it,
+ * so any lane can tell whether the owner took control while an async
+ * planner / web-search / navigation / extract was in flight and its
+ * result is therefore stale. Legacy/fake controls without the field
+ * read as generation 0 and are detected by mode instead. */
+export function takeoverEpoch(control) {
+  return Number.isFinite(control?.takeoverEpoch) ? control.takeoverEpoch : 0
+}
+
+export function takeoverSnapshot(control) {
+  return { epoch: takeoverEpoch(control), mode: control?.mode || 'agent' }
+}
+
+export function takeoverHappenedSince(control, snapshot) {
+  if (!control || !snapshot) return false
+  return takeoverEpoch(control) !== snapshot.epoch ||
+    (snapshot.mode !== 'takeover' && control.mode === 'takeover')
+}
+
+/** Register the live page for a control. The instant the owner takes
+ * over, any Biz navigation still loading is stopped (window.stop) so
+ * the page freezes under the owner's hands instead of finishing a
+ * queued Biz navigation behind them. Owner input still executes. */
+export function registerTakeoverPage(control, page) {
+  if (!control || !page) return () => {}
+  control._takeoverPage = page
+  if (typeof control.onTakeover === 'function' && !control._takeoverPageListener) {
+    control._takeoverPageListener = control.onTakeover(() => {
+      const live = control._takeoverPage
+      try { live?.evaluate?.(() => { try { window.stop() } catch { /* already settled */ } })?.catch?.(() => {}) } catch { /* fake page */ }
+    })
+  }
+  return () => { if (control._takeoverPage === page) control._takeoverPage = null }
+}
+
+// Focus the current editable, else the best visible search/text
+// field, and report where it is so the caller can click it for real
+// (some pages, YouTube included, only accept keystrokes after a real
+// click activation, not a programmatic focus).
+async function focusEditableField(page) {
+  const result = await page.evaluate?.(() => {
+    const visible = (el) => {
+      const r = el.getBoundingClientRect(); const st = getComputedStyle(el)
+      return r.width > 0 && r.height > 0 && st.visibility !== 'hidden' && st.display !== 'none' && !el.disabled && !el.readOnly
+    }
+    const editable = (el) => Boolean(el && visible(el) && (
+      el.isContentEditable || el.tagName === 'TEXTAREA' ||
+      (el.tagName === 'INPUT' && /^(?:text|search|email|url|tel|number|password|)$/i.test(el.type || 'text'))))
+    const valueOf = (el) => el.isContentEditable ? (el.textContent || '') : (el.value || '')
+    const describe = (el, wasActive) => {
+      const r = el.getBoundingClientRect()
+      return {
+        focused: document.activeElement === el, wasActive,
+        before: valueOf(el),
+        x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2),
+      }
+    }
+    if (editable(document.activeElement)) return describe(document.activeElement, true)
+    const candidates = [...document.querySelectorAll('input, textarea, [contenteditable="true"]')]
+      .filter(editable)
+      .sort((a, b) => {
+        const score = (el) => (/search|query|q\b/i.test(`${el.type} ${el.name} ${el.id} ${el.placeholder} ${el.getAttribute('aria-label') || ''}`) ? 2 : 0) +
+          (el.getBoundingClientRect().top < window.innerHeight ? 1 : 0)
+        return score(b) - score(a)
+      })
+    const target = candidates[0]
+    if (!target) return { focused: false, wasActive: false, before: '', x: null, y: null }
+    target.scrollIntoView({ block: 'center' })
+    target.focus()
+    try { target.setSelectionRange?.(target.value?.length || 0, target.value?.length || 0) } catch {}
+    return describe(target, false)
+  }).catch(() => null)
+  if (result === true) return { focused: true, wasActive: true, before: '', x: null, y: null }
+  return result && typeof result === 'object'
+    ? result
+    : { focused: false, wasActive: false, before: '', x: null, y: null }
+}
+
+// The visible value of the active/best editable field, or null when
+// the page cannot be read (never retry-blind and duplicate text).
+async function editableFieldValue(page) {
+  const result = await page.evaluate?.(() => {
+    const editable = (el) => Boolean(el && (
+      el.isContentEditable || el.tagName === 'TEXTAREA' ||
+      (el.tagName === 'INPUT' && /^(?:text|search|email|url|tel|number|password|)$/i.test(el.type || 'text'))))
+    const valueOf = (el) => el.isContentEditable ? (el.textContent || '') : (el.value || '')
+    if (editable(document.activeElement)) return valueOf(document.activeElement)
+    const values = [...document.querySelectorAll('input, textarea, [contenteditable="true"]')]
+      .filter(editable).map(valueOf).filter(Boolean)
+    return values.sort((a, b) => b.length - a.length)[0] || ''
+  }).catch(() => null)
+  return typeof result === 'string' ? result : null
+}
+
+// Last-resort visible insert: native value setter + input/change
+// events so React-controlled fields (Konga/YouTube search) actually
+// show and keep the owner's text.
+async function insertEditableText(page, text) {
+  return page.evaluate?.((insert) => {
+    const visible = (el) => {
+      const r = el.getBoundingClientRect(); const st = getComputedStyle(el)
+      return r.width > 0 && r.height > 0 && st.visibility !== 'hidden' && st.display !== 'none' && !el.disabled && !el.readOnly
+    }
+    const editable = (el) => Boolean(el && visible(el) && (
+      el.isContentEditable || el.tagName === 'TEXTAREA' ||
+      (el.tagName === 'INPUT' && /^(?:text|search|email|url|tel|number|password|)$/i.test(el.type || 'text'))))
+    const target = editable(document.activeElement)
+      ? document.activeElement
+      : [...document.querySelectorAll('input, textarea, [contenteditable="true"]')].filter(editable)
+        .sort((a, b) => (/search|query/i.test(`${b.type} ${b.name} ${b.id} ${b.placeholder}`) ? 1 : 0) -
+          (/search|query/i.test(`${a.type} ${a.name} ${a.id} ${a.placeholder}`) ? 1 : 0))[0]
+    if (!target) return false
+    target.scrollIntoView({ block: 'center' })
+    target.focus()
+    if (target.isContentEditable) {
+      document.execCommand?.('insertText', false, insert)
+      if (!(target.textContent || '').includes(insert)) target.textContent = `${target.textContent || ''}${insert}`
+    } else {
+      const proto = target.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype
+      const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set
+      const next = `${target.value || ''}${insert}`
+      if (setter) setter.call(target, next); else target.value = next
+      try { target.setSelectionRange?.(next.length, next.length) } catch {}
+    }
+    target.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: insert }))
+    target.dispatchEvent(new Event('change', { bubbles: true }))
+    return true
+  }, text).catch(() => false)
+}
+
 /** Execute one owner takeover input on the live page. Shared by the
  * agent loop, recipe replay and deterministic steps so one-tap
  * takeover behaves identically on every browse lane. */
@@ -120,36 +250,61 @@ export async function executeTakeoverInput(page, item, showCursor = async () => 
     await showCursor(page, x, y).catch(() => {})
     await page.mouse.click(x, y)
   } else if (item.kind === 'type') {
-    // Typing must visibly land in a field. A takeover click may have
-    // focused a non-editable element (or no click happened yet), in
-    // which case raw keyboard.type goes nowhere the owner can see.
-    // Focus the current editable, else the best visible search/text
-    // field, then type at a visible pace.
-    await page.evaluate?.(() => {
-      const visible = (el) => {
-        const r = el.getBoundingClientRect(); const st = getComputedStyle(el)
-        return r.width > 0 && r.height > 0 && st.visibility !== 'hidden' && st.display !== 'none' && !el.disabled && !el.readOnly
-      }
-      const editable = (el) => Boolean(el && visible(el) && (
-        el.isContentEditable || el.tagName === 'TEXTAREA' ||
-        (el.tagName === 'INPUT' && /^(?:text|search|email|url|tel|number|password|)$/i.test(el.type || 'text'))))
-      if (editable(document.activeElement)) return true
-      const candidates = [...document.querySelectorAll('input, textarea, [contenteditable="true"]')]
-        .filter(editable)
-        .sort((a, b) => {
-          const score = (el) => (/search|query|q\b/i.test(`${el.type} ${el.name} ${el.id} ${el.placeholder} ${el.getAttribute('aria-label') || ''}`) ? 2 : 0) +
-            (el.getBoundingClientRect().top < window.innerHeight ? 1 : 0)
-          return score(b) - score(a)
-        })
-      const target = candidates[0]
-      if (!target) return false
-      target.scrollIntoView({ block: 'center' })
-      target.focus()
-      try { target.setSelectionRange?.(target.value?.length || 0, target.value?.length || 0) } catch {}
-      return document.activeElement === target
-    }).catch(() => false)
+    // Typing must visibly land in the page field (owner proof: text
+    // typed during takeover never appeared in YouTube's search box).
+    // Focus, click the field for real when it was not already active,
+    // type at a visible pace, then VERIFY the field value and repair
+    // only the missing suffix — never duplicate, never go nowhere.
+    const focus = await focusEditableField(page)
+    if (!focus.wasActive && Number.isFinite(focus.x) && Number.isFinite(focus.y) && page.mouse?.click) {
+      await showCursor(page, focus.x, focus.y).catch(() => {})
+      await page.mouse.click(focus.x, focus.y).catch(() => {})
+      await focusEditableField(page)
+    }
     await page.keyboard.type(item.text, { delay: 35 })
+    let value = await editableFieldValue(page)
+    if (value !== null && !value.includes(item.text)) {
+      // Missing suffix only: longest prefix of the text already shown.
+      let shown = 0
+      for (let n = item.text.length; n > 0; n -= 1) {
+        if (value.endsWith(item.text.slice(0, n))) { shown = n; break }
+      }
+      const missing = item.text.slice(shown)
+      if (missing) {
+        const refocus = await focusEditableField(page)
+        if (Number.isFinite(refocus.x) && Number.isFinite(refocus.y) && page.mouse?.click) {
+          await page.mouse.click(refocus.x, refocus.y).catch(() => {})
+          await focusEditableField(page)
+        }
+        if (typeof page.keyboard.insertText === 'function') {
+          await page.keyboard.insertText(missing).catch(() => {})
+        } else {
+          await page.keyboard.type(missing, { delay: 35 }).catch(() => {})
+        }
+        value = await editableFieldValue(page)
+        if (value !== null && !value.includes(item.text)) {
+          let shown2 = 0
+          for (let n = item.text.length; n > 0; n -= 1) {
+            if (value.endsWith(item.text.slice(0, n))) { shown2 = n; break }
+          }
+          const stillMissing = item.text.slice(shown2)
+          if (stillMissing) await insertEditableText(page, stillMissing)
+          value = await editableFieldValue(page)
+        }
+      }
+    }
+    return { typed: value === null ? null : value.includes(item.text), value }
   } else if (item.kind === 'key') {
+    // Enter/Backspace act on the field the owner was typing in; if
+    // focus was lost to a re-render, restore it first so Enter really
+    // submits the visible search instead of doing nothing.
+    if (item.key === 'Enter' || item.key === 'Backspace') {
+      const focus = await focusEditableField(page)
+      if (!focus.wasActive && Number.isFinite(focus.x) && Number.isFinite(focus.y) && page.mouse?.click) {
+        await page.mouse.click(focus.x, focus.y).catch(() => {})
+        await focusEditableField(page)
+      }
+    }
     await page.keyboard.press(item.key)
   } else if (item.kind === 'scroll') {
     await page.mouse.move(Math.round((item.x ?? 0.5) * width), Math.round((item.y ?? 0.5) * height)).catch(() => {})
@@ -166,22 +321,72 @@ export async function executeTakeoverInput(page, item, showCursor = async () => 
 }
 
 /** Pause while the owner has taken over; execute their input; resume
- * on hand-back. Returns true if a takeover happened. */
+ * on hand-back. Returns true if a takeover happened.
+ *
+ * ONE drainer per control: every lane (deterministic, planner,
+ * recipes, plain-open, web-search fallback, finalisation) gates
+ * through here, and concurrent gates must not split the owner's
+ * input queue between them or advance a step/final behind the owner.
+ * The first gate drains owner input; later gates wait for hand-back. */
 export async function waitWhileTakeover({ page, control, signal = null, onProgress = async () => {}, showCursor }) {
   if (!control || control.mode !== 'takeover') return false
-  await onProgress({
-    message: 'You have control. Biz is paused — hand back when ready.',
-    agent_state: 'takeover', current_action: 'You have control',
-  }).catch(() => {})
-  while (control.mode === 'takeover' && !control.stopped && !signal?.aborted) {
-    const item = control.takeoverQueue?.shift()
-    if (item) await executeTakeoverInput(page, item, showCursor).catch(() => {})
-    else await abortableDelay(120, signal, control).catch(() => {})
+  registerTakeoverPage(control, page)
+  if (control._takeoverDrain) {
+    await control._takeoverDrain.catch(() => {})
+    throwIfStopped(signal, control)
+    // Another lane drained this takeover; if the owner took over
+    // again in the meantime, gate again, else report the freeze.
+    return control.mode === 'takeover'
+      ? waitWhileTakeover({ page, control, signal, onProgress, showCursor })
+      : true
   }
+  let release
+  control._takeoverDrain = new Promise((resolve) => { release = resolve })
+  try {
+    await onProgress({
+      message: 'You have control. Biz is paused — hand back when ready.',
+      agent_state: 'takeover', current_action: 'You have control',
+    }).catch(() => {})
+    while (control.mode === 'takeover' && !control.stopped && !signal?.aborted) {
+      const item = page ? control.takeoverQueue?.shift() : null
+      if (item) await executeTakeoverInput(page, item, showCursor).catch(() => {})
+      else await abortableDelay(120, signal, control).catch(() => {})
+    }
+    throwIfStopped(signal, control)
+    await onProgress({
+      message: 'Biz has control again and is continuing.',
+      agent_state: 'agent', current_action: 'Biz has control again',
+    }).catch(() => {})
+    return true
+  } finally {
+    control._takeoverDrain = null
+    release()
+  }
+}
+
+/** The one takeover gate every browse lane freezes through. */
+export const gateTakeover = waitWhileTakeover
+
+/** Run an async road (planner call, web search, site resolution,
+ * navigation, extract, screenshot) frozen by takeover: gate before,
+ * and if the owner took over while it was in flight, freeze until
+ * hand-back and flag the result stale so the caller discards /
+ * re-observes instead of advancing the page, step, or final answer
+ * behind the owner's control. Stop always wins immediately. */
+export async function runWithTakeoverFreeze(operation, { page, control, signal = null, onProgress, showCursor } = {}) {
+  const gate = () => waitWhileTakeover({ page, control, signal, onProgress, showCursor })
+  await gate()
   throwIfStopped(signal, control)
-  await onProgress({
-    message: 'Biz has control again and is continuing.',
-    agent_state: 'agent', current_action: 'Biz has control again',
-  }).catch(() => {})
-  return true
+  const snapshot = takeoverSnapshot(control)
+  let result
+  try {
+    result = await raceCancellation(operation, signal, control)
+  } catch (error) {
+    if (!isCancellationError(error, signal) && !control?.stopped) await gate().catch(() => {})
+    throw error
+  }
+  const tookOverDuring = takeoverHappenedSince(control, snapshot) || control?.mode === 'takeover'
+  const froze = await gate()
+  throwIfStopped(signal, control)
+  return { result, tookOverDuring: tookOverDuring || froze }
 }

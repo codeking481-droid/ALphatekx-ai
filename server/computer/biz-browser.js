@@ -34,7 +34,7 @@ import {
   resolveInterstitialFallback,
 } from './site-fallbacks.js'
 import { mergeWebSearchResults, filterWebSearchResults } from './web-search-recovery.js'
-import { raceCancellation, throwIfStopped } from './cancellation.js'
+import { gateTakeover, raceCancellation, registerTakeoverPage, runWithTakeoverFreeze, takeoverHappenedSince, takeoverSnapshot, throwIfStopped } from './cancellation.js'
 
 export { assertPublicHttpsUrl, guardWebSockets } from './egress-guard.js'
 
@@ -127,9 +127,18 @@ export async function waitForPageContent(page, {
   pollMs = 400,
   signal = null,
   classify = classifyInterstitial,
+  control = null,
+  onProgress = async () => {},
 } = {}) {
-  const startedAt = Date.now()
+  registerTakeoverPage(control, page)
+  await gateTakeover({ page, control, signal, onProgress })
+  let startedAt = Date.now()
   let snapshot = await readPageSnapshot(page)
+  if (control?.mode === 'takeover') {
+    await gateTakeover({ page, control, signal, onProgress })
+    startedAt = Date.now()
+    snapshot = await readPageSnapshot(page)
+  }
   let lastSignature = `${snapshot.url}|${snapshot.title}|${snapshot.text.length}|${snapshot.links.length}`
   let stablePolls = 0
   // A page we cannot read at all (no evaluate/locator) cannot be waited
@@ -139,6 +148,16 @@ export async function waitForPageContent(page, {
   }
   while (true) {
     if (signal?.aborted) throw signal.reason || new Error('Biz Browser was cancelled.')
+    if (control?.mode === 'takeover') {
+      // Freeze the render wait under owner control; restart the
+      // budget after hand-back and re-read their page.
+      await gateTakeover({ page, control, signal, onProgress })
+      startedAt = Date.now()
+      snapshot = await readPageSnapshot(page)
+      lastSignature = `${snapshot.url}|${snapshot.title}|${snapshot.text.length}|${snapshot.links.length}`
+      stablePolls = 0
+      continue
+    }
     const wall = classify({ title: snapshot.title, text: snapshot.text, url: snapshot.url })
     if (!wall && snapshotHasContent(snapshot)) break
     if (wall && wall.kind !== 'blank' && String(snapshot.text || '').trim().length >= 20) break
@@ -253,6 +272,7 @@ async function browsePublicPageInternal({
   liveSessionDurationMs,
   contentWaitMs = BIZ_BROWSER_CONTENT_WAIT_MS,
   onLiveSessionRetained = () => {},
+  control = null,
 } = {}) {
   if (action !== 'open') {
     return performBizBrowserActionInternal({
@@ -263,8 +283,10 @@ async function browsePublicPageInternal({
       direction,
       signal,
       onProgress,
+      control,
     })
   }
+  const gate = (page = null) => gateTakeover({ page, control, signal, onProgress })
   const limits = getBizBrowserLimits()
   const idleTimeoutMs = liveSessionDurationMs === undefined ? limits.idleTimeoutMs : liveSessionDurationMs
   if (userId) await closeBizBrowserSession(userId)
@@ -296,7 +318,12 @@ async function browsePublicPageInternal({
         liveFrameUrl: activeLiveFrameUrl,
       }
     : {}
-  const emitProgress = (progress) => onProgress({ ...streamProgress, ...progress })
+  const emitProgress = async (progress) => {
+    if (control?.mode === 'takeover' && progress?.agent_state !== 'takeover' && !control.stopped) {
+      await gate(control._takeoverPage || null)
+    }
+    return onProgress({ ...streamProgress, ...progress })
+  }
   if (!normalizedTopic || normalizedTopic.length > 400) {
     throw new Error('Provide a topic of 1–400 characters to browse.')
   }
@@ -332,7 +359,9 @@ async function browsePublicPageInternal({
     if (typeof search === 'function') {
       let searchResult = null
       try {
+        await gate()
         searchResult = await search(normalizedTopic, signal)
+        await gate()
       } catch (error) {
         if (signal?.aborted) throw signal.reason || error
       }
@@ -347,7 +376,9 @@ async function browsePublicPageInternal({
       })
       let searchResult = null
       try {
+        await gate()
         searchResult = await fallbackSearch(normalizedTopic, { signal, resolveHost })
+        await gate()
       } catch (error) {
         if (signal?.aborted) throw signal.reason || error
       }
@@ -361,7 +392,9 @@ async function browsePublicPageInternal({
         steps: [`Trying alternate search for ${normalizedTopic}`],
       })
       try {
+        await gate()
         const searchResult = await alternateSearch(normalizedTopic, { signal, resolveHost, fetchImpl })
+        await gate()
         if (searchResult?.results?.length) result = selectOrRemember(searchResult.results)
       } catch (error) {
         if (signal?.aborted) throw signal.reason || error
@@ -375,7 +408,9 @@ async function browsePublicPageInternal({
         steps: [`Trying the direct site address for ${normalizedTopic}`],
       })
       try {
+        await gate()
         result = await directProbe(normalizedTopic, { signal, resolveHost, fetchImpl, corroboratingUrls: searchCandidateUrls })
+        await gate()
       } catch (error) {
         if (signal?.aborted) throw signal.reason || error
       }
@@ -451,6 +486,38 @@ async function browsePublicPageInternal({
     })
     try {
       const page = await context.newPage()
+      registerTakeoverPage(control, page)
+      const gotoFrozen = async (url) => {
+        await gate(page)
+        const snapshot0 = takeoverSnapshot(control)
+        try {
+          await raceCancellation(
+            () => page.goto(url, { waitUntil: 'domcontentloaded', timeout: PAGE_TIMEOUT_MS }),
+            signal, control,
+          )
+        } catch (error) {
+          if (control?.mode === 'takeover' && !control.stopped && !signal?.aborted) {
+            await gate(page)
+            // Owner froze the load; resume the goal navigation once
+            // after hand-back if we are not already on the target.
+            let host = ''; let targetHost = ''
+            try { host = new URL(page.url()).hostname; targetHost = new URL(url).hostname } catch {}
+            if (host !== targetHost) {
+              await page.goto(url, { waitUntil: 'domcontentloaded', timeout: PAGE_TIMEOUT_MS })
+            }
+          } else throw error
+        }
+        if (takeoverHappenedSince(control, snapshot0) || control?.mode === 'takeover') {
+          await gate(page)
+          let host = ''; let targetHost = ''
+          try { host = new URL(page.url()).hostname; targetHost = new URL(url).hostname } catch {}
+          if (host && targetHost && host !== targetHost && !control?.stopped) {
+            await page.goto(url, { waitUntil: 'domcontentloaded', timeout: PAGE_TIMEOUT_MS })
+            await gate(page)
+          }
+        }
+        throwIfStopped(signal, control)
+      }
       await installEgressRouteGuard(context.route ? context : page, {
         resolveHost, maxRequestsPerNavigation: MAX_PAGE_REQUESTS, maxRedirects: MAX_REDIRECTS,
         // POST allowed: JS-on SPAs fetch their content with POST XHR;
@@ -553,11 +620,11 @@ async function browsePublicPageInternal({
           await captureFallback(streamUnavailableReason || 'Biz Browser live video is not configured.')
         }
         await resumeLiveVideo()
-        await page.goto(result.url, { waitUntil: 'domcontentloaded', timeout: PAGE_TIMEOUT_MS })
+        await gotoFrozen(result.url)
         // Wait for the JS-on page to actually render BEFORE classifying
         // walls or verifying the title (YouTube needs ~5.5s on Oracle;
         // the old fixed 2s + first-frame read called real pages blank).
-        let snapshot = await waitForPageContent(page, { timeoutMs: contentWaitMs, signal })
+        let snapshot = await waitForPageContent(page, { timeoutMs: contentWaitMs, signal, control, onProgress: emitProgress })
         if (signal?.aborted) throw signal.reason || new Error('Biz Browser was cancelled.')
         let finalUrl = snapshot.url || page.url()
         await assertPublicHttpsUrl(finalUrl, resolveHost)
@@ -570,8 +637,8 @@ async function browsePublicPageInternal({
             current_url: finalUrl,
             steps,
           })
-          await page.goto(directUrl, { waitUntil: 'domcontentloaded', timeout: PAGE_TIMEOUT_MS })
-          snapshot = await waitForPageContent(page, { timeoutMs: contentWaitMs, signal })
+          await gotoFrozen(directUrl)
+          snapshot = await waitForPageContent(page, { timeoutMs: contentWaitMs, signal, control, onProgress: emitProgress })
           finalUrl = snapshot.url || page.url()
           await assertPublicHttpsUrl(finalUrl, resolveHost)
           pageTitle = snapshot.title || pageTitle
@@ -594,8 +661,10 @@ async function browsePublicPageInternal({
           // dismissal (never auto-accept), re-wait, then fallback roads,
           // then re-verify the top fallback result live in this browser.
           steps.push(`Page hit a ${wall.kind} interstitial after waiting for content; dismissing consent (reject first) and re-reading`)
+          await gate(page)
           await dismissGenericConsent(page).catch(() => {})
-          snapshot = await waitForPageContent(page, { timeoutMs: Math.min(contentWaitMs, 6_000), signal })
+          await gate(page)
+          snapshot = await waitForPageContent(page, { timeoutMs: Math.min(contentWaitMs, 6_000), signal, control, onProgress: emitProgress })
           finalUrl = snapshot.url || page.url()
           await assertPublicHttpsUrl(finalUrl, resolveHost)
           boundedText = snapshot.text.slice(0, MAX_BIZ_BROWSER_TEXT_CHARS)
@@ -609,6 +678,8 @@ async function browsePublicPageInternal({
               current_url: finalUrl,
               steps,
             })
+            await gate(page)
+            const fallbackSnapshot = takeoverSnapshot(control)
             fallback = await interstitialFallback({
               url: result.url,
               topic: normalizedTopic,
@@ -621,28 +692,44 @@ async function browsePublicPageInternal({
               if (signal?.aborted) throw signal.reason || error
               return { road: null, results: [], tried: [`fallback roads errored: ${error.message}`] }
             })
-            if (!fallback?.road || !fallback.results?.length) {
+            if (takeoverHappenedSince(control, fallbackSnapshot) || control?.mode === 'takeover') {
+              await gate(page)
+              // Owner may have cleared the wall themselves: re-read
+              // before using stale fallback results.
+              const recheck = await waitForPageContent(page, { timeoutMs: Math.min(contentWaitMs, 6_000), signal, control, onProgress: emitProgress }).catch(() => null)
+              if (recheck && !classifyInterstitial({ title: recheck.title, text: recheck.text, url: recheck.url })) {
+                snapshot = recheck
+                finalUrl = recheck.url || page.url()
+                pageTitle = recheck.title || pageTitle
+                boundedText = recheck.text.slice(0, MAX_BIZ_BROWSER_TEXT_CHARS)
+                wall = null
+                fallback = null
+                steps.push('Owner cleared the page during takeover; continuing on the live page')
+              }
+            }
+            if (fallback && (!fallback?.road || !fallback.results?.length)) {
               throw new Error(interstitialFailureMessage({
                 host: expectedHost, wall, tried: fallback?.tried || [],
               }))
             }
-            steps.push(`Fallback road worked: ${fallback.road} (${fallback.results.length} real results)`)
+            if (fallback) steps.push(`Fallback road worked: ${fallback.road} (${fallback.results.length} real results)`)
             // Re-verify separately: open the most relevant fallback
             // result in the live browser and wait for it to render. If
             // it is real, the page IS verified live — no Partial label
             // for a page the owner can see working.
-            const topResult = pickFallbackResult(fallback.results, normalizedTopic)
+            const topResult = fallback ? pickFallbackResult(fallback.results, normalizedTopic) : null
             if (topResult?.url) {
               try {
                 await assertPublicHttpsUrl(topResult.url, resolveHost)
-                await page.goto(topResult.url, { waitUntil: 'domcontentloaded', timeout: PAGE_TIMEOUT_MS })
-                const verifySnapshot = await waitForPageContent(page, { timeoutMs: contentWaitMs, signal })
+                await gotoFrozen(topResult.url)
+                const verifySnapshot = await waitForPageContent(page, { timeoutMs: contentWaitMs, signal, control, onProgress: emitProgress })
                 const verifyShot = await captureSmallScreenshot(page).catch(() => null)
-                const gate = verifiedLiveEvidence({
+                await gate(page)
+                const evidenceGate = verifiedLiveEvidence({
                   snapshot: verifySnapshot,
                   screenshotBytes: verifyShot?.length || 0,
                 })
-                if (gate.verified) {
+                if (evidenceGate.verified) {
                   fallbackVerifiedLive = true
                   snapshot = verifySnapshot
                   finalUrl = verifySnapshot.url
@@ -653,21 +740,32 @@ async function browsePublicPageInternal({
                   latestScreenshot = verifyShot
                   steps.push(`Opened and verified live: ${topResult.title}`)
                 } else {
-                  steps.push(`Fallback result did not verify live (${gate.reasons.join('; ')})`)
+                  steps.push(`Fallback result did not verify live (${evidenceGate.reasons.join('; ')})`)
                 }
               } catch (error) {
                 if (signal?.aborted) throw signal.reason || error
                 steps.push(`Fallback result could not be opened live: ${error.message}`)
               }
             }
-            if (!fallbackVerifiedLive) {
+            if (fallback && !fallbackVerifiedLive) {
               boundedText = redactPageText(`${fallback.notice}\n\n${fallback.text}`).slice(0, MAX_BIZ_BROWSER_TEXT_CHARS)
               pageTitle = fallback.title || pageTitle
               finalUrl = fallback.url || finalUrl
             }
           }
         }
+        await gate(page)
         if (!latestScreenshot) latestScreenshot = await captureSmallScreenshot(page)
+        if (control?.mode === 'takeover') {
+          await gate(page)
+          latestScreenshot = await captureSmallScreenshot(page).catch(() => latestScreenshot)
+          if (!fallback) {
+            snapshot = await waitForPageContent(page, { timeoutMs: Math.min(contentWaitMs, 6_000), signal, control, onProgress: emitProgress }).catch(() => snapshot)
+            finalUrl = snapshot.url || page.url()
+            pageTitle = snapshot.title || pageTitle
+            boundedText = snapshot.text.slice(0, MAX_BIZ_BROWSER_TEXT_CHARS)
+          }
+        }
         steps.push(`Opened ${new URL(finalUrl).hostname}`, 'Reading page content')
         await emitProgress({
           stage: 'biz_browser',
@@ -747,6 +845,7 @@ async function browsePublicPageInternal({
             url: finalUrl,
             text: boundedText,
             steps: [...steps],
+            control,
             close: closeRetainedSession,
             get busy() { return this._busy === true },
             set busy(value) { this._busy = value },
@@ -775,6 +874,30 @@ async function browsePublicPageInternal({
           }
           onLiveSessionRetained()
         }
+        const urlBeforeFinalFreeze = page.url()
+        if (await gate(page)) {
+          if (!fallback && page.url() !== urlBeforeFinalFreeze) {
+            snapshot = await waitForPageContent(page, { timeoutMs: Math.min(contentWaitMs, 6_000), signal, control, onProgress: emitProgress }).catch(() => snapshot)
+            finalUrl = snapshot.url || page.url()
+            pageTitle = snapshot.title || pageTitle
+            boundedText = snapshot.text.slice(0, MAX_BIZ_BROWSER_TEXT_CHARS)
+            latestScreenshot = await captureSmallScreenshot(page).catch(() => latestScreenshot)
+            response.title = pageTitle
+            response.url = finalUrl
+            response.text = boundedText
+            response.links = snapshot.links || []
+            response.headings = snapshot.headings || []
+            response.screenshot = `data:image/jpeg;base64,${latestScreenshot.toString('base64')}`
+            response.screenshot_bytes = latestScreenshot.length
+            if (retainedSessionRecord) {
+              retainedSessionRecord.latestScreenshot = latestScreenshot
+              retainedSessionRecord.title = pageTitle
+              retainedSessionRecord.url = finalUrl
+              retainedSessionRecord.text = boundedText
+            }
+          }
+        }
+        throwIfStopped(signal, control)
         return response
       } finally {
         if (!liveSessionRetained) {
@@ -807,6 +930,7 @@ async function performBizBrowserActionInternal({
   direction = 'down',
   signal,
   onProgress = async () => {},
+  control = null,
 } = {}) {
   const session = typeof userId === 'string' ? sessionsByUser.get(userId) : null
   if (!session) {
@@ -824,25 +948,42 @@ async function performBizBrowserActionInternal({
   }
   if (signal?.aborted) throw signal.reason || new Error('Biz Browser was cancelled.')
 
+  const actionControl = control || session.control || null
+  registerTakeoverPage(actionControl, session.page)
+  const gate = () => gateTakeover({ page: session.page, control: actionControl, signal, onProgress })
   session.busy = true
   try {
     session.refreshExpiry?.()
-    if (action === 'click') await clickVisibleControl(session.page, target)
-    if (action === 'type') await fillVisibleField(session.page, target, text)
+    await gate()
+    throwIfStopped(signal, actionControl)
+    if (action === 'click') await clickVisibleControl(session.page, target, { control: actionControl, signal, onProgress })
+    if (action === 'type') await fillVisibleField(session.page, target, text, { control: actionControl, signal, onProgress })
     if (action === 'scroll') {
       if (!['up', 'down'].includes(direction)) throw new Error('Scroll direction must be up or down.')
+      await gate()
       await session.page.mouse.wheel(0, direction === 'up' ? -600 : 600)
     }
+    await gate()
     if (signal?.aborted) throw signal.reason || new Error('Biz Browser was cancelled.')
     // Post-action render wait: a click/type can navigate to a JS-on page
     // that needs seconds; reading after 300ms read the blank frame.
-    const snapshot = await waitForPageContent(session.page, {
+    let snapshot = await waitForPageContent(session.page, {
       timeoutMs: action === 'screenshot' ? 1_500 : 6_000, signal,
+      control: actionControl, onProgress,
     })
-    const url = snapshot.url || session.page.url()
+    await gate()
+    let url = snapshot.url || session.page.url()
     await assertPublicHttpsUrl(url, session.resolveHost)
-    const title = snapshot.title || url
-    const screenshot = await captureSmallScreenshot(session.page)
+    let title = snapshot.title || url
+    let screenshot = await captureSmallScreenshot(session.page)
+    if (await gate()) {
+      snapshot = await waitForPageContent(session.page, {
+        timeoutMs: 6_000, signal, control: actionControl, onProgress,
+      }).catch(() => snapshot)
+      url = snapshot.url || session.page.url()
+      title = snapshot.title || url
+      screenshot = await captureSmallScreenshot(session.page).catch(() => screenshot)
+    }
     const boundedText = snapshot.text.slice(0, MAX_BIZ_BROWSER_TEXT_CHARS)
     const liveGate = verifiedLiveEvidence({ snapshot, screenshotBytes: screenshot.length })
     const freeEvidence = getFreeEvidence(boundedText)
@@ -873,6 +1014,7 @@ async function performBizBrowserActionInternal({
           stream_open: true,
         }
       : {}
+    await gate()
     await onProgress({
       stage: 'biz_browser',
       message: liveStreamUnavailable ? 'Action completed; live video is unavailable.' : `${actionDescription}.`,
@@ -885,6 +1027,8 @@ async function performBizBrowserActionInternal({
       current_url: url,
       steps: session.steps,
     })
+    await gate()
+    throwIfStopped(signal, actionControl)
     return {
       action,
       title,
@@ -921,6 +1065,8 @@ export async function openBizBrowserAgentSession({
   launchPersistentContext,
   profileRoot,
   resolveHost = lookup,
+  control = null,
+  onProgress = async () => {},
 } = {}) {
   if (!startUrl) throw new Error('Biz Computer agent session needs a start URL.')
   await assertPublicHttpsUrl(startUrl, resolveHost)
@@ -929,6 +1075,7 @@ export async function openBizBrowserAgentSession({
     userId, profileRoot, launchBrowser, launchPersistentContext,
   })
   const page = await context.newPage()
+  registerTakeoverPage(control, page)
   // One Chrome, one tab (owner direction): a link that opens a new tab
   // is folded back into the live page so the agent and the owner keep
   // watching the same screen instead of losing the task in a popup.
@@ -940,9 +1087,11 @@ export async function openBizBrowserAgentSession({
         await extraPage.waitForLoadState?.('domcontentloaded', { timeout: 5_000 }).catch(() => {})
         const target = extraPage.url?.() || ''
         await extraPage.close().catch(() => {})
-        if (!signal?.aborted && /^https:\/\//i.test(target)) {
+        if (!signal?.aborted && control?.mode !== 'takeover' && /^https:\/\//i.test(target)) {
           await assertPublicHttpsUrl(target, resolveHost)
+          await gateTakeover({ page, control, signal, onProgress })
           await page.goto(target, { waitUntil: 'domcontentloaded', timeout: PAGE_TIMEOUT_MS }).catch(() => {})
+          await gateTakeover({ page, control, signal, onProgress })
         }
       } catch { /* popup recovery is best-effort; loop re-observes */ }
     })()
@@ -968,17 +1117,39 @@ export async function openBizBrowserAgentSession({
   if (signal?.aborted) abortSession()
   else signal?.addEventListener?.('abort', abortSession, { once: true })
   const navigate = async (url, { contentWaitMs = BIZ_BROWSER_CONTENT_WAIT_MS } = {}) => {
-    throwIfStopped(signal)
-    await raceCancellation(() => assertPublicHttpsUrl(url, resolveHost), signal)
-    throwIfStopped(signal)
-    await raceCancellation(
-      () => page.goto(url, { waitUntil: 'domcontentloaded', timeout: PAGE_TIMEOUT_MS }),
-      signal,
-    )
-    throwIfStopped(signal)
+    throwIfStopped(signal, control)
+    await gateTakeover({ page, control, signal, onProgress })
+    await raceCancellation(() => assertPublicHttpsUrl(url, resolveHost), signal, control)
+    throwIfStopped(signal, control)
+    const snapshot0 = takeoverSnapshot(control)
+    try {
+      await raceCancellation(
+        () => page.goto(url, { waitUntil: 'domcontentloaded', timeout: PAGE_TIMEOUT_MS }),
+        signal, control,
+      )
+    } catch (error) {
+      if (control?.mode === 'takeover' && !control.stopped && !signal?.aborted) {
+        await gateTakeover({ page, control, signal, onProgress })
+        let host = ''; let targetHost = ''
+        try { host = new URL(page.url()).hostname; targetHost = new URL(url).hostname } catch {}
+        if (host !== targetHost) {
+          await page.goto(url, { waitUntil: 'domcontentloaded', timeout: PAGE_TIMEOUT_MS })
+        }
+      } else throw error
+    }
+    if (takeoverHappenedSince(control, snapshot0) || control?.mode === 'takeover') {
+      await gateTakeover({ page, control, signal, onProgress })
+      let host = ''; let targetHost = ''
+      try { host = new URL(page.url()).hostname; targetHost = new URL(url).hostname } catch {}
+      if (host && targetHost && host !== targetHost && !control?.stopped) {
+        await page.goto(url, { waitUntil: 'domcontentloaded', timeout: PAGE_TIMEOUT_MS })
+        await gateTakeover({ page, control, signal, onProgress })
+      }
+    }
+    throwIfStopped(signal, control)
     await assertPublicHttpsUrl(page.url(), resolveHost)
     // Render wait before anyone observes/classifies this page.
-    return waitForPageContent(page, { timeoutMs: contentWaitMs, signal })
+    return waitForPageContent(page, { timeoutMs: contentWaitMs, signal, control, onProgress })
   }
   try {
     await navigate(startUrl)
@@ -993,8 +1164,13 @@ export async function openBizBrowserAgentSession({
     page,
     navigate,
     async screenshot() {
-      throwIfStopped(signal)
-      return raceCancellation(() => captureSmallScreenshot(page), signal)
+      throwIfStopped(signal, control)
+      await gateTakeover({ page, control, signal, onProgress })
+      const shot = await raceCancellation(() => captureSmallScreenshot(page), signal, control)
+      if (await gateTakeover({ page, control, signal, onProgress })) {
+        return raceCancellation(() => captureSmallScreenshot(page), signal, control)
+      }
+      return shot
     },
     async close() {
       if (closed) return
@@ -1071,7 +1247,8 @@ async function moveMouseToLocator(page, locator) {
   }
 }
 
-async function clickVisibleControl(page, target) {
+async function clickVisibleControl(page, target, { control = null, signal = null, onProgress = async () => {} } = {}) {
+  const gate = () => gateTakeover({ page, control, signal, onProgress })
   const matches = []
   for (const role of ['button', 'link', 'menuitem', 'tab']) {
     const locator = page.getByRole(role, { name: target })
@@ -1087,34 +1264,51 @@ async function clickVisibleControl(page, target) {
   if (matches.length > 1) {
     throw new Error(`Biz Browser found multiple visible controls named "${target}". Use a more specific label.`)
   }
+  await gate()
   await moveMouseToLocator(page, matches[0].item)
+  await gate()
+  throwIfStopped(signal, control)
   await matches[0].item.click({ timeout: 5_000 })
+  await gate()
 }
 
-async function typeIntoLocator(page, locator, text) {
+async function typeIntoLocator(page, locator, text, { control = null, signal = null, onProgress = async () => {} } = {}) {
+  const gate = () => gateTakeover({ page, control, signal, onProgress })
+  await gate()
   await moveMouseToLocator(page, locator)
+  await gate()
   if (typeof locator.pressSequentially === 'function') {
     await locator.click({ timeout: 5_000 }).catch(() => {})
+    await gate()
     await locator.fill('', { timeout: 5_000 }).catch(() => {})
-    await locator.pressSequentially(text, { delay: 25, timeout: 10_000 })
+    // Chunked typing with takeover checkpoints between chunks.
+    const chunkSize = control ? 4 : Math.max(text.length, 1)
+    for (let offset = 0; offset < text.length; offset += chunkSize) {
+      await gate()
+      throwIfStopped(signal, control)
+      await locator.pressSequentially(text.slice(offset, offset + chunkSize), { delay: 25, timeout: 10_000 })
+    }
+    await gate()
     return
   }
+  await gate()
   await locator.fill(text, { timeout: 5_000 })
+  await gate()
 }
 
-async function fillVisibleField(page, target, text) {
+async function fillVisibleField(page, target, text, options = {}) {
   const byLabel = page.getByLabel(target)
   const labelCount = await byLabel.count()
   if (labelCount > 1) throw new Error(`Biz Browser found multiple fields labeled "${target}". Use a more specific label.`)
   if (labelCount === 1 && await byLabel.isVisible()) {
-    await typeIntoLocator(page, byLabel, text)
+    await typeIntoLocator(page, byLabel, text, options)
     return
   }
   const byPlaceholder = page.getByPlaceholder(target)
   const placeholderCount = await byPlaceholder.count()
   if (placeholderCount > 1) throw new Error(`Biz Browser found multiple fields with placeholder "${target}". Use a more specific label.`)
   if (placeholderCount === 1 && await byPlaceholder.isVisible()) {
-    await typeIntoLocator(page, byPlaceholder, text)
+    await typeIntoLocator(page, byPlaceholder, text, options)
     return
   }
   throw new Error(`Biz Browser could not find a visible field labeled or placeholdered "${target}".`)

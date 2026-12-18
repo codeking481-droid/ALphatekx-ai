@@ -61,7 +61,7 @@ function fakeVideoSite() {
       },
     },
     keyboard: {
-      type: async (value) => { site.buffer = value },
+      type: async (value) => { site.buffer += value },
       press: async (key) => {
         if (key === 'Backspace') site.buffer = ''
         if (key === 'Enter' && site.buffer) {

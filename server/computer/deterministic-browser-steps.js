@@ -10,7 +10,7 @@ import { splitInstructionClause } from './query-clause.js'
 import { requestedReportFields, requestedCountBefore } from './browser-report.js'
 import { broadenWebSearchQueries, mergeWebSearchResults, parseWebSearchOutputRequest } from './web-search-recovery.js'
 import { canonicalSiteTopic } from './site-resolution.js'
-import { abortableDelay, isCancellationError, raceCancellation, throwIfStopped, waitWhileTakeover } from './cancellation.js'
+import { abortableDelay, gateTakeover, isCancellationError, raceCancellation, registerTakeoverPage, takeoverHappenedSince, takeoverSnapshot, throwIfStopped, waitWhileTakeover } from './cancellation.js'
 
 const clean = (v) => String(v || '').replace(/\s+/g, ' ').trim()
 const norm = (v) => clean(v).toLowerCase().replace(/[^a-z0-9]+/g, '')
@@ -270,13 +270,15 @@ const extractGateContext = new WeakMap()
 export function setExtractGateContext(page, context) {
   if (page && context) extractGateContext.set(page, context)
 }
+const MUTATING_EXTRACTS = new Set(['clickLink', 'dismissBanner', 'scroll', 'clickPopular', 'bindScreenshot', 'applySearchQuery', 'applyPriceFilter'])
 async function extract(page, kind, arg = {}) {
   const gate = extractGateContext.get(page)
   if (gate?.control) {
     await waitWhileTakeover({ page, control: gate.control, signal: gate.signal, onProgress: gate.onProgress })
     throwIfStopped(gate.signal, gate.control)
   }
-  return page.evaluate(({ kind: k, arg: a }) => {
+  const snapshot = takeoverSnapshot(gate?.control)
+  const result = await page.evaluate(({ kind: k, arg: a }) => {
     const text = (el) => (el?.innerText || el?.textContent || '').replace(/\s+/g, ' ').trim()
     const links = [...document.querySelectorAll('a[href]')].map((el) => {
       const card = el.closest('li.b_algo, .b_algo, .result, .result__body, article, li, [data-type="web"], .snippet, .g')
@@ -505,20 +507,36 @@ async function extract(page, kind, arg = {}) {
       }
       const labelOf = (el) => text(el) || el.getAttribute('aria-label') || el.getAttribute('title') || el.value || ''
       const blockingBanner = (el)=>{const r=el.getBoundingClientRect();const st=getComputedStyle(el);if(!(r.width>0&&r.height>0&&st.visibility!=='hidden'&&st.display!=='none'))return false;if(/ad-slot|banner-ad|top-banner-ad|dfp-ad/i.test(`${el.className} ${el.id}`))return false;if(el.closest('header,nav,[role="navigation"],[role="banner"]'))return false;const overlay=st.position==='fixed'||st.position==='sticky'||el.getAttribute('role')==='dialog'||el.getAttribute('aria-modal')==='true';const big=r.width>=window.innerWidth*0.5&&r.height>=40;const inView=r.bottom>0&&r.top<window.innerHeight;return overlay&&big&&inView}
-      const bannerPresent = Boolean([...document.querySelectorAll('[role="dialog"], [aria-modal="true"], [class*="cookie" i], [id*="cookie" i], [class*="consent" i], [class*="popup" i], [class*="banner" i], [class*="fundrais" i], [id*="fundrais" i], [class*="support" i][class*="banner" i]')].some(blockingBanner))
+      const bannerContainers=()=>[...document.querySelectorAll('[role="dialog"], [aria-modal="true"], [class*="cookie" i], [id*="cookie" i], [class*="consent" i], [class*="popup" i], [class*="banner" i], [class*="fundrais" i], [id*="fundrais" i], [class*="support" i][class*="banner" i]')].filter(blockingBanner)
+      const bannerPresent = bannerContainers().length>0
       // Reject/close only — never Accept/Agree/Allow-all on the
-      // owner's behalf (consent is consequential).
+      // owner's behalf (consent is consequential). Candidates are
+      // scoped to the banner container first so a bare "Close"
+      // elsewhere on the page (or a Read more) is never clicked.
       const safe = /^(?:reject(?:\s+(?:all|cookies?))?|decline(?:\s+all)?|only\s+necessary|necessary\s+only|essential\s+only|(?:close|dismiss|hide|collapse)(?:\s+(?:the|this|that))?(?:\s+[\w-]+){0,3}?\s*(?:banner|popup|dialog|overlay|message|appeal|fundrais\w*|support|cookie)?|close|dismiss|no\s+thanks|not\s+now|maybe\s+later|continue\s+(?:reading|without(?:\s+accepting)?)|×|✕)$/i
-      const unsafe = /accept|agree|allow\s+all|sign\s*in|log\s*in|subscribe|buy|checkout|submit/i
-      const candidates = [...document.querySelectorAll('button, a[href], [role="button"], input[type="button"], input[type="submit"]')]
+      const unsafe = /accept|agree|allow\s+all|sign\s*in|log\s*in|subscribe|buy|checkout|submit|read more/i
+      const rank=(label)=>(/reject|decline|only necessary|necessary only/i.test(label)?2:/close|dismiss/i.test(label)?1:0)
+      const pickFrom=(roots)=>roots
+        .flatMap((root)=>[...root.querySelectorAll('button, a[href], [role="button"], input[type="button"], input[type="submit"]')])
         .filter(visible)
-        .map((el) => ({ el, label: labelOf(el).trim() }))
-        .filter(({ label }) => label && safe.test(label) && !unsafe.test(label))
-        .sort((x, y) => (/reject|decline|only necessary|necessary only/i.test(y.label) ? 1 : 0) -
-          (/reject|decline|only necessary|necessary only/i.test(x.label) ? 1 : 0))
-      const pick = candidates[0]
+        .map((el)=>({el,label:labelOf(el).trim()}))
+        .filter(({label})=>label && safe.test(label) && !unsafe.test(label))
+        .sort((x,y)=>rank(y.label)-rank(x.label))[0]
+      let pick = pickFrom(bannerContainers())
+      if (!pick && bannerPresent) {
+        // Banner detected but its controls live outside the matched
+        // container: only unambiguous reject/decline/banner-close
+        // labels outside header/nav/footer may be used.
+        const strong=/^(?:reject(?:\s+(?:all|cookies?))?|decline(?:\s+all)?|only\s+necessary|necessary\s+only|essential\s+only|(?:close|dismiss)\s+(?:the\s+)?(?:banner|popup|dialog|cookie\w*|consent\w*|fundrais\w*|support\w*|appeal)|no\s+thanks|not\s+now)$/i
+        pick=[...document.querySelectorAll('button, a[href], [role="button"]')]
+          .filter((el)=>visible(el) && !el.closest('header, nav, footer, [role="navigation"]'))
+          .map((el)=>({el,label:labelOf(el).trim()}))
+          .filter(({label})=>strong.test(label) && !unsafe.test(label))
+          .sort((x,y)=>rank(y.label)-rank(x.label))[0]
+      }
       if (pick) { pick.el.scrollIntoView({ block: 'center' }); pick.el.click() }
       return { clicked: Boolean(pick), label: pick?.label || '', bannerPresent,
+        bannerPresentAfter: bannerContainers().length>0,
         title: document.title, url: location.href }
     }
     if (k === 'clickLink') {
@@ -558,13 +576,25 @@ async function extract(page, kind, arg = {}) {
     }
     if (k === 'reportPage') {
       const metaDescription = document.querySelector('meta[name="description"], meta[property="og:description"]')?.content || ''
+      const standfirst = text(document.querySelector('[class*="standfirst" i], [data-testid*="standfirst" i], [class*="dek" i], article > p:first-of-type'))
       const paragraphs = [...document.querySelectorAll('article p, main p, p')]
         .map((el) => text(el)).filter((t) => t.length >= 60 && t.length <= 600)
       const visibleEl = (el) => { const r=el.getBoundingClientRect(); const st=getComputedStyle(el); return r.width>0 && r.height>0 && st.visibility!=='hidden' && st.display!=='none' }
       const inViewport = (el) => { const r=el.getBoundingClientRect(); return r.bottom>0 && r.top<window.innerHeight && r.right>0 && r.left<window.innerWidth }
+      // Context flags so top-story/headline selection can stay in the
+      // section main content and never follow Read more / related /
+      // most-viewed / live-update rails away from the top story.
+      const railOf = (el) => {
+        const root = el.closest('aside, [class*="most-viewed" i], [class*="most_viewed" i], [class*="related" i], [class*="more-on" i], [class*="more_on" i], [class*="popular" i], [class*="trending" i], [class*="opinion" i], [class*="live-blog" i], [data-testid*="most-viewed" i], [data-testid*="related" i], [data-testid*="popular" i]')
+        if (root) return true
+        const labelled = el.closest('[aria-label], [data-testid]')
+        return Boolean(labelled && /most viewed|most popular|related|more on this story|opinion|live updates/i
+          .test(`${labelled.getAttribute('aria-label') || ''} ${labelled.getAttribute('data-testid') || ''}`))
+      }
       const headlineLinks = [...document.querySelectorAll('a[href]')]
         .filter((el)=>visibleEl(el) && !el.closest('header, nav, footer, [role="navigation"]'))
-        .map((el)=>({ text:text(el), href:el.href, inViewport:inViewport(el) }))
+        .map((el)=>({ text:text(el), href:el.href, inViewport:inViewport(el),
+          inMain:Boolean(el.closest('main, article, [role="main"]')), rail:railOf(el) }))
         .filter((l)=>l.text.length>=25 && l.text.length<=220)
       const dateEl = document.querySelector('time[datetime], [class*="date" i] time, [data-testid*="date" i]')
       const bodyText = document.body?.innerText || ''
@@ -574,8 +604,9 @@ async function extract(page, kind, arg = {}) {
       return {
         title: document.title, url: location.href,
         h1: text(document.querySelector('h1')),
-        metaDescription, summary: metaDescription || paragraphs[0] || '',
-        paragraphs: paragraphs.slice(0, 3),
+        metaDescription, standfirst,
+        summary: metaDescription || paragraphs[0] || '',
+        paragraphs: paragraphs.slice(0, 5),
         text: bodyText,
         headings: [...document.querySelectorAll('h1, h2, h3')].map((el) => text(el)).filter(Boolean),
         links: links.map((l) => ({ text: l.text, href: l.href })),
@@ -727,43 +758,122 @@ async function extract(page, kind, arg = {}) {
       const seller=/^(?:information|details|info|name)$/i.test(rawSeller)?'':rawSeller
       // Pair title+price inside the same product card; the first price
       // on a page may belong to an unrelated banner/recommendation.
+      const rendered=(el)=>{const r=el?.getBoundingClientRect?.();const st=el?getComputedStyle(el):null;return Boolean(r&&r.width>0&&r.height>0&&st.visibility!=='hidden'&&st.display!=='none')}
       const cards=[]
       const seen=new Set()
       const availabilityOf=(t)=>/out of stock|sold out|unavailable/i.test(t||'')?'Out of stock':/in stock|available/i.test(t||'')?'In stock':''
-      const pushCard=(title,price,href,cardText='',brand='')=>{
+      const sellerOf=(cardText,el)=>{
+        const own=text(el?.querySelector?.('[class*="seller" i],[data-seller],[class*="sold-by" i]'))
+          .replace(/^(?:sold by|seller)[:\s]*/i,'').trim()
+        if(own && own.length<=60 && !/^(?:information|details|info|name)$/i.test(own)) return own
+        const m=/(?:sold by[:\s]+|seller:\s*)([^\n|•]{2,60})/i.exec(cardText||'')
+        const v=m?m[1].trim():''
+        return /^(?:information|details|info|name)$/i.test(v)?'':v
+      }
+      const pushCard=(title,price,href,cardText='',brand='',cardSeller='')=>{
         title=(title||'').replace(/\s+/g,' ').trim()
         if(!title||title.length<8||!price) return
-        const key=`${title}|${price}`; if(seen.has(key)) return; seen.add(key)
-        cards.push({title:title.slice(0,240),price,href:href||location.href,seller,brand:String(brand||'').slice(0,80),availability:availabilityOf(cardText)})
+        const key=`${href||''}|${title.toLowerCase()}|${price}`; if(seen.has(key)) return; seen.add(key)
+        cards.push({title:title.slice(0,240),price,href:href||location.href,
+          seller:cardSeller||seller,brand:String(brand||'').slice(0,80),availability:availabilityOf(cardText)})
+      }
+      const productHref=(el)=>{
+        const anchors=[...el.querySelectorAll('a[href]')].filter(rendered)
+        return anchors.find((a)=>/\/product\/|\/item\/|\/dp\/|\/itm\/|\.html(?:[?#]|$)/i.test(a.href)) || anchors[0] || null
       }
       for(const el of document.querySelectorAll('article,li,[data-component-type="s-search-result"],[class*="product"],[class*="item"],[class*="card"],[class*="prd"]')){
+        if(!rendered(el)) continue
         const t=text(el); if(t.length<20||t.length>1200) continue
         const price=t.match(priceRe)?.[0]; if(!price) continue
-        const link=el.querySelector('a[href]')
+        const link=productHref(el)
         const title=text(el.querySelector('h2,h3,[class*="title"],[class*="name"]')) || link?.getAttribute('aria-label') || el.querySelector('img')?.alt || text(link)
-        pushCard(title,price,link?.href,t,el.getAttribute?.('data-brand')||text(el.querySelector('[class*="brand"],[data-brand]')))
-        if(cards.length>=20) break
+        pushCard(title,price,link?.href,t,el.getAttribute?.('data-brand')||text(el.querySelector('[class*="brand"],[data-brand]')),sellerOf(t,el))
+        if(cards.length>=30) break
       }
-      // Anchor-ancestor road: hashed class names (Konga) defeat card
-      // selectors, but a product link's near ancestors hold its price.
-      if(cards.length<5){
-        for(const link of document.querySelectorAll('a[href]')){
-          if(!/\.html(?:[?#]|$)|\/product\/|\/item\/|\/dp\/|\/itm\//i.test(link.href)) continue
-          let node=link, price='', title=link.getAttribute('aria-label')||link.querySelector('img')?.alt||text(link)
-          for(let depth=0; depth<5 && node; depth+=1){
-            const t=text(node)
-            if(t.length>1500) break
-            price=price||t.match(priceRe)?.[0]||''
-            if(!title || title.length<8) title=text(node.querySelector?.('h2,h3,[class*="title"],[class*="name"]'))||title
-            if(price && title && title.length>=8) break
-            node=node.parentElement
-          }
-          pushCard(title,price,link.href,text(node))
-          if(cards.length>=20) break
+      // Anchor-ancestor road ALWAYS merged: hashed class names
+      // (Konga) defeat card selectors, but a product link's near
+      // ancestors hold its price. Five generic cards must not
+      // suppress the road that finds the genuine card.
+      for(const link of document.querySelectorAll('a[href]')){
+        if(cards.length>=30) break
+        if(!rendered(link)) continue
+        if(!/\.html(?:[?#]|$)|\/product\/|\/item\/|\/dp\/|\/itm\//i.test(link.href)) continue
+        let node=link, price='', title=link.getAttribute('aria-label')||link.querySelector('img')?.alt||text(link)
+        for(let depth=0; depth<5 && node; depth+=1){
+          const t=text(node)
+          if(t.length>1500) break
+          price=price||t.match(priceRe)?.[0]||''
+          if(!title || title.length<8) title=text(node.querySelector?.('h2,h3,[class*="title"],[class*="name"]'))||title
+          if(price && title && title.length>=8) break
+          node=node.parentElement
         }
+        pushCard(title,price,link.href,text(node),'',sellerOf(text(node),node))
       }
       const h1=text(document.querySelector('h1'))
-      return {title:document.title,url:location.href,wall,prices,cards,h1,seller,structured,text:body}
+      const heading=h1 || text(document.querySelector('[class*="result" i] h2, [class*="search" i] h2, h2'))
+      const searchInputs=[...document.querySelectorAll('input[type="search"], input[name*="search" i], input[name="q"], input[name="query"], input[placeholder*="search" i], form[role="search"] input, input[type="text"]')]
+        .filter(rendered)
+      const searchValue=(searchInputs.find((el)=>el.value)?.value || '').trim()
+      const bannerPresent=Boolean([...document.querySelectorAll('[role="dialog"], [aria-modal="true"], [class*="cookie" i], [id*="cookie" i], [class*="consent" i], [class*="popup" i], [class*="banner" i]')]
+        .some((el)=>{const r=el.getBoundingClientRect();const st=getComputedStyle(el);if(!(r.width>0&&r.height>0&&st.visibility!=='hidden'&&st.display!=='none'))return false;if(/ad-slot|banner-ad|top-banner-ad|dfp-ad/i.test(`${el.className} ${el.id}`))return false;if(el.closest('header,nav,[role="navigation"],[role="banner"]'))return false;const overlay=st.position==='fixed'||st.position==='sticky'||el.getAttribute('role')==='dialog'||el.getAttribute('aria-modal')==='true';return overlay&&r.width>=window.innerWidth*0.5&&r.height>=40&&r.bottom>0&&r.top<window.innerHeight}))
+      return {title:document.title,url:location.href,wall,prices,cards,h1,heading,searchValue,bannerPresent,seller,structured,text:body}
+    }
+    if (k === 'applySearchQuery') {
+      // Re-apply the query through the shop's own search box when the
+      // URL query was dropped/redirected to generic results. Native
+      // setter + input/change events for React-controlled inputs,
+      // then form submit or the search button — never buy/checkout.
+      const query=String(a.query||'').trim()
+      const rendered=(el)=>{const r=el?.getBoundingClientRect?.();const st=el?getComputedStyle(el):null;return Boolean(r&&r.width>0&&r.height>0&&st.visibility!=='hidden'&&st.display!=='none'&&!el.disabled&&!el.readOnly)}
+      const inputs=[...document.querySelectorAll('input[type="search"], input[name*="search" i], input[name="q"], input[name="query"], input[placeholder*="search" i], form[role="search"] input, input[type="text"]')]
+        .filter(rendered)
+        .sort((x,y)=>(/search/i.test(`${y.type} ${y.name} ${y.id} ${y.placeholder}`)?1:0)-(/search/i.test(`${x.type} ${x.name} ${x.id} ${x.placeholder}`)?1:0))
+      const input=inputs[0]
+      if(!input||!query) return {applied:false,value:'',submitted:false,url:location.href}
+      input.scrollIntoView({block:'center'})
+      input.focus()
+      const setter=Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value')?.set
+      if(setter) setter.call(input,query); else input.value=query
+      input.dispatchEvent(new InputEvent('input',{bubbles:true,inputType:'insertText',data:query}))
+      input.dispatchEvent(new Event('change',{bubbles:true}))
+      let submitted=false
+      const form=input.closest('form')
+      const button=[...(form||document).querySelectorAll('button, input[type="submit"], [role="button"]')]
+        .filter(rendered)
+        .find((el)=>{const label=(text(el)||el.getAttribute('aria-label')||el.value||'').trim()
+          return /^(?:search|go|find)$/i.test(label) || el.type==='submit'})
+      if(button && !/buy|checkout|cart|pay/i.test(text(button)||button.getAttribute('aria-label')||'')){
+        button.click(); submitted=true
+      } else if(form){
+        if(typeof form.requestSubmit==='function') form.requestSubmit(); else form.submit()
+        submitted=true
+      } else {
+        input.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true}))
+        input.dispatchEvent(new KeyboardEvent('keyup',{key:'Enter',bubbles:true}))
+      }
+      return {applied:input.value===query,value:input.value,submitted,url:location.href}
+    }
+    if (k === 'applyPriceFilter') {
+      // Apply the shop's own price sort/filter where it exists.
+      const rendered=(el)=>{const r=el?.getBoundingClientRect?.();const st=el?getComputedStyle(el):null;return Boolean(r&&r.width>0&&r.height>0&&st.visibility!=='hidden'&&st.display!=='none')}
+      for(const select of document.querySelectorAll('select')){
+        if(!rendered(select)) continue
+        const option=[...select.options].find((o)=>/price.*(?:low|asc)|lowest|cheapest/i.test(`${o.text} ${o.value}`))
+        if(option){
+          select.focus(); select.value=option.value
+          select.dispatchEvent(new Event('input',{bubbles:true}))
+          select.dispatchEvent(new Event('change',{bubbles:true}))
+          return {clicked:true,label:text(option)||option.value,url:location.href}
+        }
+      }
+      const control=[...document.querySelectorAll('button, a[href], [role="button"], [role="option"], label')]
+        .filter(rendered)
+        .find((el)=>{const label=(text(el)||el.getAttribute('aria-label')||'').trim()
+          return label.length<=60 && /^(?:price\s*:\s*)?(?:low(?:est)?\s*(?:to\s*high)?|sort(?:\s*by)?\s*price|price\s*low|cheapest(?:\s*first)?)$/i.test(label)
+            && !/buy|checkout|cart|pay/i.test(label)})
+      if(control){ control.scrollIntoView({block:'center'}); control.click()
+        return {clicked:true,label:(text(control)||control.getAttribute('aria-label')||'').trim(),url:location.href} }
+      return {clicked:false,label:'',url:location.href}
     }
     if (k === 'githubSearch') {
       const reserved = new Set(['search','login','join','features','topics','explore','marketplace','sponsors','enterprise','pricing','solutions','resources','open-source','security','settings','notifications','orgs','users','about','contact','apps','collections','events','pulls','issues','codespaces','dashboard','new','organizations','account','customer-stories','readme','why-github','team','business','nonprofit','education','personal','mobile','desktop','cli','actions','packages','code-review','issues-home'])
@@ -844,6 +954,16 @@ async function extract(page, kind, arg = {}) {
     }
     return {}
   }, { kind, arg })
+  if (gate?.control && (takeoverHappenedSince(gate.control, snapshot) || gate.control.mode === 'takeover')) {
+    // Freeze until hand-back. Read extracts re-read the owner's page
+    // (the in-flight read is stale); mutating extracts already acted
+    // before takeover began, so they freeze and return — the caller
+    // re-observes fresh before claiming anything.
+    await waitWhileTakeover({ page, control: gate.control, signal: gate.signal, onProgress: gate.onProgress })
+    throwIfStopped(gate.signal, gate.control)
+    if (!MUTATING_EXTRACTS.has(kind)) return extract(page, kind, arg)
+  }
+  return result
 }
 
 const partial = (answer, steps) => ({
@@ -961,15 +1081,25 @@ export function productIdentityScore(term, title) {
   const leadBonus = headIndex <= 1 ? 0.1 : 0
   return Math.min(1, 0.45 + coverage * 0.25 + exactPhrase + brandBonus + leadBonus)
 }
-async function waitExtract(session, kind, predicate, attempts=4, arg={}) {
+async function waitExtract(session, kind, predicate, attempts=4, arg={}, delayMs=900) {
   throwIfStopped(session.__bizSignal, session.__bizControl)
   let result=await raceCancellation(() => extract(session.page,kind,arg), session.__bizSignal, session.__bizControl).catch((error) => { if (isCancellationError(error, session.__bizSignal)) throw error; return {} })
+  const signature=(r)=>JSON.stringify([r?.url,r?.title,r?.wall,r?.heading,r?.searchValue,(r?.cards||[]).length,(r?.prices||[]).length,(r?.links||[]).length,String(r?.text||'').length])
+  let lastSignature=signature(result); let stableRounds=0
   for(let i=0; i<attempts && !predicate(result); i+=1){
-    await abortableDelay(1200, session.__bizSignal, session.__bizControl)
+    await gateTakeover({ page: session.page, control: session.__bizControl, signal: session.__bizSignal, onProgress: session.__bizOnProgress })
+    await abortableDelay(delayMs, session.__bizSignal, session.__bizControl)
+    await gateTakeover({ page: session.page, control: session.__bizControl, signal: session.__bizSignal, onProgress: session.__bizOnProgress })
     throwIfStopped(session.__bizSignal, session.__bizControl)
     // Shops lazy-render product grids on scroll; scroll every round.
     await extract(session.page,'scroll').catch(()=>{})
     result=await extract(session.page,kind,arg).catch(()=>result)
+    const sig=signature(result)
+    stableRounds=sig===lastSignature?stableRounds+1:0
+    lastSignature=sig
+    // Settled page that is not changing: stop burning the full
+    // relevance budget on every alternate road.
+    if(stableRounds>=2) break
   }
   return result
 }
@@ -996,13 +1126,39 @@ function productQueryVariants(term) {
   }
   return [...variants].filter(Boolean).slice(0, 4)
 }
+// Was the search query actually applied by the shop? Evidence: the
+// URL search parameter, the on-page search box value, or the results
+// heading/title naming the term. Generic recommendation pages (the
+// Konga failure) satisfy none of these and must keep settling /
+// re-apply, never be accepted as "searched".
+export function priceQueryApplied(result, term) {
+  if (!result || !term) return false
+  const wanted = productTokens(term).filter((t) => t.length > 1)
+  if (!wanted.length) return false
+  const matches = (value) => {
+    const hay = new Set(productTokens(value))
+    return wanted.every((t) => hay.has(t) || [...hay].some((h) => h.startsWith(t) || t.startsWith(h)))
+  }
+  try {
+    const url = new URL(result.url || '')
+    for (const key of ['query', 'q', 'k', '_nkw', 'SearchText', 'search_key', 'search_query', 'search']) {
+      const value = url.searchParams.get(key)
+      if (value && matches(value)) return true
+    }
+  } catch { /* no URL evidence */ }
+  if (result.searchValue && matches(result.searchValue)) return true
+  if (result.heading && matches(result.heading)) return true
+  if (result.title && /results?|search/i.test(result.title) && matches(result.title)) return true
+  return false
+}
+
 function alternateSearchUrls(plan) {
   const q=encodeURIComponent(plan.term)
   const variantUrls = productQueryVariants(plan.term).slice(1).flatMap((variant) => {
     const v = encodeURIComponent(variant)
     return {
       jumia:[`https://www.jumia.com.ng/catalog/?q=${v}`],
-      konga:[`https://www.konga.com/search?query=${v}`,`https://www.konga.com/catalogsearch/result/?q=${v}`],
+      konga:[`https://www.konga.com/search?query=${v}`],
       amazon:[`https://www.amazon.com/s?k=${v}`],
       ebay:[`https://www.ebay.com/sch/i.html?_nkw=${v}`],
       aliexpress:[`https://www.aliexpress.com/wholesale?SearchText=${v}`],
@@ -1012,14 +1168,17 @@ function alternateSearchUrls(plan) {
   })
   const base = {
     jumia:[`https://www.jumia.com.ng/?q=${q}`,`https://www.jumia.com.ng/catalog/?q=${q}&sort=price_low_to_high`,`https://jumia.com.ng/catalog/?q=${q}`],
-    konga:[`https://www.konga.com/catalogsearch/result/?q=${q}`,`https://www.konga.com/search?query=${q}&sort=price_low_to_high`,`https://konga.com/search?query=${q}`],
+    konga:[`https://konga.com/search?query=${q}`,`https://www.konga.com/search?query=${q}&sort=price_low_to_high`,`https://www.konga.com/catalogsearch/result/?q=${q}`],
     amazon:[`https://www.amazon.com/s?k=${q}&ref=nb_sb_noss`],
     ebay:[`https://www.ebay.com/sch/i.html?_nkw=${q}&_sop=12`,`https://www.ebay.co.uk/sch/i.html?_nkw=${q}`],
     aliexpress:[`https://www.aliexpress.com/wholesale?SearchText=${q}&SortType=price_asc`],
     temu:[`https://www.temu.com/search_result.html?search_key=${q}&search_method=user`],
     shein:[`https://www.shein.com/pdsearch/${q}/?ici=s1`],
   }[plan.topic]||[]
-  return [...base, ...variantUrls]
+  // Brand-qualified variants first (genuine identity), then base
+  // roads; deduped. Konga's legacy catalogsearch/sort roads are last
+  // because they can reset the query to generic results.
+  return [...new Set([...variantUrls, ...base])]
 }
 function subscriberEvidence(text) {
   return /(\d[\d.,]*\s*[KMB]?)\s+subscribers/i.exec(text || '')?.[0] ||
@@ -1282,15 +1441,34 @@ export function renderPriceReport(goal, topic, card, result = {}) {
   return { lines: lines.filter(Boolean), missing }
 }
 
+const NON_STORY_TEXT = /^(?:read more|continue reading|more on this story|related(?: stories| articles)?|most viewed|most popular|popular|trending|opinion|live updates?|all stories|latest news|sign up|subscribe)\b/i
+const NON_STORY_PATH = /\/(?:live|opinion|commentisfree|most-viewed|most-popular|related|more-on|all|latest|series|profile|video|videos|gallery|audio|podcasts?|newsletters?)(?:\/|$)/i
+export function isNonStoryLink(textValue, href) {
+  const text = clean(textValue)
+  if (NON_STORY_TEXT.test(text)) return true
+  try {
+    const url = new URL(href)
+    if (NON_STORY_PATH.test(url.pathname)) return true
+  } catch { return true }
+  return false
+}
+
 export function headlineLinksFromObservation(observation, count = 5) {
   const seen = new Set()
   const out = []
   const candidates = [...(observation?.headlineLinks || []),
     ...(observation?.links || []).map((l) => ({ text: l.text || l.title, href: l.href }))]
+    // Section main content first, rails last; DOM order preserved
+    // inside each group so the first headline is the top story.
+    .map((item, index) => ({ item, index, rank: item?.rail ? 2 : item?.inMain ? 0 : 1 }))
+    .sort((a, b) => a.rank - b.rank || a.index - b.index)
+    .map(({ item }) => item)
   for (const item of candidates) {
     const text = clean(item?.text)
     const href = clean(item?.href)
     if (text.length < 25 || text.length > 220 || !href) continue
+    if (item?.rail) continue
+    if (isNonStoryLink(text, href)) continue
     if (/^(home|world|news|sport|business|sign in|menu|search|cookie|privacy|back to home)\b/i.test(text)) continue
     if (/^all\b.*\bstories$/i.test(text)) continue
     let url
@@ -1356,6 +1534,7 @@ function headlineCandidates(observation) {
     .map(clean)
     .filter((t) => {
       if (t.length < 25 || t.length > 220) return false
+      if (NON_STORY_TEXT.test(t)) return false
       if (/^(home|world|news|sport|business|sign in|menu|search|cookie|privacy)\b/i.test(t)) return false
       const key = norm(t)
       if (seen.has(key)) return false
@@ -1368,7 +1547,11 @@ function headlineCandidates(observation) {
 // link (BBC "British Broadcasting Corporation" and Guardian "Back to
 // home" both carry long aria text and hijacked the story click).
 export function pickStoryLinks(links, beforeUrl) {
-  const all = (links || []).filter((link) => storyLinkOk(link, beforeUrl))
+  const all = (links || [])
+    .map((link, index) => ({ link, index, rank: link?.rail ? 2 : link?.inMain ? 0 : 1 }))
+    .filter(({ link }) => storyLinkOk(link, beforeUrl))
+    .sort((a, b) => a.rank - b.rank || a.index - b.index)
+    .map(({ link }) => link)
   const seen = new Set()
   return all.filter((l) => { const k = norm(l.href); if (seen.has(k)) return false; seen.add(k); return true })
 }
@@ -1378,6 +1561,10 @@ function storyLinkOk(link, beforeUrl) {
   {
     const text = clean(link?.text)
     if (text.length < 40 || text.length > 220 || !link?.href) return false
+    if (link?.rail) return false
+    // Never follow Read more / related / most-viewed / live-update /
+    // opinion rails away from the section's top story.
+    if (isNonStoryLink(text, link.href)) return false
     if (/^(home|world|news|sport|business|sign in|menu|search|cookie|privacy)\b/i.test(text)) return false
     if (/back to home|broadcasting corporation|\blogo\b|homepage/i.test(text)) return false
     if (/^all\b.*\bstories$/i.test(text) || /\bsection$/i.test(text)) return false
@@ -1395,6 +1582,41 @@ export function pickStoryLink(links, beforeUrl) {
   return pickStoryLinks(links, beforeUrl)[0] || null
 }
 
+// Biz's own one-sentence summary: grounded in the article's own
+// paragraphs/headline, never the meta description or standfirst
+// copied back. Falls back to a headline-only summary rather than
+// inventing detail the page did not show.
+export function ownStorySummary({ h1 = '', storyText = '', paragraphs = [], metaDescription = '', standfirst = '' } = {}) {
+  const headline = clean(h1 || storyText)
+  const banned = new Set([norm(metaDescription), norm(standfirst)].filter(Boolean))
+  const headlineTokens = new Set(tokens(headline).filter((t) => t.length > 3))
+  const sentences = []
+  for (const paragraph of paragraphs || []) {
+    for (const raw of String(paragraph || '').match(/[^.!?]+[.!?]/g) || []) {
+      const sentence = clean(raw)
+        .replace(/^(?:[A-Z][A-Za-z .'-]{1,30}\s+[-–—]\s+)/, '')
+        .replace(/\[[0-9]+\]/g, '').trim()
+      if (sentence.length < 60 || sentence.length > 280) continue
+      if (banned.has(norm(sentence))) continue
+      if (norm(sentence) === norm(headline)) continue
+      const overlap = tokens(sentence).filter((t) => headlineTokens.has(t)).length
+      sentences.push({ sentence, score: overlap * 2 + (/\d/.test(sentence) ? 1 : 0) })
+    }
+  }
+  sentences.sort((a, b) => b.score - a.score)
+  const best = sentences[0]?.sentence
+  if (best) {
+    // Keep original capitalisation: proper nouns (Egypt, Beijing)
+    // must not be lowercased into errors.
+    return `In short, ${best}`
+  }
+  if (headline) {
+    const focus = headline.replace(/[.!?]+$/, '')
+    return `In short, the story focuses on ${focus[0].toLowerCase() + focus.slice(1)}.`
+  }
+  return ''
+}
+
 async function runNavigationStep({ plan, session, onProgress, signal = null, control = null }) {
   throwIfStopped(signal, control)
   const started = Date.now()
@@ -1405,13 +1627,21 @@ async function runNavigationStep({ plan, session, onProgress, signal = null, con
     await onProgress({ message, current_action: message, steps: [...steps], ...extra })
   }
   setExtractGateContext(session.page, { control, signal, onProgress })
-  const wait = async (ms = 900) => { await abortableDelay(ms, signal, control); await waitWhileTakeover({ page: session.page, control, signal, onProgress }) }
-  await waitWhileTakeover({ page: session.page, control, signal, onProgress })
+  registerTakeoverPage(control, session.page)
+  const gate = () => waitWhileTakeover({ page: session.page, control, signal, onProgress })
+  const wait = async (ms = 900) => { await gate(); await abortableDelay(ms, signal, control); await gate() }
+  const nav = async (url) => {
+    await gate(); throwIfStopped(signal, control)
+    const snapshot = takeoverSnapshot(control)
+    const result = await raceCancellation(() => session.navigate(url), signal, control)
+    if (takeoverHappenedSince(control, snapshot) || control?.mode === 'takeover') await gate()
+    throwIfStopped(signal, control)
+    return result
+  }
+  await gate()
   if (plan.url && session.navigate) {
     await progress(`Opening ${plan.topic} live`, { current_url: plan.url })
-    await waitWhileTakeover({ page: session.page, control, signal, onProgress })
-    await session.navigate(plan.url)
-    await waitWhileTakeover({ page: session.page, control, signal, onProgress })
+    await nav(plan.url)
   }
   // Evidence-completion loop: every ordered action must verify
   // against the page; unfinished actions retry (banner again after
@@ -1443,8 +1673,12 @@ async function runNavigationStep({ plan, session, onProgress, signal = null, con
             history.push({ action: 'click', label: again.label, verified: true })
             await wait()
           }
-          action.done = true
-          action.evidence = `dismissed by clicking "${bannerLabel}"`
+          const stillThere = again.bannerPresentAfter === true ||
+            (again.clicked !== true && result.bannerPresentAfter === true)
+          action.done = !stillThere
+          action.evidence = stillThere
+            ? `dismissed one banner by clicking "${bannerLabel}", but another banner still blocked the page`
+            : `dismissed by clicking "${bannerLabel}" and re-verified no banner blocked the page`
         } else if (!result.bannerPresent) {
           action.done = true
           action.evidence = 'none blocked the page; no dismissal was needed'
@@ -1493,7 +1727,7 @@ async function runNavigationStep({ plan, session, onProgress, signal = null, con
           // Click did not move the page: follow the exact href the
           // page itself offered for that label — never a guessed URL.
           await progress(`Opening the ${action.label} link directly`)
-          await session.navigate(clicked.href).catch(() => {})
+          await nav(clicked.href).catch((error) => { if (isCancellationError(error, signal) || control?.stopped) throw error })
           await wait(900)
           page = await extract(session.page, 'reportPage').catch(() => page)
         }
@@ -1528,36 +1762,45 @@ async function runNavigationStep({ plan, session, onProgress, signal = null, con
             // The exact href the section page itself offered — direct
             // navigation in the same live Chrome, never a guessed URL.
             await progress('Opening the top story link directly')
-            await session.navigate(storyLink.href).catch(() => {})
+            await nav(storyLink.href).catch((error) => { if (isCancellationError(error, signal) || control?.stopped) throw error })
             await wait(1200)
             page = await extract(session.page, 'reportPage').catch(() => page)
           }
           let pathDepth = 0
           try { pathDepth = new URL(page.url).pathname.split('/').filter(Boolean).length } catch {}
-          const summary = oneSentence(page.summary || page.metaDescription || page.paragraphs?.[0] || '')
+          const summary = ownStorySummary({
+            h1: page.h1, storyText: clean(storyLink.text),
+            paragraphs: page.paragraphs, metaDescription: page.metaDescription,
+            standfirst: page.standfirst,
+          })
           const identityOk = (() => {
             try {
               const want = new URL(storyLink.href, before.url)
               const got = new URL(page.url)
               if (want.origin === got.origin && want.pathname.replace(/\/+$/, '') === got.pathname.replace(/\/+$/, '')) return true
             } catch {}
-            const wantTokens = new Set(norm(storyLink.text).split(/[^a-z0-9]+/).filter((t) => t.length > 3))
-            const gotTokens = new Set(norm(`${page.h1 || ''} ${page.title || ''}`).split(/[^a-z0-9]+/).filter(Boolean))
+            const wantTokens = new Set(clean(storyLink.text).toLowerCase().split(/[^a-z0-9]+/).filter((t) => t.length > 3))
+            const gotTokens = new Set(clean(`${page.h1 || ''} ${page.title || ''}`).toLowerCase().split(/[^a-z0-9]+/).filter(Boolean))
             const hits = [...wantTokens].filter((t) => gotTokens.has(t)).length
             return wantTokens.size > 0 && hits / wantTokens.size >= 0.6
           })()
           if (identityOk && page.url && norm(page.url) !== norm(before.url) && pathDepth >= 2 && clean(page.text).length > 200) {
             action.done = true
-            storyObservation = { ...page, summary, storyText: clean(storyLink.text) }
+            storyObservation = { ...page, summary, summarySource: 'own', storyText: clean(storyLink.text), storyHref: clean(storyLink.href) }
             action.evidence = `opened "${clean(storyLink.text)}" — final page "${page.title}" (${page.url})`
             history.push({ action: 'click', label: clean(storyLink.text), verified: true })
           } else {
             action.evidence = clicked.clicked
-              ? 'clicked a top story but opening it could not be verified on the final page'
+              ? 'clicked the top story but opening it could not be verified on the final page'
               : 'no visible top story link could be found to click'
-            // Back to the section before trying the next candidate.
-            if (before.url && session.navigate) {
-              await session.navigate(before.url).catch(() => {})
+            // Only try the next candidate if the click never left the
+            // section. If it opened a different article, following
+            // another link would leave the top story behind — stop
+            // and report honestly instead.
+            const stillOnSection = !page.url || norm(page.url) === norm(before.url)
+            if (!stillOnSection) break
+            if (before.url && session.navigate && norm(page.url || '') !== norm(before.url)) {
+              await nav(before.url).catch((error) => { if (isCancellationError(error, signal) || control?.stopped) throw error })
               await wait(700)
             }
           }
@@ -1565,57 +1808,104 @@ async function runNavigationStep({ plan, session, onProgress, signal = null, con
       }
     }
   }
+  await gate()
   let observation = await extract(session.page, 'reportPage').catch(() => ({}))
+  // Final identity recovery: if a banner click / takeover left the
+  // page somewhere else, return to the exact top-story URL the
+  // section offered before claiming anything about the final page.
+  if (storyObservation?.url && observation.url &&
+      norm(observation.url) !== norm(storyObservation.url) && session.navigate) {
+    await nav(storyObservation.storyHref || storyObservation.url)
+      .catch((error) => { if (isCancellationError(error, signal) || control?.stopped) throw error })
+    await wait(700)
+    observation = await extract(session.page, 'reportPage').catch(() => observation)
+    if (norm(observation.url || '') === norm(storyObservation.url)) {
+      storyObservation = { ...storyObservation, ...observation,
+        summary: storyObservation.summary, summarySource: 'own',
+        storyText: storyObservation.storyText, storyHref: storyObservation.storyHref }
+    }
+  }
   // Screenshot binding: claimed headlines/banner state must be what
   // the retained frame shows. Clear any safe reject/close banner,
-  // scroll the first claimed headline into the viewport, verify,
-  // and only then let the caller take the final screenshot.
+  // scroll the claimed story headline into the viewport, re-verify
+  // banner absence AFTER binding, and only then let the caller take
+  // the final screenshot. Headlines claimed are the section's, in
+  // DOM order — never the article's related/most-viewed rails.
   const headlineCount = requestedCountBefore(plan.goal, 'headlines?') || 3
-  if (!capturedHeadlineLinks.length) capturedHeadlineLinks = headlineLinksFromObservation(sectionObservation || observation, 10)
+  if (!capturedHeadlineLinks.length && sectionObservation) {
+    capturedHeadlineLinks = headlineLinksFromObservation(sectionObservation, 10)
+  }
+  if (!capturedHeadlineLinks.length && !storyObservation) {
+    capturedHeadlineLinks = headlineLinksFromObservation(observation, 10)
+  }
   const claimedHeadlines = capturedHeadlineLinks.slice(0, headlineCount)
   let screenshotBinding = null
-  {
-    // Fundraiser/support banners often replace the cookie banner on
-    // the final article: dismiss in a loop and re-verify absence
-    // before the retained screenshot, never one click and hope.
-    let dismissedFinal = false
+  const dismissFinalBanners = async () => {
+    let dismissed = false
     for (let i = 0; i < 4; i += 1) {
+      await gate()
       const banner = await extract(session.page, 'dismissBanner').catch(() => ({}))
       if (!banner.clicked) break
-      dismissedFinal = true
+      dismissed = true
       bannerSeen = true
       bannerLabel = banner.label || bannerLabel
       history.push({ action: 'click', label: banner.label, verified: true })
       const bannerAction = state.find((a) => a.kind === 'banner')
-      if (bannerAction && !bannerAction.done) {
+      if (bannerAction && !bannerAction.done && banner.bannerPresentAfter !== true) {
         bannerAction.done = true
-        bannerAction.evidence = `dismissed by clicking "${bannerLabel}"`
+        bannerAction.evidence = `dismissed by clicking "${bannerLabel}" and re-verified no banner blocked the page`
       }
       await wait(600)
+      if (banner.bannerPresentAfter !== true) break
     }
-    if (dismissedFinal) observation = await extract(session.page, 'reportPage').catch(() => observation)
+    return dismissed
+  }
+  {
+    if (await dismissFinalBanners()) {
+      observation = await extract(session.page, 'reportPage').catch(() => observation)
+    }
     const firstHeadline = clean(storyObservation?.h1 || storyObservation?.storyText || '') ||
       claimedHeadlines[0]?.text || capturedHeadlines[0] || ''
     if (firstHeadline) {
       screenshotBinding = await extract(session.page, 'bindScreenshot', { headline: firstHeadline }).catch(() => null)
       await wait(400)
       observation = await extract(session.page, 'reportPage').catch(() => observation)
-      if (!capturedHeadlineLinks.length) capturedHeadlineLinks = headlineLinksFromObservation(observation, 10)
+      // Binding scroll can surface a fundraiser/support banner:
+      // dismiss again and re-verify both banner and headline.
+      if (observation.bannerPresent === true || screenshotBinding?.bannerPresent === true) {
+        if (await dismissFinalBanners()) {
+          observation = await extract(session.page, 'reportPage').catch(() => observation)
+          screenshotBinding = await extract(session.page, 'bindScreenshot', { headline: firstHeadline }).catch(() => screenshotBinding)
+          await wait(300)
+          observation = await extract(session.page, 'reportPage').catch(() => observation)
+        }
+      }
     }
   }
+  await gate()
   const wall = /sign in to confirm|are you a human|captcha|verify you are|access denied|just a moment/i
     .test(`${observation.title || ''} ${String(observation.text || '').slice(0, 2000)}`)
   const bannerStillPresent = observation.bannerPresent === true || screenshotBinding?.bannerPresent === true
-  const usable = !wall && !bannerStillPresent && clean(observation.text).length > 200 &&
+  const finalIdentityOk = !storyObservation?.url ||
+    norm(observation.url || '') === norm(storyObservation.url)
+  const usable = !wall && !bannerStillPresent && finalIdentityOk && clean(observation.text).length > 200 &&
     ((observation.headings || []).length > 0 || (observation.links || []).length > 3)
   const sectionLabel = state.find((a) => a.kind === 'click')?.label || ''
   const story = clean(storyObservation?.h1 || storyObservation?.storyText || '') ||
     [...(observation.headings || []), ...(observation.links || []).map((l) => l.text)]
     .map(clean).filter((t) => t.length >= 25 && t.length <= 220 &&
+      !NON_STORY_TEXT.test(t) &&
       norm(t) !== norm(sectionLabel) &&
       !/^(home|world|news|sport|business|sign in|menu|search|cookie|privacy)\b/i.test(t))[0] || ''
   const storyUrl = clean(storyObservation?.url || '')
-  const storySummary = oneSentence(storyObservation?.summary || '')
+  const storySummary = storyObservation
+    ? ownStorySummary({
+        h1: storyObservation.h1 || story, storyText: storyObservation.storyText,
+        paragraphs: observation.paragraphs?.length ? observation.paragraphs : storyObservation.paragraphs,
+        metaDescription: storyObservation.metaDescription,
+        standfirst: storyObservation.standfirst,
+      }) || storyObservation.summary || ''
+    : ''
   const fields = plan.fields || []
   const wants = (key) => fields.some((f) => f.key === key ||
     (key === 'usability' && /usab/i.test(f.label || '')) ||
@@ -1670,9 +1960,9 @@ async function runNavigationStep({ plan, session, onProgress, signal = null, con
   if (wants('headlines')) {
     const wantUrls = /\burls?\b/i.test(plan.goal)
     const links = claimedHeadlines.length ? claimedHeadlines
-      : headlineLinksFromObservation(sectionObservation || observation, headlineCount)
+      : headlineLinksFromObservation(sectionObservation || (storyObservation ? {} : observation), headlineCount)
     const headlines = links.length ? links
-      : (capturedHeadlines.length ? capturedHeadlines : headlineCandidates(observation))
+      : (capturedHeadlines.length ? capturedHeadlines : (storyObservation ? [] : headlineCandidates(observation)))
         .slice(0, headlineCount).map((text) => ({ text, href: '' }))
     lines.push(headlines.length
       ? `Headlines:\n${headlines.map((h, i) => `${i + 1}. ${h.text}${wantUrls && h.href ? ` — ${h.href}` : ''}`).join('\n')}`
@@ -1694,7 +1984,7 @@ async function runNavigationStep({ plan, session, onProgress, signal = null, con
   if (wants('usability')) {
     lines.push(usable
       ? 'Page usable: yes — no usability issues verified on the final article; content, headings and links were readable live and no banner blocked the final screenshot.'
-      : `Page usable: not fully — ${bannerStillPresent ? 'a banner still blocked the final page' : 'final page evidence was limited or blocked'}, so usability is not claimed.`)
+      : `Page usable: not fully — ${bannerStillPresent ? 'a banner still blocked the final page' : !finalIdentityOk ? 'the final page was not the opened top story' : 'final page evidence was limited or blocked'}, so usability is not claimed.`)
     if (!usable) missing.push('page usability')
   }
   lines.push(`Final page: ${clean(observation.title) || 'title unavailable'} (${clean(observation.url)}).`)
@@ -1707,6 +1997,21 @@ async function runNavigationStep({ plan, session, onProgress, signal = null, con
   // completion / semantic verification can prove those claims.
   const evidenceObservation = {
     ...observation,
+    summary: storySummary,
+    summarySource: storySummary ? 'own' : '',
+    structuredFields: {
+      ...(story ? { story } : {}),
+      ...(storyUrl ? { story_url: storyUrl } : {}),
+      ...(storySummary ? { summary: storySummary } : {}),
+      ...(claimedHeadlines.length ? {
+        headlines: claimedHeadlines.map((h, i) => `${i + 1}. ${h.text}${h.href ? ` — ${h.href}` : ''}`).join('\n'),
+      } : {}),
+      usability: usable ? 'yes — no usability issues verified on the final article; no banner blocked the final screenshot' : '',
+      banner: bannerStillPresent ? '' : bannerLabel
+        ? `appeared and Biz dismissed it by clicking "${bannerLabel}"; no banner blocked the final page`
+        : 'none blocked the page; no dismissal was needed',
+      final_page: `${clean(observation.title)} (${clean(observation.url)})`,
+    },
     headlineLinks: capturedHeadlineLinks,
     dateText: sectionObservation?.dateText || observation.dateText || '',
     screenshotBinding,
@@ -1722,6 +2027,36 @@ async function runNavigationStep({ plan, session, onProgress, signal = null, con
 }
 
 export async function runDeterministicStep({ step, session, onProgress = async () => {}, signal = null, control = null }) {
+  // Freeze wrapper: progress, step completion and the final return
+  // never advance while the owner holds control. If the owner moved
+  // the page during the final freeze, the read-only step re-runs
+  // once from their page instead of finalising stale evidence.
+  const plan0 = parseDeterministicStep(step)
+  if (!plan0 || !session?.page || !session?.navigate) return null
+  registerTakeoverPage(control, session.page)
+  const frozenProgress = async (progress) => {
+    if (control?.mode === 'takeover' && progress?.agent_state !== 'takeover' && !control.stopped) {
+      await gateTakeover({ page: session.page, control, signal, onProgress })
+    }
+    return onProgress(progress)
+  }
+  session.__bizOnProgress = frozenProgress
+  await gateTakeover({ page: session.page, control, signal, onProgress })
+  throwIfStopped(signal, control)
+  let result = await runDeterministicStepInner({ step, session, onProgress: frozenProgress, signal, control })
+  const urlBeforeFreeze = typeof session.page.url === 'function' ? session.page.url() : ''
+  const froze = await gateTakeover({ page: session.page, control, signal, onProgress })
+  throwIfStopped(signal, control)
+  const urlAfterFreeze = typeof session.page.url === 'function' ? session.page.url() : ''
+  if (froze && urlBeforeFreeze && urlAfterFreeze && norm(urlBeforeFreeze) !== norm(urlAfterFreeze)) {
+    result = await runDeterministicStepInner({ step, session, onProgress: frozenProgress, signal, control })
+    await gateTakeover({ page: session.page, control, signal, onProgress })
+    throwIfStopped(signal, control)
+  }
+  return result
+}
+
+async function runDeterministicStepInner({ step, session, onProgress = async () => {}, signal = null, control = null }) {
   throwIfStopped(signal, control)
   const plan = parseDeterministicStep(step)
   if (!plan || !session?.page || !session?.navigate) return null
@@ -1744,7 +2079,9 @@ export async function runDeterministicStep({ step, session, onProgress = async (
       await raceCancellation(() => session.navigate(url), signal, control)
     }
     throwIfStopped(signal, control)
+    await gateTakeover({ page: session.page, control, signal, onProgress })
     const page = await extract(session.page, 'page').catch(() => ({}))
+    await gateTakeover({ page: session.page, control, signal, onProgress })
     await onProgress({
       message: `Opened ${page.title || url}`, current_url: page.url || url,
       current_title: page.title || '', current_action: action, steps: [...steps],
@@ -2089,17 +2426,42 @@ export async function runDeterministicStep({ step, session, onProgress = async (
           !clean(title).toLowerCase().includes(clean(brandEvidence).toLowerCase())
         return productIdentityScore(plan.term, useBrand ? `${brandEvidence} ${title}` : title)
       }
-      const readPrice=async()=>{
-        const result=await waitExtract(session,'price',(r)=>r.wall || (r.cards||[]).length || r.structured?.price || (r.prices||[]).length,4)
+      const bestPriceCard=(result)=>{
         let card=[...(result.cards||[])].sort((a,b)=>priceScore(b.title,b.brand)-priceScore(a.title,a.brand))[0]
         let score=card?priceScore(card.title,card.brand):0
-        // Structured product data on the opened page outranks cards.
         if(result.structured?.price && priceScore(result.structured.title,result.structured.brand)>=0.34){
           card={...result.structured,seller:/^(?:information|details|info|name)$/i.test(result.structured.seller||'')?(result.seller||''):(result.structured.seller||result.seller||'')}; score=1
         } else if((!card||score<0.34) && result.prices?.length && priceScore(`${result.h1} ${result.title}`)>=0.34){
           card={title:clean(result.h1||result.title),price:result.prices[0],href:result.url,seller:result.seller||''}; score=1
         }
-        return {result,card,score}
+        return {card,score}
+      }
+      let lastBannerDismissed=''
+      let lastBannerPresent=false
+      const readPrice=async(attempts=7,delayMs=700)=>{
+        // Cookie/consent banner first: an overlay blocks scroll and
+        // lazy-render. Safe reject/close only, never Accept.
+        const banner=await extract(session.page,'dismissBanner').catch(()=>({}))
+        if(banner.clicked){
+          lastBannerDismissed=banner.label||lastBannerDismissed
+          await abortableDelay(500, signal, control)
+          await gateTakeover({ page: session.page, control, signal, onProgress })
+        }
+        lastBannerPresent=banner.bannerPresentAfter===true ||
+          (banner.clicked!==true && banner.bannerPresent===true)
+        // Wait for RELEVANCE, not existence: a generic page full of
+        // unrelated priced cards must keep polling/scrolling until
+        // the query applies or a genuine card renders.
+        const result=await waitExtract(session,'price',(r)=>{
+          if(r.wall) return true
+          if(bestPriceCard(r).score>=0.34) return true
+          return priceQueryApplied(r,plan.term) && ((r.cards||[]).length>0 || (r.prices||[]).length>0)
+        },attempts,{},delayMs)
+        const {card,score}=bestPriceCard(result)
+        return {result,card,score,
+          queryApplied:priceQueryApplied(result,plan.term),
+          bannerPresent:result.bannerPresent===true || lastBannerPresent,
+          bannerDismissed:lastBannerDismissed}
       }
       let sawWall=false
       const roadsTried=[]
@@ -2108,12 +2470,40 @@ export async function runDeterministicStep({ step, session, onProgress = async (
       const ledgerMissing=()=>renderPriceReport(plan.goal, plan.topic, null, {}).lines.join('\n')
       const wallPartial=()=>({ ...partial(`${plan.topic} showed a bot check/CAPTCHA on its search roads, and alternate same-shop roads (${[...new Set(roadsTried)].join('; ') || 'alternate search, search-engine product locate'}) could not verify a price either. Please take over in the live view to clear it — no price is guessed for ${plan.topic}.\n${ledgerMissing()}`,steps), takeover:true, reason:'bot_check' })
       await go(deterministicSearchUrl(plan), `Searching ${plan.topic} for ${plan.term}`)
-      let {result,card,score}=await readPrice()
+      let {result,card,score,queryApplied,bannerPresent,bannerDismissed}=await readPrice()
       if(result.wall) { sawWall=true; roadsTried.push(`${plan.topic} main search bot check`) }
+      if((!card || score<0.34) && !result.wall && !queryApplied){
+        // Query lost (redirected generic / empty search box):
+        // re-apply once through the shop's own search box, else
+        // re-open the main search URL, before burning alternate roads.
+        roadsTried.push(`${plan.topic} search query was not applied; re-applying it`)
+        const applied=await extract(session.page,'applySearchQuery',{query:plan.term}).catch(()=>({}))
+        await abortableDelay(900, signal, control)
+        await gateTakeover({ page: session.page, control, signal, onProgress })
+        if(applied.applied || applied.submitted){
+          ;({result,card,score,queryApplied,bannerPresent,bannerDismissed}=await readPrice())
+        }
+        if((!card || score<0.34) && !queryApplied && !result.wall){
+          await go(deterministicSearchUrl(plan), `Re-opening ${plan.topic} search for ${plan.term}`).catch(()=>{})
+          ;({result,card,score,queryApplied,bannerPresent,bannerDismissed}=await readPrice())
+        }
+        if(result.wall) { sawWall=true; roadsTried.push(`${plan.topic} re-applied search bot check`) }
+      }
+      if((!card || score<0.34) && !result.wall && queryApplied){
+        // Query applied but no genuine card yet: try the shop's own
+        // price sort/filter once before alternate roads.
+        const filter=await extract(session.page,'applyPriceFilter').catch(()=>({}))
+        if(filter.clicked){
+          roadsTried.push(`${plan.topic} price filter applied (${filter.label})`)
+          await abortableDelay(900, signal, control)
+          await gateTakeover({ page: session.page, control, signal, onProgress })
+          ;({result,card,score,queryApplied,bannerPresent,bannerDismissed}=await readPrice())
+        }
+      }
       if(!card || score<0.34){
         for(const url of alternateSearchUrls(plan)){
           await go(url,`Trying another ${plan.topic} search road for ${plan.term}`).catch(()=>{})
-          ;({result,card,score}=await readPrice())
+          ;({result,card,score,queryApplied,bannerPresent,bannerDismissed}=await readPrice(4,600))
           if(result.wall) { sawWall=true; roadsTried.push(`${plan.topic} alternate search bot check`); continue }
           if(card && score>=0.34) break
         }
@@ -2164,7 +2554,7 @@ export async function runDeterministicStep({ step, session, onProgress = async (
           if(card && score>=0.34) break
           if(sawWall && metadataCandidates.length) break
           await go(searchUrl,`Searching the web for a ${plan.topic} product page for ${plan.term}`).catch(()=>{})
-          const found=await waitExtract(session,'links',(r)=>(r.links||[]).some(l=>unwrap(l.href).includes(domain)),3)
+          const found=await waitExtract(session,'links',(r)=>(r.links||[]).some(l=>unwrap(l.href).includes(domain)),3,{},700)
           const candidates=(found.links||[]).map(l=>({...l,href:unwrap(l.href)}))
             .filter(l=>l.href.includes(domain) && !tried.has(l.href) && candidateScore(l)>=0.34)
             .sort((a,b)=>candidateScore(b)-candidateScore(a)).slice(0,3)
@@ -2187,7 +2577,7 @@ export async function runDeterministicStep({ step, session, onProgress = async (
             tried.add(candidate.href)
             roadsTried.push(`${plan.topic} product page via search`)
             await go(candidate.href,`Opening the ${plan.topic} product page found by search`).catch(()=>{})
-            ;({result,card,score}=await readPrice())
+            ;({result,card,score}=await readPrice(4,600))
             if(result.wall) { sawWall=true; continue }
             if(card && score>=0.34) break
           }
@@ -2211,7 +2601,7 @@ export async function runDeterministicStep({ step, session, onProgress = async (
           if(card && score>=0.34) break
           roadsTried.push(`${plan.topic} same-shop metadata variant`)
           await go(url,`Trying a same-shop metadata road on ${plan.topic} for ${plan.term}`).catch(()=>{})
-          ;({result,card,score}=await readPrice())
+          ;({result,card,score}=await readPrice(3,500))
           if(result.wall) { sawWall=true; card=null; score=0; continue }
           if(card && score>=0.34) card={...card,source:card.source||`verified from same-shop (${SHOP_DOMAINS[plan.topic]}) product metadata variant`}
         }
@@ -2225,11 +2615,20 @@ export async function runDeterministicStep({ step, session, onProgress = async (
       if(!card || score<0.34){
         // End back on the named shop, not on a search engine: the
         // owner takeover (exam bot-check criterion) happens there.
+        // Re-read fully: genuine cards may have rendered by now.
         await go(deterministicSearchUrl(plan),`Returning to ${plan.topic} search for ${plan.term}`).catch(()=>{})
-        const back=await extract(session.page,'price').catch(()=>({}))
+        const back=await readPrice()
+        result=back.result; card=back.card; score=back.score
+        queryApplied=back.queryApplied; bannerPresent=back.bannerPresent; bannerDismissed=back.bannerDismissed
         roadsTried.push(`${plan.topic} same-shop metadata variants/search metadata`)
-        if(back.wall || sawWall) return wallPartial()
-        return partial(`No genuine matching listing for ${plan.term} could be verified on ${plan.topic} after waiting/scrolling for render, alternate ${plan.topic} search roads, and search-to-product fallbacks on ${plan.topic} itself, so no price is claimed and no other model is substituted. Please take over in the live view if the shop needs interaction.\n${ledgerMissing()}`,steps)
+        if(!card || score<0.34){
+          if(back.result.wall || sawWall) return wallPartial()
+          const evidence=[
+            queryApplied ? `the ${plan.topic} search query was applied` : `the ${plan.topic} search query was not applied by the shop (generic results)`,
+            bannerDismissed ? `a cookie/banner was dismissed by clicking "${bannerDismissed}"` : bannerPresent ? 'a cookie/banner was present with no safe reject/close control, so nothing was accepted' : 'no cookie/banner blocked the shop page',
+          ].join('; ')
+          return partial(`No genuine matching listing for ${plan.term} could be verified on ${plan.topic} after waiting/scrolling for render, re-applying the query, alternate ${plan.topic} search roads, and search-to-product fallbacks on ${plan.topic} itself (${evidence}), so no price is claimed and no other model is substituted. Please take over in the live view if the shop needs interaction.\n${ledgerMissing()}`,steps)
+        }
       }
       // Screenshot binding: retained frame must show the claimed
       // listing. Metadata-road prices end on the exact listing URL
