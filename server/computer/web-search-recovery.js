@@ -131,6 +131,25 @@ export function webSearchQueryTerms(query) {
 function termVariants(term) {
   return new Set([term, ...(SYNONYMS[term] || []).map(stem)])
 }
+// Brand-like single terms: engines return near spellings (alphatekx ->
+// AlphaTek/AlphaTech/AlphaTex). A long token sharing a 6+ char prefix
+// or within edit distance 1 is the same brand family, not noise.
+function nearBrandMatch(term, token) {
+  if (term.length < 6 || token.length < 5) return false
+  let prefix = 0
+  while (prefix < Math.min(term.length, token.length) && term[prefix] === token[prefix]) prefix += 1
+  if (prefix >= 6) return true
+  if (Math.abs(term.length - token.length) > 1) return false
+  let edits = 0; let i = 0; let j = 0
+  while (i < term.length && j < token.length) {
+    if (term[i] === token[j]) { i += 1; j += 1; continue }
+    edits += 1; if (edits > 1) return false
+    if (term.length > token.length) i += 1
+    else if (token.length > term.length) j += 1
+    else { i += 1; j += 1 }
+  }
+  return edits + (term.length - i) + (token.length - j) <= 1
+}
 export function scoreWebSearchResult(result, query) {
   const terms = webSearchQueryTerms(query)
   if (!terms.length) return { score: 0, matched: 0, terms: 0, relevant: true }
@@ -145,7 +164,7 @@ export function scoreWebSearchResult(result, query) {
   const matchedTerms = terms.map((term) => {
     const variants = termVariants(term)
     let best = 0
-    for (const [field, weight] of fields) if ([...variants].some((v) => field.has(v))) best = Math.max(best, weight)
+    for (const [field, weight] of fields) if ([...variants].some((v) => field.has(v)) || (terms.length === 1 && [...field].some((token) => nearBrandMatch(term, token)))) best = Math.max(best, weight)
     if (best) matched += 1
     score += best
     return best > 0

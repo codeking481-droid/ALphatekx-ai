@@ -51,3 +51,12 @@ test('merge recovery appends after first engine without reranking it', () => {
   assert.equal(parseWebSearchOutputRequest('first five titles and URLs with snippets').includeSnippets, true)
   assert.equal(parseWebSearchOutputRequest('first five titles and URLs, no snippets').includeSnippets, false)
 })
+
+test('brand near-spellings stay relevant for single-term search', () => {
+  const results = [
+    { title: 'CNC Machines | AlphaTek Automation', href: 'https://example.com/a' },
+    { title: 'Make progress visible | Alphatek', href: 'https://example.com/b' },
+    { title: 'Totally unrelated page', href: 'https://example.com/c' },
+  ]
+  assert.deepEqual(filterWebSearchResults(results, 'alphatekx', 10).map((r) => r.title), [results[0].title, results[1].title])
+})
