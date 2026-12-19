@@ -81,7 +81,7 @@ test('guest general chat uses the shared Biz response core with guest-only limit
   const result = await guest.processMessage({ message: 'Explain photosynthesis simply.' })
 
   assert.equal(result.reply, 'A helpful answer.')
-  assert.ok(requests[0].messages[0].content.startsWith(BIZ_CORE_SYSTEM_PROMPT))
+  assert.match(requests[0].messages[0].content, /normal conversation\/question\/lesson/)
   assert.match(requests[0].messages[0].content, /Guest runtime limitations/)
 })
 

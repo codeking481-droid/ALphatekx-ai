@@ -427,7 +427,7 @@ export async function processChatRequest({
       registry,
       provider,
       messages: [
-        { role: 'system', content: `${SYSTEM_PROMPT}\n${conversationSystemPrompt({ classification: directConversation, languageStyle: context.languageStyle })}` },
+        { role: 'system', content: `You are Biz, a helpful AI assistant.\n${conversationSystemPrompt({ classification: directConversation, languageStyle: context.languageStyle })}` },
         ...historyMessages,
         { role: 'user', content: intentMessage },
       ],
@@ -435,6 +435,7 @@ export async function processChatRequest({
       requestId,
       database,
       signal,
+      deadlineMs: 240_000,
     })
     if (completion.reply) {
       return persistRecentHistoryReply({

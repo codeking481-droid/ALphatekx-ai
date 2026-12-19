@@ -122,13 +122,14 @@ export function createGuestService({
         registry,
         provider,
         messages: [
-          { role: 'system', content: `${BIZ_CORE_SYSTEM_PROMPT}\n${conversationSystemPrompt({ classification: conversation })}\nGuest runtime limitations: no account data or tools; answer directly.` },
+          { role: 'system', content: `You are Biz, a helpful AI assistant.\n${conversationSystemPrompt({ classification: conversation })}\nGuest runtime limitations: no account data or tools; answer directly.` },
           { role: 'user', content: cleanMessage },
         ],
         userId: null,
         requestId,
         database,
         signal,
+        deadlineMs: 240_000,
       })
       if (completion.provider?.id === 'local-fallback' && !completion.deterministic) {
         throw Object.assign(new Error('No configured AI provider is available for guest chat.'), { status: 503 })
