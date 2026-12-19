@@ -56,6 +56,7 @@ import { parseSheetsRequest } from '../tools/sheets.js'
 import { parseCalendarRequest } from '../tools/calendar.js'
 import { parseWebSearchRequest, renderWebSearchResults } from '../tools/web-search.js'
 import { normalizeBizBrowserUrl } from '../computer/biz-browser.js'
+import { finalizeSharedControl } from '../computer/shared-control.js'
 import { parseNaturalBrowserRequest } from './browser-intent.js'
 import { browserIntentEntityProblem, forwardSharedBrowserProgress, priceVerdict, runSharedBrowserEngine, sharedBrowserIntent } from './shared-browser-engine.js'
 import { decomposeBrowserRequest, looksLikeBrowserTask } from './browser-decomposition.js'
@@ -69,6 +70,7 @@ import { log } from '../observability/logger.js'
 import { getMcpToolPreferences } from '../mcp/tool-learning.js'
 import { getActivePluginContext } from '../plugins/service.js'
 import { classifyIntent } from './intent-router.js'
+import { classifyConversation, conversationSystemPrompt } from './conversation-intent.js'
 import { budgetContextMessages } from './context-budget.js'
 import { selectToolSubset } from '../mcp/tool-search.js'
 import { capabilityContext, decideRoute, dedupeEquivalentTools, summarizeToolResult } from '../mcp/mastery.js'
@@ -407,20 +409,68 @@ export async function processChatRequest({
     (!earlyBrowserIntent && (/\blinkedin\b[\s\S]{0,80}\b(?:draft|write|create|post|schedule|publish)\b/i.test(intentMessage) ||
     /\b(?:motion\s+graphic|animation|animate)\b/i.test(intentMessage))) ||
     /\b(?:schedule\s+(?:it|this|that|a|an|the|for)|every\s+(?:day|week|morning|hour))\b/i.test(intentMessage)
+  // Conversation-first fountain: everyday questions, advice, lessons
+  // and context follow-ups answer directly with the model. A site/app
+  // name alone (WhatsApp, YouTube, LinkedIn) is not a browsing order;
+  // explicit browse/current-info/action routes are excluded by the
+  // classifier. This runs before connected-tool/browser machinery so
+  // normal chat can never dead-end in a site clarification.
+  const directConversation = attachments.length || context.pendingQuestion || codingExploration || codingCreation || codingEdit || earlyBrowserIntent || compositeDeliverable
+    ? null
+    : classifyConversation(intentMessage, { history: context.messages || [] })
+  if (directConversation?.route === 'direct') {
+    await onProgress({ stage: 'thinking', message: directConversation.lesson ? 'Biz is teaching…' : 'Biz is thinking…' })
+    const historyMessages = (context.messages || []).slice(-12)
+      .filter((item) => item?.content && ['user', 'assistant'].includes(item.role))
+      .map((item) => ({ role: item.role, content: String(item.content).slice(0, 4000) }))
+    const completion = await generateBizCoreResponse({
+      registry,
+      provider,
+      messages: [
+        { role: 'system', content: `${SYSTEM_PROMPT}\n${conversationSystemPrompt({ classification: directConversation, languageStyle: context.languageStyle })}` },
+        ...historyMessages,
+        { role: 'user', content: intentMessage },
+      ],
+      userId,
+      requestId,
+      database,
+      signal,
+    })
+    if (completion.reply) {
+      return persistRecentHistoryReply({
+        userId,
+        requestId,
+        conversationId,
+        projectId: context.projectId || projectId,
+        message,
+        reply: completion.reply,
+        count: 0,
+        attachments,
+        activeTask: context.activeTask,
+        database,
+        signal,
+        jobId,
+        workerId,
+        auditEvent: 'conversation.direct.answered',
+        auditDetails: { request_id: requestId, kind: directConversation.kind, reason: directConversation.reason },
+        progressMessage: directConversation.lesson ? 'Lesson prepared.' : 'Answer prepared.',
+      })
+    }
+  }
   // Semantic decomposition first for browser-shaped work: the model
   // proposes a typed goal contract (entity, fields, selection,
   // actions), the host validates grounding, deterministic roads
   // execute. Regex intent is the fallback, itself entity-gated, so
   // paraphrases can never search instruction words.
   let semanticBrowserIntent = null
-  // Simple clean deterministic searches/opens keep the zero-model guest
-  // road; semantic decomposition is for missing/garbage entities and
-  // complex multi-field or multi-step paraphrases.
+  // Deterministic routing before model, always: a valid host-parsed
+  // browser intent runs on the shared engine with zero provider calls,
+  // however long/complex/multi-field it is. Semantic decomposition is
+  // only for a missing intent or a garbage/instruction-only entity;
+  // a provider outage can therefore never turn a parseable browser
+  // prompt into "AI service unavailable" (Guardian live failure).
   const needsSemanticDecomposition = !earlyBrowserIntent ||
-    Boolean(browserIntentEntityProblem(earlyBrowserIntent)) ||
-    (earlyBrowserIntent.steps?.length || 0) > 1 ||
-    intentMessage.length > 160 ||
-    /\b(?:compare|cheaper|banner|top story|first (?:result|repository|listed)|section|report|fields?|dismiss|scroll)\b/i.test(intentMessage)
+    Boolean(browserIntentEntityProblem(earlyBrowserIntent))
   if (!codingExploration && !codingCreation && !codingEdit && !compositeDeliverable &&
       needsSemanticDecomposition &&
       looksLikeBrowserTask(intentMessage, earlyBrowserIntent)) {
@@ -451,6 +501,24 @@ export async function processChatRequest({
       auditEvent: 'conversation.browser.entity_clarification',
       auditDetails: { request_id: requestId },
       progressMessage: 'Browser entity needs clarification.',
+    })
+  }
+  if (!browserIntent && !compositeDeliverable && !codingExploration && !codingCreation && !codingEdit &&
+      looksLikeBrowserTask(intentMessage, earlyBrowserIntent)) {
+    // Browser-shaped but neither deterministic nor semantic parsing
+    // produced a grounded intent (including provider outage during
+    // decomposition). Never fall through to planner/synthesis where
+    // the only possible answer is "AI service unavailable": ask for
+    // the exact site/entity deterministically, search nothing.
+    return persistRecentHistoryReply({
+      userId, requestId, conversationId,
+      projectId: context.projectId || projectId,
+      message,
+      reply: 'I could not tell exactly which site or page to open from that wording, so I did not guess or search the instruction words. Tell me the exact site name or URL and what to open there, and I will browse it live.',
+      count: 0, attachments, activeTask: context.activeTask, database, signal, jobId, workerId,
+      auditEvent: 'conversation.browser.site_clarification',
+      auditDetails: { request_id: requestId },
+      progressMessage: 'Browser site needs clarification.',
     })
   }
   if (browserIntent && !compositeDeliverable &&
@@ -2382,8 +2450,10 @@ export async function processChatRequest({
     const evaluation = evaluateProviderResult(completion.result)
     if (!evaluation.accepted) throw new Error('The configured AI provider returned an empty response.')
     reply = completion.reply
-    if (/AI service unavailable|AI generation is unavailable/i.test(reply) && bizBrowserOutput) {
-      reply = renderBizBrowserResult(bizBrowserOutput, intentMessage)
+    if (/AI service unavailable|AI generation is unavailable/i.test(reply)) {
+      reply = recoverPreviousBrowserFollowup(intentMessage, context.messages)
+        || (bizBrowserOutput && renderBizBrowserResult(bizBrowserOutput, intentMessage))
+        || reply
     }
   }
 
@@ -2410,6 +2480,9 @@ export async function processChatRequest({
     skill: skillMetadata,
     clarificationAnswers,
   })
+  // Job cannot complete/finalise (or close the live panel) while
+  // the owner holds takeover on the shared job control.
+  await finalizeSharedControl(jobId, { signal, onProgress })
   const client = await database.connect()
   let conversation
   let assistantMessageId = null
@@ -2659,6 +2732,7 @@ async function persistRecentHistoryReply({
   presentation = null,
 }) {
   throwIfAborted(signal)
+  await finalizeSharedControl(jobId, { signal })
   const client = await database.connect()
   let conversation
   let assistantMessageId = null
@@ -4156,6 +4230,30 @@ function renderFileWriteResult(artifact) {
     `${action} and verified \`${artifact.path}\` (${artifact.bytes} bytes).`,
     links.join(' · '),
   ].join('\n\n')
+}
+
+
+export function recoverPreviousBrowserFollowup(message, messages = []) {
+  if (!/\b(?:which|clarify|correction|correct|topmost|top story|lead|summari[sz]e|summary|cleanly|unverified|not opened)\b/i.test(String(message || ''))) return null
+  const previous = [...(messages || [])].reverse().find((m) => m?.role === 'assistant' && /Top story:/i.test(String(m.content || '')))
+  if (!previous) return null
+  const text = String(previous.content)
+  const story = /^Top story:\s*(.+)$/im.exec(text)?.[1]?.trim()
+  const url = /^Story URL:\s*(\S+)$/im.exec(text)?.[1]?.trim()
+  const finalUrl = /^Final URL:\s*(\S+)$/im.exec(text)?.[1]?.trim()
+  const edition = /^Edition shown:\s*(\S+)/im.exec(text)?.[1]?.trim()
+  const summary = /^One-sentence summary:\s*(.+)$/im.exec(text)?.[1]?.trim()
+  if (!story) return null
+  const opened = Boolean(url) || /Top story opened:/i.test(text)
+  if (!opened) {
+    return [
+      `Corrected clarification: Biz identified the top story on the section page${edition ? ` (edition shown: ${edition})` : ''} but did not open the article itself${finalUrl ? ` — final URL was ${finalUrl}` : ''}.`,
+      `Headline identified: ${story}`,
+      'In plain English, based only on that headline: ' + story.replace(/[.!?]+$/, '') + '.',
+      'Timing, numbers, terms and other article details remain unverified because the article was not opened.',
+    ].join('\n')
+  }
+  return [`The top story Biz opened was: ${story}`, summary ? `Summary: ${summary}` : '', url ? `Story URL: ${url}` : ''].filter(Boolean).join('\n')
 }
 
 function renderBizBrowserResult(result, request = '') {

@@ -16,6 +16,7 @@
 import { KNOWN_SITES, canonicalSiteTopic, resolveKnownSiteUrl } from '../computer/site-resolution.js'
 import { requestedReportFields } from '../computer/browser-report.js'
 import { createGoalLedger } from './goal-ledger.js'
+import { classifyConversation } from './conversation-intent.js'
 
 export const BROWSER_DECOMPOSITION_SCHEMA = {
   type: 'object',
@@ -370,6 +371,9 @@ export function looksLikeBrowserTask(message, deterministicIntent = null) {
   if (deterministicIntent) return true
   const text = clean(message, 4000)
   if (!text) return false
+  // Normal question/lesson about a named app/site is conversation,
+  // never browsing merely because the name is a known site.
+  if (classifyConversation(text).route === 'direct') return false
   if (/\b(?:my\s+(?:laptop|computer|pc|desktop|phone|files?|documents?)|local\s+(?:file|folder|app))\b/i.test(text)) return false
   if (/\b(?:biz\s+computer|your\s+browser|the\s+browser|browser\s+only|in\s+the\s+browser)\b/i.test(text)) return true
   // Drafting/posting/scheduling/coding about a site is not browsing it.

@@ -24,6 +24,7 @@ import { extractLinkedInTopic } from '../intelligence/linkedin-post-intent.js'
 import { parseNaturalBrowserRequest } from '../intelligence/browser-intent.js'
 import { browserIntentEntityProblem, forwardSharedBrowserProgress, runSharedBrowserEngine } from '../intelligence/shared-browser-engine.js'
 import { decomposeBrowserRequest, looksLikeBrowserTask } from '../intelligence/browser-decomposition.js'
+import { classifyConversation, conversationSystemPrompt } from '../intelligence/conversation-intent.js'
 import { failureEnvelope } from '../observability/never-dead-end.js'
 
 export const GUEST_ARTIFACT_TTL_MS = 15 * 60 * 1000
@@ -112,6 +113,27 @@ export function createGuestService({
         results: {},
         blocked: privateToolCategory,
       }
+    }
+    const conversation = classifyConversation(cleanMessage)
+    if (conversation.route === 'direct') {
+      progress('thinking', conversation.lesson ? 'Biz is teaching…' : 'Biz is thinking…')
+      const provider = selectProvider(registry)
+      const completion = await generateBizCoreResponse({
+        registry,
+        provider,
+        messages: [
+          { role: 'system', content: `${BIZ_CORE_SYSTEM_PROMPT}\n${conversationSystemPrompt({ classification: conversation })}\nGuest runtime limitations: no account data or tools; answer directly.` },
+          { role: 'user', content: cleanMessage },
+        ],
+        userId: null,
+        requestId,
+        database,
+        signal,
+      })
+      if (completion.provider?.id === 'local-fallback' && !completion.deterministic) {
+        throw Object.assign(new Error('No configured AI provider is available for guest chat.'), { status: 503 })
+      }
+      return { reply: completion.reply, results: {} }
     }
     const wantsMotion = isMotionGraphicsRequest(cleanMessage)
     const wantsLinkedIn = /\blinkedin\b/i.test(cleanMessage) &&
