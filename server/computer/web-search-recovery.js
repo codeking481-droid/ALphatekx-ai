@@ -151,6 +151,13 @@ function nearBrandMatch(term, token) {
   return edits + (term.length - i) + (token.length - j) <= 1
 }
 export function scoreWebSearchResult(result, query) {
+  const exactTerm = /^["“]([^"”]+)["”]$/.exec(clean(query))?.[1]
+  if (exactTerm) {
+    const needle = exactTerm.toLowerCase()
+    const haystack = `${result?.title || ''} ${result?.href || result?.url || ''} ${result?.snippet || result?.content || result?.description || ''}`.toLowerCase()
+    const included = new RegExp(`(^|[^a-z0-9])${needle.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}([^a-z0-9]|$)`).test(haystack)
+    return { score: included ? 10 : 0, matched: included ? 1 : 0, terms: 1, relevant: included }
+  }
   const terms = webSearchQueryTerms(query)
   if (!terms.length) return { score: 0, matched: 0, terms: 0, relevant: true }
   let urlText = clean(result?.href || result?.url)

@@ -15,12 +15,12 @@ export function createGeminiProvider({ apiKey, model = GEMMA_PRIMARY_MODEL, time
         provider: 'gemini', status: 503, code: 'not_configured',
       })
     }
-    const { messages = [], tools, jsonSchema, signal, images = [] } = request || {}
+    const { messages = [], tools, jsonSchema, signal, images = [], maxTokens = null } = request || {}
     const response = await fetchProvider('gemini', endpoint(':generateContent'), {
       method: 'POST',
       signal: providerRequestSignal(signal, timeoutMs),
       headers: headers(),
-      body: JSON.stringify(buildGenerateBody({ messages, tools, jsonSchema, images })),
+      body: JSON.stringify(buildGenerateBody({ messages, tools, jsonSchema, images, maxTokens })),
     })
     if (!response.ok) throw await googleProviderError(response, apiKey)
     const data = await response.json()
@@ -64,7 +64,7 @@ export function createGeminiProvider({ apiKey, model = GEMMA_PRIMARY_MODEL, time
     async generateVision(request) {
       return generate(request)
     },
-    async *stream({ messages = [], images = [] }) {
+    async *stream({ messages = [], images = [], signal, maxTokens = null }) {
       if (!apiKey || !model) {
         throw new ProviderError('Google AI Studio (Gemma 4) is not configured.', {
           provider: 'gemini', status: 503, code: 'not_configured',
@@ -72,9 +72,9 @@ export function createGeminiProvider({ apiKey, model = GEMMA_PRIMARY_MODEL, time
       }
       const response = await fetchProvider('gemini', endpoint(':streamGenerateContent?alt=sse'), {
         method: 'POST',
-        signal: AbortSignal.timeout(timeoutMs),
+        signal: providerRequestSignal(signal, timeoutMs),
         headers: headers(),
-        body: JSON.stringify(buildGenerateBody({ messages, images })),
+        body: JSON.stringify(buildGenerateBody({ messages, images, maxTokens })),
       })
       if (!response.ok) throw await googleProviderError(response, apiKey)
       if (!response.body) {
@@ -109,7 +109,7 @@ export function createGeminiProvider({ apiKey, model = GEMMA_PRIMARY_MODEL, time
   }
 }
 
-function buildGenerateBody({ messages, tools, jsonSchema, images }) {
+function buildGenerateBody({ messages, tools, jsonSchema, images, maxTokens = null }) {
   const system = messages
     .filter((message) => message.role === 'system')
     .map((message) => typeof message.content === 'string' ? message.content : '')
@@ -138,10 +138,10 @@ function buildGenerateBody({ messages, tools, jsonSchema, images }) {
         })).filter((tool) => tool.name),
       }],
     } : {}),
-    ...(jsonSchema ? {
+    ...((jsonSchema || maxTokens) ? {
       generationConfig: {
-        responseMimeType: 'application/json',
-        responseSchema: sanitizeGoogleSchema(jsonSchema),
+        ...(jsonSchema ? { responseMimeType: 'application/json', responseSchema: sanitizeGoogleSchema(jsonSchema) } : {}),
+        ...(maxTokens ? { maxOutputTokens: maxTokens } : {}),
       },
     } : {}),
   }

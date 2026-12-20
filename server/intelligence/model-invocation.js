@@ -6,12 +6,29 @@ export async function invokeModel(provider, messages, {
   requestId = null,
   database = pool,
   capability = 'text_generation',
+  onPartial = null,
   ...options
 } = {}) {
   const startedAt = Date.now()
   let result
   try {
-    result = await provider.generate({ messages, ...options })
+    if (onPartial && typeof provider.stream === 'function' && !options.tools?.length && !options.jsonSchema) {
+      let text = ''
+      let lastSentAt = 0
+      let lastSentLength = 0
+      for await (const chunk of provider.stream({ messages, ...options })) {
+        text += chunk
+        const now = Date.now()
+        if (now - lastSentAt >= 250 || text.length - lastSentLength >= 160) {
+          lastSentAt = now; lastSentLength = text.length
+          try { await onPartial(text) } catch {}
+        }
+      }
+      if (text) { try { await onPartial(text) } catch {} }
+      result = { text, toolCalls: [], usage: null, model: provider.model || null }
+    } else {
+      result = await provider.generate({ messages, ...options })
+    }
   } catch (error) {
     await recordUsageSafely({
       userId, requestId, providerId: provider.id, modelId: provider.model, capability,

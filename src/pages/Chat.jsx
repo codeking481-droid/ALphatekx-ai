@@ -622,6 +622,10 @@ export default function Chat() {
           const progress = update.progress?.message || "Working on your task…";
           setBuddyJobStage(update.progress?.stage || "");
           setJobProgress(progress);
+          if (update.progress?.partialReply) {
+            setMessages((previous) => previous.map((item) =>
+              item.id === assistantId ? { ...item, content: update.progress.partialReply } : item));
+          }
           if (Array.isArray(update.progress?.planSteps)) {
             setJobSteps(update.progress.planSteps);
           }
@@ -727,6 +731,10 @@ export default function Chat() {
         const job = await pollJob(pending.jobId, controller.signal, (update) => {
           setBuddyJobStage(update.progress?.stage || "");
           setJobProgress(update.progress?.message || "Biz is working…");
+          if (update.progress?.partialReply) {
+            setMessages((previous) => previous.map((item) =>
+              item.id === assistantId ? { ...item, content: update.progress.partialReply } : item));
+          }
           if (Array.isArray(update.progress?.planSteps)) setJobSteps(update.progress.planSteps);
         });
         if (!alive) return;
@@ -799,6 +807,10 @@ export default function Chat() {
         const job = await pollJob(data.job_id, controller.signal, (update) => {
           setBuddyJobStage(update.progress?.stage || "");
           setJobProgress(update.progress?.message || "Biz is thinking...");
+          if (update.progress?.partialReply) {
+            setMessages((previous) => previous.map((item) =>
+              item.id === assistantId ? { ...item, content: update.progress.partialReply } : item));
+          }
           if (Array.isArray(update.progress?.planSteps)) setJobSteps(update.progress.planSteps);
         });
         applyJobResult(assistantId, job);

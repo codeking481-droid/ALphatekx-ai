@@ -66,6 +66,13 @@ const LANE_ATTEMPT_TIMEOUT_MS = {
   openrouter: 20_000, groq: 20_000, worker1: 8_000, worker2: 8_000,
   workers_ai: 8_000, ollama: 45_000, // cold model load alone measured 15.6s (2026-12-16)
 }
+// Conversation must feel alive: cap each lane so one hung free lane
+// cannot eat 35-45s before the next road is tried (WhatsApp question
+// measured 90.3s live, 2026-12-19).
+const CONVERSATION_ATTEMPT_TIMEOUT_MS = {
+  groq: 12_000, requesty: 15_000, gemini: 12_000, openrouter_gemma: 8_000,
+  workers_ai: 8_000, openrouter: 8_000, worker1: 4_000, worker2: 4_000, ollama: 12_000,
+}
 // Free lanes rate-limit on concurrency, not just volume: four parallel
 // draft chains all hitting Requesty at once produced timeouts + 429s and
 // poisoned the circuit. Serialize each free lane; other lanes still run.
@@ -94,7 +101,7 @@ function acquireLane(id, timeoutMs, signal) {
     const timer = setTimeout(() => {
       if (settled) return
       settled = true
-      gate.queue = gate.queue.filter((item) => item !== grant)
+      gate.queue = gate.queue.filter((item) => item !== queuedGrant)
       resolve(null)
     }, Math.max(0, timeoutMs))
     const queuedGrant = () => { clearTimeout(timer); grant() }
@@ -286,6 +293,7 @@ export async function invokeFallbackChain(registry, preferredProvider, messages,
     providerHealth: _providerHealth,
     exclude: _exclude,
     routeClass: _routeClass,
+    onPartial: _onPartial,
     taskKind: _taskKind,
     route: _route,
     sensitivity: _sensitivity,
@@ -329,7 +337,7 @@ export async function invokeFallbackChain(registry, preferredProvider, messages,
     let attemptCap = cap
     for (let attempt = 1; attempt <= 3; attempt += 1) {
       const remaining = remainingMs()
-      const minRemaining = provider.id === 'ollama' ? MIN_OLLAMA_REMAINING_MS : MIN_LANE_REMAINING_MS
+      const minRemaining = routeClass === 'conversation' ? 2_500 : provider.id === 'ollama' ? MIN_OLLAMA_REMAINING_MS : MIN_LANE_REMAINING_MS
       const laneStarved = provider.id === 'ollama' ? remaining <= minRemaining : remaining < minRemaining
       if (laneStarved) {
         trace.push({ name: provider.name, provider: provider.id, status: 'skipped', reason: 'deadline' })
@@ -363,7 +371,8 @@ export async function invokeFallbackChain(registry, preferredProvider, messages,
       }
       const startedAt = Date.now()
       try {
-        const attemptTimeoutMs = Math.min(LANE_ATTEMPT_TIMEOUT_MS[provider.id] ?? MAX_ATTEMPT_TIMEOUT_MS, Math.max(1, remainingMs()))
+        const laneCap = routeClass === 'conversation' ? (CONVERSATION_ATTEMPT_TIMEOUT_MS[provider.id] ?? 8_000) : (LANE_ATTEMPT_TIMEOUT_MS[provider.id] ?? MAX_ATTEMPT_TIMEOUT_MS)
+        const attemptTimeoutMs = Math.min(laneCap, Math.max(1, remainingMs()))
         const signal = shorterRequestSignal(options.signal, attemptTimeoutMs)
         const requiresJson = options.jsonSchema || (hasPrimaryChain && expectsJson(messages))
         const attemptMessages = attempt === 1
@@ -373,6 +382,7 @@ export async function invokeFallbackChain(registry, preferredProvider, messages,
           ...providerOptions,
           signal,
           capability: options.capability || 'textGeneration',
+          ...(options.onPartial ? { onPartial: options.onPartial } : {}),
         }, attemptTimeoutMs)
         const resultText = typeof result?.text === 'string' ? result.text : ''
         const hasToolCalls = Array.isArray(result?.toolCalls) && result.toolCalls.length > 0
@@ -461,6 +471,21 @@ export async function invokeFallbackChain(registry, preferredProvider, messages,
           // slice is what keeps a healthy lane usable.
           attemptCap = Math.floor(cap / (attempt === 1 ? 2 : 4))
           continue
+        }
+        if (routeClass === 'conversation' && upstreamStatus === 429) {
+          const retryDelayMs = parseRetryAfter(error.retryAfter) ?? parseRetryAfterMessage(error.message)
+          if (retryDelayMs !== null && retryDelayMs <= 6_000 && retryDelayMs < remainingMs() - 2_500 && attempt === 1) {
+            await waitForRetry(retryDelayMs, options.signal)
+            continue
+          }
+          health.recordFailure(provider.id, { code: error.code, upstreamStatus, retryAfterMs: retryDelayMs })
+          break
+        }
+        if (routeClass === 'conversation') {
+          // No same-lane retry in conversation: a 503/timeout retry
+          // burned 35s live. Next lane is the recovery road.
+          health.recordFailure(provider.id, { code: error.code, upstreamStatus })
+          break
         }
         if (!freeQuotaFailure && error.retryable !== false && attempt === 1) {
           if (error.code === 'timeout' || error.code === 'provider_timeout') {
@@ -553,6 +578,11 @@ function parseRetryAfter(value) {
   const delayMs = Number.isFinite(seconds) ? seconds * 1000 : Date.parse(value) - Date.now()
   if (!Number.isFinite(delayMs) || delayMs > MAX_RATE_LIMIT_RETRY_WAIT_MS) return null
   return Math.max(0, Math.ceil(delayMs))
+}
+
+function parseRetryAfterMessage(message) {
+  const match = /try again in\s+([0-9]+(?:\.[0-9]+)?)\s*s/i.exec(String(message || ''))
+  return match ? Math.ceil(Number(match[1]) * 1000) : null
 }
 
 function waitForRetry(delayMs, signal) {

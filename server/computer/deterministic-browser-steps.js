@@ -26,6 +26,14 @@ export function stripInstructionClauses(value) {
 // from the goal itself, each verified against page evidence in an
 // evidence-completion loop. Search-topic steps keep their proven
 // roads unless the goal is explicitly banner+section navigation.
+export function requestedEdition(step) {
+  const hay = `${step?.topic || ''} ${step?.goal || ''} ${step?.url || ''}`.toLowerCase()
+  const m = /\b(international|uk|us|australia|europe)\s+edition\b/.exec(hay)
+    || /guardian\s+(international|uk|us|australia|europe)\b/.exec(hay)
+    || /theguardian\.com\/(international|uk|us|au|europe)(?:\/|\b)/.exec(hay)
+  if (!m) return ''
+  return m[1] === 'au' ? 'australia' : m[1]
+}
 export function parseNavigationStep(step) {
   const topic = canonicalSiteTopic(step?.topic)
   const goal = clean(step?.goal)
@@ -46,7 +54,7 @@ export function parseNavigationStep(step) {
   if (step?.selection === 'top_story' && !actions.some((a) => a.kind === 'story')) {
     actions.push({ kind: 'story', index: 101 })
   }
-  const banner = /\b(?:dismiss|close|reject|decline|recover(?:\s+from)?)\b[^.;]{0,80}\b(?:banner|popup|pop-up|cookie|consent)\b|\b(?:banner|popup|pop-up|cookie|consent)\b[^.;]{0,80}\b(?:dismiss|close|reject|decline|recover)\b|\bif\s+(?:a\s+)?(?:cookie\s+)?(?:banner|popup|pop-up)\s+(?:appears|shows)\b/i.exec(goal)
+  const banner = /\b(?:dismiss|close|reject|decline|recover(?:\s+from)?)\b[^.;]{0,80}\b(?:banners?|popups?|pop-ups?|cookies?|consent)\b|\b(?:banners?|popups?|pop-ups?|cookies?|consent)\b[^.;]{0,80}\b(?:dismiss|close|reject|decline|recover)\b|\bif\s+(?:a\s+)?(?:cookie\s+)?(?:banner|popup|pop-up)\s+(?:appears|shows)\b/i.exec(goal)
   if (banner) actions.push({ kind: 'banner', index: banner.index })
   for (const match of goal.matchAll(/\bscroll\s+(down|up)\b/gi)) {
     actions.push({ kind: 'scroll', direction: match[1].toLowerCase(), index: match.index })
@@ -62,7 +70,7 @@ export function parseNavigationStep(step) {
   }
   for (const match of goal.matchAll(/\b(?:click|tap|select)\s+(?:the\s+)?([A-Z][A-Za-z&'-]{1,30})(?:\s+(?:section|link|tab|category|page))?\b/g)) {
     const label = clean(match[1])
-    if (/^(?:reject|decline|close|dismiss|accept|agree|allow|subscribe|sign|log|buy|submit|first|result|channel|video|videos|popular|home|search|menu)$/i.test(label)) continue
+    if (/^(?:reject|decline|close|dismiss|accept|agree|allow|subscribe|sign|log|buy|submit|first|result|channel|video|videos|popular|home|search|menu|international|uk|us|australia|europe|edition)$/i.test(label)) continue
     if (!actions.some((a) => a.kind === 'click' && norm(a.label) === norm(label))) {
       actions.push({ kind: 'click', label, index: match.index })
     }
@@ -75,9 +83,25 @@ export function parseNavigationStep(step) {
       !actions.some((a) => a.kind === 'click' && norm(a.label) === norm(sectionOpen[1]))) {
     actions.push({ kind: 'click', label: clean(sectionOpen[1]), index: sectionOpen.index })
   }
+  // Shorthand sequence grammar: "Go Guardian International dismiss
+  // banners World top story report …" — a capitalised label directly
+  // before the top-story phrase IS the section to open, even with no
+  // verb/comma/"section" word. Same for a label right after the
+  // banner clause ("dismiss banners World …"). Without this the
+  // plan stayed on the front page and invented a headline from it.
+  const shorthandSection = /\b([A-Z][A-Za-z&'-]{1,30})\s+(?:top|first|main|latest|lead(?:ing)?)\s+(?:story|headline|article)\b/.exec(goal)
+    || /\b(?:dismiss|close|reject|decline|recover)\s+(?:any\s+|the\s+)?(?:banners?|popups?|pop-ups?|cookies?|consent)\s+([A-Z][A-Za-z&'-]{1,30})\b/.exec(goal)
+  if (shorthandSection) {
+    const label = clean(shorthandSection[1])
+    if (norm(label) !== norm(topic) && !topic.split(/\s+/).some((word) => norm(word) === norm(label)) &&
+        !/^(?:top|first|main|latest|story|headline|article|banner|page|result|channel|video|home|search|menu|report|international|uk|us|australia|europe|edition|guardian|bbc)$/i.test(label) &&
+        !actions.some((a) => a.kind === 'click' && norm(a.label) === norm(label))) {
+      actions.push({ kind: 'click', label, index: shorthandSection.index })
+    }
+  }
   // "open World and a top story" / "open Sport, then …": opening a
   // capitalised section label (not the site itself) is a click.
-  for (const match of goal.matchAll(/\b(?:open|go\s+to|visit)\s+(?:the\s+)?([A-Z][A-Za-z&'-]{1,30})(?=\s*(?:,|\s+and\b|\s+then\b|\.|$))/g)) {
+  for (const match of goal.matchAll(/\b(?:open|go(?:\s+to)?|visit)\s+(?:the\s+)?([A-Z][A-Za-z&'-]{1,30})(?=\s*(?:,|\s+and\b|\s+then\b|\.|$))/g)) {
     const label = clean(match[1])
     if (norm(label) === norm(topic) || topic.split(/\s+/).some((word) => norm(word) === norm(label))) continue
     if (/^(?:top|first|main|latest|story|headline|article|banner|page|result|channel|video|home|search|menu)$/i.test(label)) continue
@@ -86,19 +110,34 @@ export function parseNavigationStep(step) {
     }
   }
   // "open a top story" / "… and a top story" after a section.
-  const storyOpen = /\bopen\s+(?:a\s+|the\s+|its\s+|their\s+)?(?:top|first|main|latest|lead(?:ing)?)\s+(?:story|headline|article)\b/i.exec(goal) ||
+  const storyOpen = /\b(?:open|click|identify)\b[^.;,]{0,40}\b(?:top|first|main|latest|lead(?:ing)?)[-\s]+(?:top[-\s]+)?(?:story|headline|article)\b/i.exec(goal)
+    || /\bclick\s+(?:the\s+)?(?:first\s+)?(?:top-story\s+)?headline\b/i.exec(goal)
+    || /\bopen\s+(?:a\s+|the\s+|its\s+|their\s+)?(?:top|first|main|latest|lead(?:ing)?)\s+(?:story|headline|article)\b/i.exec(goal) ||
     (actions.some((a) => a.kind === 'click')
       ? /\band\s+(?:open\s+)?(?:a\s+|the\s+|its\s+|their\s+)?(?:top|first|main|latest|lead(?:ing)?)\s+(?:story|headline|article)\b/i.exec(goal)
+        // Site-first shorthand lists the deliverable without a verb:
+        // "World section, top story, headline, summary, URL". A bare
+        // "report the top story" stays report-only (Task9 BBC form);
+        // summary/story-URL fields imply opening the article.
+        || (/\b(?:summary|story\s+url|article\s+url|standfirst|byline)\b/i.test(goal) ||
+            // Shorthand "… World top story report …": the top-story
+            // phrase sits in the action sequence before "report",
+            // so it is an opening instruction, not report-only.
+            /\b(?:top|first|main|latest|lead(?:ing)?)\s+(?:story|headline|article)\s+(?:report|tell|state|give|list)\b/i.test(goal)
+          ? /\b(?:top|first|main|latest|lead(?:ing)?)\s+(?:story|headline|article)\b/i.exec(goal)
+          : null)
       : null)
-  if (storyOpen) actions.push({ kind: 'story', index: storyOpen.index })
+  if (storyOpen) actions.push({ kind: 'story', index: Math.max(storyOpen.index, 90) })
   actions.sort((a, b) => a.index - b.index)
+  const edition = requestedEdition(step)
+  if (edition) actions.unshift({ kind: 'edition', edition, index: -1 })
   const fields = Array.isArray(step?.fields) && step.fields.length
     ? step.fields : requestedReportFields(goal)
   const searchTopics = ['youtube', 'wikipedia', 'github', 'mdn', 'jumia', 'konga', 'amazon', 'ebay', 'aliexpress', 'temu', 'shein', 'web', 'bing', 'google', 'duckduckgo', 'brave', 'yahoo', 'ecosia', 'mojeek', 'startpage']
   const explicitNav = actions.some((a) => a.kind === 'banner') && actions.some((a) => a.kind === 'click')
   if (actions.length < 2 && !(actions.length === 1 && fields.length >= 2) && !(structured.length && step?.kind === 'navigate')) return null
   if (searchTopics.includes(topic) && !explicitNav) return null
-  return { topic, goal, url: step?.url || null, actions, fields, navigation: true }
+  return { topic, goal, url: step?.url || null, actions, fields, navigation: true, requestedEdition: edition }
 }
 
 const WEB_ENGINES = {
@@ -197,7 +236,11 @@ export function parseDeterministicStep(step) {
   }
   if (topic === 'mdn') {
     const dotted = /\b[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)+(?:\(\))?/.exec(term)?.[0]
-    term = dotted ? dotted.replace(/\(\)$/,'') : term.replace(/\s+(?:syntax|documentation|docs?)$/i,'')
+    if (dotted) term = dotted.replace(/\(\)$/,'')
+    else if (/^(?:javascript\s+|js\s+)?array\s+map(?:\(\))?$/i.test(term) || /\b(?:callbackFn|thisArg)\b/.test(goal)) term = 'Array.prototype.map'
+    else if (/^(?:javascript\s+|js\s+)?Map(?:\s+(?:object|constructor|class))?(?:\(\))?$/.test(term)) term = 'Map'
+    else if (/^map(?:\(\))?$/i.test(term)) term = 'Array.prototype.map'
+    else term = term.replace(/\s+(?:syntax|documentation|docs?)$/i,'')
   }
   if (['jumia','konga','amazon','ebay','aliexpress','temu','shein'].includes(topic)) {
     term = term.replace(/\s+(?:prices?|cost)$/i,'')
@@ -223,7 +266,7 @@ export function deterministicSearchUrl(plan) {
   if (plan.topic === 'wikipedia') return `https://en.wikipedia.org/w/index.php?search=${q}&title=Special%3ASearch&fulltext=1`
   if (plan.topic === 'mdn') return `https://developer.mozilla.org/en-US/search?q=${q}`
   if (plan.topic === 'jumia') return `https://www.jumia.com.ng/catalog/?q=${q}`
-  if (plan.topic === 'konga') return `https://www.konga.com/search?query=${q}`
+  if (plan.topic === 'konga') return `https://www.konga.com/search?search=${q}`
   if (plan.topic === 'amazon') return `https://www.amazon.com/s?k=${q}`
   if (plan.topic === 'ebay') return `https://www.ebay.com/sch/i.html?_nkw=${q}`
   if (plan.topic === 'aliexpress') return `https://www.aliexpress.com/wholesale?SearchText=${q}`
@@ -270,7 +313,7 @@ const extractGateContext = new WeakMap()
 export function setExtractGateContext(page, context) {
   if (page && context) extractGateContext.set(page, context)
 }
-const MUTATING_EXTRACTS = new Set(['clickLink', 'dismissBanner', 'scroll', 'clickPopular', 'bindScreenshot', 'applySearchQuery', 'applyPriceFilter'])
+const MUTATING_EXTRACTS = new Set(['clickLink', 'dismissBanner', 'scroll', 'clickPopular', 'bindScreenshot', 'applySearchQuery', 'applyPriceFilter', 'selectEdition'])
 async function extract(page, kind, arg = {}) {
   const gate = extractGateContext.get(page)
   if (gate?.control) {
@@ -505,9 +548,9 @@ async function extract(page, kind, arg = {}) {
         const style = getComputedStyle(el)
         return r.width > 0 && r.height > 0 && style.visibility !== 'hidden' && style.display !== 'none'
       }
-      const labelOf = (el) => text(el) || el.getAttribute('aria-label') || el.getAttribute('title') || el.value || ''
-      const blockingBanner = (el)=>{const r=el.getBoundingClientRect();const st=getComputedStyle(el);if(!(r.width>0&&r.height>0&&st.visibility!=='hidden'&&st.display!=='none'))return false;if(/ad-slot|banner-ad|top-banner-ad|dfp-ad/i.test(`${el.className} ${el.id}`))return false;if(el.closest('header,nav,[role="navigation"],[role="banner"]'))return false;const overlay=st.position==='fixed'||st.position==='sticky'||el.getAttribute('role')==='dialog'||el.getAttribute('aria-modal')==='true';const big=r.width>=window.innerWidth*0.5&&r.height>=40;const inView=r.bottom>0&&r.top<window.innerHeight;return overlay&&big&&inView}
-      const bannerContainers=()=>[...document.querySelectorAll('[role="dialog"], [aria-modal="true"], [class*="cookie" i], [id*="cookie" i], [class*="consent" i], [class*="popup" i], [class*="banner" i], [class*="fundrais" i], [id*="fundrais" i], [class*="support" i][class*="banner" i]')].filter(blockingBanner)
+      const labelOf = (el) => text(el) || el.getAttribute('aria-label') || el.getAttribute('title') || el.value || (/collapse|minimi[sz]e|chevron/i.test(`${el.getAttribute('data-testid')||''} ${el.className||''}`) ? 'Collapse banner' : '')
+      const blockingBanner = (el)=>{const r=el.getBoundingClientRect();const st=getComputedStyle(el);if(!(r.width>0&&r.height>0&&st.visibility!=='hidden'&&st.display!=='none'))return false;if(/ad-slot|banner-ad|top-banner-ad|dfp-ad/i.test(`${el.className} ${el.id}`))return false;const appeal=/fundrais|support.*appeal|appeal/i.test(`${el.className} ${el.id}`)||/fundrais|year-end|support us|support the guardian|not for sale|maybe later|support our|reader[- ]funded|independent journalism/i.test((el.innerText||'').slice(0,500));if(el.closest('header,nav,[role="navigation"],[role="banner"]')&&!appeal)return false;const overlay=st.position==='fixed'||st.position==='sticky'||el.getAttribute('role')==='dialog'||el.getAttribute('aria-modal')==='true'||appeal;const big=r.width>=window.innerWidth*(appeal?0.35:0.5)&&r.height>=(appeal?36:80);const inView=r.bottom>0&&r.top<window.innerHeight;return overlay&&big&&inView}
+      const bannerContainers=()=>[...document.querySelectorAll('div,section,aside')].filter((el)=>{const t=(el.innerText||'').slice(0,900);return /fundrais|year-end fundraiser|support the guardian/i.test(t)&&/\bcontinue\b/i.test(t)&&el.querySelector('button,a[href],[role="button"]')}).concat([...document.querySelectorAll('[role="dialog"], [aria-modal="true"], [class*="cookie" i], [id*="cookie" i], [class*="consent" i], [class*="popup" i], [class*="banner" i], [class*="fundrais" i], [id*="fundrais" i], [class*="support" i][class*="banner" i], [data-testid*="banner" i], [data-testid*="fundrais" i], [data-testid*="support" i], [class*="epic" i], [id*="epic" i], [data-testid*="epic" i], [class*="appeal" i], [id*="appeal" i], [data-testid*="appeal" i]')]).filter(blockingBanner)
       const bannerPresent = bannerContainers().length>0
       // Reject/close only — never Accept/Agree/Allow-all on the
       // owner's behalf (consent is consequential). Candidates are
@@ -527,17 +570,71 @@ async function extract(page, kind, arg = {}) {
         // Banner detected but its controls live outside the matched
         // container: only unambiguous reject/decline/banner-close
         // labels outside header/nav/footer may be used.
-        const strong=/^(?:reject(?:\s+(?:all|cookies?))?|decline(?:\s+all)?|only\s+necessary|necessary\s+only|essential\s+only|(?:close|dismiss)\s+(?:the\s+)?(?:banner|popup|dialog|cookie\w*|consent\w*|fundrais\w*|support\w*|appeal)|no\s+thanks|not\s+now)$/i
+        const strong=/^(?:reject(?:\s+(?:all|cookies?))?|decline(?:\s+all)?|only\s+necessary|necessary\s+only|essential\s+only|(?:close|dismiss|collapse|hide)\s+(?:the\s+)?(?:banner|popup|dialog|cookie\w*|consent\w*|fundrais\w*|support\w*|appeal)|no\s+thanks|not\s+now|maybe\s+later)$/i
         pick=[...document.querySelectorAll('button, a[href], [role="button"]')]
-          .filter((el)=>visible(el) && !el.closest('header, nav, footer, [role="navigation"]'))
+          .filter((el)=>visible(el) && !el.closest('header, nav, [role="navigation"]'))
           .map((el)=>({el,label:labelOf(el).trim()}))
-          .filter(({label})=>strong.test(label) && !unsafe.test(label))
+          .filter(({el,label})=>strong.test(label) && !unsafe.test(label) && (!el.closest('footer') || /^(?:maybe later|no thanks|not now)$/i.test(label)))
           .sort((x,y)=>rank(y.label)-rank(x.label))[0]
       }
+      if (!pick) {
+        // Fundraiser Continue banner: collapse chevron is icon-only
+        // (no text/aria). An svg-only button inside a fundraiser/
+        // appeal container is its collapse control, never Support.
+        pick = bannerContainers()
+          .flatMap((root)=>[...root.querySelectorAll('button, [role="button"]')])
+          .filter(visible)
+          .map((el)=>({el,label:labelOf(el).trim()||'Collapse banner'}))
+          .find(({el})=>!text(el) && el.querySelector('svg') && !/support|continue|contribute/i.test(labelOf(el)))
+      }
+      let overlayDismiss = false
+      if (!pick) {
+        // Guardian epic/appeal banners can render without banner-ish
+        // class names ("The Guardian is not for sale" + Maybe later).
+        // A visible Maybe later/No thanks inside a fixed/sticky or
+        // bottom-anchored overlay is a safe dismiss, never consent.
+        pick = [...document.querySelectorAll('button, a[href], [role="button"]')]
+          .filter(visible)
+          .map((el) => ({ el, label: labelOf(el).trim() }))
+          .filter(({ label }) => /^(?:maybe later|no thanks|not now)$/i.test(label))
+          .find(({ el }) => {
+            let node = el
+            for (let i = 0; node && i < 10; i += 1, node = node.parentElement) {
+              const st = getComputedStyle(node); const r = node.getBoundingClientRect()
+              const appealText = /not for sale|support us|support the guardian|fundrais|reader[- ]funded|independent journalism|maybe later/i.test((node.innerText || '').slice(0, 600))
+              if (r.width >= window.innerWidth * 0.3 && r.height >= 32 && r.bottom > 0 && r.top < window.innerHeight &&
+                  (appealText || ((st.position === 'fixed' || st.position === 'sticky' || node.getAttribute?.('role') === 'dialog') && r.bottom > window.innerHeight * 0.5))) return true
+            }
+            return false
+          })
+        overlayDismiss = Boolean(pick)
+      }
       if (pick) { pick.el.scrollIntoView({ block: 'center' }); pick.el.click() }
-      return { clicked: Boolean(pick), label: pick?.label || '', bannerPresent,
+      return { clicked: Boolean(pick), label: pick?.label || '', bannerPresent: bannerPresent || overlayDismiss,
         bannerPresentAfter: bannerContainers().length>0,
         title: document.title, url: location.href }
+    }
+    if (k === 'selectEdition') {
+      const want = String(a.edition || '').toLowerCase()
+      const codes = { international: 'int', uk: 'uk', us: 'us', australia: 'au', europe: 'eu' }
+      const code = codes[want] || want
+      const visible = (el) => { const r = el.getBoundingClientRect(); const st = getComputedStyle(el); return r.width > 0 && r.height > 0 && st.visibility !== 'hidden' && st.display !== 'none' }
+      const labelOf = (el) => (text(el) || el.getAttribute('aria-label') || el.getAttribute('title') || '').trim()
+      const prefRe = new RegExp(`/preference/edition/${code}(?:[/?#]|$)`, 'i')
+      const labelRe = new RegExp(`^${want}(\\s+edition)?$`, 'i')
+      const pref = [...document.querySelectorAll('a[href]')].find((el) => visible(el) && prefRe.test(el.href))
+        || [...document.querySelectorAll('a[href], button')].find((el) => visible(el) && labelRe.test(labelOf(el)))
+      if (pref) { pref.scrollIntoView({ block: 'center' }); pref.click(); return { clicked: true, label: labelOf(pref) || `${want} edition`, href: pref.href || '', url: location.href } }
+      const picker = [...document.querySelectorAll('header button, header a, [role="banner"] button, [role="banner"] a')]
+        .find((el) => visible(el) && (/^(int|us|uk|au|eu|international|australia|europe)(\s+edition)?$/i.test(labelOf(el)) || /edition/i.test(el.getAttribute('aria-label') || '')))
+      if (picker) {
+        picker.click()
+        const choice = [...document.querySelectorAll('a[href], button, [role="menuitem"], [role="option"]')]
+          .find((el) => visible(el) && (prefRe.test(el.href || '') || labelRe.test(labelOf(el))))
+        if (choice) { choice.click(); return { clicked: true, label: labelOf(choice) || `${want} edition`, href: choice.href || '', url: location.href } }
+        return { clicked: false, pickerOpened: true, label: labelOf(picker), href: `${location.origin}/preference/edition/${code}`, url: location.href }
+      }
+      return { clicked: false, label: '', href: `${location.origin}/preference/edition/${code}`, url: location.href }
     }
     if (k === 'clickLink') {
       const wanted = String(a.label || '').trim().toLowerCase()
@@ -576,9 +673,31 @@ async function extract(page, kind, arg = {}) {
     }
     if (k === 'reportPage') {
       const metaDescription = document.querySelector('meta[name="description"], meta[property="og:description"]')?.content || ''
-      const standfirst = text(document.querySelector('[class*="standfirst" i], [data-testid*="standfirst" i], [class*="dek" i], article > p:first-of-type'))
+      const standfirst = (() => {
+        const direct = text(document.querySelector('[class*="standfirst" i], [data-testid*="standfirst" i], [data-gu-name*="standfirst" i], [class*="dek" i], [data-testid="standfirst"]'))
+        if (direct) return direct
+        // Guardian renders the standfirst as a plain block under the
+        // h1 with generated class names. Take the first short,
+        // non-byline/date/share block after the h1 in the article
+        // header — that is the visible deck.
+        const h1 = document.querySelector('h1')
+        const scope = h1?.closest('article, main, [role="main"]') || document
+        const h1Rect = h1?.getBoundingClientRect()
+        const cand = [...scope.querySelectorAll('p, h2, div')]
+          .map((el) => ({ el, t: text(el), r: el.getBoundingClientRect() }))
+          .filter(({ t, r }) => t.length >= 20 && t.length <= 240 && r.width > 0 && r.height > 0 &&
+            (!h1Rect || r.top >= h1Rect.bottom - 4) &&
+            !/^(?:by\s|share|sign up|subscribe|support|published|last modified)/i.test(t) &&
+            !/\b(?:GMT|BST)\b/.test(t) && t !== text(h1))
+          .sort((a, b) => a.r.top - b.r.top || a.t.length - b.t.length)[0]
+        if (cand) return cand.t
+        // Meta description only when it is visibly on the page.
+        const body = (document.body?.innerText || '').replace(/\s+/g, ' ')
+        const meta = metaDescription.replace(/\s+/g, ' ').trim()
+        return meta && body.includes(meta) ? meta : ''
+      })()
       const paragraphs = [...document.querySelectorAll('article p, main p, p')]
-        .map((el) => text(el)).filter((t) => t.length >= 60 && t.length <= 600)
+        .map((el) => text(el)).filter((t) => t.length >= 60 && t.length <= 600 && !/^(?:share|sign up|subscribe|support the guardian)\b/i.test(t))
       const visibleEl = (el) => { const r=el.getBoundingClientRect(); const st=getComputedStyle(el); return r.width>0 && r.height>0 && st.visibility!=='hidden' && st.display!=='none' }
       const inViewport = (el) => { const r=el.getBoundingClientRect(); return r.bottom>0 && r.top<window.innerHeight && r.right>0 && r.left<window.innerWidth }
       // Context flags so top-story/headline selection can stay in the
@@ -593,14 +712,68 @@ async function extract(page, kind, arg = {}) {
       }
       const headlineLinks = [...document.querySelectorAll('a[href]')]
         .filter((el)=>visibleEl(el) && !el.closest('header, nav, footer, [role="navigation"]'))
-        .map((el)=>({ text:text(el), href:el.href, inViewport:inViewport(el),
-          inMain:Boolean(el.closest('main, article, [role="main"]')), rail:railOf(el) }))
+        .map((el)=>{ const r=el.getBoundingClientRect(); const card=el.closest('li, article, section, [data-component], [data-testid]'); return { text:text(el), href:el.href, inViewport:inViewport(el),
+          inMain:Boolean(el.closest('main, article, [role="main"]')), rail:railOf(el),
+          top:r.top+window.scrollY, left:r.left+window.scrollX, width:r.width, height:r.height,
+          fontSize:parseFloat(getComputedStyle(el).fontSize)||0,
+          context:`${card?.getAttribute?.('data-component')||''} ${card?.getAttribute?.('data-testid')||''} ${card?.getAttribute?.('aria-label')||''} ${card?.className||''}`.slice(0,300) } })
         .filter((l)=>l.text.length>=25 && l.text.length<=220)
-      const dateEl = document.querySelector('time[datetime], [class*="date" i] time, [data-testid*="date" i]')
       const bodyText = document.body?.innerText || ''
-      const dateMatch = /\b(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday)?\s*\d{1,2}\s+(?:January|February|March|April|May|June|July|August|September|October|November|December)\s+\d{4}\b/.exec(bodyText.slice(0,6000))
-        || /\b(?:January|February|March|April|May|June|July|August|September|October|November|December)\s+\d{1,2},?\s+\d{4}\b/.exec(bodyText.slice(0,6000))
-      const bannerPresent = Boolean([...document.querySelectorAll('[role="dialog"], [aria-modal="true"], [class*="cookie" i], [id*="cookie" i], [class*="consent" i], [class*="popup" i], [class*="banner" i], [class*="fundrais" i], [id*="fundrais" i]')].some((el)=>{const r=el.getBoundingClientRect();const st=getComputedStyle(el);if(!(r.width>0&&r.height>0&&st.visibility!=='hidden'&&st.display!=='none'))return false;if(/ad-slot|banner-ad|top-banner-ad|dfp-ad/i.test(`${el.className} ${el.id}`))return false;if(el.closest('header,nav,[role="navigation"],[role="banner"]'))return false;const overlay=st.position==='fixed'||st.position==='sticky'||el.getAttribute('role')==='dialog'||el.getAttribute('aria-modal')==='true';const big=r.width>=window.innerWidth*0.5&&r.height>=40;const inView=r.bottom>0&&r.top<window.innerHeight;return overlay&&big&&inView}))
+      const articleDate = (() => {
+        // Article metadata/header only — never the first date anywhere
+        // in body text (related rails / section cards carry other
+        // dates; that leak reported 2026-12-15 for a Dec 18 story).
+        const iso = (v) => (String(v || '').match(/^\d{4}-\d{2}-\d{2}/) || [''])[0]
+        const meta = document.querySelector('meta[property="article:published_time"], meta[name="article:published_time"], meta[itemprop="datePublished"], meta[property="og:article:published_time"]')?.content
+        let published = iso(meta)
+        if (!published) {
+          for (const script of document.querySelectorAll('script[type="application/ld+json"]')) {
+            try {
+              const walk = (v) => {
+                if (!v || published) return
+                if (Array.isArray(v)) return v.forEach(walk)
+                if (typeof v === 'object') {
+                  if (v.datePublished) published = iso(v.datePublished)
+                  Object.values(v).forEach(walk)
+                }
+              }
+              walk(JSON.parse(script.textContent || 'null'))
+            } catch { /* ignore malformed JSON-LD */ }
+            if (published) break
+          }
+        }
+        const h1 = document.querySelector('h1')
+        const scope = h1?.closest('article, main, [role="main"]') || document
+        const times = [...scope.querySelectorAll('time[datetime]')]
+          .filter((el) => !el.closest('aside, footer, [class*="related" i], [class*="most-viewed" i], [class*="popular" i]'))
+        const headerTime = times.find((el) => {
+          const r = el.getBoundingClientRect(); const hr = h1?.getBoundingClientRect()
+          return !hr || (r.top >= hr.top - 80 && r.top <= hr.bottom + 600)
+        }) || times[0]
+        const headerIso = iso(headerTime?.getAttribute?.('datetime'))
+        const visibleDate = text(headerTime)
+        const dateRe = /\b(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday)?\s*\d{1,2}\s+(?:January|February|March|April|May|June|July|August|September|October|November|December)\s+\d{4}\b|\b(?:January|February|March|April|May|June|July|August|September|October|November|December)\s+\d{1,2},?\s+\d{4}\b/
+        const visibleMatch = dateRe.exec(visibleDate)?.[0] || ''
+        if (published) {
+          // Prefer the visible dateline only when it agrees with the
+          // article metadata date; otherwise metadata wins.
+          const months = { january:'01', february:'02', march:'03', april:'04', may:'05', june:'06', july:'07', august:'08', september:'09', october:'10', november:'11', december:'12' }
+          const vm = /(\d{1,2})\s+(January|February|March|April|May|June|July|August|September|October|November|December)\s+(\d{4})/i.exec(visibleMatch)
+            || /(January|February|March|April|May|June|July|August|September|October|November|December)\s+(\d{1,2}),?\s+(\d{4})/i.exec(visibleMatch)
+          const visibleIso = vm ? (vm[2] && months[vm[2].toLowerCase()]
+            ? `${vm[3]}-${months[vm[2].toLowerCase()]}-${vm[1].padStart(2,'0')}`
+            : `${vm[3]}-${months[vm[1].toLowerCase()]}-${vm[2].padStart(2,'0')}`) : ''
+          return visibleIso === published ? visibleMatch : published
+        }
+        if (headerIso) return visibleMatch || headerIso
+        // No metadata/header time: only text in the article header
+        // zone after the h1, never whole-body first date.
+        const scopeText = (scope.innerText || '').replace(/\s+/g, ' ')
+        const h1Text = text(h1)
+        const start = h1Text ? scopeText.indexOf(h1Text) : 0
+        return dateRe.exec(scopeText.slice(Math.max(0,start), Math.max(0,start) + 2500))?.[0] || ''
+      })()
+      const bannerPresent = Boolean([...document.querySelectorAll('[role="dialog"], [aria-modal="true"], [class*="cookie" i], [id*="cookie" i], [class*="consent" i], [class*="popup" i], [class*="banner" i], [class*="fundrais" i], [id*="fundrais" i], [class*="support" i][class*="banner" i], [data-testid*="banner" i], [data-testid*="fundrais" i], [data-testid*="support" i], [class*="epic" i], [id*="epic" i], [data-testid*="epic" i], [class*="appeal" i], [id*="appeal" i], [data-testid*="appeal" i]')].some((el)=>{const r=el.getBoundingClientRect();const st=getComputedStyle(el);if(!(r.width>0&&r.height>0&&st.visibility!=='hidden'&&st.display!=='none'))return false;if(/ad-slot|banner-ad|top-banner-ad|dfp-ad/i.test(`${el.className} ${el.id}`))return false;const appeal=/fundrais|support.*appeal|appeal/i.test(`${el.className} ${el.id}`)||/fundrais|year-end|support us|support the guardian|not for sale|maybe later|support our|reader[- ]funded|independent journalism/i.test((el.innerText||'').slice(0,500));if(el.closest('header,nav,[role="navigation"],[role="banner"]')&&!appeal)return false;const overlay=st.position==='fixed'||st.position==='sticky'||el.getAttribute('role')==='dialog'||el.getAttribute('aria-modal')==='true'||appeal;const big=r.width>=window.innerWidth*(appeal?0.35:0.5)&&r.height>=(appeal?36:80);const inView=r.bottom>0&&r.top<window.innerHeight;return overlay&&big&&inView}))
       return {
         title: document.title, url: location.href,
         h1: text(document.querySelector('h1')),
@@ -612,7 +785,38 @@ async function extract(page, kind, arg = {}) {
         links: links.map((l) => ({ text: l.text, href: l.href })),
         headlineLinks,
         visibleHeadlines: headlineLinks.filter((l)=>l.inViewport).map((l)=>l.text),
-        dateText: dateMatch?.[0] || ((dateEl?.getAttribute?.('datetime')||'').match(/^\d{4}-\d{2}-\d{2}/)?.[0] || ''),
+        dateText: articleDate,
+        publishedTime: (() => {
+          const meta = document.querySelector('meta[property="article:published_time"], meta[name="article:published_time"], meta[itemprop="datePublished"]')?.content || ''
+          const timeEl = document.querySelector('article time[datetime], main time[datetime], time[datetime]')
+          const iso = meta || timeEl?.getAttribute?.('datetime') || ''
+          const visible = text(timeEl)
+          const m = /\b\d{1,2}[.:]\d{2}\s*(?:GMT|BST|UTC|am|pm)?\b/i.exec(visible)
+          return m ? m[0] : (iso.includes('T') ? iso : '')
+        })(),
+        sectionName: (() => {
+          const meta = document.querySelector('meta[property="article:section"], meta[name="article:section"], meta[property="og:section"]')?.content
+          if (meta) return meta.trim()
+          const crumb = text(document.querySelector('[aria-label*="breadcrumb" i] a, nav[aria-label*="breadcrumb" i] a'))
+          if (crumb) return crumb
+          const parts = document.title.split('|').map((x)=>x.trim()).filter(Boolean)
+          return parts.length >= 3 ? parts[parts.length-2] : ''
+        })(),
+        byline: text(document.querySelector('[rel="author"], [class*="byline" i] a, [data-testid*="byline" i] a, [class*="byline" i], [data-testid*="byline" i], address a, address')).replace(/^by\s+/i, '').slice(0, 120),
+        edition: (() => {
+          // Current edition only: selected/aria-current control, or a
+          // standalone header line — never the picker menu listing
+          // every edition, never inferred from the pathname.
+          const controls = [...document.querySelectorAll('header a, header button, [role="banner"] a, [role="banner"] button, nav a, nav button')]
+          const current = controls.find((el) => el.getAttribute('aria-current') || el.getAttribute('aria-selected') === 'true' ||
+            /\b(current|selected|active)\b/i.test(el.className || ''))
+          const fromCurrent = current && /\b(international|int|uk|us|australia|europe)\b/i.exec(`${text(current)} ${current.getAttribute('aria-label')||''} ${current.getAttribute('title')||''}`)
+          if (fromCurrent) return fromCurrent[1].toLowerCase() === 'int' ? 'international' : fromCurrent[1].toLowerCase()
+          const lines = [...document.querySelectorAll('header *, [role="banner"] *')]
+            .map((el) => text(el)).filter((t) => t.length <= 40)
+          const exact = lines.find((t) => /^(international|int|uk|us|australia|europe)(\s+edition)?$/i.test(t))
+          const v = exact ? exact.replace(/\s+edition$/i, '').toLowerCase() : ''; return v === 'int' ? 'international' : v
+        })(),
         bannerPresent,
       }
     }
@@ -626,13 +830,13 @@ async function extract(page, kind, arg = {}) {
         const el = [...document.querySelectorAll('a[href], h1, h2, h3')]
           .find((node)=>text(node).toLowerCase().includes(wanted.slice(0,60)) || wanted.includes(text(node).toLowerCase().slice(0,60)))
         if (el) {
-          el.scrollIntoView({ block:'center' })
+          el.scrollIntoView({ block:'start' }); window.scrollBy(0,-90)
           const r = el.getBoundingClientRect()
-          headlineVisible = r.bottom>0 && r.top<window.innerHeight
+          headlineVisible = r.top>=-4 && r.top<window.innerHeight*0.65 && r.bottom>0
         }
       }
       const visibleEl2 = (el) => { const r=el.getBoundingClientRect(); const st=getComputedStyle(el); return r.width>0 && r.height>0 && st.visibility!=='hidden' && st.display!=='none' }
-      const bannerPresent = Boolean([...document.querySelectorAll('[role="dialog"], [aria-modal="true"], [class*="cookie" i], [id*="cookie" i], [class*="consent" i], [class*="popup" i], [class*="banner" i], [class*="fundrais" i], [id*="fundrais" i]')].some((el)=>{const r=el.getBoundingClientRect();const st=getComputedStyle(el);if(!(r.width>0&&r.height>0&&st.visibility!=='hidden'&&st.display!=='none'))return false;if(/ad-slot|banner-ad|top-banner-ad|dfp-ad/i.test(`${el.className} ${el.id}`))return false;if(el.closest('header,nav,[role="navigation"],[role="banner"]'))return false;const overlay=st.position==='fixed'||st.position==='sticky'||el.getAttribute('role')==='dialog'||el.getAttribute('aria-modal')==='true';const big=r.width>=window.innerWidth*0.5&&r.height>=40;const inView=r.bottom>0&&r.top<window.innerHeight;return overlay&&big&&inView}))
+      const bannerPresent = Boolean([...document.querySelectorAll('[role="dialog"], [aria-modal="true"], [class*="cookie" i], [id*="cookie" i], [class*="consent" i], [class*="popup" i], [class*="banner" i], [class*="fundrais" i], [id*="fundrais" i], [class*="support" i][class*="banner" i], [data-testid*="banner" i], [data-testid*="fundrais" i], [data-testid*="support" i], [class*="epic" i], [id*="epic" i], [data-testid*="epic" i], [class*="appeal" i], [id*="appeal" i], [data-testid*="appeal" i]')].some((el)=>{const r=el.getBoundingClientRect();const st=getComputedStyle(el);if(!(r.width>0&&r.height>0&&st.visibility!=='hidden'&&st.display!=='none'))return false;if(/ad-slot|banner-ad|top-banner-ad|dfp-ad/i.test(`${el.className} ${el.id}`))return false;const appeal=/fundrais|support.*appeal|appeal/i.test(`${el.className} ${el.id}`)||/fundrais|year-end|support us|support the guardian|not for sale|maybe later|support our|reader[- ]funded|independent journalism/i.test((el.innerText||'').slice(0,500));if(el.closest('header,nav,[role="navigation"],[role="banner"]')&&!appeal)return false;const overlay=st.position==='fixed'||st.position==='sticky'||el.getAttribute('role')==='dialog'||el.getAttribute('aria-modal')==='true'||appeal;const big=r.width>=window.innerWidth*(appeal?0.35:0.5)&&r.height>=(appeal?36:80);const inView=r.bottom>0&&r.top<window.innerHeight;return overlay&&big&&inView}))
       return { headlineVisible, bannerPresent, title:document.title, url:location.href, scrollY:window.scrollY }
     }
     if (k === 'docsSyntax') {
@@ -974,6 +1178,41 @@ const done = (answer, steps) => ({
 })
 
 const tokens = (v) => clean(v).toLowerCase().split(/[^a-z0-9]+/).filter((t)=>t.length>1)
+
+// Exact channel entity selection: "MrBeast" is the main channel, not
+// "MrBeast Gaming" (and vice versa when Gaming is requested). Exact
+// name/handle wins absolutely; qualified siblings are penalised for
+// every extra qualifier word, subscriber size only breaks exact ties.
+export function selectYouTubeChannel(channels, term) {
+  const wanted = norm(term)
+  const wantedWords = clean(term).toLowerCase().split(/[^a-z0-9]+/).filter(Boolean)
+  const subsValue = (value) => {
+    const m = /([\d.,]+)\s*([KMB])?/i.exec(String(value || ''))
+    if (!m) return 0
+    return Number(m[1].replace(/,/g, '')) * ({ K: 1e3, M: 1e6, B: 1e9 }[String(m[2] || '').toUpperCase()] || 1)
+  }
+  const score = (channel) => {
+    const name = clean(channel?.name)
+    const handle = clean(channel?.handle).replace(/^@/, '')
+    const hrefHandle = (() => { try { return decodeURIComponent(new URL(channel?.href).pathname.split('/').filter(Boolean)[0] || '').replace(/^@/, '') } catch { return '' } })()
+    const identities = [name, handle, hrefHandle].filter(Boolean)
+    let best = -Infinity
+    for (const identity of identities) {
+      const compact = norm(identity)
+      const words = identity.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean)
+      const extra = Math.max(0, words.length - wantedWords.length)
+      let value = overlapScore(term, identity) * 100 - extra * 35
+      if (compact === wanted) value = 1000
+      else if (compact.startsWith(wanted)) value = Math.max(value, 520 - extra * 60 - Math.max(0, compact.length - wanted.length))
+      else if (compact.includes(wanted)) value = Math.max(value, 320 - extra * 40)
+      best = Math.max(best, value)
+    }
+    return best + Math.min(20, Math.log10(subsValue(channel?.subscribers) + 1))
+  }
+  const ranked = [...(channels || [])].map((channel) => ({ channel, score: score(channel) }))
+    .sort((a, b) => b.score - a.score)
+  return ranked[0]?.score > 0 ? ranked[0].channel : null
+}
 function overlapScore(term, candidate) {
   const wanted=tokens(term); if(!wanted.length) return 0
   const hay=new Set(tokens(candidate))
@@ -1106,7 +1345,7 @@ async function waitExtract(session, kind, predicate, attempts=4, arg={}, delayMs
 function mdnCanonicalUrl(term) {
   const parts=term.split('.')
   if(parts.length<2) return /^[A-Z][A-Za-z0-9_$]*$/.test(term)
-    ? `https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/${encodeURIComponent(term)}/${encodeURIComponent(term)}` : null
+    ? `https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/${encodeURIComponent(term)}` : null
   const [root,...rest]=parts
   const leaf=rest[rest.length-1]
   const owner=rest.includes('prototype') ? root : (rest.length>1 ? rest[rest.length-2] : root)
@@ -1139,17 +1378,18 @@ export function priceQueryApplied(result, term) {
     const hay = new Set(productTokens(value))
     return wanted.every((t) => hay.has(t) || [...hay].some((h) => h.startsWith(t) || t.startsWith(h)))
   }
-  try {
-    const url = new URL(result.url || '')
-    for (const key of ['query', 'q', 'k', '_nkw', 'SearchText', 'search_key', 'search_query', 'search']) {
-      const value = url.searchParams.get(key)
-      if (value && matches(value)) return true
-    }
-  } catch { /* no URL evidence */ }
-  if (result.searchValue && matches(result.searchValue)) return true
-  if (result.heading && matches(result.heading)) return true
-  if (result.title && /results?|search/i.test(result.title) && matches(result.title)) return true
-  return false
+  const cards = result.cards || []
+  const relevant = cards.filter((c) => matches(c.title || '')).length
+  // Rendered relevance is the proof. Konga kept ?query= and the typed
+  // search value while rendering 42,093 generic results (chat
+  // 82bfc811): URL/search-box/heading alone must never count when
+  // the rendered cards are generic. A lone lookalike naming the
+  // model also does not prove a genuine search applied.
+  if (cards.length >= 4) return relevant >= 2 && relevant / cards.length >= 0.2
+  if (relevant >= 1) return true
+  if (cards.length) return false
+  return Boolean((result.heading && matches(result.heading)) ||
+    (result.title && /results?|search/i.test(result.title) && matches(result.title)))
 }
 
 function alternateSearchUrls(plan) {
@@ -1168,7 +1408,7 @@ function alternateSearchUrls(plan) {
   })
   const base = {
     jumia:[`https://www.jumia.com.ng/?q=${q}`,`https://www.jumia.com.ng/catalog/?q=${q}&sort=price_low_to_high`,`https://jumia.com.ng/catalog/?q=${q}`],
-    konga:[`https://konga.com/search?query=${q}`,`https://www.konga.com/search?query=${q}&sort=price_low_to_high`,`https://www.konga.com/catalogsearch/result/?q=${q}`],
+    konga:[`https://www.konga.com/search?search=${q}`,`https://konga.com/search?query=${q}`,`https://www.konga.com/search?query=${q}&sort=price_low_to_high`,`https://www.konga.com/catalogsearch/result/?q=${q}`],
     amazon:[`https://www.amazon.com/s?k=${q}&ref=nb_sb_noss`],
     ebay:[`https://www.ebay.com/sch/i.html?_nkw=${q}&_sop=12`,`https://www.ebay.co.uk/sch/i.html?_nkw=${q}`],
     aliexpress:[`https://www.aliexpress.com/wholesale?SearchText=${q}&SortType=price_asc`],
@@ -1442,10 +1682,11 @@ export function renderPriceReport(goal, topic, card, result = {}) {
 }
 
 const NON_STORY_TEXT = /^(?:read more|continue reading|more on this story|related(?: stories| articles)?|most viewed|most popular|popular|trending|opinion|live updates?|all stories|latest news|sign up|subscribe)\b/i
-const NON_STORY_PATH = /\/(?:live|opinion|commentisfree|most-viewed|most-popular|related|more-on|all|latest|series|profile|video|videos|gallery|audio|podcasts?|newsletters?)(?:\/|$)/i
-export function isNonStoryLink(textValue, href) {
+const NON_STORY_PATH = /\/(?:live|opinion|analysis|commentisfree|most-viewed|most-popular|related|more-on|all|latest|series|profile|video|videos|gallery|audio|podcasts?|newsletters?)(?:\/|$)/i
+export function isNonStoryLink(textValue, href, context = '') {
   const text = clean(textValue)
   if (NON_STORY_TEXT.test(text)) return true
+  if (/\b(?:opinion|analysis|commentisfree|most viewed|most popular|related stories|more on this story)\b/i.test(clean(context))) return true
   try {
     const url = new URL(href)
     if (NON_STORY_PATH.test(url.pathname)) return true
@@ -1453,23 +1694,40 @@ export function isNonStoryLink(textValue, href) {
   return false
 }
 
+function storyCandidateOrder(a, b) {
+  const rank = (x) => x.item?.rail ? 2 : x.item?.inMain ? 0 : 1
+  if (rank(a) !== rank(b)) return rank(a) - rank(b)
+  const top = (x) => Number.isFinite(x.item?.top) ? x.item.top : null
+  const left = (x) => Number.isFinite(x.item?.left) ? x.item.left : 0
+  const font = (x) => Number(x.item?.fontSize) || 0
+  const area = (x) => (Number(x.item?.width) || 0) * (Number(x.item?.height) || 0)
+  if (top(a) !== null && top(b) !== null) {
+    // First main lead = visually highest card; same visual row ->
+    // leftmost, then largest headline type/card. DOM order is only
+    // the final tie-break, never a licence to pick a later lead.
+    const rowA = Math.round(top(a) / 48); const rowB = Math.round(top(b) / 48)
+    if (rowA !== rowB) return rowA - rowB
+    if (Math.abs(left(a) - left(b)) > 24) return left(a) - left(b)
+    if (font(a) !== font(b)) return font(b) - font(a)
+    if (area(a) !== area(b)) return area(b) - area(a)
+  }
+  return a.index - b.index
+}
 export function headlineLinksFromObservation(observation, count = 5) {
   const seen = new Set()
   const out = []
   const candidates = [...(observation?.headlineLinks || []),
     ...(observation?.links || []).map((l) => ({ text: l.text || l.title, href: l.href }))]
-    // Section main content first, rails last; DOM order preserved
-    // inside each group so the first headline is the top story.
-    .map((item, index) => ({ item, index, rank: item?.rail ? 2 : item?.inMain ? 0 : 1 }))
-    .sort((a, b) => a.rank - b.rank || a.index - b.index)
+    .map((item, index) => ({ item, index }))
+    .sort(storyCandidateOrder)
     .map(({ item }) => item)
   for (const item of candidates) {
     const text = clean(item?.text)
     const href = clean(item?.href)
     if (text.length < 25 || text.length > 220 || !href) continue
     if (item?.rail) continue
-    if (isNonStoryLink(text, href)) continue
-    if (/^(home|world|news|sport|business|sign in|menu|search|cookie|privacy|back to home)\b/i.test(text)) continue
+    if (isNonStoryLink(text, href, item?.context)) continue
+    if (/^(?:home|world|news|sport|business|sign in|menu|search|cookie|privacy|back to home)(?:\s+(?:section|news|home|page))?$/i.test(text)) continue
     if (/^all\b.*\bstories$/i.test(text)) continue
     let url
     try { url = new URL(href) } catch { continue }
@@ -1477,7 +1735,7 @@ export function headlineLinksFromObservation(observation, count = 5) {
     const key = norm(text)
     if (seen.has(key) || seen.has(norm(href))) continue
     seen.add(key); seen.add(norm(href))
-    out.push({ text, href })
+    out.push({ text, href, inMain: item?.inMain, rail: item?.rail, top: item?.top, left: item?.left, width: item?.width, height: item?.height, fontSize: item?.fontSize, context: item?.context })
     if (out.length >= count) break
   }
   return out
@@ -1535,7 +1793,7 @@ function headlineCandidates(observation) {
     .filter((t) => {
       if (t.length < 25 || t.length > 220) return false
       if (NON_STORY_TEXT.test(t)) return false
-      if (/^(home|world|news|sport|business|sign in|menu|search|cookie|privacy)\b/i.test(t)) return false
+      if (/^(?:home|world|news|sport|business|sign in|menu|search|cookie|privacy)(?:\s+(?:section|news|home|page))?$/i.test(t)) return false
       const key = norm(t)
       if (seen.has(key)) return false
       seen.add(key)
@@ -1548,9 +1806,9 @@ function headlineCandidates(observation) {
 // home" both carry long aria text and hijacked the story click).
 export function pickStoryLinks(links, beforeUrl) {
   const all = (links || [])
-    .map((link, index) => ({ link, index, rank: link?.rail ? 2 : link?.inMain ? 0 : 1 }))
+    .map((link, index) => ({ item: link, link, index }))
     .filter(({ link }) => storyLinkOk(link, beforeUrl))
-    .sort((a, b) => a.rank - b.rank || a.index - b.index)
+    .sort(storyCandidateOrder)
     .map(({ link }) => link)
   const seen = new Set()
   return all.filter((l) => { const k = norm(l.href); if (seen.has(k)) return false; seen.add(k); return true })
@@ -1564,8 +1822,8 @@ function storyLinkOk(link, beforeUrl) {
     if (link?.rail) return false
     // Never follow Read more / related / most-viewed / live-update /
     // opinion rails away from the section's top story.
-    if (isNonStoryLink(text, link.href)) return false
-    if (/^(home|world|news|sport|business|sign in|menu|search|cookie|privacy)\b/i.test(text)) return false
+    if (isNonStoryLink(text, link.href, link.context)) return false
+    if (/^(?:home|world|news|sport|business|sign in|menu|search|cookie|privacy)(?:\s+(?:section|news|home|page))?$/i.test(text)) return false
     if (/back to home|broadcasting corporation|\blogo\b|homepage/i.test(text)) return false
     if (/^all\b.*\bstories$/i.test(text) || /\bsection$/i.test(text)) return false
     let url
@@ -1597,7 +1855,13 @@ export function ownStorySummary({ h1 = '', storyText = '', paragraphs = [], meta
         .replace(/^(?:[A-Z][A-Za-z .'-]{1,30}\s+[-–—]\s+)/, '')
         .replace(/\[[0-9]+\]/g, '').trim()
       if (sentence.length < 60 || sentence.length > 280) continue
+      if (!/^[A-Z“"]/.test(sentence)) continue
+      if (/\b(?:and|or|but|to|of|the|a|an|in|on|for|with|that|which|who|as|at|by|from)[.!?]?$/i.test(sentence)) continue
+      if ((sentence.match(/["“”]/g) || []).length % 2 === 1) continue
+      if ((sentence.match(/\(/g) || []).length !== (sentence.match(/\)/g) || []).length) continue
+      if (/^(?:share|sign up|subscribe|support|photograph|image|getty|reuters|ap photo)\b/i.test(sentence)) continue
       if (banned.has(norm(sentence))) continue
+      if ([...banned].some((b) => b && (norm(sentence).includes(b) || b.includes(norm(sentence))))) continue
       if (norm(sentence) === norm(headline)) continue
       const overlap = tokens(sentence).filter((t) => headlineTokens.has(t)).length
       sentences.push({ sentence, score: overlap * 2 + (/\d/.test(sentence) ? 1 : 0) })
@@ -1612,7 +1876,7 @@ export function ownStorySummary({ h1 = '', storyText = '', paragraphs = [], meta
   }
   if (headline) {
     const focus = headline.replace(/[.!?]+$/, '')
-    return `In short, the story focuses on ${focus[0].toLowerCase() + focus.slice(1)}.`
+    return `In short, the story focuses on this: ${focus}.`
   }
   return ''
 }
@@ -1653,12 +1917,46 @@ async function runNavigationStep({ plan, session, onProgress, signal = null, con
   let sectionObservation = null
   let bannerLabel = ''
   let bannerSeen = false
+  let lockedStoryLink = null
   for (let pass = 0; pass < 3 && state.some((a) => !a.done); pass += 1) {
     for (const action of state) {
       await waitWhileTakeover({ page: session.page, control, signal, onProgress })
       throwIfStopped(signal, control)
       if (action.done) continue
-      if (action.kind === 'banner') {
+      if (action.kind === 'edition') {
+        await progress(`Selecting the ${action.edition} edition`)
+        let page = await extract(session.page, 'reportPage').catch(() => ({}))
+        if (clean(page.edition).toLowerCase() !== action.edition) {
+          // Direct preference navigation FIRST. The edition picker
+          // button is labelled with the CURRENT edition ("UK"/"US"),
+          // so clicking it to reach International recorded a bogus
+          // click "UK" in the action list and could be read as
+          // selecting the wrong edition. The preference endpoint is
+          // the host-owned road; picker clicks are fallback only and
+          // only an exact requested-edition choice is ever recorded.
+          const codes = { international: 'int', uk: 'uk', us: 'us', australia: 'au', europe: 'eu' }
+          let prefUrl = ''
+          try { prefUrl = `${new URL(page.url || plan.url).origin}/preference/edition/${codes[action.edition] || action.edition}` } catch { /* no origin */ }
+          if (prefUrl && session.navigate) {
+            await nav(prefUrl).catch((error) => { if (isCancellationError(error, signal) || control?.stopped) throw error })
+            await wait(900)
+            if (plan.url) { await nav(plan.url).catch((error) => { if (isCancellationError(error, signal) || control?.stopped) throw error }); await wait(900) }
+            page = await extract(session.page, 'reportPage').catch(() => page)
+          }
+          if (clean(page.edition).toLowerCase() !== action.edition) {
+            const sel = await extract(session.page, 'selectEdition', { edition: action.edition }).catch(() => ({}))
+            await wait(1200)
+            page = await extract(session.page, 'reportPage').catch(() => page)
+            if (sel.clicked) {
+              history.push({ action: 'click', label: `${action.edition} edition`, verified: clean(page.edition).toLowerCase() === action.edition })
+            }
+          } else {
+            history.push({ action: 'select', label: `${action.edition} edition`, verified: true })
+          }
+        }
+        action.done = clean(page.edition).toLowerCase() === action.edition
+        action.evidence = action.done ? `verified ${action.edition} edition in the page header` : `requested ${action.edition} edition but the page header still showed ${clean(page.edition) || 'no verified edition'}`
+      } else if (action.kind === 'banner') {
         await progress(pass ? 'Checking again for a banner or popup' : 'Checking for a banner or popup')
         const result = await extract(session.page, 'dismissBanner').catch(() => ({}))
         bannerSeen = bannerSeen || result.bannerPresent === true || result.clicked === true
@@ -1715,26 +2013,37 @@ async function runNavigationStep({ plan, session, onProgress, signal = null, con
         const clicked = await extract(session.page, 'clickLink', { label: action.label }).catch(() => ({}))
         await wait(1400)
         let page = await extract(session.page, 'reportPage').catch(() => ({}))
+        // Exact section href the page itself offers, even when the
+        // nav link is hidden behind a menu/banner and cannot be
+        // clicked visibly (Guardian World live failure: story was
+        // then picked from the international home page instead).
+        const sectionSlug = clean(action.label).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')
+        const offeredHref = clicked.href || (before.links || []).find((link) => {
+          if (norm(link.text) === norm(action.label)) return true
+          try { return new URL(link.href, before.url).pathname.replace(/\/+$/, '').toLowerCase() === `/${sectionSlug}` } catch { return false }
+        })?.href || ''
         const reached = (p) => {
-          const label = norm(action.label)
-          return Boolean(p?.url) && (
-            norm(decodeURIComponent(p.url)).includes(label) ||
-            norm(p.title).includes(label) ||
-            (clicked.href && norm(p.url) === norm(clicked.href)))
+          if (!p?.url) return false
+          if (offeredHref && norm(p.url) === norm(offeredHref)) return true
+          try {
+            const segments = new URL(p.url).pathname.toLowerCase().split('/').filter(Boolean)
+            if (segments[0] === sectionSlug && segments.length === 1) return true
+          } catch { /* fall through to title */ }
+          return norm(p.title).startsWith(norm(action.label))
         }
-        if (!reached(page) && clicked.href && session.navigate &&
-            norm(clicked.href) !== norm(before.url)) {
+        if (!reached(page) && offeredHref && session.navigate &&
+            norm(offeredHref) !== norm(before.url)) {
           // Click did not move the page: follow the exact href the
           // page itself offered for that label — never a guessed URL.
-          await progress(`Opening the ${action.label} link directly`)
-          await nav(clicked.href).catch((error) => { if (isCancellationError(error, signal) || control?.stopped) throw error })
+          await progress(`Opening the ${action.label} section directly`)
+          await nav(offeredHref).catch((error) => { if (isCancellationError(error, signal) || control?.stopped) throw error })
           await wait(900)
           page = await extract(session.page, 'reportPage').catch(() => page)
         }
-        if (clicked.clicked && reached(page)) {
+        if (reached(page)) {
           action.done = true
           action.evidence = `reached "${page.title}" (${page.url})`
-          history.push({ action: 'click', label: action.label, verified: true })
+          history.push({ action: clicked.clicked ? 'click' : 'open', label: `${action.label} section`, verified: true })
           capturedHeadlines = headlineCandidates(page)
           capturedHeadlineLinks = headlineLinksFromObservation(page, 10)
           sectionObservation = page
@@ -1744,12 +2053,22 @@ async function runNavigationStep({ plan, session, onProgress, signal = null, con
             : `no visible ${action.label} link could be found to click`
         }
       } else if (action.kind === 'story') {
+        // Top story means top of the requested section only. Never
+        // pick a story from the home/edition page while the section
+        // action is still unverified (live: US-news story crowned
+        // as the World top story).
+        const sectionAction = state.find((a) => a.kind === 'click')
+        if (sectionAction && !sectionAction.done && !sectionObservation?.url) {
+          action.evidence = `waiting for the ${sectionAction.label} section to be reached before choosing its top story`
+          continue
+        }
         await progress('Opening a top story')
         const before = await extract(session.page, 'reportPage').catch(() => ({}))
         if (!capturedHeadlines.length) capturedHeadlines = headlineCandidates(before)
         if (!capturedHeadlineLinks.length) capturedHeadlineLinks = headlineLinksFromObservation(before, 10)
         sectionObservation = sectionObservation || before
-        const candidates = pickStoryLinks([...(before.headlineLinks || []), ...capturedHeadlineLinks, ...(before.links || [])], before.url).slice(0, 3)
+        const candidates = lockedStoryLink ? [lockedStoryLink] : pickStoryLinks([...(before.headlineLinks || []), ...capturedHeadlineLinks, ...(before.links || [])], before.url).slice(0, 1)
+        if (candidates[0]) lockedStoryLink = candidates[0]
         if (!candidates.length) {
           action.evidence = 'no top story link could be verified on the section page'
         }
@@ -1861,24 +2180,39 @@ async function runNavigationStep({ plan, session, onProgress, signal = null, con
     return dismissed
   }
   {
-    if (await dismissFinalBanners()) {
-      observation = await extract(session.page, 'reportPage').catch(() => observation)
-    }
     const firstHeadline = clean(storyObservation?.h1 || storyObservation?.storyText || '') ||
       claimedHeadlines[0]?.text || capturedHeadlines[0] || ''
-    if (firstHeadline) {
-      screenshotBinding = await extract(session.page, 'bindScreenshot', { headline: firstHeadline }).catch(() => null)
-      await wait(400)
+    // Fundraiser/support banners often surface late or on the
+    // binding scroll, after an earlier "no banner" read. Settle,
+    // collapse, bind, then settle and collapse AGAIN immediately
+    // before the caller screenshots — the retained frame must not
+    // show a banner the answer claims is gone.
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      await dismissFinalBanners()
+      if (firstHeadline) {
+        screenshotBinding = await extract(session.page, 'bindScreenshot', { headline: firstHeadline }).catch(() => screenshotBinding)
+      }
+      await wait(900)
       observation = await extract(session.page, 'reportPage').catch(() => observation)
-      // Binding scroll can surface a fundraiser/support banner:
-      // dismiss again and re-verify both banner and headline.
-      if (observation.bannerPresent === true || screenshotBinding?.bannerPresent === true) {
-        if (await dismissFinalBanners()) {
-          observation = await extract(session.page, 'reportPage').catch(() => observation)
-          screenshotBinding = await extract(session.page, 'bindScreenshot', { headline: firstHeadline }).catch(() => screenshotBinding)
-          await wait(300)
-          observation = await extract(session.page, 'reportPage').catch(() => observation)
-        }
+      const lateBanner = observation.bannerPresent === true || screenshotBinding?.bannerPresent === true
+      if (!lateBanner && attempt >= 1) break
+      if (!lateBanner) continue
+      if (!(await dismissFinalBanners())) break
+      observation = await extract(session.page, 'reportPage').catch(() => observation)
+      if (firstHeadline) {
+        screenshotBinding = await extract(session.page, 'bindScreenshot', { headline: firstHeadline }).catch(() => screenshotBinding)
+        await wait(300)
+        observation = await extract(session.page, 'reportPage').catch(() => observation)
+      }
+      if (observation.bannerPresent !== true && screenshotBinding?.bannerPresent !== true) break
+    }
+    // Last collapse attempt right before return/screenshot, even
+    // if the previous read said clear.
+    if (await dismissFinalBanners()) {
+      observation = await extract(session.page, 'reportPage').catch(() => observation)
+      if (firstHeadline) {
+        screenshotBinding = await extract(session.page, 'bindScreenshot', { headline: firstHeadline }).catch(() => screenshotBinding)
+        observation = await extract(session.page, 'reportPage').catch(() => observation)
       }
     }
   }
@@ -1891,12 +2225,19 @@ async function runNavigationStep({ plan, session, onProgress, signal = null, con
   const usable = !wall && !bannerStillPresent && finalIdentityOk && clean(observation.text).length > 200 &&
     ((observation.headings || []).length > 0 || (observation.links || []).length > 3)
   const sectionLabel = state.find((a) => a.kind === 'click')?.label || ''
+  // Never claim a front-page heading as the section top story: the
+  // fallback headline is only allowed when the section was actually
+  // reached (report-only form) or no section/story action was asked.
+  const sectionReached = !state.some((a) => a.kind === 'click') ||
+    state.some((a) => a.kind === 'click' && a.done)
   const story = clean(storyObservation?.h1 || storyObservation?.storyText || '') ||
-    [...(observation.headings || []), ...(observation.links || []).map((l) => l.text)]
+    (sectionReached && !state.some((a) => a.kind === 'story' && !a.done)
+      ? [...(observation.headings || []), ...(observation.links || []).map((l) => l.text)]
     .map(clean).filter((t) => t.length >= 25 && t.length <= 220 &&
       !NON_STORY_TEXT.test(t) &&
       norm(t) !== norm(sectionLabel) &&
-      !/^(home|world|news|sport|business|sign in|menu|search|cookie|privacy)\b/i.test(t))[0] || ''
+      !/^(?:home|world|news|sport|business|sign in|menu|search|cookie|privacy)(?:\s+(?:section|news|home|page))?$/i.test(t))[0]
+      : '') || ''
   const storyUrl = clean(storyObservation?.url || '')
   const storySummary = storyObservation
     ? ownStorySummary({
@@ -1913,6 +2254,12 @@ async function runNavigationStep({ plan, session, onProgress, signal = null, con
     (key === 'banner' && /banner|popup|consent/i.test(f.label || '')))
   const lines = []
   const missing = []
+  const edition = clean(observation.edition || sectionObservation?.edition || '')
+  if (wants('edition') || /\bedition\b/i.test(plan.goal)) {
+    lines.push(edition ? `Edition shown: ${edition}` : 'Edition shown: not verified from the page header.')
+    if (!edition) missing.push('edition shown')
+    else if (plan.requestedEdition && edition.toLowerCase() !== plan.requestedEdition) missing.push(`${plan.requestedEdition} edition (page showed ${edition})`)
+  }
   if (wants('banner') || state.some((a) => a.kind === 'banner')) {
     const bannerAction = state.find((a) => a.kind === 'banner')
     // One consistent final observation: an earlier dismissal never
@@ -1952,10 +2299,30 @@ async function runNavigationStep({ plan, session, onProgress, signal = null, con
       missing.push('final article URL')
     }
   }
+  if (wants('standfirst')) {
+    const standfirst = clean(observation.standfirst || storyObservation?.standfirst || '')
+    lines.push(standfirst ? `Standfirst: ${standfirst}` : 'Standfirst: not shown / not verified from the final page evidence.')
+    if (!standfirst) missing.push('standfirst')
+  }
+  if (wants('byline')) {
+    const byline = clean(observation.byline || storyObservation?.byline || '')
+    lines.push(byline ? `Byline: ${byline}` : 'Byline: not shown / not verified from the final page evidence.')
+    if (!byline) missing.push('byline')
+  }
   if (wants('date')) {
-    const dateText = clean(sectionObservation?.dateText || observation.dateText || '')
+    const dateText = clean(observation.dateText || storyObservation?.dateText || (storyObservation ? '' : sectionObservation?.dateText) || '')
     lines.push(dateText ? `Date shown: ${dateText}` : 'Date shown: no explicit calendar date was verified on the page.')
     if (!dateText && !/\bif any\b/i.test(plan.goal)) missing.push('date shown')
+  }
+  if (wants('publication_time') || /publication time|published time|time published/i.test(plan.goal)) {
+    const t = clean(observation.publishedTime || storyObservation?.publishedTime || '')
+    lines.push(t ? `Publication time: ${t}` : 'Publication time: not shown / not verified from the final page evidence.')
+    if (!t) missing.push('publication time')
+  }
+  if (wants('article_section') || /article section|section\/category|category/i.test(plan.goal)) {
+    const sec = clean(observation.sectionName || storyObservation?.sectionName || '')
+    lines.push(sec ? `Article section: ${sec}` : 'Article section: not shown / not verified from the final page evidence.')
+    if (!sec) missing.push('article section')
   }
   if (wants('headlines')) {
     const wantUrls = /\burls?\b/i.test(plan.goal)
@@ -1975,6 +2342,7 @@ async function runNavigationStep({ plan, session, onProgress, signal = null, con
   }
   if (wants('story') || storyObservation) {
     lines.push(story ? `Top story: ${story}` : 'Top story: no story headline could be verified on the final page.')
+    if (wants('headline') && story) lines.push(`Headline: ${story}`)
     if (!story) missing.push('top story')
     if (storyUrl) lines.push(`Story URL: ${storyUrl}`)
     else if (state.some((a) => a.kind === 'story')) missing.push('story URL')
@@ -2000,12 +2368,24 @@ async function runNavigationStep({ plan, session, onProgress, signal = null, con
     summary: storySummary,
     summarySource: storySummary ? 'own' : '',
     structuredFields: {
-      ...(story ? { story } : {}),
-      ...(storyUrl ? { story_url: storyUrl } : {}),
+      ...(story ? { story, headline: story } : {}),
+      ...(storyUrl ? { story_url: storyUrl, url: storyUrl, final_url: clean(observation.url || storyUrl) } : {}),
+      ...(storyObservation ? {
+        story_opened: `opened "${story}" at ${storyUrl}`,
+        action: verifiedActions.join('; '),
+      } : {}),
+      ...(sectionLabel ? { section: `${sectionLabel} section${sectionObservation?.url ? ` (${sectionObservation.url})` : ''}` } : {}),
       ...(storySummary ? { summary: storySummary } : {}),
       ...(claimedHeadlines.length ? {
         headlines: claimedHeadlines.map((h, i) => `${i + 1}. ${h.text}${h.href ? ` — ${h.href}` : ''}`).join('\n'),
       } : {}),
+      ...(edition ? { edition } : {}),
+      ...(story ? { headline: story } : {}),
+      ...(clean(observation.standfirst || storyObservation?.standfirst) ? { standfirst: clean(observation.standfirst || storyObservation?.standfirst) } : {}),
+      ...(clean(observation.byline || storyObservation?.byline) ? { byline: clean(observation.byline || storyObservation?.byline) } : {}),
+      ...(clean(observation.dateText || storyObservation?.dateText || (storyObservation ? '' : sectionObservation?.dateText)) ? { date: clean(observation.dateText || storyObservation?.dateText || (storyObservation ? '' : sectionObservation?.dateText)) } : {}),
+      ...(clean(observation.publishedTime || storyObservation?.publishedTime) ? { publication_time: clean(observation.publishedTime || storyObservation?.publishedTime) } : {}),
+      ...(clean(observation.sectionName || storyObservation?.sectionName) ? { article_section: clean(observation.sectionName || storyObservation?.sectionName) } : {}),
       usability: usable ? 'yes — no usability issues verified on the final article; no banner blocked the final screenshot' : '',
       banner: bannerStillPresent ? '' : bannerLabel
         ? `appeared and Biz dismissed it by clicking "${bannerLabel}"; no banner blocked the final page`
@@ -2013,7 +2393,7 @@ async function runNavigationStep({ plan, session, onProgress, signal = null, con
       final_page: `${clean(observation.title)} (${clean(observation.url)})`,
     },
     headlineLinks: capturedHeadlineLinks,
-    dateText: sectionObservation?.dateText || observation.dateText || '',
+    dateText: observation.dateText || storyObservation?.dateText || (storyObservation ? '' : sectionObservation?.dateText) || '',
     screenshotBinding,
     ...(capturedHeadlines.length ? {
       headings: [...new Set([...capturedHeadlines, ...(observation.headings || [])])],
@@ -2167,8 +2547,7 @@ async function runDeterministicStepInner({ step, session, onProgress = async () 
         await abortableDelay(1200, signal, control)
         found = normalizeYouTubeObservation(await extract(session.page, 'youtube').catch(() => found))
       }
-      const scoreChannel=(c)=>Math.max(overlapScore(plan.term,`${c.name} ${c.handle} ${c.href}`), norm(c.name)===norm(plan.term)?1:0, norm(c.handle)===norm(plan.term)?1:0)
-      const channel=[...found.channels].sort((a,b)=>scoreChannel(b)-scoreChannel(a))[0]
+      const channel=selectYouTubeChannel(found.channels, plan.term)
       const fieldKeys = new Set((plan.fields || []).map((f) => f.key))
       const wantsChannel = plan.actions?.includes('open_channel') || fieldKeys.has('subscriber_count') ||
         /\b(?:open (?:the )?channel|subscriber|most viewed|popular|latest videos?)\b/i.test(plan.goal)
@@ -2179,7 +2558,7 @@ async function runDeterministicStepInner({ step, session, onProgress = async () 
         if (!verifyYouTubeEvidence(answer, found)) return partial(`YouTube result titles could not be verified against the visible video cards, so none are claimed.`, steps)
         return { ...done(answer, steps), elapsedMs: Date.now()-started }
       }
-      if (!channel || scoreChannel(channel)<=0) return partial(`YouTube search for ${plan.term} showed no matching structured channel card to open; no subscriber or most-viewed claim is made.`, steps)
+      if (!channel) return partial(`YouTube search for ${plan.term} showed no matching structured channel card to open; no subscriber or most-viewed claim is made.`, steps)
       await go(channel.href, `Opening the ${channel.name || plan.term} channel`)
       let channelObs = normalizeYouTubeObservation(await extract(session.page, 'youtube').catch(() => ({})))
       for (let attempt=0; attempt<4 && !channelObs.header?.subscribers && !channelObs.videos.length; attempt+=1) {
@@ -2319,7 +2698,15 @@ async function runDeterministicStepInner({ step, session, onProgress = async () 
       const hasDoc=(r)=>(r.links||[]).some(l=>/developer\.mozilla\.org\/[^?#]*\/docs\//.test(l.href))
       const scoreDoc=(l)=>{
         const label=norm(l.text), href=norm(decodeURIComponent(l.href)), wanted=norm(plan.term)
-        const hrefTail=href.split('/').filter(Boolean).pop()||''; return (label===wanted?100:0)+(hrefTail===wanted?90:0)+((wanted.length>3&&label.includes(wanted))?60:0)+((wanted.length>3&&href.includes(wanted))?40:0)+overlapScore(plan.term,`${l.text} ${l.href}`)*20
+        let path=''; try { path=decodeURIComponent(new URL(l.href).pathname) } catch {}
+        const parts=path.split('/').filter(Boolean); const hrefTail=norm(parts[parts.length-1]||''); const owner=norm(parts[parts.length-2]||'')
+        const singleGlobal=/^[A-Z][A-Za-z0-9_$]*$/.test(plan.term)
+        // Map object is /Global_Objects/Map, never Array.prototype.map
+        // (/Global_Objects/Array/map); exact owner+leaf identity wins.
+        const identity = singleGlobal
+          ? (hrefTail===wanted && owner==='globalobjects' ? 240 : hrefTail===wanted ? -160 : 0)
+          : (hrefTail===norm(plan.term.split('.').pop()) && owner===norm(plan.term.split('.')[0]) ? 160 : 0)
+        return identity+(label===wanted?100:0)+(hrefTail===wanted?90:0)+((wanted.length>3&&label.includes(wanted))?60:0)+((wanted.length>3&&href.includes(wanted))?40:0)+overlapScore(plan.term,`${l.text} ${l.href}`)*20
       }
       const pickDoc=(found)=>{
         const docs=(found.links||[]).filter(l=>/^https:\/\/developer\.mozilla\.org\/[^?#]*\/docs\//.test(l.href))
@@ -2391,7 +2778,7 @@ async function runDeterministicStepInner({ step, session, onProgress = async () 
         }
         await extract(session.page,'scroll',{direction:'up'}).catch(()=>{})
       }
-      const exactPage=norm(`${result.h1||''} ${result.title||''}`).includes(norm(plan.term)) || norm(decodeURIComponent(result.url||target)).includes(norm(plan.term.split('.').slice(-2).join('')))
+      const exactPage=norm(result.h1||'')===norm(plan.term) || norm(`${result.h1||''} ${result.title||''}`).includes(norm(plan.term)) && !/^[A-Z][A-Za-z0-9_$]*$/.test(plan.term) || norm(decodeURIComponent(result.url||target)).endsWith(norm(plan.term))
       if(!result.syntax || !exactPage) {
         return partial(`Opened ${target} (title: ${result.title||'unknown'}), but the exact Syntax section for ${plan.term} could not be verified on the page (${roads.join('; ')}), so no syntax is claimed and no link list is substituted.`,steps)
       }

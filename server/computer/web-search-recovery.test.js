@@ -60,3 +60,12 @@ test('brand near-spellings stay relevant for single-term search', () => {
   ]
   assert.deepEqual(filterWebSearchResults(results, 'alphatekx', 10).map((r) => r.title), [results[0].title, results[1].title])
 })
+
+test('quoted exact term inclusion excludes near-spellings', () => {
+  const results = [
+    { title: 'AlphaTek Automation', href: 'https://example.com/a' },
+    { title: 'Alphatekx AI', href: 'https://example.com/b' },
+    { title: 'Biz', href: 'https://alphatekx-ai.pages.dev/' },
+  ]
+  assert.deepEqual(filterWebSearchResults(results, '"alphatekx"', 10).map((r) => r.title), ['Alphatekx AI', 'Biz'])
+})

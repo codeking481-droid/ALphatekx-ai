@@ -129,3 +129,8 @@ test('sanitizeGoogleSchema strips unsupported keywords recursively', () => {
     properties: { n: { type: 'integer', minimum: 1, exclusiveMinimum: 0 } },
   }), { type: 'OBJECT', properties: { n: { type: 'INTEGER', minimum: 1 } } })
 })
+
+test('conversation route is fast-lane first with Gemma next', () => {
+  assert.deepEqual(providerOrderForRoute('conversation').slice(0, 4), ['groq', 'requesty', 'gemini', 'openrouter_gemma'])
+  assert.equal(classifyProviderRoute([{ role: 'user', content: 'hi' }], { routeClass: 'lesson' }), 'conversation')
+})

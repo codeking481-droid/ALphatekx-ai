@@ -830,3 +830,38 @@ test('fault injection: global provider budget caps in-flight attempts across cha
   assert.ok(outcomes.every((outcome) => outcome.result.text === 'ok answer'))
   assert.equal(globalProviderBudgetSnapshot().inFlight, 0)
 })
+
+test('timed-out lane waiter does not ghost-consume the lane later', async () => {
+  let calls = 0
+  const requesty = mockProvider('requesty', 'Requesty', async () => {
+    calls += 1
+    if (calls === 1) await new Promise((resolve) => setTimeout(resolve, 140))
+    return { text: `answer ${calls}` }
+  })
+  const registry = mockRegistry([requesty])
+  const first = invokeFallbackChain(registry, requesty, [{ role: 'user', content: 'Explain gravity in detail please.' }], { deadlineMs: 10_000 })
+  const second = invokeFallbackChain(registry, requesty, [{ role: 'user', content: 'Explain friction in detail please.' }], { deadlineMs: 4_060 })
+  assert.equal((await first).result.text, 'answer 1')
+  assert.equal((await second).provider.id, 'local-fallback')
+  const third = await invokeFallbackChain(registry, requesty, [{ role: 'user', content: 'Explain pressure in detail please.' }], { deadlineMs: 10_000 })
+  assert.equal(third.result.text, 'answer 2')
+})
+
+test('conversation: 503 advances lane without same-lane retry, partials stream', async () => {
+  const calls = []
+  const partials = []
+  const groq = mockProvider('groq', 'Groq', async () => {
+    calls.push('groq')
+    throw new ProviderError('high demand', { provider: 'groq', retryable: true, upstreamStatus: 503, status: 503 })
+  })
+  const requesty = {
+    ...mockProvider('requesty', 'Requesty', async () => { calls.push('requesty-generate'); return { text: 'unused' } }),
+    async *stream() { calls.push('requesty'); yield 'Mute '; yield 'notifications.' },
+  }
+  const result = await invokeFallbackChain(mockRegistry([groq, requesty]), groq,
+    [{ role: 'user', content: 'How do I mute WhatsApp notifications?' }],
+    { ...noDb, routeClass: 'conversation', deadlineMs: 10_000, maxTokens: 450, onPartial: async (text) => partials.push(text) })
+  assert.deepEqual(calls, ['groq', 'requesty'])
+  assert.equal(result.result.text, 'Mute notifications.')
+  assert.equal(partials.at(-1), 'Mute notifications.')
+})

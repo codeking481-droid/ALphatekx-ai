@@ -34,12 +34,15 @@ export async function generateBizCoreResponse({
   signal,
   maxTokens = null,
   deadlineMs = null,
+  routeClass = null,
+  maxContextChars = null,
+  onPartial = null,
 }) {
   const completion = await invokeWithProviderFallback(
     registry,
     provider,
     { messages, ...(maxTokens ? { maxTokens } : {}) },
-    { userId, requestId, database, signal, ...(deadlineMs ? { deadlineMs } : {}) },
+    { userId, requestId, database, signal, ...(deadlineMs ? { deadlineMs } : {}), ...(routeClass ? { routeClass } : {}), ...(maxContextChars ? { maxContextChars } : {}), ...(onPartial ? { onPartial } : {}) },
   )
   return {
     ...completion,

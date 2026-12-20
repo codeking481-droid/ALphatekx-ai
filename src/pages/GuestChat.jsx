@@ -306,6 +306,10 @@ export default function GuestChat() {
         isTerminal: (value) => ['completed', 'failed', 'cancelled'].includes(value.status),
         onUpdate: (value) => {
           if (value?.progress?.message) setProgress(value.progress.message)
+          if (value?.progress?.partialReply) {
+            setMessages((current) => current.map((item) =>
+              item.id === assistantId ? { ...item, content: value.progress.partialReply } : item))
+          }
           if (value?.progress?.stage === 'biz_browser') {
             setBrowserProgress((current) => mergeBizBrowserProgress(current, {
               ...value.progress,

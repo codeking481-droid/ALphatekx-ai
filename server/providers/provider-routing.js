@@ -67,6 +67,9 @@ export const PRIMARY_PROVIDER_IDS = FALLBACK_PROVIDER_IDS.filter(
 const ROUTE_ORDERS = {
   main: FALLBACK_PROVIDER_IDS,
   speed: ['groq', 'gemini', 'requesty', 'openrouter_gemma', 'openrouter', 'worker1', 'worker2', 'workers_ai', 'ollama'],
+  // Normal conversation/lesson: fast strong lane first, Gemma next.
+  // Worker lanes (measured 8s timeouts) and Ollama are last resorts.
+  conversation: ['groq', 'requesty', 'gemini', 'openrouter_gemma', 'workers_ai', 'openrouter', 'worker1', 'worker2', 'ollama'],
   heavy: ['openrouter', 'gemini', 'requesty', 'openrouter_gemma', 'groq', 'worker1', 'worker2', 'workers_ai', 'ollama'],
   vision: ['gemini', 'requesty', 'openrouter_gemma', 'groq', 'openrouter', 'pollinations', 'workers_ai', 'ollama'],
   private: ['anthropic', 'ollama'],
@@ -121,6 +124,7 @@ function normalizeRoute(value) {
   const normalized = String(value || '').trim().toLowerCase().replace(/[\s-]+/g, '_')
   if (['main', 'primary', 'agent', 'chat', 'planning', 'writing'].includes(normalized)) return 'main'
   if (['speed', 'fast', 'routing', 'classification', 'small'].includes(normalized)) return 'speed'
+  if (['conversation', 'lesson', 'chat_fast', 'direct'].includes(normalized)) return 'conversation'
   if (['heavy', 'coding', 'code', 'long_document', 'long_context', 'document'].includes(normalized)) return 'heavy'
   if (['vision', 'image', 'image_understanding'].includes(normalized)) return 'vision'
   if (['private', 'sensitive', 'confidential'].includes(normalized)) return 'private'

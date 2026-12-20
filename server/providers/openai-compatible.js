@@ -127,13 +127,13 @@ export function createOpenAICompatibleProvider({
       if (!visionModel) throw new ProviderError(`${name} vision is not configured.`, { provider: id, status: 503 })
       return this.generate({ messages, images, signal, modelOverride: visionModel })
     },
-    async *stream({ messages }) {
+    async *stream({ messages, signal, maxTokens = null, modelOverride = null }) {
       if (!baseUrl || !apiKey || !model) throw new ProviderError(`${name} is not configured.`, { provider: id, status: 503 })
       const response = await fetchProvider(id, `${baseUrl}/chat/completions`, {
         method: 'POST',
-        signal: AbortSignal.timeout(timeoutMs),
+        signal: providerRequestSignal(signal, timeoutMs),
         headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json', ...extraHeaders },
-        body: JSON.stringify({ model, messages, stream: true }),
+        body: JSON.stringify({ model: modelOverride || model, messages, stream: true, ...(['groq', 'requesty', 'openrouter'].includes(id) ? { reasoning_effort: 'low' } : {}), ...(maxTokens ? { max_tokens: maxTokens } : {}) }),
       })
       if (!response.ok) throw providerError(id, response, await responseErrorDetail(response, apiKey))
       if (!response.body) throw new ProviderError(`${name} did not return a response stream.`, { provider: id })

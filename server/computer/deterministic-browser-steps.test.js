@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { deterministicSearchUrl, headlineLinksFromObservation, normalizeYouTubeObservation, ownStorySummary, parseDeterministicStep, pickStoryLinks, priceQueryApplied, productIdentityScore, renderDocsReport, renderGitHubRepoReport, renderPriceReport, runDeterministicStep, verifyYouTubeEvidence } from './deterministic-browser-steps.js'
+import { deterministicSearchUrl, headlineLinksFromObservation, normalizeYouTubeObservation, ownStorySummary, parseDeterministicStep, selectYouTubeChannel, pickStoryLinks, priceQueryApplied, productIdentityScore, renderDocsReport, renderGitHubRepoReport, renderPriceReport, runDeterministicStep, verifyYouTubeEvidence } from './deterministic-browser-steps.js'
 
 function fakeSession(pages) {
   const visited = []
@@ -159,7 +159,7 @@ test('price fallback tries several same-shop candidates, structured seller/url c
   const empty={title:'Konga',url:'https://www.konga.com/search',wall:false,prices:[],cards:[],text:''}
   const bingHref='https://www.bing.com/ck/a?u=a1'+Buffer.from('https://www.konga.com/product/65w-usb-c-charger-123').toString('base64url')
   const session=fakeSession([
-    {match:'https://www.konga.com/search?query=',page:{title:'Konga',url:'https://www.konga.com/search?query=charger',text:''},links:{links:[]},price:empty},
+    {match:'https://www.konga.com/search?',page:{title:'Konga',url:'https://www.konga.com/search?query=charger',text:''},links:{links:[]},price:empty},
     {match:'https://www.konga.com/catalogsearch/',page:{title:'Konga',url:'https://www.konga.com/catalogsearch/result/?q=charger',text:''},links:{links:[]},price:empty},
     {match:'https://konga.com/search',page:{title:'Konga',url:'https://konga.com/search?query=charger',text:''},links:{links:[]},price:empty},
     {match:'https://www.bing.com/search',page:{title:'Bing',url:'https://www.bing.com/search',text:''},links:{links:[
@@ -281,8 +281,9 @@ test('Task9 form: bare scroll, open World and a top story parse as ordered actio
     goal: 'Open The Guardian international, recover any cookie banner, scroll, open World and a top story, report final title/URL, banner and recovery action, 3 headlines and usability',
   })
   assert.equal(plan.navigation, true)
-  assert.deepEqual(plan.actions.map((a) => a.kind), ['banner', 'scroll', 'click', 'story'])
-  assert.equal(plan.actions[2].label, 'World')
+  assert.deepEqual(plan.actions.map((a) => a.kind), ['edition', 'banner', 'scroll', 'click', 'story'])
+  assert.equal(plan.actions[3].label, 'World')
+  assert.equal(plan.requestedEdition, 'international')
 })
 
 test('top story picker rejects logo/home/edition links, picks article', async () => {
@@ -649,7 +650,7 @@ test('Guardian navigation parses section + five headlines; headline links keep o
 test('owner Guardian variant: possessive top story action parses', () => {
   const plan = parseDeterministicStep({ topic: 'guardian international', url: 'https://www.theguardian.com/international',
     goal: 'Open The Guardian international edition. If a banner blocks, dismiss it. Scroll, then open the World section and open its top story. Report banner action, headlines, any usability issues, and final URL.' })
-  assert.deepEqual(plan.actions.map((a) => a.kind), ['banner', 'scroll', 'click', 'story'])
+  assert.deepEqual(plan.actions.map((a) => a.kind), ['edition', 'banner', 'scroll', 'click', 'story'])
   assert.ok(plan.fields.some((f) => f.key === 'usability'))
 })
 
@@ -726,7 +727,7 @@ test('price cards choose genuine Apple listing over cheaper Calus lookalike', as
       { title: 'Apple AirPods Pro With Wireless Charging Case', price: '₦300,000', href: 'https://www.konga.com/product/apple-airpods-pro', seller: 'Apple Store NG', availability: 'In stock' },
     ] }
   const session = fakeSession([
-    { match: 'https://www.konga.com/search?query=', page, links: { links: [] }, price: page },
+    { match: 'https://www.konga.com/search?', page, links: { links: [] }, price: page },
   ])
   session.page.waitForTimeout = async () => {}
   const result = await runDeterministicStep({ step: { topic: 'konga', goal: 'search for AirPods Pro, report exact listing title and price; never guess' }, session })
@@ -747,8 +748,9 @@ test('Jumia Nigeria and Konga Nigeria resolve to known shop topics', () => {
 
 
 test('priceQueryApplied needs real query evidence, generic Konga page fails', () => {
-  assert.equal(priceQueryApplied({ url: 'https://www.konga.com/search?query=AirPods%20Pro' }, 'AirPods Pro'), true)
-  assert.equal(priceQueryApplied({ url: 'https://www.konga.com/', searchValue: 'AirPods Pro' }, 'AirPods Pro'), true)
+  assert.equal(priceQueryApplied({ url: 'https://www.konga.com/search?query=AirPods%20Pro', cards: [{ title: 'HP Laptop 15' }] }, 'AirPods Pro'), false, 'URL param alone with generic cards is not applied (chat 82bfc811)')
+  assert.equal(priceQueryApplied({ url: 'https://www.konga.com/search?query=AirPods%20Pro', cards: [{ title: 'Apple AirPods Pro' }] }, 'AirPods Pro'), true)
+  assert.equal(priceQueryApplied({ url: 'https://www.konga.com/', searchValue: 'AirPods Pro', cards: [{title:'HP Laptop'},{title:'Freezer'},{title:'TV'},{title:'Phone'}] }, 'AirPods Pro'), false, 'retained search value + generic cards is not applied')
   assert.equal(priceQueryApplied({ url: 'https://www.konga.com/', heading: 'Results for AirPods Pro' }, 'AirPods Pro'), true)
   assert.equal(priceQueryApplied({ url: 'https://www.konga.com/', title: 'Konga - Online Shopping', heading: 'Recommended for you', searchValue: '' }, 'AirPods Pro'), false)
 })
@@ -784,4 +786,158 @@ test('ownStorySummary is own words from paragraphs, never meta/standfirst', () =
   assert.match(summary, /^In short,/)
   assert.match(summary, /40 billion/)
   assert.doesNotMatch(summary, /Meta description|Standfirst/)
+})
+
+test('Guardian explicit International selects Int over US checkpoint, banner collapse reverified', async () => {
+  let edition = 'us'; let banner = true; let page = 'home'; const visited = []
+  const session = { visited, page: { waitForTimeout: async () => {}, evaluate: async (_f, { kind }) => {
+    if (kind === 'selectEdition') { edition = 'international'; return { clicked: true, label: 'International edition', href: 'https://www.theguardian.com/preference/edition/int' } }
+    if (kind === 'dismissBanner') { if (!banner) return { clicked:false, bannerPresent:false, bannerPresentAfter:false }; banner=false; return { clicked:true, label:'Collapse banner', bannerPresent:true, bannerPresentAfter:false } }
+    if (kind === 'scroll') return { moved:true }
+    if (kind === 'clickLink') { page='world'; return { clicked:true, label:'World', href:'https://www.theguardian.com/world' } }
+    if (kind === 'bindScreenshot') return { headlineVisible:true, bannerPresent:banner }
+    if (kind === 'reportPage') return page==='world'
+      ? { title:'World | The Guardian', url:'https://www.theguardian.com/world', edition, bannerPresent:banner, text:'world '.repeat(80), headings:['World'], links:[{text:'World'}], headlineLinks:[{text:'Leaders reach a major climate agreement after long talks',href:'https://www.theguardian.com/world/2026/dec/18/climate',inMain:true}] }
+      : { title:'The Guardian', url:'https://www.theguardian.com/international', edition, bannerPresent:banner, text:'home '.repeat(80), headings:['News'], links:[{text:'World'}] }
+    return {}
+  } }, navigate: async (u) => { visited.push(u) }, screenshot: async () => Buffer.from('x') }
+  const result = await runDeterministicStep({ step:{ topic:'guardian international', url:'https://www.theguardian.com/international', goal:'Open The Guardian international edition, dismiss banner, scroll, open World, report edition, banner and usability' }, session })
+  assert.equal(result.verified, true, result.answer)
+  assert.match(result.answer, /Edition shown: international/)
+  assert.match(result.answer, /Collapse banner/)
+  assert.doesNotMatch(result.answer, /Edition shown: us/)
+})
+
+test('top story is first visual main lead only; analysis context excluded', () => {
+  const base='https://www.theguardian.com/world'
+  const links=[
+    {text:'Analysis piece headline that is long enough to count here',href:'https://www.theguardian.com/us-news/2026/dec/18/analysis',inMain:true,top:100,left:0,fontSize:32,context:'analysis'},
+    {text:'Second visual story headline that is long enough to count',href:'https://www.theguardian.com/world/2026/dec/18/second',inMain:true,top:500,left:0,fontSize:24},
+    {text:'First visual lead headline that is long enough to count here',href:'https://www.theguardian.com/world/2026/dec/18/first',inMain:true,top:220,left:0,fontSize:28},
+  ]
+  assert.equal(pickStoryLinks(links,base)[0].href,'https://www.theguardian.com/world/2026/dec/18/first')
+  assert.equal(headlineLinksFromObservation({headlineLinks:links},3)[0].href,'https://www.theguardian.com/world/2026/dec/18/first')
+})
+test('ownStorySummary rejects garbled fragments, falls back clean headline summary', () => {
+  const summary=ownStorySummary({h1:'Leaders agree new climate finance deal for island nations',paragraphs:['and the leaders said that the deal would help island nations with','"Unbalanced quote fragment about climate finance and island nations today.']})
+  assert.match(summary,/^In short, the story focuses on this: Leaders agree/)
+})
+
+test('Guardian shorthand opens story; edition direct preference, never UK click', async () => {
+  let edition = 'uk'; let page = 'home'; let selectEditionCalls = 0; const visited = []
+  const story = 'Ukraine attacks Kerch rail bridge linking annexed Crimea to Russia'
+  const session = { page: { waitForTimeout: async () => {}, evaluate: async (_f, { kind, arg }) => {
+    if (kind === 'selectEdition') { selectEditionCalls += 1; return { clicked: false, pickerOpened: true, label: 'UK' } }
+    if (kind === 'dismissBanner') return { clicked: false, bannerPresent: false, bannerPresentAfter: false }
+    if (kind === 'scroll') return { moved: true }
+    if (kind === 'clickLink') {
+      if (arg.label === 'World') { page = 'world'; return { clicked: true, label: 'World', href: 'https://www.theguardian.com/world' } }
+      page = 'story'; return { clicked: true, label: arg.label, href: 'https://www.theguardian.com/world/2026/dec/18/kerch' }
+    }
+    if (kind === 'bindScreenshot') return { headlineVisible: true, bannerPresent: false }
+    if (kind === 'reportPage') {
+      if (page === 'story') return { title: `${story} | The Guardian`, url: 'https://www.theguardian.com/world/2026/dec/18/kerch', edition, bannerPresent: false,
+        h1: story, paragraphs: ['Ukrainian drones attacked the Kerch rail bridge linking annexed Crimea to Russia, temporarily halting train traffic on Friday.'],
+        text: 'story '.repeat(80), headings: [story], links: [{ text: 'World', href: 'https://www.theguardian.com/world' }] }
+      if (page === 'world') return { title: 'World | The Guardian', url: 'https://www.theguardian.com/world', edition, bannerPresent: false,
+        text: 'world '.repeat(80), headings: ['World', story],
+        headlineLinks: [{ text: story, href: 'https://www.theguardian.com/world/2026/dec/18/kerch', inMain: true, top: 100, left: 0, fontSize: 32 }],
+        links: [{ text: story, href: 'https://www.theguardian.com/world/2026/dec/18/kerch' }] }
+      return { title: 'The Guardian', url: 'https://www.theguardian.com/international', edition, bannerPresent: false,
+        text: 'home '.repeat(80), headings: ['News'], links: [{ text: 'World', href: 'https://www.theguardian.com/world' }] }
+    }
+    return {}
+  } }, navigate: async (u) => { visited.push(u); if (u.includes('/preference/edition/int')) edition = 'international' }, screenshot: async () => Buffer.from('x') }
+  const result = await runDeterministicStep({ step: { topic: 'guardian international', url: 'https://www.theguardian.com/international',
+    goal: 'Open guardian international, Guardian international edition, World section, top story, headline, summary, URL, edition, usability' }, session })
+  assert.equal(result.verified, true, result.answer)
+  assert.equal(selectEditionCalls, 0)
+  assert.ok(visited.some((u) => u.includes('/preference/edition/int')))
+  assert.doesNotMatch(result.answer, /click "UK"/)
+  assert.match(result.answer, /Edition shown: international/)
+  assert.match(result.answer, /Top story opened:/)
+  assert.equal(result.observation.structuredFields.story_opened.includes('kerch'), true)
+})
+
+test('Guardian exact prompt: plural banners, World href fallback, top only from World, late fundraiser collapsed', async () => {
+  const goal = 'Open Guardian international edition, dismiss banners, go World, open top story, headline summary URL edition usability date. Strict.'
+  const plan = parseDeterministicStep({ topic: 'guardian international', url: 'https://www.theguardian.com/international', goal })
+  assert.deepEqual(plan.actions.map((a) => a.kind), ['edition', 'banner', 'click', 'story'])
+  let page = 'home'; let banner = false; let bindCount = 0; let storyReports = 0; const visited = []
+  const worldStory = 'World summit leaders agree a new ceasefire monitoring plan today'
+  const homeStory = 'US House overrides a veto in a late night vote on Capitol Hill'
+  const session = { page: { waitForTimeout: async () => {}, evaluate: async (_f, { kind, arg }) => {
+    if (kind === 'dismissBanner') {
+      if (!banner) return { clicked: false, bannerPresent: false, bannerPresentAfter: false }
+      banner = false
+      return { clicked: true, label: 'Maybe later', bannerPresent: true, bannerPresentAfter: false }
+    }
+    if (kind === 'clickLink') {
+      if (arg.label === 'World') return { clicked: false, label: '', href: '' } // hidden nav link
+      page = 'story'
+      return { clicked: true, label: arg.label, href: 'https://www.theguardian.com/world/2026/dec/18/world-summit-ceasefire' }
+    }
+    if (kind === 'bindScreenshot') {
+      bindCount += 1
+      if (bindCount === 1) banner = true // fundraiser surfaces on binding scroll
+      return { headlineVisible: true, bannerPresent: banner }
+    }
+    if (kind === 'reportPage') {
+      if (page === 'story') return { title: `${worldStory} | The Guardian`, url: 'https://www.theguardian.com/world/2026/dec/18/world-summit-ceasefire',
+        edition: 'international', bannerPresent: banner, h1: worldStory, dateText: storyReports++ === 0 ? '2026-12-15' : '2026-12-18',
+        paragraphs: ['World summit leaders agreed a new ceasefire monitoring plan on Friday after two days of talks between the rival delegations.'],
+        text: 'story '.repeat(80), headings: [worldStory], links: [{ text: 'World', href: 'https://www.theguardian.com/world' }] }
+      if (page === 'world') return { title: 'Latest news from around the world | The Guardian', url: 'https://www.theguardian.com/world',
+        edition: 'international', bannerPresent: banner, dateText: '2026-12-15', text: 'world '.repeat(80), headings: ['World', worldStory],
+        headlineLinks: [{ text: worldStory, href: 'https://www.theguardian.com/world/2026/dec/18/world-summit-ceasefire', inMain: true, top: 100, left: 0, fontSize: 32 }],
+        links: [{ text: worldStory, href: 'https://www.theguardian.com/world/2026/dec/18/world-summit-ceasefire' }] }
+      return { title: 'The Guardian', url: 'https://www.theguardian.com/international', edition: 'international', bannerPresent: banner,
+        text: 'home '.repeat(80), headings: ['News', homeStory],
+        headlineLinks: [{ text: homeStory, href: 'https://www.theguardian.com/us-news/2026/dec/17/us-house-veto', inMain: true, top: 80, left: 0, fontSize: 34 }],
+        links: [{ text: 'World', href: 'https://www.theguardian.com/world' },
+          { text: homeStory, href: 'https://www.theguardian.com/us-news/2026/dec/17/us-house-veto' }] }
+    }
+    return {}
+  } }, navigate: async (u) => { visited.push(u); if (u === 'https://www.theguardian.com/world') page = 'world' },
+  screenshot: async () => Buffer.from('x') }
+  const result = await runDeterministicStep({ step: { topic: 'guardian international', url: 'https://www.theguardian.com/international', goal }, session })
+  assert.equal(result.verified, true, result.answer)
+  assert.ok(visited.includes('https://www.theguardian.com/world'), visited.join(','))
+  assert.match(result.answer, /World section: reached/)
+  assert.match(result.answer, /open "World section"/)
+  assert.match(result.answer, new RegExp(worldStory))
+  assert.doesNotMatch(result.answer, /US House overrides|us-news/)
+  assert.match(result.answer, /Date shown: 2026-12-18/)
+  assert.doesNotMatch(result.answer, /2026-12-15/)
+  assert.match(result.answer, /Maybe later/)
+  assert.match(result.answer, /no banner blocked the final page/)
+  assert.equal(banner, false)
+  assert.equal(result.observation.structuredFields.section.includes('https://www.theguardian.com/world'), true)
+})
+
+test('Guardian shorthand: Go/dismiss/World/top/report fields parse, no frontpage headline', () => {
+  const goal = 'Go Guardian International dismiss banners World top story report edition banner World URL headline standfirst byline date time section summary URL usability. Strict screenshot.'
+  const plan = parseDeterministicStep({ topic: 'guardian international', url: 'https://www.theguardian.com/international', goal })
+  assert.deepEqual(plan.actions.map((a) => a.kind), ['edition', 'banner', 'click', 'story'])
+  assert.equal(plan.actions.find((a) => a.kind === 'click').label, 'World')
+  const keys = plan.fields.map((f) => f.key)
+  for (const key of ['section', 'edition', 'banner', 'headline', 'standfirst', 'byline', 'date', 'publication_time', 'article_section', 'summary', 'url', 'usability']) {
+    assert.ok(keys.includes(key), `missing field ${key}: ${keys.join(',')}`)
+  }
+  // Generalises beyond Guardian/World.
+  const sport = parseDeterministicStep({ topic: 'bbc', goal: 'Go BBC dismiss banners Sport top story report headline summary URL' })
+  assert.deepEqual(sport.actions.map((a) => a.kind), ['banner', 'click', 'story'])
+  assert.equal(sport.actions.find((a) => a.kind === 'click').label, 'Sport')
+})
+
+
+test('exact channel entity: main MrBeast beats Gaming, Gaming request beats main', () => {
+  const channels = [
+    { name: 'MrBeast Gaming', handle: '@MrBeastGaming', subscribers: '50M subscribers', href: 'https://www.youtube.com/@MrBeastGaming' },
+    { name: 'MrBeast', handle: '@MrBeast', subscribers: '531M subscribers', href: 'https://www.youtube.com/@MrBeast' },
+  ]
+  assert.equal(selectYouTubeChannel(channels, 'MrBeast').name, 'MrBeast')
+  assert.equal(selectYouTubeChannel(channels, 'MrBeast Gaming').name, 'MrBeast Gaming')
+  assert.equal(parseDeterministicStep({ topic: 'mdn', goal: 'search for Map object, report syntax' }).term, 'Map')
+  assert.equal(parseDeterministicStep({ topic: 'mdn', goal: 'search for array map, report syntax' }).term, 'Array.prototype.map')
 })

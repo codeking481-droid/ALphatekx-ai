@@ -70,7 +70,7 @@ import { log } from '../observability/logger.js'
 import { getMcpToolPreferences } from '../mcp/tool-learning.js'
 import { getActivePluginContext } from '../plugins/service.js'
 import { classifyIntent } from './intent-router.js'
-import { classifyConversation, conversationSystemPrompt } from './conversation-intent.js'
+import { answerDirectConversation, classifyConversation, conversationSystemPrompt, selectConversationHistory } from './conversation-intent.js'
 import { budgetContextMessages } from './context-budget.js'
 import { selectToolSubset } from '../mcp/tool-search.js'
 import { capabilityContext, decideRoute, dedupeEquivalentTools, summarizeToolResult } from '../mcp/mastery.js'
@@ -296,7 +296,8 @@ export async function processChatRequest({
   const freshCodingInstruction = parseCodingExploration(message)
     || parseCodingCreation(message)
     || parseCodingEdit(message)
-  const intentMessage = freshCodingInstruction
+  const quizAnswerClassification = classifyConversation(message, { history: context.messages || [] })
+  const intentMessage = quizAnswerClassification.kind === 'quiz_answer' || quizAnswerClassification.topicSwitch || freshCodingInstruction
     || parseNaturalBrowserRequest(message, { history: context.messages || [] })
     ? message
     : mergeShortClarification(message, context.pendingQuestion, clarificationAnswers)
@@ -415,27 +416,37 @@ export async function processChatRequest({
   // explicit browse/current-info/action routes are excluded by the
   // classifier. This runs before connected-tool/browser machinery so
   // normal chat can never dead-end in a site clarification.
-  const directConversation = attachments.length || context.pendingQuestion || codingExploration || codingCreation || codingEdit || earlyBrowserIntent || compositeDeliverable
+  const conversationClassification = classifyConversation(intentMessage, { history: context.messages || [] })
+  const lessonFollowupDirect = conversationClassification.route === 'direct' &&
+    (conversationClassification.topicSwitch ||
+      ['lesson_followup', 'followup', 'quiz_answer'].includes(conversationClassification.kind))
+  const directConversation = attachments.length || codingExploration || codingCreation || codingEdit ||
+      (!lessonFollowupDirect && (context.pendingQuestion || earlyBrowserIntent || compositeDeliverable))
     ? null
-    : classifyConversation(intentMessage, { history: context.messages || [] })
+    : conversationClassification
   if (directConversation?.route === 'direct') {
     await onProgress({ stage: 'thinking', message: directConversation.lesson ? 'Biz is teaching…' : 'Biz is thinking…' })
-    const historyMessages = (context.messages || []).slice(-12)
-      .filter((item) => item?.content && ['user', 'assistant'].includes(item.role))
+    const historyMessages = selectConversationHistory(intentMessage, context.messages || [], directConversation)
       .map((item) => ({ role: item.role, content: String(item.content).slice(0, 4000) }))
-    const completion = await generateBizCoreResponse({
-      registry,
-      provider,
-      messages: [
+    const directMessages = [
         { role: 'system', content: `You are Biz, a helpful AI assistant.\n${conversationSystemPrompt({ classification: directConversation, languageStyle: context.languageStyle })}` },
         ...historyMessages,
         { role: 'user', content: intentMessage },
-      ],
-      userId,
-      requestId,
-      database,
-      signal,
-      deadlineMs: 240_000,
+      ]
+    const completion = await answerDirectConversation({
+      classification: directConversation,
+      languageStyle: context.languageStyle,
+      messages: directMessages,
+      generate: (messages) => generateBizCoreResponse({
+        registry, provider, messages, userId, requestId, database, signal,
+        routeClass: 'conversation',
+        deadlineMs: directConversation.lesson ? 50_000 : 35_000,
+        maxTokens: directConversation.lesson ? 750 : 450,
+        maxContextChars: 12_000,
+        onPartial: async (partialReply) => {
+          await onProgress({ stage: 'thinking', message: directConversation.lesson ? 'Biz is teaching…' : 'Biz is thinking…', partialReply })
+        },
+      }),
     })
     if (completion.reply) {
       return persistRecentHistoryReply({

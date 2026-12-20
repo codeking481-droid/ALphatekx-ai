@@ -10,28 +10,112 @@
 
 const EXPLICIT_BROWSE = /\b(?:use\s+(?:your|biz(?:'s)?|the)\s+browser|browser\s+only|in\s+(?:your|biz(?:'s)?|the)\s+browser|browse\s+(?:to|for|the\s+web)|search\s+(?:the\s+web|online|google|youtube|wikipedia|github|mdn|duckduckgo|bing)|google\s+(?:it|this|for)|look\s+(?:it\s+)?up\s+online|open\s+(?:the\s+)?(?:website|site|page|link|url|youtube|wikipedia|github|mdn|whatsapp|guardian|jumia|konga)|go\s+to\s+(?:the\s+)?(?:website|site|youtube|wikipedia|github|mdn|whatsapp|guardian|jumia|konga)|visit\s+(?:the\s+)?(?:website|site|youtube|wikipedia|github|mdn|guardian)|check\s+(?:online|the\s+website|the\s+site|youtube|wikipedia|github|mdn|jumia|konga))\b/i
 const URL_PRESENT = /\bhttps?:\/\/[^\s]+/i
-const CURRENT_INFO = /\b(?:latest|current|today|tonight|now|breaking|live\s+score|score\s+now|weather\s+(?:today|now|tomorrow)|news\s+today|price\s+(?:of|for|on)|how\s+much\s+(?:is|does|for)|subscriber\s+count|how\s+many\s+subscribers|star\s+count|exchange\s+rate)\b/i
+const CURRENT_INFO = /\b(?:latest|current|today|tonight|now|breaking|live\s+score|score\s+now|weather\s+(?:today|now|tomorrow)|news\s+today|price\s+(?:of|for|on)|how\s+much\s+(?:is|does|for)|subscriber\s+count|how\s+many\s+(?:subscribers?|subs)|subs?\b|star\s+count|exchange\s+rate)\b/i
+const DIRECT_DOCS_EXPLAIN = /^(?:(?:bro|biz|please|abeg|oya)[,.]?\s+)*(?:explain|teach(?:\s+me)?|help\s+me\s+understand)\b[\s\S]*\b(?:mdn|javascript|js|array(?:\.prototype)?\.?map|map\s*\(\s*\))\b|^(?:mdn|javascript|js)\b[\s\S]*\b(?:explain|teach|meaning|understand)\b/i
 const ACTION_REQUEST = /^(?:(?:please|abeg|oya|bro|biz)[,.]?\s+)*(?:send|post|publish|share|delete|remove|pay|buy|purchase|book|deploy|push|schedule|automate|create|generate|make|draw|edit|upload|download|connect|set\s+up|remind\s+me)\b/i
 const TOOL_REQUEST = /\b(?:use|using)\s+(?:the\s+)?(?:mcp|tool|connector|gmail|calendar|drive|sheets|linkedin)\b|\b(?:send|read|check|search)\s+(?:my\s+)?(?:email|inbox|calendar|drive|files?)\b/i
 const TEACH = /\b(?:teach\s+me|lesson|explain(?:\s+to\s+me)?|help\s+me\s+understand|i\s+(?:do\s+not|don't|no)\s+understand|make\s+me\s+understand|jamb|waec|principle|formula|derive|proof|quiz\s+me|test\s+me|revise|revision|study\s+with\s+me)\b/i
 const QUESTION = /^(?:(?:bro|biz|please|abeg|oya)[,.]?\s+)*(?:what|why|how|when|where|who|which|is\s+there|are\s+there|is\s+it|can\s+i|can\s+you\s+explain|could\s+you\s+explain|should\s+i|do\s+i|does|did|wetin|na\s+wetin|how\s+far)\b/i
 const EVERYDAY_QUESTION = /\b(?:what\s+is\s+it\s+called|what\s+does\s+.+\s+mean|difference\s+between|how\s+(?:do|can|does|to)\b|is\s+there\s+(?:anything|a\s+way|any\s+setting)|can\s+i\s+(?:turn|stop|hide|mute|block|archive|delete|change)|should\s+i\b|advice|advise\s+me|help\s+me\s+(?:choose|decide|understand)|i\s+(?:am|'m)\s+(?:confused|stuck|afraid|tired)|wetin\s+be|abeg\s+explain|no\s+understand)\b/i
 const FOLLOWUP = /^(?:(?:and|but|so|then|okay|ok|yes|no)[,.]?\s+)?(?:what\s+about|how\s+about|why|how|example|give\s+me\s+an?\s+example|repeat(?:\s+it)?|again|continue|go\s+on|i\s+(?:do\s+not|don't|no)\s+understand|explain\s+(?:again|more|that)|quiz\s+me|test\s+me|another\s+one|next\s+one)\b/i
-const PIDGIN = /\b(?:abeg|wetin|oya|wahala|omo|abi|dey|sabi|no\s+be|make\s+we|na\s+so|pikin|no\s+understand|i\s+wan|fit\s+do)\b/i
+const PIDGIN = /\b(?:pidgin|abeg|wetin|oya|wahala|omo|abi|dey|sabi|no\s+be|make\s+we|na\s+so|pikin|no\s+understand|i\s+wan|fit\s+do)\b/i
+const EXPLICIT_PIDGIN = /\b(?:in|use|using|answer|explain|teach|talk|speak|write|reply)(?:\s+\w+){0,3}\s+pidgin\b|\bpidgin\s+(?:please|abeg|only)\b/i
+const LESSON_FOLLOWUP = /^(?:(?:and|but|so|then|okay|ok|yes|no|bro|abeg)[,.]?\s+)*(?:why|how|show\s+(?:me\s+)?(?:the\s+)?working|solve(?:\s+(?:it|am|this))?|calculate|work\s+it\s+out|example|give\s+me\s+an?\s+example|repeat|again|continue|next|another|quiz\s+me|test\s+me|explain|use\s+pidgin|in\s+pidgin)\b/i
+const LESSON_HISTORY = /\b(?:jamb|waec|lesson|principle|formula|equation|physics|chemistry|biology|mathematics|maths|algebra|photosynthesis|hooke|pascal|archimedes)\b/i
+const QUIZ_QUESTION = /(?:\b(?:quiz|check\s+question|your\s+turn|try\s+this|question\s*\d*)\b|\bwhat\s+(?:is|are|was|were)\b|\bwhich\b|\bcalculate\b|\bsolve\b|\bstate\b|\bdefine\b|\bexplain\s+why\b|\btrue\s+or\s+false\b|(?:^|\n)\s*[A-D][).:]\s)/i
+const MARK_REQUEST = /\b(?:mark\s+(?:my\s+)?answer|is\s+(?:that|this|it)\s+(?:correct|right)|did\s+i\s+get\s+it|am\s+i\s+(?:correct|right)|check\s+my\s+answer)\b/i
+const ANSWER_PREFIX = /^(?:(?:my\s+answer\s+is|answer\s*[:=]|i\s+(?:choose|pick|think(?:\s+it\s+is)?|got)|option|na|it\s+is|it's)\s+)/i
+function isQuizAnswer(text, history) {
+  const items = Array.isArray(history) ? history.filter((item) => item?.content) : []
+  const latestAssistant = [...items].reverse().find((item) => item.role === 'assistant')
+  if (!latestAssistant || !String(latestAssistant.content).includes('?')) return false
+  const lessonContext = items.some((item) => LESSON_HISTORY.test(String(item.content)) || TEACH.test(String(item.content)))
+  const quizContext = QUIZ_QUESTION.test(String(latestAssistant.content)) && (lessonContext || /\b(?:quiz|check\s+question|your\s+turn|try\s+this)\b/i.test(String(latestAssistant.content)) || /(?:^|\n)\s*[A-D][).:]\s/m.test(String(latestAssistant.content)))
+  if (!quizContext) return false
+  // A complete new question/lesson after a check question is a topic
+  // switch, not an answer to that check question.
+  if (isSelfContainedTopicSwitch(text, { history }) &&
+      (TEACH.test(text) || QUESTION.test(text) || EVERYDAY_QUESTION.test(text) || text.endsWith('?'))) return false
+  if (MARK_REQUEST.test(text)) return true
+  if (EXPLICIT_BROWSE.test(text) || TOOL_REQUEST.test(text) || ACTION_REQUEST.test(text)) return false
+  const words = text.match(/[\w'-]+/g) || []
+  return ANSWER_PREFIX.test(text) || /^[A-Da-d][).:]?$/.test(text) || /^(?:true|false|yes|no)[.!]?$/i.test(text) ||
+    /^[+-]?\d+(?:\.\d+)?\s*(?:[a-z%°/]+)?[.!]?$/i.test(text) || (words.length > 0 && words.length <= 40 && !text.endsWith('?'))
+}
+
+const TOPIC_SWITCH = /\b(?:new\s+question|another\s+(?:thing|question|topic)|change\s+(?:the\s+)?topic|forget\s+(?:that|the\s+lesson|it)|leave\s+(?:that|the\s+lesson)|by\s+the\s+way|meanwhile|unrelated|different\s+question|now\s+(?:tell|answer|explain)\s+me)\b/i
+const HISTORY_REFERENCE = /^(?:(?:and|but|so|then|okay|ok|yes|no|bro|abeg)[,.]?\s+)*(?:what\s+about|how\s+about|why|how\s+so|example|repeat|again|continue|go\s+on|next|another\s+one|that|this|it)\b|\b(?:previous|above|earlier|same\s+(?:lesson|topic|question)|that\s+(?:lesson|topic|principle|formula|example))\b/i
+const CONTEXT_STOPWORDS = new Set(['what','when','where','which','would','could','should','there','their','about','explain','teach','lesson','please','question','answer','example','jamb','waec','principle','formula','understand','because','person','people','thing','things','called','using','used','does','with','from','that','this','then','than','into','your','yours','mine','have','will','wont','dont','cant','isnt','arent'])
+function contextTokens(value) {
+  return new Set((String(value || '').toLowerCase().match(/[a-z][a-z'-]{3,}/g) || [])
+    .map((token) => token.replace(/'s$/, ''))
+    .filter((token) => !CONTEXT_STOPWORDS.has(token)))
+}
+export function isSelfContainedTopicSwitch(message, { history = [], classification = null } = {}) {
+  const text = String(message || '').trim()
+  const items = Array.isArray(history) ? history.filter((item) => item?.content) : []
+  if (!text || !items.length) return false
+  if (TOPIC_SWITCH.test(text)) return true
+  const kind = classification?.kind
+  if (kind && !['question', 'teach'].includes(kind)) return false
+  if (HISTORY_REFERENCE.test(text)) return false
+  const words = text.match(/[\w'-]+/g) || []
+  if (words.length < 3) return false
+  const current = contextTokens(text)
+  if (current.size < 1) return false
+  const recent = contextTokens(items.slice(-4).map((item) => item.content).join(' '))
+  const overlap = [...current].filter((token) => recent.has(token))
+  // A complete new question/lesson with its own subject must not inherit
+  // the previous lesson merely because it is in the same chat. Generic
+  // words (JAMB, lesson, explain) are stopwords above; one distinctive
+  // shared term (Hooke, spring, force) is real continuity.
+  return overlap.length === 0
+}
+export function selectConversationHistory(message, history = [], classification = null) {
+  const items = (Array.isArray(history) ? history : [])
+    .filter((item) => item?.content && ['user', 'assistant'].includes(item.role))
+  if (!items.length) return []
+  if (['quiz_answer', 'lesson_followup', 'followup'].includes(classification?.kind)) return items.slice(-8)
+  if (classification?.topicSwitch || isSelfContainedTopicSwitch(message, { history: items, classification })) return []
+  return items.slice(-6)
+}
 
 export function classifyConversation(message, { history = [] } = {}) {
   const text = String(message || '').trim()
   if (!text) return { route: 'other', kind: 'empty', reason: 'empty', lesson: false, pidgin: false }
-  const pidgin = PIDGIN.test(text)
+  const topicSwitch = isSelfContainedTopicSwitch(text, { history })
+  const pidgin = PIDGIN.test(text) || EXPLICIT_PIDGIN.test(text) ||
+    (!topicSwitch && history.some((item) => EXPLICIT_PIDGIN.test(String(item?.content || ''))))
   const hasHistory = Array.isArray(history) && history.some((item) => item?.content)
-  const explicitBrowse = EXPLICIT_BROWSE.test(text) || URL_PRESENT.test(text)
+  if (isQuizAnswer(text, history)) return { route: 'direct', kind: 'quiz_answer', reason: 'quiz_answer_marking', lesson: true, pidgin }
+  // "MDN map explain" is a lesson request, not an order to open MDN.
+  // Explicit open/search/browse/syntax/report wording still browses.
+  if (DIRECT_DOCS_EXPLAIN.test(text) &&
+      !/\b(?:open|search|browse|visit|check|go\s+to|syntax|report|quote|url|link|page)\b/i.test(text)) {
+    return { route: 'direct', kind: 'teach', reason: 'docs_explanation_direct', lesson: true, pidgin }
+  }
+  const explicitBrowse = EXPLICIT_BROWSE.test(text) || URL_PRESENT.test(text) ||
+    /^(?:search|find|look\s+up)\s+(?:exact(?:ly)?\s+)?["']?[\w.-]+["']?[.!?]*$/i.test(text)
   const currentInfo = CURRENT_INFO.test(text) &&
-    /\b(?:latest|current|today|tonight|breaking|live|price|subscriber|subscribers|stars?|weather|news|score|exchange)\b/i.test(text)
+    /\b(?:latest|current|today|tonight|breaking|live|price|subscriber|subscribers|subs?|stars?|weather|news|score|exchange)\b/i.test(text)
   if (explicitBrowse || currentInfo) {
     return { route: 'browse', kind: 'browser_or_current', reason: explicitBrowse ? 'explicit_browse' : 'current_information', lesson: false, pidgin }
   }
   if (/\b(?:what\s+can\s+you\s+do|your\s+(?:tools|capabilities|skills)|connected\s+tools|list\s+(?:your\s+)?tools|what\s+time\s+is\s+it|current\s+time|google\s+drive|google\s+sheets|spreadsheet|my\s+(?:email|inbox|calendar|drive|files)|mcp\s+tool|use\s+(?:my\s+)?skill)\b/i.test(text)) {
     return { route: 'action', kind: 'tool_or_action', reason: 'tool_capability_or_account_data', lesson: false, pidgin }
+  }
+  const lessonHistory = history.some((item) => LESSON_HISTORY.test(String(item?.content || '')))
+  // Topic-switch guard before lesson-followup patterns: "How do I mute
+  // WhatsApp notifications?" and "Explain photosynthesis for JAMB" are
+  // complete new subjects, not follow-ups to the previous lesson just
+  // because they begin with how/explain.
+  if (topicSwitch && !TOOL_REQUEST.test(text) && !ACTION_REQUEST.test(text) &&
+      (TEACH.test(text) || QUESTION.test(text) || EVERYDAY_QUESTION.test(text) || text.endsWith('?'))) {
+    const teach = TEACH.test(text)
+    return { route: 'direct', kind: teach ? 'teach' : 'question', reason: 'topic_switch_current_only', lesson: teach, pidgin, topicSwitch: true }
+  }
+  if ((EXPLICIT_PIDGIN.test(text) || (lessonHistory && LESSON_FOLLOWUP.test(text))) && !TOOL_REQUEST.test(text)) {
+    return { route: 'direct', kind: lessonHistory ? 'lesson_followup' : 'followup', reason: EXPLICIT_PIDGIN.test(text) ? 'explicit_pidgin' : 'lesson_context_followup', lesson: lessonHistory || TEACH.test(text), pidgin: true }
   }
   if (ACTION_REQUEST.test(text) || TOOL_REQUEST.test(text)) {
     return { route: 'action', kind: 'tool_or_action', reason: 'action_request', lesson: false, pidgin }
@@ -51,15 +135,98 @@ export function classifyConversation(message, { history = [] } = {}) {
 export function conversationSystemPrompt({ classification, languageStyle = 'professional' } = {}) {
   const pidgin = languageStyle === 'pidgin' || classification?.pidgin
   return [
-    'This is a normal conversation/question/lesson. Answer directly and helpfully from general knowledge and the conversation context.',
+    'This is a normal conversation/question/lesson. Answer ONLY the user\'s latest message directly and helpfully. Conversation history is context only when the latest message clearly refers to it; never repeat, summarise, continue, or mention a previous lesson/topic unless the latest message explicitly asks for that.',
     'Do NOT ask which site or URL to open, do not say you need to browse, and do not give a generic clarification when the user\'s meaning can reasonably be understood. Interpret imperfect/Nigerian English generously.',
     'If the question is about an app feature, name the feature and give the exact steps. Distinguish close options when useful (for example mute notifications vs archive vs block).',
     pidgin
-      ? 'Reply in clear Nigerian Pidgin mixed with simple English, matching the user. Keep technical/exam terms exact.'
+      ? 'Reply in clear Nigerian Pidgin for the WHOLE answer: every heading, step, example and closing line must be Pidgin/simple mixed English, not standard-English paragraphs. Keep technical/exam terms and exact exam statements exact, then explain them in Pidgin.'
       : 'Reply in clear, simple English. If the user used Nigerian phrasing, understand it without mocking or over-correcting it.',
-    classification?.lesson
+    classification?.kind === 'quiz_answer'
+      ? 'The user is answering your quiz/check question. Mark it now: say Correct, Partly correct, or Not correct first, give the correct answer, explain briefly why using the lesson picture, then ask one next check question only if useful. Never ask for a site, tool, skill, or clarification instead of marking.'
+      : classification?.lesson
       ? 'Teach like a patient teacher: start with a concrete picture/hand analogy the learner can imagine or act out, then give the exact WAEC/JAMB-ready statement, repeat that exact statement once slowly in its own line, then one tiny example or check question. One idea at a time; do not dump a textbook.'
       : 'Lead with the answer, then short steps or explanation. Ask a follow-up only if it genuinely helps.',
+    'For maths/science, use plain readable text only: write fractions like 3/4, powers like x^2 or x², square root as √x, multiplication as ×. Never output raw LaTeX, dollar-math, \\frac, \\sqrt, \\times, \\text, or backslash commands.',
     'Never claim you browsed, checked live, or used a tool in this direct answer. If a fact truly needs live/current data, say what is uncertain instead of inventing it.',
   ].join('\n')
+}
+
+
+export function plainMathsText(value) {
+  let text = String(value || '')
+  const frac = /\\[dt]?frac\s*\{([^{}]+)\}\s*\{([^{}]+)\}/g
+  for (let i = 0; i < 5 && frac.test(text); i += 1) {
+    text = text.replace(frac, (_, a, b) => `${a.trim()}/${b.trim()}`)
+    frac.lastIndex = 0
+  }
+  return text
+    .replace(/\$\$([\s\S]*?)\$\$/g, '$1')
+    .replace(/\$([^$\n]+)\$/g, '$1')
+    .replace(/\\[([]/g, '').replace(/\\[)\]]/g, '')
+    .replace(/\^\{([^{}]+)\}/g, '^$1').replace(/_\{([^{}]+)\}/g, '_$1')
+    .replace(/\\sqrt\s*\{([^{}]+)\}/g, '√($1)')
+    .replace(/\\(?:times|cdot)\b/g, '×').replace(/\\div\b/g, '÷')
+    .replace(/\\(?:le|leq)\b/g, '≤').replace(/\\(?:ge|geq)\b/g, '≥')
+    .replace(/\\(?:ne|neq)\b/g, '≠').replace(/\\approx\b/g, '≈')
+    .replace(/\\(?:alpha|beta|theta|pi|lambda|mu|omega)\b/gi, (m) => ({ alpha:'α',beta:'β',theta:'θ',pi:'π',lambda:'λ',mu:'μ',omega:'ω' }[m.slice(1).toLowerCase()] || m))
+    .replace(/\\(?:text|mathrm|mathbf|mathit)\s*\{([^{}]+)\}/g, '$1')
+    .replace(/\^\{([^{}]+)\}/g, '^$1').replace(/_\{([^{}]+)\}/g, '_$1')
+    .replace(/\\[a-zA-Z]+/g, '').replace(/[{}]/g, '')
+    .replace(/[ \t]+\n/g, '\n').trim()
+}
+
+const PIDGIN_MARKERS = /\b(?:na|dey|wetin|abeg|make|fit|wey|dem|don|no\s+be|sabi|wahala|omo|oya|abi|pikin|am)\b/gi
+export function looksPidgin(text) {
+  return (String(text || '').match(PIDGIN_MARKERS) || []).length >= 3
+}
+
+// Exact-repeat cache for self-contained generic questions/lessons
+// (no history, no personal/current facts). Repeat WhatsApp/lesson
+// asks answer instantly instead of re-burning free lanes.
+const DIRECT_CACHE = new Map()
+const DIRECT_CACHE_TTL_MS = 6 * 60 * 60 * 1000
+function directCacheKey(messages, classification, wantsPidgin) {
+  if (!Array.isArray(messages) || messages.length !== 2) return null
+  const user = String(messages[1]?.content || '')
+  if (!user || user.length > 1200) return null
+  if (/\b(?:my|mine|i am|i'm|today|now|latest|current|price|weather|news|score|name|account|email|phone|address|password|otp)\b/i.test(user)) return null
+  return `${classification?.kind || 'question'}|${wantsPidgin ? 'pidgin' : 'english'}|${user.trim().toLowerCase().replace(/\s+/g, ' ')}`
+}
+
+export async function answerDirectConversation({ generate, messages, classification, languageStyle = 'professional' }) {
+  const wantsPidgin = languageStyle === 'pidgin' || classification?.pidgin
+  const cacheKey = directCacheKey(messages, classification, wantsPidgin)
+  if (cacheKey) {
+    const hit = DIRECT_CACHE.get(cacheKey)
+    if (hit && hit.expiresAt > Date.now()) return { reply: hit.reply, attempts: 0, cached: true, provider: hit.provider || null }
+    if (hit) DIRECT_CACHE.delete(cacheKey)
+  }
+  const startedAt = Date.now()
+  let last = null
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    const attemptMessages = attempt === 0 ? messages : [
+      messages[0],
+      ...messages.slice(-4),
+      { role: 'system', content: `Retry internally. Answer ONLY the user's last request directly and completely; do not repeat or continue any earlier lesson/topic unless that last request explicitly asks for it.${wantsPidgin ? ' The whole answer must be Nigerian Pidgin/simple mixed English.' : ''} Plain maths only, no raw LaTeX. Do not mention providers, tools, skills, browsing, or unavailability.` },
+    ]
+    try { last = await generate(attemptMessages, attempt) } catch { last = null }
+    const raw = String(last?.reply || last?.result?.text || '').trim()
+    const reply = plainMathsText(raw)
+    const unavailable = !reply || /AI service unavailable|AI generation is unavailable|no configured AI provider/i.test(reply) || last?.provider?.id === 'local-fallback'
+    if (!unavailable && (!wantsPidgin || looksPidgin(reply) || attempt === 2)) {
+      if (cacheKey && reply.length >= 40) {
+        if (DIRECT_CACHE.size >= 200) DIRECT_CACHE.delete(DIRECT_CACHE.keys().next().value)
+        DIRECT_CACHE.set(cacheKey, { reply, provider: last?.provider || null, expiresAt: Date.now() + DIRECT_CACHE_TTL_MS })
+      }
+      return { ...(last || {}), reply, attempts: attempt + 1 }
+    }
+    // Latency guard: never start another full provider chain after a
+    // slow failure (that tripled a 90s answer live). Fast failures and
+    // Pidgin mismatches may retry inside the budget.
+    if (Date.now() - startedAt > 25_000) break
+  }
+  return { ...(last || {}), reply: wantsPidgin
+    ? 'Abeg bro, my brain lane just shake small. Send am again now, I go answer am direct for Pidgin — no wahala.'
+    : 'My brain lane just shook for a moment. Send it again now and I will answer directly.',
+    attempts: 3, recoveredFailure: true }
 }

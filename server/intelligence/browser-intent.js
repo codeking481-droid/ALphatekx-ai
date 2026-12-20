@@ -222,6 +222,8 @@ function searchGoal(site, query, extra='') {
     // A dotted API name is the whole term, never a domain or sentence.
     const dotted = /\b[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)+(?:\(\))?/.exec(q)?.[0]
     if (dotted) q = dotted.replace(/\(\)$/,'')
+    else if (/^(?:javascript\s+|js\s+)?map\s+(?:object|constructor|class)$/i.test(q) || /^Map(?:\(\))?$/.test(q)) q = 'Map'
+    else if (/^(?:javascript\s+|js\s+)?array\s+map(?:\(\))?$/i.test(q)) q = 'Array.prototype.map'
     else q = q.replace(/\s+(?:syntax|documentation|docs?)$/i,'')
     const fields = requestedFieldPhrase(`${query} ${extra}`)
     const restricted = /\b(?:syntax\s+only|only\s+(?:the\s+)?syntax|quote\s+(?:the\s+)?syntax)\b/i.test(`${query} ${extra}`)
@@ -230,9 +232,19 @@ function searchGoal(site, query, extra='') {
   if (site==='youtube') {
     const positiveTail = tail.replace(/\b(?:do\s+not|don't|never|no)\s+(?:open|play|watch)[^,;]*/gi,' ')
     const searchOnly = /\b(?:search(?:\s+results)?\s+only|results?\s+only|do\s+not\s+(?:open|play)|don't\s+(?:open|play)|titles?\s+(?:visible|on\s+the\s+results))\b/i.test(tail)
-    const wantsOpen = !searchOnly && /\b(?:open\s+(?:the\s+)?(?:channel|result|video)|channel|subscriber|most viewed|popular|latest videos?|play|watch)\b/i.test(`${q} ${positiveTail}`)
+    const wantsOpen = !searchOnly && /\b(?:open\s+(?:the\s+)?(?:channel|result|video)|channel|subs?|subscribers?|most viewed|popular|latest(?:\s+(?:videos?|titles?))?|video titles?|titles?|play|watch)\b/i.test(`${q} ${positiveTail}`)
+    if (wantsOpen) {
+      // Field words are the requested output, never part of the
+      // channel entity: "MrBeast subs titles" / "MrBeast channel
+      // subs latest videos" search the main MrBeast channel only.
+      q = q
+        .replace(/\s+(?:channel\s+)?(?:subs?|subscribers?|subscriber\s+count|sub\s+count)(?:\s+(?:and\s+)?(?:latest\s+)?(?:video\s+)?(?:titles?|videos?))?$/i, '')
+        .replace(/\s+(?:latest\s+)?(?:video\s+)?(?:titles?|videos?)$/i, '')
+        .replace(/\s+channel$/i, '')
+        .trim()
+    }
     return wantsOpen
-      ? `search for ${q}, open the most relevant channel/result, and report subscriber count and first five visible video titles from the opened page${tail?`; ${tail}`:''}`
+      ? `search for ${q}, open the exact matching channel/result (channel name or handle exactly matching the entity; a qualified sibling channel is not a substitute), and report subscriber count and first five visible video titles from the opened page${tail?`; ${tail}`:''}`
       : `search for ${q} and report the channel and video titles visible on the results page; do not open or play any video or channel — search results only`
   }
   return `search for ${q}, open the most relevant result, and report what you find${tail?`; ${tail}`:''}`
@@ -407,11 +419,46 @@ export function parseExplicitComputerBrowserRequest(message) {
 }
 
 
+function isDirectDocsExplain(text) {
+  return /^(?:(?:explain|teach(?:\s+me)?|help\s+me\s+understand)\b[\s\S]*\b(?:mdn|javascript|js|array(?:\.prototype)?\.?map|map\s*\(\s*\))|(?:mdn|javascript|js)\b[\s\S]*\b(?:explain|teach|meaning|understand))\b/i.test(text) &&
+    !/\b(?:open|search|browse|visit|check|go\s+to|syntax|report|quote|url|link|page)\b/i.test(text)
+}
+
+function shorthandCurrentFactIntent(text) {
+  const metric = text.split(/\s+/).length <= 8
+    ? /^(?:how\s+many\s+(?:subs?|subscribers?)\s+(?:does\s+)?(.+?)(?:\s+have)?|(.+?)\s+(?:subs?|subscribers?|subscriber\s+count|sub\s+count)(?:\s+(?:and\s+)?(?:latest\s+)?(?:video\s+)?(?:titles?|videos?))?)(?:\s+on\s+youtube)?[.!?]*$/i.exec(text)
+    : null
+  if (metric) {
+    const entity = cleanQuery(metric[1] || metric[2]).replace(/\s+(?:youtube|channel)$/i, '')
+    if (entity && entity.split(/\s+/).length <= 3 &&
+        !/^(?:my|me|i|you|biz|how|what)$/i.test(entity) &&
+        !/\b(?:search|open|go|report|channel|using|browser|youtube|videos?)\b/i.test(entity)) {
+      const wantsTitles = /\b(?:titles?|videos?)\b/i.test(text)
+      return siteIntent('youtube', `search for ${entity}, open the exact matching channel result (channel name or handle exactly matching the entity; a qualified sibling channel is not a substitute), and report the subscriber count exactly as shown on the opened channel page${wantsTitles ? ' and the first five latest visible video titles from the opened channel page' : ''}, with the channel title and URL as the source; current fact only, never answer from memory`)
+    }
+  }
+  const exactSearch = /^(?:search|find|look\s+up)\s+(?:exact(?:ly)?\s+)?["']?([\w][\w.-]{1,80})["']?(?:\s+(?:only|search\s+only|results?\s+only)(?:\s+(?:and\s+)?(?:list|show|report|return)\s+(?:me\s+)?(?:the\s+)?(?:exact\s+)?(?:titles?|results?|urls?|links?))?|\s+(?:and\s+)?(?:list|show|report|return)\s+(?:me\s+)?(?:the\s+)?(?:exact\s+)?(?:titles?|results?|urls?|links?))?[.!?]*$/i.exec(text)
+    || /^["']?([\w][\w.-]{1,80})["']?\s+search[.!?]*$/i.exec(text)
+  if (exactSearch && !KNOWN_SITES.has(exactSearch[1].toLowerCase())) {
+    const term = exactSearch[1]
+    return {
+      action: 'task', topic: 'web',
+      url: `https://www.bing.com/search?q=${encodeURIComponent(`"${term}"`)}`,
+      goal: `search the web for "${term}"; list result titles with URLs displayed as text; exact term inclusion only — include only results whose title, URL or snippet contains the exact term ${term}, never near-spellings`,
+    }
+  }
+  return null
+}
+
 function canonicalDocsIntent(text) {
+  if (isDirectDocsExplain(text)) return null
   const dottedApi = /\b[A-Z][A-Za-z0-9_$]*(?:\.[A-Za-z_$][\w$]*)+(?:\(\))?/.exec(text)?.[0]
-  if (!/\bmdn\b/i.test(text) && !/\b(?:javascript|js)\s+[A-Z]/.test(text) && !(dottedApi && /\bsyntax\b/i.test(text))) return null
+  if (!/\bmdn\b/i.test(text) && !/\b(?:javascript|js)\s+[A-Z]/.test(text) && !/\bMap\s+(?:object|constructor|class)\b/.test(text) && !(dottedApi && /\bsyntax\b/i.test(text))) return null
   const dotted = dottedApi || /\b[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)+(?:\(\))?/.exec(text)?.[0]
   let term = dotted?.replace(/\(\)$/,'') || ''
+  if (!term && /\b(?:array\s+map|\.map\s*\(|callbackFn|thisArg)\b/i.test(text)) term = 'Array.prototype.map'
+  else if (!term && /\b(?:Map\s+(?:object|constructor|class)|new\s+Map\s*\(|JavaScript\s+Map|JS\s+Map|MDN\s+(?:page\s+for\s+)?Map|Map\s*\(\s*\))\b/.test(text)) term = 'Map'
+  else if (!term && /\bmdn\b/i.test(text) && /\bmap\s*(?:\(\s*\))?\b/.test(text)) term = 'Array.prototype.map'
   if (!term) {
     const m = /\b(?:javascript|js)\s+([A-Z][A-Za-z0-9_$]*)(?:\s+(?:prototype\s+)?([a-z][A-Za-z0-9_$]*))?\b/i.exec(text)
       || /\b([A-Z][A-Za-z0-9_$]*)\s+(?:prototype\s+)?([a-z][A-Za-z0-9_$]*)\s+(?:syntax|method|documentation|docs?)\b/.exec(text)
@@ -465,8 +512,11 @@ export function parseNaturalBrowserRequest(message, { history = [] } = {}) {
   const raw = message.trim()
   if (!raw || LOCAL_ONLY.test(raw) || NOT_BROWSER.test(raw)) return null
   const stripped = stripFillers(raw)
+  if (isDirectDocsExplain(stripped)) return null
   const earlyPrice = priceCompareIntent(stripped)
   if (earlyPrice) return earlyPrice
+  const shorthand = shorthandCurrentFactIntent(stripped)
+  if (shorthand) return shorthand
   const legSites = new Set([...raw.matchAll(new RegExp(`\\b(?:start(?:ing)?\\s+(?:on|at|with)|open|go\\s+to|visit|browse|then\\s+(?:open|go\\s+to|visit|check)|search)\\s+(?:the\\s+)?(${SITE_PATTERN})\\b`, 'gi'))].map((m) => m[1].toLowerCase()))
   if (legSites.size <= 1) {
     const docs = canonicalDocsIntent(stripped)
@@ -476,7 +526,7 @@ export function parseNaturalBrowserRequest(message, { history = [] } = {}) {
   }
   const channelMatch = /^(?:open|go to|visit|check|show me)\s+(?:the\s+)?youtube\b[\s,]+(?:and\s+)?(?:tell me|show me|find|search(?:\s+for)?)?\s*(.+?)(?:\s+channel)?[.!?]*$/i.exec(stripped)
     || /^(?:open|go to|visit|check|show me)\s+(?:the\s+)?(.+?)\s+(?:youtube\s+channel|channel\s+on\s+youtube)[.!?]*$/i.exec(stripped)
-  if (channelMatch && !/\b(?:search\s+only|do\s+not\s+open|then\s+open|wikipedia|github)\b/i.test(stripped)) {
+  if (channelMatch && !/\b(?:search\s+only|do\s+not\s+open|then\s+open|wikipedia|github)\b/i.test(stripped) && !(/\bsearch\b/i.test(stripped) && !/\b(?:channel|subscriber|subs?|most viewed|popular|latest videos?)\b/i.test(stripped))) {
     const entity = cleanQuery(channelMatch[1]).replace(/\s+channel$/i,'')
     if (entity && !/^youtube$/i.test(entity) && !/^(?:search|find|look)\b/i.test(entity)) return siteIntent('youtube', searchGoal('youtube', entity, 'channel'))
   }
@@ -599,7 +649,7 @@ export function parseNaturalBrowserRequest(message, { history = [] } = {}) {
   if (match) {
     const query = cleanQuery(match[1] || match[3])
     const site = match[2] || match[4]
-    if (query && site) return siteIntent(site, `search for ${query}, open the most relevant channel/profile result, and report the count shown on the page`)
+    if (query && site) return siteIntent(site, `search for ${query}, open the exact matching channel/profile result (name or handle exactly matching the entity; a qualified sibling is not a substitute), and report the count shown on the page`)
   }
   // 5c. Same-chat follow-ups: "now search alphatekx", "search X too",
   // "open his videos", "how many subscribers" — inherit the last site

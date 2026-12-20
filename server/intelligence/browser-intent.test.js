@@ -14,7 +14,7 @@ const cases = [
   ['help me open youtube search lofi beats', 'task', 'youtube', /lofi/],
   ['can you open github and search for react', 'task', 'github', /search for react/],
   ['open wikipedia search python', 'task', 'wikipedia', /search for python/],
-  ['check mdn for array map', 'task', 'mdn', /array map/],
+  ['check mdn for array map', 'task', 'mdn', /Array.prototype.map/],
   ['find the cheapest phone on jumia', 'task', 'jumia', /phone/],
   ['compare iphone 15 on amazon', 'task', 'amazon', /compare/],
   ['open youtube', 'open', 'youtube', null],
@@ -206,7 +206,7 @@ test('explicit Biz Computer/browser is a deterministic routing contract, evidenc
   const channel = parseNaturalBrowserRequest('Using Biz Computer, go to MrBeast YouTube channel report subscriber count and titles')
   assert.equal(channel.topic, 'youtube')
   assert.equal(channel.explicitComputer, true)
-  assert.match(channel.goal, /^search for MrBeast, open the most relevant channel/)
+  assert.match(channel.goal, /^search for MrBeast, open the exact matching channel/)
   assert.match(channel.goal, /Visible evidence only; never substitute\/invent another channel/)
   assert.doesNotMatch(channel.goal, /Markiplier/)
   const web = parseNaturalBrowserRequest('Using Biz Computer search web deep sea volcanoes titles only')
@@ -298,4 +298,52 @@ test('owner variants: GitHub in browser + Guardian long goal not truncated', () 
   const guardian = parseNaturalBrowserRequest('Open The Guardian international edition in the browser. If a banner or overlay blocks the page, recover by dismissing or closing it without signing in or subscribing. Scroll the page, then open the World section and open its top story. Report the banner action you took, the headlines you saw, any usability issues, and the final URL.')
   assert.match(guardian.goal, /any usability issues, and the final URL/)
   assert.match(guardian.goal, /open its top story/)
+})
+
+test('site-first shorthand navigation routes deterministically, drafting does not', () => {
+  const intent = parseNaturalBrowserRequest('Guardian international edition, World section, top story, headline, summary, URL, edition, usability')
+  assert.equal(intent?.topic, 'guardian international')
+  assert.equal(intent?.url, 'https://www.theguardian.com/international')
+  assert.match(intent.goal, /Open guardian international/)
+  assert.equal(parseNaturalBrowserRequest('Draft a post about the Guardian international edition World top story summary'), null)
+})
+
+test('shorthand current facts browse sourced; MDN explain stays direct; exact search includes term', () => {
+  for (const form of ['MrBeast subs', 'how many subs MrBeast', 'MrBeast subscriber count']) {
+    const intent = parseNaturalBrowserRequest(form)
+    assert.equal(intent?.topic, 'youtube', form)
+    assert.match(intent.goal, /search for MrBeast, open/)
+    assert.match(intent.goal, /subscriber count exactly as shown/)
+    assert.match(intent.goal, /channel title and URL as the source/)
+  }
+  for (const form of ['MrBeast subs titles', 'MrBeast subscribers latest titles', 'open youtube MrBeast subs titles', 'youtube MrBeast channel subs latest videos', 'Open YouTube and tell me MrBeast subscriber count and latest video titles']) {
+    const intent = parseNaturalBrowserRequest(form)
+    assert.equal(intent?.topic, 'youtube', form)
+    assert.match(intent.goal, /^search for MrBeast, open the exact matching channel/, form)
+    assert.doesNotMatch(intent.goal, /search for MrBeast (?:subs|subscribers|channel|subscriber count)/, form)
+    assert.match(intent.goal, /subscriber count/, form)
+    assert.match(intent.goal, /first five (?:latest )?visible video titles/, form)
+  }
+  assert.equal(parseNaturalBrowserRequest('MDN map explain'), null)
+  assert.equal(parseNaturalBrowserRequest('explain MDN map'), null)
+  assert.match(parseNaturalBrowserRequest('open MDN map syntax').goal, /search for Array\.prototype\.map/)
+  for (const form of ['search exact alphatekx', 'search alphatekx', 'alphatekx search']) {
+    const intent = parseNaturalBrowserRequest(form)
+    assert.equal(intent?.topic, 'web', form)
+    assert.match(intent.url, /q=%22alphatekx%22/)
+    assert.match(intent.goal, /exact term inclusion only/)
+  }
+})
+
+
+test('exact entity, instruction stripping, Map disambiguation', () => {
+  const yt = parseNaturalBrowserRequest('Open YouTube search MrBeast tell subscriber count')
+  assert.match(yt.goal, /^search for MrBeast, open the exact matching channel/)
+  assert.doesNotMatch(yt.goal, /search for MrBeast tell/)
+  const exact = parseNaturalBrowserRequest('Search alphatekx only list titles')
+  assert.equal(exact.topic, 'web'); assert.match(exact.url, /q=%22alphatekx%22/)
+  assert.match(parseNaturalBrowserRequest('Open MDN Map object explain').goal, /search for Map,/)
+  assert.match(parseNaturalBrowserRequest('Open MDN JavaScript Map syntax').goal, /search for Map,/)
+  assert.match(parseNaturalBrowserRequest('Open MDN array map syntax').goal, /search for Array\.prototype\.map,/)
+  assert.match(parseNaturalBrowserRequest('MDN map syntax').goal, /search for Array\.prototype\.map,/)
 })
