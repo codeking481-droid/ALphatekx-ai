@@ -1200,7 +1200,8 @@ async function extract(page, kind, arg = {}) {
       let code=''
       if(syn){
         syn.scrollIntoView({block:'start'})
-        let n=syn.closest('section')?.querySelector('pre,code') || syn.nextElementSibling
+        code=rawText(allPres(syn.closest('section') || mainScope)[0])
+        let n=code ? null : (syn.closest('section')?.querySelector('pre,code') || syn.nextElementSibling)
         while(n && !/^(H2|H3)$/.test(n.tagName) && !code){
           code=rawText(n.matches?.('pre,code') ? n : n.querySelector?.('pre,code'))
           n=n.nextElementSibling
@@ -3555,13 +3556,14 @@ async function runDeterministicStepInner({ step, session, onProgress = async () 
     }
     if (plan.topic === 'youtube') {
       await go(deterministicSearchUrl(plan), `Searching YouTube for ${plan.term}`, { skipPageExtract: true, navigateOptions: { contentWaitMs: 4000 } })
+      await extract(session.page, 'dismissBanner').catch(() => ({}))
       let found = normalizeYouTubeObservation(await extract(session.page, 'youtube').catch(() => ({})))
       // First-attempt reliability: channel cards lazy-render after
       // video shelves. Merge every read and scroll for more cards
       // until the EXACT channel appears — one early read that only
       // rendered a qualified sibling (MrBeast Gaming) must never
       // settle the entity.
-      for (let attempt=0; attempt<5 && !found.channels.some((c) => isExactYouTubeChannel(c, plan.term)); attempt+=1) {
+      for (let attempt=0; attempt<5 && (!found.videos.length || !found.channels.some((c) => isExactYouTubeChannel(c, plan.term))); attempt+=1) {
         if (found.channels.length && attempt >= 1 && found.videos.length) {
           // Exact card may be below the fold; scroll once, then stop
           // burning time and use direct-handle recovery below.
@@ -3573,8 +3575,11 @@ async function runDeterministicStepInner({ step, session, onProgress = async () 
         found = { ...again,
           channels: [...found.channels, ...again.channels.filter((c) => !seen.has(norm(c.href)))],
           videos: again.videos.length >= found.videos.length ? again.videos : found.videos }
-        if (found.channels.some((c) => isExactYouTubeChannel(c, plan.term))) break
-        if (attempt >= 1) break
+        if (found.videos.length && found.channels.some((c) => isExactYouTubeChannel(c, plan.term))) break
+        // Videos present but no exact channel: two reads + scroll is
+        // enough before direct-handle recovery. No videos yet means
+        // cards are still rendering — keep reading (EX-01/03).
+        if (attempt >= 1 && found.videos.length) break
       }
       let channel=selectYouTubeChannel(found.channels, plan.term)
       const fieldKeys = new Set((plan.fields || []).map((f) => f.key))
@@ -3584,16 +3589,23 @@ async function runDeterministicStepInner({ step, session, onProgress = async () 
       const searchResultsFallback = () => {
         const titles = found.videos.slice(0, plan.count || 8).map((v) => v.title)
         if (!titles.length) return null
-        const answer = `YouTube results for ${plan.term} (no exact channel was shown, so no channel was substituted):\n${titles.map((t, i) => `${i + 1}. ${t}`).join('\n')}`
+        const chanNames = [...new Set(found.videos.map((v) => v.channel).filter(Boolean))].slice(0, 3)
+        const answer = `YouTube results for ${plan.term} (no exact channel was shown, so no channel was substituted):${chanNames.length ? `\nChannel: ${chanNames.join(', ')}` : ''}\n${titles.map((t, i) => `${i + 1}. ${t}`).join('\n')}`
         if (!verifyYouTubeEvidence(answer, found)) return null
         return { ...done(answer, steps), observation: found, elapsedMs: Date.now() - started }
       }
       if (!wantsChannel) {
         const titles=found.videos.slice(0, plan.count || 8).map(v=>v.title)
+        const exactChannel = found.channels.find((c) => isExactYouTubeChannel(c, plan.term))
+        if (!titles.length && exactChannel) {
+          const answer=`YouTube results for ${plan.term}: channel ${exactChannel.name} shown live (${exactChannel.href}); no video titles were extractable, so none are claimed.`
+          return { ...partial(answer, steps), observation: found, elapsedMs: Date.now()-started }
+        }
         if (!titles.length) return partial(`YouTube search for ${plan.term} did not show video titles, so none are claimed.`, steps)
-        const answer=`YouTube results for ${plan.term} (search only; no video or channel opened):\n${titles.map((t,i)=>`${i+1}. ${t}`).join('\n')}`
-        if (!verifyYouTubeEvidence(answer, found)) return partial(`YouTube result titles could not be verified against the visible video cards, so none are claimed.`, steps)
-        return { ...done(answer, steps), elapsedMs: Date.now()-started }
+        const channelLine = exactChannel ? `Channel: ${exactChannel.name} (${exactChannel.href})\n` : ''
+        const answer=`YouTube results for ${plan.term} (search only; no video or channel opened):\n${channelLine}${titles.map((t,i)=>`${i+1}. ${t}`).join('\n')}`
+        if (!verifyYouTubeEvidence(answer, found, exactChannel)) return partial(`YouTube result titles could not be verified against the visible video cards, so none are claimed.`, steps)
+        return { ...done(answer, steps), observation: found, elapsedMs: Date.now()-started }
       }
       // Exact-entity recovery: a qualified sibling is not a
       // substitute. Try the compact handle directly and accept it
@@ -3619,6 +3631,12 @@ async function runDeterministicStepInner({ step, session, onProgress = async () 
             return partial(`YouTube search for ${plan.term} did not verify an exact channel or search-result titles, so none are claimed.`, steps)
           } else if (qualifiedSibling || /exact matching channel/i.test(plan.goal)) {
             return partial(`YouTube search for ${plan.term} did not verify the exact matching channel${channel?.name ? ` (only the qualified sibling "${channel.name}" was shown, so it was not substituted)` : ''}; no subscriber or video claim is made.`, steps)
+          } else {
+            // Topic search (EX-04): the phrase names a subject, not a
+            // channel. A guessed handle 404ing must never discard the
+            // verified search-results evidence already on screen.
+            const fallback = searchResultsFallback()
+            if (fallback) return fallback
           }
         } else if (conditionalExactChannel) {
           const fallback = searchResultsFallback()
@@ -3872,7 +3890,12 @@ async function runDeterministicStepInner({ step, session, onProgress = async () 
     }
     if (plan.topic === 'wikipedia') {
       await go(deterministicSearchUrl(plan), `Searching Wikipedia for ${plan.term}`)
-      const found = await extract(session.page, 'links')
+      await extract(session.page, 'dismissBanner').catch(() => ({}))
+      let found = await extract(session.page, 'links').catch(() => ({ links: [] }))
+      for (let attempt = 0; attempt < 3 && !(found.links || []).some((l) => /en\.wikipedia\.org\/wiki\//.test(l.href || '')); attempt += 1) {
+        await abortableDelay(700, signal, control)
+        found = await extract(session.page, 'links').catch(() => found)
+      }
       const articles = (found.links || []).filter((l) =>
         /^https:\/\/en\.wikipedia\.org\/wiki\/[^:?#]+$/.test(l.href))
       const articleTitle = (l) => {
@@ -3909,7 +3932,12 @@ async function runDeterministicStepInner({ step, session, onProgress = async () 
         // Requested-field ledger: no section requested -> article lead,
         // never a hardcoded section (Economy hijacked first-sentence asks).
         await go(article.href, `Opening the Wikipedia article for ${plan.term}`)
-        const lead = await extract(session.page, 'wikiLead')
+        await extract(session.page, 'dismissBanner').catch(() => ({}))
+        let lead = await extract(session.page, 'wikiLead').catch(() => ({}))
+        for (let attempt = 0; attempt < 3 && !(lead.sentence || lead.lead); attempt += 1) {
+          await abortableDelay(700, signal, control)
+          lead = await extract(session.page, 'wikiLead').catch(() => lead)
+        }
         const wantsFirst = /\bfirst sentence\b/i.test(plan.goal)
         const quote = wantsFirst ? lead.sentence : (lead.sentence || lead.lead)
         const leadTitleOk = titleMatchesTerm(lead.title) ||
@@ -4005,7 +4033,7 @@ async function runDeterministicStepInner({ step, session, onProgress = async () 
         const parsed=parseDocsSyntaxFromText(result.text, plan.term)
         result={...result, syntax:parsed.syntax, returnValue:result.returnValue||parsed.returnValue}
       }
-      if(!result.explanation || !result.parameters?.length || !result.returnValue || !result.example || !/thisArg|iterable/.test(result.syntax||'')) {
+      if(!result.syntax || !result.explanation || !result.parameters?.length || !result.returnValue || !result.example || !/thisArg|iterable/.test(result.syntax||'')) {
         // MDN index.json carries every signature form; merge it so
         // thisArg forms are never dropped by a thin DOM/text read.
         // Skipped when the DOM already proved every field (speed).

@@ -475,13 +475,13 @@ export default function Agents() {
   ];
 
   return (
-    <div className="mx-auto flex h-full min-h-0 w-full max-w-6xl flex-col px-4 pb-[calc(0.75rem+env(safe-area-inset-bottom))] pt-4 sm:px-6 sm:pt-6 lg:px-8">
+    <div className="mx-auto flex h-full min-h-0 w-full max-w-6xl flex-col px-4 pb-[calc(0.5rem+env(safe-area-inset-bottom))] pt-2 sm:px-6 sm:pb-[calc(0.75rem+env(safe-area-inset-bottom))] sm:pt-6 lg:px-8">
       <header className="flex shrink-0 flex-wrap items-end justify-between gap-x-3 gap-y-2">
         <div className="min-w-0">
           <h1 className="font-heading text-[clamp(24px,6vw,32px)] font-semibold leading-[1.1] tracking-[-0.03em]">
             Agents
           </h1>
-          <p className="[font-family:var(--font-display)] text-[clamp(17px,4.6vw,21px)] leading-snug text-muted-foreground">
+          <p className="hidden [font-family:var(--font-display)] text-[clamp(17px,4.6vw,21px)] sm:block leading-snug text-muted-foreground">
             Your team for projects and standing work — done only counts with proof.
           </p>
         </div>
@@ -516,7 +516,7 @@ export default function Agents() {
 
       <section
         aria-label="Control room summary"
-        className="mt-4 grid shrink-0 grid-cols-4 divide-x divide-border/60 rounded-2xl border border-border/60 bg-card/60 dark:bg-white/[0.02]"
+        className="mt-2 grid shrink-0 grid-cols-4 sm:mt-4 divide-x divide-border/60 rounded-2xl border border-border/60 bg-card/60 dark:bg-white/[0.02]"
       >
         {stats.map((stat) => {
           const body = (
@@ -552,7 +552,7 @@ export default function Agents() {
           );
         })}
       </section>
-      <p className="mt-2 shrink-0 text-[12px] leading-relaxed text-muted-foreground">
+      <p className="mt-2 hidden shrink-0 text-[12px] leading-relaxed text-muted-foreground sm:block">
         <span className="font-medium text-foreground">For you</span> counts agents blocked or waiting on you
         {(summary.expiredApprovals ?? 0) > 0
           ? `, including ${summary.expiredApprovals} expired approval${summary.expiredApprovals === 1 ? "" : "s"} to reissue or dismiss`
@@ -572,7 +572,7 @@ export default function Agents() {
         </p>
       )}
 
-      <div className="mt-3.5 flex shrink-0 flex-col gap-2.5 sm:flex-row sm:items-center">
+      <div className="mt-2 flex shrink-0 flex-col gap-2 sm:mt-3.5 sm:flex-row sm:items-center">
         <label className="relative block sm:w-64">
           <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" aria-hidden="true" />
           <input
@@ -603,7 +603,7 @@ export default function Agents() {
         </div>
       </div>
 
-      <div className="mt-3.5 grid min-h-0 flex-1 gap-4 lg:grid-cols-[minmax(320px,0.95fr)_minmax(0,1.05fr)]">
+      <div className="mt-2 grid min-h-[160px] sm:mt-3.5 flex-1 gap-4 lg:min-h-0 lg:grid-cols-[minmax(320px,0.95fr)_minmax(0,1.05fr)]">
         <section aria-label="Agent roster" className="min-h-0 overflow-y-auto pr-0.5">
           {loading ? (
             <div className="space-y-2" aria-label="Loading agents">

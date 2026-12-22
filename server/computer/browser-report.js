@@ -244,6 +244,13 @@ function fieldCovered(field, base) {
     case 'channel': return /(?:^|\n)(?:page summary:\s*)?channel:\s*\S/i.test(text)
     case 'video_titles': return /most viewed video/i.test(text) || (/(?:latest|visible) videos|video titles|youtube results/i.test(text) && /^\s*1\.\s+\S/m.test(text))
     default: {
+      // "article"/"page" generic field beside a quoted first
+      // sentence + article URL is already covered — never append
+      // "Article: not shown / not verified" under the quote.
+      if (/opened.*(?:repository|repo).*page|repository page/i.test(clean(field.label)) &&
+          /repository:\s*[\w.-]+\/[\w.-]+/i.test(text) && /https?:\/\//i.test(text)) return true
+      if (/^(?:article|page|the article|the page)$/i.test(clean(field.label)) &&
+          /first sentence|from the article|opening sentence/i.test(text) && /https?:\/\//i.test(text)) return true
       const words = norm(field.label).split(/[^a-z0-9]+/)
         .filter((w) => w.length > 3 && !/^(?:exact|exactly|shown|visible|displayed|pages|used|first|matching)$/.test(w))
       if (!words.length) return false
@@ -317,7 +324,7 @@ export function completeBrowserReport({ goal, answer, history = [], steps = [], 
       if (!m) return true
       const label = clean(m[1]).replace(/^(?:and\s+)?(?:tell me\s+)?/i, '')
       const key = canonicalKeyForLabel(label) ||
-        (/channel/i.test(label) ? 'channel' : /link|url/i.test(label) ? 'url' :
+        (/repository|repo/i.test(label) ? 'full_name' : /channel/i.test(label) ? 'channel' : /link|url/i.test(label) ? 'url' :
          /headline|story/i.test(label) ? 'story' : /title/i.test(label) ? 'video_titles' : null)
       if (!key) return true
       const rest = lines.filter((_, i) => i !== index).join('\n')

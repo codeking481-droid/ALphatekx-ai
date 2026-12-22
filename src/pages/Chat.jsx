@@ -410,7 +410,9 @@ export default function Chat() {
       scrollFrameRef.current = null;
     }
     if (el) {
-      el.scrollTo({ top: el.scrollTop, behavior: "instant" });
+      // Never scrollTo during the gesture: setting scrollTop on every
+      // touchmove fights native drag/momentum and shakes the view
+      // (EX-10). Unpinning + cancelling the rAF is enough.
       const metrics = { scrollTop: el.scrollTop, scrollHeight: el.scrollHeight, clientHeight: el.clientHeight };
       setShowJump(shouldShowJump({ pinned: false, metrics }));
     }
