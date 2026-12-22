@@ -576,7 +576,7 @@ export default function Connections() {
   return (
     <PageContainer
       title="Connections"
-      description="Biz works best with the tools you already use. Each connection will be authorised by you, and only used when you ask."
+      description="Tools Biz can use, with your permission."
     >
       <section id="mcp-servers-list" className="mb-5 rounded-2xl border border-border/70 bg-card/60 p-4 sm:p-5">
         <div className="flex items-start gap-3">
@@ -585,7 +585,7 @@ export default function Connections() {
           </span>
           <div>
             <h2 className="text-sm font-semibold">MCP Servers</h2>
-            <p className="mt-1 text-xs text-muted-foreground">Plug in external tools (like Music, Notion, GitHub, or Pipedream) so Biz can use them automatically. Paste a server URL below, click Connect, then toggle the tools you want Biz to use.</p>
+            <p className="mt-1 text-xs text-muted-foreground">Add a server URL. Biz uses its tools when relevant.</p>
           </div>
         </div>
         <details className="mt-4 rounded-xl border border-border/70 p-3">
@@ -803,7 +803,7 @@ export default function Connections() {
                           <span className={`absolute top-0.5 h-4 w-4 rounded-full bg-white transition-transform ${tool.enabled ? "translate-x-[18px]" : "translate-x-0.5"}`} />
                         </button>
                       </div>
-                      <p className="mt-1 text-xs text-muted-foreground">{tool.description || "No description provided."}</p>
+                      <p className="mt-1 line-clamp-2 text-xs text-muted-foreground">{tool.description || "No description provided."}</p>
                     </div>
                   )) : <p className="py-3 text-xs text-muted-foreground">This server does not currently expose tools.</p>}
                 </div>

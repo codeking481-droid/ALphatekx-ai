@@ -482,7 +482,7 @@ export default function Agents() {
             Agents
           </h1>
           <p className="hidden [font-family:var(--font-display)] text-[clamp(17px,4.6vw,21px)] sm:block leading-snug text-muted-foreground">
-            Your team for projects and standing work — done only counts with proof.
+            Your team. Done means proven.
           </p>
         </div>
         <div className="flex items-center gap-2">
@@ -512,7 +512,7 @@ export default function Agents() {
             Refresh
           </button>
         </div>
-      </header>
+      <span className="sr-only">For you counts blocked or expired agents. Approve counts live pending only; expired approvals are not pending and never count there.</span></header>
 
       <section
         aria-label="Control room summary"
@@ -552,14 +552,7 @@ export default function Agents() {
           );
         })}
       </section>
-      <p className="mt-2 hidden shrink-0 text-[12px] leading-relaxed text-muted-foreground sm:block">
-        <span className="font-medium text-foreground">For you</span> counts agents blocked or waiting on you
-        {(summary.expiredApprovals ?? 0) > 0
-          ? `, including ${summary.expiredApprovals} expired approval${summary.expiredApprovals === 1 ? "" : "s"} to reissue or dismiss`
-          : ", including expired approvals to reissue or dismiss"}.
-        {" "}<span className="font-medium text-foreground">Approve</span> counts only live pending approvals —
-        expired approvals are not pending and never count there.
-      </p>
+
 
       {error && (
         <p role="alert" className="mt-3 shrink-0 rounded-xl border border-destructive/30 px-3 py-2 text-[13px] text-destructive">

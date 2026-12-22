@@ -1,26 +1,17 @@
 import React, { useEffect, useState } from "react";
-import { CalendarDays, Linkedin, Search } from "lucide-react";
+import { ArrowUpRight, CalendarDays, Code2, Globe, Linkedin, Repeat, Search } from "lucide-react";
 import BizAnimatedAvatar from "./BizAnimatedAvatar";
 
 // Exact three starter cards from the approved home mockup. Each one loads a
 // real prompt into the composer (the user can edit it, then send) — no dead
 // buttons and no invented destinations.
 const SUGGESTIONS = [
-  {
-    label: "Research an app",
-    prompt: "Research an app for me: compare the best options with verified sources, pricing, strengths, and weaknesses. Which app should I research?",
-    icon: Search,
-  },
-  {
-    label: "Plan my week",
-    prompt: "Plan my work week end-to-end with priorities, deep-work blocks, and review checkpoints.",
-    icon: CalendarDays,
-  },
-  {
-    label: "Create a LinkedIn post",
-    prompt: "Draft a LinkedIn post for me in professional English. Ask me the topic first, then write the post — draft only, do not post it without my approval.",
-    icon: Linkedin,
-  },
+  { label: "Browse & verify", hint: "Live web, with proof", prompt: "Open your browser, search for MrBeast on YouTube, open his channel and tell me the subscriber count and latest videos.", icon: Globe },
+  { label: "Research", hint: "Compare options", prompt: "Research an app for me: compare the best options with verified sources, pricing, strengths, and weaknesses. Which app should I research?", icon: Search },
+  { label: "Plan my week", hint: "Priorities & blocks", prompt: "Plan my work week end-to-end with priorities, deep-work blocks, and review checkpoints.", icon: CalendarDays },
+  { label: "Create a LinkedIn post", hint: "Draft only", prompt: "Draft a LinkedIn post for me in professional English. Ask me the topic first, then write the post — draft only, do not post it without my approval.", icon: Linkedin },
+  { label: "Build with code", hint: "Write, test, show files", prompt: "Build a small working project for me, test it, and show me the files. Ask what I want to build first.", icon: Code2 },
+  { label: "Automate work", hint: "Runs for you", prompt: "Set up an automation for me. Ask what should run, when, and what proof I want when it finishes.", icon: Repeat },
 ];
 
 export const DEFAULT_GREETING_TIME_ZONE = "Africa/Lagos";
@@ -110,7 +101,7 @@ export default function ChatWelcome({ onPick, userName = "", active = false }) {
     <div className="biz-welcome">
       <div className="biz-hero" aria-hidden="true">
         <BizAnimatedAvatar variant="hero" active={active} className="biz-hero__img" />
-        <span className="biz-hero__glow" />
+        
       </div>
 
       <h1 className="biz-greeting font-heading text-foreground">
@@ -118,24 +109,26 @@ export default function ChatWelcome({ onPick, userName = "", active = false }) {
         {firstName ? `, ${firstName}.` : "."}
       </h1>
       <p className="biz-subtitle text-muted-foreground">
-        What should we build today?
+        What can I do for you?
       </p>
 
       <div className="biz-cards">
-        {SUGGESTIONS.map(({ label, prompt, icon: Icon }) => (
+        {SUGGESTIONS.map(({ label, hint, prompt, icon: Icon }) => (
           <button
             key={label}
             type="button"
             onClick={() => onPick(prompt)}
             aria-label={`${label} — load this prompt into the message box`}
-            className="biz-glass biz-card group flex min-w-0 flex-col items-center text-center transition-all hover:-translate-y-0.5 hover:border-primary/45 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            className="biz-template group focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           >
-            <span className="biz-card-icon flex shrink-0 items-center justify-center border border-primary/45 bg-primary/[0.07] text-primary shadow-[inset_0_0_24px_hsl(var(--primary)/0.10)] transition-colors group-hover:bg-primary/[0.13]">
+            <span className="biz-template-icon">
               <Icon strokeWidth={1.9} aria-hidden="true" />
             </span>
-            <span className="biz-card-label text-foreground">
-              {label}
+            <span className="min-w-0 flex-1 text-left">
+              <span className="block truncate text-sm font-medium text-foreground">{label}</span>
+              <span className="block truncate text-xs text-muted-foreground">{hint}</span>
             </span>
+            <ArrowUpRight className="h-4 w-4 shrink-0 text-muted-foreground transition-transform group-hover:translate-x-0.5 group-hover:-translate-y-0.5" aria-hidden="true" />
           </button>
         ))}
       </div>

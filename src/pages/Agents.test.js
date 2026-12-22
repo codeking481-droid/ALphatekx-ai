@@ -62,7 +62,7 @@ test("Agents control room: one-screen responsive, green rationed, no raw ids ren
 
 test("Agents copy explains purpose, proof, FOR YOU expired vs APPROVE pending", async () => {
   const page = await read("./Agents.jsx");
-  assert.match(page, /Your team for projects and standing work — done only counts with proof/);
+  assert.match(page, /Your team. Done means proven/);
   assert.match(page, /detail: "blocked \/ expired"/);
   assert.match(page, /detail: "live pending only"/);
   assert.match(page, /expired approvals are not pending and never count there/);

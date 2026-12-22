@@ -301,7 +301,7 @@ export default function Approvals() {
         </span>
         <div>
           <h1 className="text-[30px] font-semibold leading-tight tracking-[-0.03em]">Approvals</h1>
-          <p className="mt-1 text-sm text-muted-foreground">Approve, reject, reissue, or delete requests. {pendingCount} pending{expiredCount ? ` · ${expiredCount} expired` : ""}.</p>
+          <p className="mt-1 text-sm text-muted-foreground">{pendingCount} pending{expiredCount ? ` · ${expiredCount} expired` : ""}.</p>
         </div>
       </div>
 

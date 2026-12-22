@@ -167,7 +167,7 @@ export default function Skills() {
           </span>
           <div>
             <h1 className="text-xl font-semibold tracking-tight">Skills</h1>
-            <p className="mt-1 text-sm text-muted-foreground">Optional Markdown guidance. Built-in tools work with no skills enabled.</p>
+            <p className="mt-1 text-sm text-muted-foreground">Reusable instructions for Biz.</p>
           </div>
         </div>
         <div>
@@ -216,7 +216,7 @@ export default function Skills() {
       </header>
 
       <p className="mb-6 rounded-xl border border-border/70 bg-card/60 px-4 py-3 text-xs leading-5 text-muted-foreground">
-        Upload a <code>SKILL.md</code>, ZIP, or folder containing one. The <code>scripts/</code>, <code>references/</code>, and <code>assets/</code> folders are stored as inert supporting files; scripts are never executed. Skills are isolated per account, and existing permissions and approvals still apply.
+        Upload a <code>SKILL.md</code>, ZIP, or folder. Scripts are never executed.
       </p>
 
       {error && <div role="alert" className="mb-4 rounded-xl border border-destructive/25 bg-destructive/[0.06] px-4 py-3 text-sm text-destructive">{error}</div>}
@@ -227,7 +227,7 @@ export default function Skills() {
           <div className="flex items-center justify-between gap-3">
             <div>
               <h2 className="text-sm font-semibold">Create a skill from instructions</h2>
-              <p className="mt-1 text-xs text-muted-foreground">Give Biz reusable steps. Uploaded scripts are stored as files and never executed.</p>
+              <p className="mt-1 text-xs text-muted-foreground">Reusable steps. Scripts are never executed.</p>
             </div>
             <button type="button" onClick={() => setComposerOpen(false)} disabled={Boolean(busyName)} className="rounded-md p-1.5 text-muted-foreground hover:bg-accent disabled:opacity-50" aria-label="Close skill form">
               <X className="h-4 w-4" />

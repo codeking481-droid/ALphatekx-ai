@@ -245,7 +245,7 @@ export default function History() {
   return (
     <PageContainer
       title="History"
-      description="Every conversation you've had with Biz, kept for you to return to. Hold a chat to select several."
+      description="Hold a chat to select several."
       actions={
         <div className="flex items-center gap-2">
           {items.length > 0 && !selectionMode && (

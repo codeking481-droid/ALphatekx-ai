@@ -621,7 +621,7 @@ export default function Settings() {
   return (
     <PageContainer
       title="Settings"
-      description="Your account and how Biz looks and behaves."
+      description="Account, appearance and behaviour."
     >
       <Section title="Profile" description="The name shown on your account.">
         <div className="max-w-md space-y-4">
@@ -678,7 +678,7 @@ export default function Settings() {
         </div>
       </Section>
 
-      <Section title="Language Style" description="Choose how Biz speaks in chat. Professional English is the default.">
+      <Section title="Language Style" description="How Biz speaks.">
         <div className="flex max-w-md gap-2">
           {[{ value: "professional", label: "Professional" }, { value: "pidgin", label: "Pidgin" }].map(({ value, label }) => (
             <button
@@ -700,7 +700,7 @@ export default function Settings() {
         {settingsError && <p className="mt-3 text-[12.5px] text-destructive">{settingsError}</p>}
       </Section>
 
-      <Section title="Appearance" description="Choose a theme, accent color, and interface style. Your choices are saved to your account.">
+      <Section title="Appearance" description="Theme and accent.">
         <div className="grid max-w-md grid-cols-3 gap-2">
           {THEMES.map(({ value, label, icon: Icon }) => {
             const active = theme === value;
@@ -795,7 +795,7 @@ export default function Settings() {
         {settingsError && <p className="mt-3 text-[12.5px] text-destructive">{settingsError}</p>}
       </Section>
 
-      <Section title="Biz Buddy" description="Show Biz's animated companion in Chat. This preference is saved on this device.">
+      <Section title="Biz Buddy" description="Animated companion in chat.">
         <div className="flex max-w-md items-center justify-between gap-4 rounded-xl border border-border/70 px-4 py-3">
           <div className="min-w-0">
             <p className="text-[13.5px] font-medium text-foreground">
@@ -823,7 +823,7 @@ export default function Settings() {
         )}
       </Section>
 
-      <Section title="Task notifications" description="Receive server-sent push alerts on this device when Biz finishes a task, even when the app is closed.">
+      <Section title="Task notifications" description="Alerts when work finishes.">
         <div className="flex max-w-xl flex-wrap items-center justify-between gap-3 rounded-xl border border-border/70 px-4 py-3">
           <div className="flex min-w-0 items-center gap-3">
             <Bell className="h-4 w-4 shrink-0 text-muted-foreground" />
@@ -859,7 +859,7 @@ export default function Settings() {
         {pushError && <p role="alert" className="mt-2 text-xs text-destructive">{pushError}</p>}
       </Section>
 
-      <Section title="Web Search" description="Connect Tavily for real public web search results. The API key is encrypted on the server and never returned to this page.">
+      <Section title="Web Search" description="Real web search. Key stays encrypted.">
         <div className="max-w-xl space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
             <span>Tavily API Key</span>
@@ -918,7 +918,7 @@ export default function Settings() {
         </div>
       </Section>
 
-      <Section title="AI provider" description="Signed-in Biz uses your saved Requesty key for the Gemma lane, with the server environment as fallback. Guest uses only the server chain.">
+      <Section title="AI provider" description="Your model lane and fallback.">
         <div className="max-w-xl space-y-3">
           {AI_PROVIDER_ORDER.map(({ id, label }) => {
             const provider = aiProviders.find((item) => item.id === id);
@@ -1082,7 +1082,7 @@ export default function Settings() {
         </div>
       </Section>
 
-      <Section title="Coder connections" description="Tokens are tested and encrypted server-side. Project builds run in an isolated Oracle container; secrets are never mounted into build containers.">
+      <Section title="Coder connections" description="Encrypted tokens. Isolated builds.">
         <div className="max-w-xl space-y-3">
           <div className="rounded-xl border border-border/70 p-3.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1190,7 +1190,7 @@ export default function Settings() {
         </div>
       </Section>
 
-      <Section title="Local computer agent" description="Pair Biz with your laptop once. Computer actions still require individual approval in Chat.">
+      <Section title="Local computer agent" description="Pair your laptop. Actions need approval.">
         <div className="max-w-xl space-y-3">
           {pairingStatus?.status === "paired" ? (
             <div className="rounded-xl border border-primary/25 bg-primary/[0.05] p-4">
@@ -1290,7 +1290,7 @@ export default function Settings() {
         </div>
       </Section>
 
-      <Section title="Your API keys (BYOK)" description="Paste a key once; it is encrypted, masked, and used only for your account. Paste a new key to rotate it, or Remove to clear it.">
+      <Section title="Your API keys (BYOK)" description="Encrypted and masked.">
         <div className="max-w-xl space-y-3">
           {keyProviders.filter((provider) => !["groq", "gemini"].includes(provider.id)).map((provider) => {
             const existing = savedKeys.find((item) => item.provider === provider.id);
@@ -1347,7 +1347,7 @@ export default function Settings() {
 
       <Section
         title="Agent plugins"
-        description="Turn capabilities on or off for Biz. Plugins bundle workflow rules, Skills, and MCP tool focus—click Enable on any plugin below, or add your own custom JSON plugin."
+        description="Turn capabilities on or off."
       >
         <div className="max-w-2xl space-y-3">
           {pluginsLoading ? (
@@ -1468,13 +1468,13 @@ export default function Settings() {
         </div>
       </Section>
 
-      <Section title="Your MCP servers" description="Manage connected tools without duplicating their settings.">
+      <Section title="Your MCP servers" description="Connected tools.">
         <Link to="/connections" className="text-[13px] font-medium text-primary hover:underline">
           Manage MCP servers in Connections
         </Link>
       </Section>
 
-      <Section title="Plan" description="Plan and billing controls are a foundation only; no payment is collected.">
+      <Section title="Plan" description="No payment is collected.">
         <div className="max-w-xl rounded-xl border border-border/70 bg-card/60 p-4">
           <p className="text-sm font-semibold capitalize">{plan.plan || "Free"} plan</p>
           <p className="mt-2 text-xs leading-relaxed text-muted-foreground">
@@ -1488,19 +1488,19 @@ export default function Settings() {
         </div>
       </Section>
 
-      <Section title="Advertise on Biz" description="Submit a campaign for admin review. One sponsored card only; no conversation data goes to advertisers.">
+      <Section title="Advertise on Biz" description="One sponsored card. No conversation data shared.">
         <Link to="/advertise" className="text-[13px] font-medium text-primary hover:underline">
           Open advertiser dashboard
         </Link>
       </Section>
 
-      <Section title="Memory" description="Review and manage the private facts and preferences Biz remembers.">
+      <Section title="Memory" description="What Biz remembers.">
         <Link to="/memory" className="text-[13px] font-medium text-primary hover:underline">
           Manage saved memories
         </Link>
       </Section>
 
-      <Section title="Hard Exam pack" description="Owner-live attempt pack for the 15 release-gate tasks only your signed-in account can prove: copy prompts, screenshot checklist, attestation recorder.">
+      <Section title="Hard Exam pack" description="Release-gate attempts and proof.">
         <Link to="/exam-pack" className="text-[13px] font-medium text-primary hover:underline">
           Open Hard Exam pack
         </Link>

@@ -169,7 +169,7 @@ export default function Automations() {
   return (
     <PageContainer
       title="Automations"
-      description="Biz's autonomous control room — work that runs while you are away, with proof, blockers and approvals in one place."
+      description="Work that runs while you're away."
     >
       <div className="space-y-5">
         <p className="[font-family:var(--font-display)] text-[26px] leading-tight tracking-[-0.01em]">
@@ -546,8 +546,7 @@ function WorkflowsSection({ roomWorkflows, onChanged }) {
       <div>
         <h2 className="text-[15px] font-semibold">Workflows</h2>
         <p className="mt-0.5 max-w-xl text-xs leading-relaxed text-muted-foreground">
-          Exact step graphs that run the same way every time. Nothing real runs until you approve
-          the exact graph; state-changing steps still pause for approval on every run.
+          Repeatable steps. You approve before anything runs.
         </p>
       </div>
       {error && <p role="alert" className="rounded-xl border border-destructive/30 px-3 py-2 text-sm text-destructive">{error}</p>}

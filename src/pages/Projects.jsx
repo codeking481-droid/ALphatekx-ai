@@ -149,7 +149,7 @@ export default function Projects() {
     : 0;
 
   return (
-    <PageContainer title="Projects" description="Keep related tasks, jobs, memories, and skills together. Mention a project name in chat to link new work.">
+    <PageContainer title="Projects" description="Related work, kept together.">
       {error && <p role="alert" className="mb-4 rounded-lg border border-destructive/25 bg-destructive/[0.06] px-3 py-2 text-sm text-destructive">{error}</p>}
       {notice && <p role="status" className="mb-4 rounded-lg border border-primary/20 bg-primary/[0.05] px-3 py-2 text-sm">{notice}</p>}
 

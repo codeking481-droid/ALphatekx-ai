@@ -11,14 +11,14 @@ import React from "react";
 export default function PageContainer({ title, description, actions, children }) {
   return (
     <div className="h-full overflow-y-auto">
-      <div className="mx-auto w-full max-w-3xl px-4 pb-[calc(4rem+env(safe-area-inset-bottom))] pt-6 sm:px-8 sm:pt-12">
+      <div className="mx-auto w-full max-w-3xl px-4 pb-[calc(3rem+env(safe-area-inset-bottom))] pt-5 sm:px-8 sm:pt-10">
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div>
-            <h1 className="font-heading text-[clamp(24px,7vw,30px)] font-semibold leading-[1.12] tracking-[-0.03em] text-foreground sm:text-[34px]">
+            <h1 className="font-heading text-[clamp(22px,6vw,28px)] font-semibold leading-[1.12] tracking-[-0.03em] text-foreground sm:text-[30px]">
               {title}
             </h1>
             {description && (
-              <p className="mt-2 max-w-lg text-[13.5px] leading-relaxed text-muted-foreground">
+              <p className="mt-1.5 max-w-lg text-[13px] leading-relaxed text-muted-foreground">
                 {description}
               </p>
             )}
@@ -26,7 +26,7 @@ export default function PageContainer({ title, description, actions, children })
           {actions}
         </div>
 
-        <div className="mt-8">{children}</div>
+        <div className="mt-6">{children}</div>
       </div>
     </div>
   );

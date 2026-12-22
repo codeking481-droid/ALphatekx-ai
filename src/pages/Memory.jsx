@@ -123,10 +123,10 @@ export default function Memory() {
   };
 
   return (
-    <PageContainer title="Memory" description="Private facts and preferences Biz can use to personalize future chats.">
+    <PageContainer title="Memory" description="What Biz remembers about you.">
       <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
         <p className="max-w-2xl text-xs leading-5 text-muted-foreground">
-          Save preferences and project facts for Biz to use in future chats. Some durable details are also saved from chat automatically. Secrets and sensitive personal data are blocked.
+          Secrets are blocked.
         </p>
         <div className="flex items-center gap-2">
           <button
