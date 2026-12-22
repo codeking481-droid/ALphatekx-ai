@@ -60,12 +60,55 @@ test("Agents control room: one-screen responsive, green rationed, no raw ids ren
   assert.doesNotMatch(page, />\s*\{selected\.(key|automationId|conversationId)\}\s*</);
 });
 
-test("Agents copy explains purpose, proof, FOR YOU expired vs APPROVE pending", async () => {
+test("Agents: one title + summary sentence, no zero KPI tiles", async () => {
   const page = await read("./Agents.jsx");
-  assert.match(page, /Your team. Done means proven/);
-  assert.match(page, /detail: "blocked \/ expired"/);
-  assert.match(page, /detail: "live pending only"/);
-  assert.match(page, /expired approvals are not pending and never count there/);
+  // Summary sentence carries only non-zero facts; tiles are gone.
+  assert.match(page, /const summaryLine = loading/);
+  assert.match(page, /Nothing needs you right now/);
+  assert.match(page, /working now/);
+  assert.match(page, /approval.*waiting for you/);
+  assert.match(page, /blocked or expired/);
+  assert.match(page, /Next run /);
+  assert.doesNotMatch(page, /Control room summary/);
+  assert.doesNotMatch(page, /const stats = \[/);
+  assert.doesNotMatch(page, /Your team\. Done means proven/);
+  // Approvals waiting = live pending; blocked/expired stays separate.
+  assert.match(page, /summary\.pendingApprovals/);
+  assert.match(page, /summary\.needsYou/);
   assert.match(page, /Proof means recorded evidence/);
-  assert.doesNotMatch(page, /Your team, at work — with proof/);
 });
+
+test("Agents schedules are plain words, never raw cron", async () => {
+  const page = await read("./Agents.jsx");
+  assertPlainSchedules(loadPlainSchedule(page));
+  assert.match(page, /plainSchedule\(agent\.scheduleLabel\)/);
+  assert.doesNotMatch(page, />\s*\{agent\.scheduleLabel\}\s*</);
+});
+
+// plainSchedule is a pure helper inside the JSX page; extract and run it
+// so conversions are tested for real, not just pattern-matched.
+function loadPlainSchedule(source) {
+  const start = source.indexOf("export function plainSchedule");
+  const end = source.indexOf("\n}\n", start) + 3;
+  assert.ok(start >= 0 && end > start, "plainSchedule helper present");
+  return new Function(`${source.slice(start, end).replace("export function", "function")} return plainSchedule;`)();
+}
+
+function assertPlainSchedules(plainSchedule) {
+  const lagos = "Africa/Lagos";
+  // Raw cron never shows; common patterns read as plain words.
+  assert.equal(plainSchedule("Cron 0 */2 * * * (Africa/Lagos)", lagos), "Every 2 hours");
+  assert.equal(plainSchedule("0 */2 * * *", lagos), "Every 2 hours");
+  assert.equal(plainSchedule("Cron */15 * * * * (Africa/Lagos)", lagos), "Every 15 minutes");
+  assert.equal(plainSchedule("Cron 0 * * * * (Africa/Lagos)", lagos), "Every hour");
+  assert.equal(plainSchedule("Cron 0 9 * * * (Africa/Lagos)", lagos), "Every day at 9:00am");
+  assert.equal(plainSchedule("Cron 30 9 * * 1 (Africa/Lagos)", lagos), "Every Monday at 9:30am");
+  assert.equal(plainSchedule("Cron 0 9 * * 1-5 (Africa/Lagos)", lagos), "Weekdays at 9:00am");
+  assert.equal(plainSchedule("Cron 0 9 1 * * (Africa/Lagos)", lagos), "Monthly on day 1 at 9:00am");
+  assert.doesNotMatch(plainSchedule("Cron 7 3 9 4 2 (Africa/Lagos)", lagos), /[*\/]|\d+ \d+/);
+  // Server word labels tidy up; a different timezone is kept, local dropped.
+  assert.equal(plainSchedule("Every day 09:00 (Africa/Lagos)", lagos), "Every day at 9:00am");
+  assert.equal(plainSchedule("Every Monday 09:30 (UTC)", lagos), "Every Monday at 9:30am (UTC)");
+  assert.equal(plainSchedule("Manual / event trigger", lagos), "Manual");
+  assert.equal(plainSchedule(null, lagos), null);
+}

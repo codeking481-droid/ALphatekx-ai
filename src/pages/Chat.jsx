@@ -3,6 +3,7 @@ import { useNavigate, useParams } from "react-router-dom";
 import { ArrowDown, Loader2 } from "lucide-react";
 
 import ChatWelcome from "@/components/chat/ChatWelcome";
+import { PAGE_WIDTH_CLASS } from "@/components/layout/PageContainer";
 import JobProgress, { BizTypingAvatar } from "@/components/chat/JobProgress";
 import MessageList from "@/components/chat/MessageList";
 import Composer from "@/components/chat/Composer";
@@ -1016,7 +1017,7 @@ export default function Chat() {
 
   const footnote = (
     <p className="biz-footnote text-center text-[11px] text-muted-foreground/60">
-      Biz can make mistakes. Check important information.
+      Check important details.
     </p>
   );
 
@@ -1048,7 +1049,7 @@ export default function Chat() {
       {isEmpty ? (
         <div className="flex min-h-0 flex-1 flex-col">
           <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
-            <div className="mx-auto flex h-full min-h-0 w-full max-w-3xl flex-col px-4 pb-3 pt-1 sm:px-8">
+            <div className={`mx-auto flex h-full min-h-0 w-full ${PAGE_WIDTH_CLASS} flex-col px-4 pb-3 pt-1 sm:px-8`}>
               <div className="flex min-h-0 flex-1 flex-col">
                 <ChatWelcome
                   active={bizWorking}
@@ -1067,7 +1068,7 @@ export default function Chat() {
           </div>
 
           <div className="shrink-0 bg-gradient-to-t from-background via-background to-background/0">
-            <div className="mx-auto w-full max-w-3xl px-4 pb-[var(--biz-composer-bottom)] pt-3 sm:px-8">
+            <div className={`mx-auto w-full ${PAGE_WIDTH_CLASS} px-4 pb-[var(--biz-composer-bottom)] pt-3 sm:px-8`}>
               {errorBanner}
               {composer}
               {footnote}
@@ -1088,15 +1089,13 @@ export default function Chat() {
             }}
             className="biz-chat-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain"
           >
-            <div className="mx-auto w-full biz-scroll-room max-w-3xl px-4 pt-5 sm:px-8 sm:pt-9">
+            <div className={`mx-auto w-full biz-scroll-room ${PAGE_WIDTH_CLASS} px-4 pt-5 sm:px-8 sm:pt-9`}>
               <div className="biz-presence-row -mt-2 mb-7 py-3" role="status" aria-label={bizWorking ? "Biz is typing" : "Biz is here"}>
                 <BizTypingAvatar active={bizWorking} className="biz-presence-avatar" />
                 <div className="min-w-0">
                   <p className="text-[15px] font-semibold leading-tight text-foreground">Biz</p>
                   <p className="truncate text-[13px] leading-tight text-muted-foreground">
-                    {bizWorking ? "Typing…" : accountStatus?.verificationPrompt && accountStatus?.grandfathered
-                      ? "Here with you · link Google to verify this account"
-                      : "Here with you"}
+                    {bizWorking ? "Typing…" : "Ready"}
                   </p>
                 </div>
                 {accountStatus?.verificationPrompt && accountStatus?.grandfathered && (
@@ -1190,7 +1189,7 @@ export default function Chat() {
           </div>
 
           <div className="shrink-0 bg-gradient-to-t from-background via-background to-background/0">
-            <div className="mx-auto w-full max-w-3xl px-4 pb-[var(--biz-composer-bottom)] pt-2.5 sm:px-8">
+            <div className={`mx-auto w-full ${PAGE_WIDTH_CLASS} px-4 pb-[var(--biz-composer-bottom)] pt-2.5 sm:px-8`}>
               {(bizWorking || showJump) && (
                 <div className="flex h-11 shrink-0 items-center justify-center pb-2" aria-hidden={!showJump}>
                   {showJump && (

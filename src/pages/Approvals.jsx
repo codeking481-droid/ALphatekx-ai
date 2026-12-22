@@ -9,6 +9,38 @@ import { useComputerAgent } from "@/components/computer/ComputerAgentContext";
 
 const TERMINAL_JOB_STATES = new Set(["completed", "failed", "cancelled", "waiting_approval", "blocked"]);
 
+const PAYLOAD_PREVIEW_CHARS = 600;
+const PAYLOAD_PREVIEW_LINES = 12;
+
+// Long payloads (file contents, skill text, descriptions) start truncated
+// so one card cannot bury the decision buttons; the full exact text is one
+// tap away and expanding never changes what Approve/Reject act on.
+function ExpandablePayload({ text, className = "", plain = false }) {
+  const [expanded, setExpanded] = useState(false);
+  const value = String(text ?? "");
+  const isLong = value.length > PAYLOAD_PREVIEW_CHARS ||
+    value.split("\n").length > PAYLOAD_PREVIEW_LINES;
+  const shown = !isLong || expanded
+    ? value
+    : `${value.slice(0, PAYLOAD_PREVIEW_CHARS).trimEnd()}\u2026`;
+  const Tag = plain ? "p" : "pre";
+  return (
+    <div>
+      <Tag className={className}>{shown}</Tag>
+      {isLong && (
+        <button
+          type="button"
+          aria-expanded={expanded}
+          onClick={() => setExpanded((current) => !current)}
+          className="mt-2 text-xs font-medium text-primary underline-offset-4 hover:underline"
+        >
+          {expanded ? "Show less" : `Show full text (${value.length.toLocaleString()} characters)`}
+        </button>
+      )}
+    </div>
+  );
+}
+
 export default function Approvals() {
   const [items, setItems] = useState([]);
   const [counts, setCounts] = useState(null);
@@ -292,113 +324,21 @@ export default function Approvals() {
     displayedItems.filter((item) => approvalState(item).pending).length;
   const expiredCount = counts?.expired ??
     displayedItems.filter((item) => approvalState(item).expired).length;
+  // Anything still needing a decision or attention stays visible: pending,
+  // expired (reissue/dismiss), stale, approved-but-running, just-decided, or
+  // with a live/failed job. Only settled history collapses by default.
+  const isHistory = (approval) => {
+    const state = approvalState(approval);
+    const job = jobs[approval.id];
+    return !state.pending && !state.expired && !state.stale &&
+      !state.approvedInFlight && !decisions[approval.id] &&
+      !(job?.status && !TERMINAL_JOB_STATES.has(job.status)) &&
+      job?.status !== "failed" && job?.status !== "waiting_approval";
+  };
+  const actionableItems = displayedItems.filter((item) => !isHistory(item));
+  const historyItems = displayedItems.filter(isHistory);
 
-  return (
-    <div className="mx-auto w-full max-w-3xl px-4 py-6 pb-[calc(3rem+env(safe-area-inset-bottom))] sm:px-8 sm:py-12">
-      <div className="mb-7 flex items-center gap-3">
-        <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-primary/[0.15] text-primary">
-          <ShieldCheck className="h-5 w-5" strokeWidth={1.8} />
-        </span>
-        <div>
-          <h1 className="text-[30px] font-semibold leading-tight tracking-[-0.03em]">Approvals</h1>
-          <p className="mt-1 text-sm text-muted-foreground">{pendingCount} pending{expiredCount ? ` · ${expiredCount} expired` : ""}.</p>
-        </div>
-      </div>
-
-      {error && (
-        <div role="alert" className="mb-4 rounded-xl border border-destructive/25 bg-destructive/[0.06] px-4 py-3 text-sm text-destructive">
-          {error}
-        </div>
-      )}
-      {notice && (
-        <div role="status" className="mb-4 rounded-xl border border-primary/20 bg-primary/[0.05] px-4 py-3 text-sm">
-          {notice}
-        </div>
-      )}
-
-      {permissions.length > 0 && (
-        <section className="mb-6 rounded-2xl border border-border/70 bg-card/60 p-4">
-          <h2 className="text-sm font-semibold">Allowed in this workspace</h2>
-          <ul className="mt-3 space-y-2">
-            {permissions.map((permission) => (
-              <li key={`${permission.tool_id}:${permission.granted_at}`} className="flex items-center justify-between gap-3 text-sm">
-                <span>{permission.tool_id === "file_write" ? "File writes" : cleanLabel(permission.tool_id)}</span>
-                <button
-                  type="button"
-                  disabled={revokingToolId === permission.tool_id}
-                  onClick={() => revokePermission(permission.tool_id)}
-                  className="text-xs text-muted-foreground underline-offset-4 hover:underline disabled:opacity-50"
-                >
-                  {revokingToolId === permission.tool_id ? "Revoking…" : "Revoke"}
-                </button>
-              </li>
-            ))}
-          </ul>
-        </section>
-      )}
-
-      {skillApprovals.length > 0 && (
-        <section className="mb-6 space-y-3">
-          <h2 className="text-sm font-semibold">Skill approvals</h2>
-          {skillApprovals.map((approval) => (
-            <article key={approval.id} className="biz-glass rounded-[24px] p-4 sm:p-5">
-              <p className="text-sm font-medium">
-                {approval.action === "install" ? "Install" : "Enable"} skill: {approval.name}
-              </p>
-              <p className="mt-1 text-xs text-muted-foreground">
-                {humanStatus(approval.status)} · Requested tools: {(approval.tools || []).map(cleanLabel).join(", ")}. Tool permissions and per-action approvals still apply.
-              </p>
-              {approval.status === "expired" && (
-                <p className="mt-2 text-xs text-muted-foreground">Expired before a decision. Nothing was installed. Delete it and upload again if you still want this skill.</p>
-              )}
-              {approval.markdown && (
-                <pre className="mt-3 max-h-72 overflow-auto whitespace-pre-wrap break-words rounded-xl border border-border/70 bg-background/70 p-3 text-xs">
-                  {approval.markdown}
-                </pre>
-              )}
-              <div className="mt-4 flex flex-wrap gap-2">
-                {approval.can_decide !== false && approval.status === "pending" && (<>
-                <button
-                  type="button"
-                  disabled={busySkillId === approval.id}
-                  onClick={() => decideSkill(approval, "approved")}
-                  className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl bg-primary px-4 py-2 text-[13px] font-bold text-[#04120b] disabled:opacity-50"
-                >
-                  {busySkillId === approval.id ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Check className="h-3.5 w-3.5" />}
-                  Approve skill
-                </button>
-                <button
-                  type="button"
-                  disabled={busySkillId === approval.id}
-                  onClick={() => decideSkill(approval, "denied")}
-                  className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-border px-4 py-2 text-[13px] font-medium text-muted-foreground hover:bg-accent disabled:opacity-50"
-                >
-                  <X className="h-3.5 w-3.5" />
-                  Reject
-                </button>
-                </>)}
-                <button
-                  type="button"
-                  disabled={busySkillId === approval.id}
-                  onClick={() => deleteSkillApproval(approval)}
-                  className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-destructive/30 px-3 py-2 text-xs font-medium text-destructive hover:bg-destructive/10 disabled:opacity-50"
-                >
-                  <Trash2 className="h-3.5 w-3.5" />
-                  Delete
-                </button>
-              </div>
-            </article>
-          ))}
-        </section>
-      )}
-
-      {displayedItems.length === 0 && skillApprovals.length === 0 ? (
-        <div className="rounded-2xl border border-border/70 bg-card/60 px-5 py-8 text-sm text-muted-foreground">
-          No tool approval history yet.
-        </div>
-      ) : displayedItems.length > 0 ? (
-        <div className="space-y-3">
-          {displayedItems.map((approval) => {
+  const renderApproval = (approval) => {
             const job = jobs[approval.id];
             const decision = decisions[approval.id];
             const state = approvalState(approval);
@@ -408,7 +348,7 @@ export default function Approvals() {
               <article key={approval.id} className="biz-glass rounded-[24px] p-4 sm:p-5">
                 <div className="flex flex-wrap items-start justify-between gap-3">
                   <div className="min-w-0">
-                    <p className="break-words text-[15px] font-medium">{cleanLabel(approval.description)}</p>
+                    <ExpandablePayload plain text={cleanLabel(approval.description)} className="break-words text-[15px] font-medium" />
                     <p className="mt-1 text-xs text-muted-foreground">
                       {cleanLabel(approval.tool_name || approval.tool_id) || "Biz action"} · {state.expired ? "Expired" : "Expires"} {new Date(approval.expires_at).toLocaleString()}
                     </p>
@@ -435,9 +375,12 @@ export default function Approvals() {
                 {approval.tool_id === "file_write" && approval.input && (
                   <div className="mt-3 rounded-xl border border-border/70 bg-background/70 p-3">
                     <p className="text-xs text-muted-foreground">Proposed file: {approval.input.path}</p>
-                    <pre className="mt-2 max-h-64 overflow-auto whitespace-pre-wrap break-words text-xs">
-                      {approval.input.content}
-                    </pre>
+                    <div className="mt-2">
+                      <ExpandablePayload
+                        text={approval.input.content}
+                        className="max-h-64 overflow-auto whitespace-pre-wrap break-words text-xs"
+                      />
+                    </div>
                   </div>
                 )}
 
@@ -615,7 +558,127 @@ export default function Approvals() {
                 )}
               </article>
             );
-          })}
+  };
+
+  return (
+    <div className="mx-auto w-full max-w-3xl px-4 py-6 pb-[calc(3rem+env(safe-area-inset-bottom))] sm:px-8 sm:py-12">
+      <div className="mb-7 flex items-center gap-3">
+        <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-primary/[0.15] text-primary">
+          <ShieldCheck className="h-5 w-5" strokeWidth={1.8} />
+        </span>
+        <div>
+          <h1 className="text-[30px] font-semibold leading-tight tracking-[-0.03em]">Approvals</h1>
+          <p className="mt-1 text-sm text-muted-foreground">{pendingCount} pending{expiredCount ? ` · ${expiredCount} expired` : ""}.</p>
+        </div>
+      </div>
+
+      {error && (
+        <div role="alert" className="mb-4 rounded-xl border border-destructive/25 bg-destructive/[0.06] px-4 py-3 text-sm text-destructive">
+          {error}
+        </div>
+      )}
+      {notice && (
+        <div role="status" className="mb-4 rounded-xl border border-primary/20 bg-primary/[0.05] px-4 py-3 text-sm">
+          {notice}
+        </div>
+      )}
+
+      {permissions.length > 0 && (
+        <section className="mb-6 rounded-2xl border border-border/70 bg-card/60 p-4">
+          <h2 className="text-sm font-semibold">Allowed in this workspace</h2>
+          <ul className="mt-3 space-y-2">
+            {permissions.map((permission) => (
+              <li key={`${permission.tool_id}:${permission.granted_at}`} className="flex items-center justify-between gap-3 text-sm">
+                <span>{permission.tool_id === "file_write" ? "File writes" : cleanLabel(permission.tool_id)}</span>
+                <button
+                  type="button"
+                  disabled={revokingToolId === permission.tool_id}
+                  onClick={() => revokePermission(permission.tool_id)}
+                  className="text-xs text-muted-foreground underline-offset-4 hover:underline disabled:opacity-50"
+                >
+                  {revokingToolId === permission.tool_id ? "Revoking…" : "Revoke"}
+                </button>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+
+      {skillApprovals.length > 0 && (
+        <section className="mb-6 space-y-3">
+          <h2 className="text-sm font-semibold">Skill approvals</h2>
+          {skillApprovals.map((approval) => (
+            <article key={approval.id} className="biz-glass rounded-[24px] p-4 sm:p-5">
+              <p className="text-sm font-medium">
+                {approval.action === "install" ? "Install" : "Enable"} skill: {approval.name}
+              </p>
+              <p className="mt-1 text-xs text-muted-foreground">
+                {humanStatus(approval.status)} · Requested tools: {(approval.tools || []).map(cleanLabel).join(", ")}. Tool permissions and per-action approvals still apply.
+              </p>
+              {approval.status === "expired" && (
+                <p className="mt-2 text-xs text-muted-foreground">Expired before a decision. Nothing was installed. Delete it and upload again if you still want this skill.</p>
+              )}
+              {approval.markdown && (
+                <div className="mt-3 rounded-xl border border-border/70 bg-background/70 p-3">
+                  <ExpandablePayload
+                    text={approval.markdown}
+                    className="max-h-72 overflow-auto whitespace-pre-wrap break-words text-xs"
+                  />
+                </div>
+              )}
+              <div className="mt-4 flex flex-wrap gap-2">
+                {approval.can_decide !== false && approval.status === "pending" && (<>
+                <button
+                  type="button"
+                  disabled={busySkillId === approval.id}
+                  onClick={() => decideSkill(approval, "approved")}
+                  className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl bg-primary px-4 py-2 text-[13px] font-bold text-[#04120b] disabled:opacity-50"
+                >
+                  {busySkillId === approval.id ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Check className="h-3.5 w-3.5" />}
+                  Approve skill
+                </button>
+                <button
+                  type="button"
+                  disabled={busySkillId === approval.id}
+                  onClick={() => decideSkill(approval, "denied")}
+                  className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-border px-4 py-2 text-[13px] font-medium text-muted-foreground hover:bg-accent disabled:opacity-50"
+                >
+                  <X className="h-3.5 w-3.5" />
+                  Reject
+                </button>
+                </>)}
+                <button
+                  type="button"
+                  disabled={busySkillId === approval.id}
+                  onClick={() => deleteSkillApproval(approval)}
+                  className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-destructive/30 px-3 py-2 text-xs font-medium text-destructive hover:bg-destructive/10 disabled:opacity-50"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                  Delete
+                </button>
+              </div>
+            </article>
+          ))}
+        </section>
+      )}
+
+      {displayedItems.length === 0 && skillApprovals.length === 0 ? (
+        <div className="rounded-2xl border border-border/70 bg-card/60 px-5 py-8 text-sm text-muted-foreground">
+          No tool approval history yet.
+        </div>
+      ) : displayedItems.length > 0 ? (
+        <div className="space-y-3">
+          {actionableItems.map(renderApproval)}
+          {historyItems.length > 0 && (
+            <details className="rounded-2xl border border-border/70 bg-card/40 px-4 py-3">
+              <summary className="cursor-pointer text-sm font-medium text-muted-foreground">
+                History ({historyItems.length} settled)
+              </summary>
+              <div className="mt-3 space-y-3">
+                {historyItems.map(renderApproval)}
+              </div>
+            </details>
+          )}
         </div>
       ) : null}
     </div>

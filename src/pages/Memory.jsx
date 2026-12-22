@@ -17,6 +17,103 @@ const LEGACY_TYPES = {
   agent_history: "Lesson learned",
 };
 
+const SOURCE_LABELS = {
+  "chat:auto": "Auto-saved from chat",
+  "chat:explicit": "Saved from chat",
+  "settings:manual": "Added by you",
+};
+
+// Memory content sometimes arrives as JSON (or double-encoded JSON). The
+// page must read as human facts, never raw JSON, so parse it into labelled
+// readable lines for display only — editing/saving still uses the exact
+// stored content, unchanged.
+function humanKey(key) {
+  return String(key)
+    .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
+    .replace(/[_-]+/g, " ")
+    .trim()
+    .replace(/^\w/, (letter) => letter.toUpperCase());
+}
+
+function humanValue(value) {
+  if (value === null || value === undefined || value === "") return "";
+  if (typeof value === "boolean") return value ? "Yes" : "No";
+  if (typeof value === "number") return value.toLocaleString();
+  const text = String(value).trim();
+  if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(text)) {
+    const date = new Date(text);
+    if (!Number.isNaN(date.getTime())) return date.toLocaleString();
+  }
+  return text;
+}
+
+function readableLines(value, depth = 0) {
+  if (depth > 4 || value === null || value === undefined) return [];
+  if (typeof value === "string") {
+    const text = value.trim().replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "");
+    if (/^[{[]/.test(text) || /^"/.test(text)) {
+      try {
+        const parsed = JSON.parse(text);
+        if (parsed && typeof parsed === "object") return readableLines(parsed, depth + 1);
+        if (typeof parsed === "string") return readableLines(parsed, depth + 1);
+      } catch { /* not JSON after all: fall through to plain text */ }
+    }
+    return text ? [{ label: "", text, depth }] : [];
+  }
+  if (Array.isArray(value)) {
+    const primitives = value.filter((item) => item === null || typeof item !== "object");
+    const objects = value.filter((item) => item && typeof item === "object");
+    const lines = [];
+    const joined = primitives.map(humanValue).filter(Boolean).join(", ");
+    if (joined) lines.push({ label: "", text: joined, depth });
+    objects.forEach((item) => lines.push(...readableLines(item, depth)));
+    return lines;
+  }
+  if (typeof value === "object") {
+    const lines = [];
+    Object.entries(value).forEach(([key, entry]) => {
+      if (key === "id" || key.endsWith("_id") || entry === null || entry === undefined || entry === "") return;
+      if (entry && typeof entry === "object") {
+        const nested = readableLines(entry, depth + 1);
+        if (nested.length === 1 && !nested[0].label) {
+          lines.push({ label: humanKey(key), text: nested[0].text, depth });
+        } else if (nested.length) {
+          lines.push({ label: humanKey(key), text: "", depth }, ...nested);
+        }
+      } else if (typeof entry === "string" && /^[{[]/.test(entry.trim())) {
+        const nested = readableLines(entry, depth + 1);
+        if (nested.length === 1 && !nested[0].label) {
+          lines.push({ label: humanKey(key), text: nested[0].text, depth });
+        } else if (nested.length) {
+          lines.push({ label: humanKey(key), text: "", depth }, ...nested);
+        } else {
+          lines.push({ label: humanKey(key), text: humanValue(entry), depth });
+        }
+      } else {
+        lines.push({ label: humanKey(key), text: humanValue(entry), depth });
+      }
+    });
+    return lines;
+  }
+  const text = humanValue(value);
+  return text ? [{ label: "", text, depth }] : [];
+}
+
+function memoryLines(memory) {
+  const lines = readableLines(memory?.content);
+  if (!lines.length) return [{ label: "", text: "Saved memory", depth: 0 }];
+  const base = Math.min(...lines.map((line) => line.depth));
+  return lines.map((line) => ({ ...line, depth: line.depth - base }));
+}
+
+function savedLabel(memory) {
+  const raw = memory?.updated_at || memory?.created_at;
+  if (!raw) return "";
+  const date = new Date(raw);
+  if (Number.isNaN(date.getTime())) return "";
+  return `Saved ${date.toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" })}`;
+}
+
 export default function Memory() {
   const [items, setItems] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -202,6 +299,9 @@ export default function Memory() {
         <div className="space-y-3">
           {items.map((memory) => {
             const editing = editingId === memory.id;
+            const lines = memoryLines(memory);
+            const sourceLabel = SOURCE_LABELS[memory.source] || "";
+            const saved = savedLabel(memory);
             return (
               <article key={memory.id} className="rounded-2xl border border-border/70 bg-card/70 p-4 sm:p-5">
                 {editing ? (
@@ -240,14 +340,22 @@ export default function Memory() {
                     <div className="min-w-0 flex-1">
                       <div className="mb-2 flex flex-wrap items-center gap-2">
                         <span className="rounded-full bg-muted px-2 py-0.5 text-[10px] text-muted-foreground">
-                          {LEGACY_TYPES[memory.kind] || MEMORY_TYPES.find(({ value }) => value === memory.kind)?.label || memory.kind}
+                          {LEGACY_TYPES[memory.kind] || MEMORY_TYPES.find(({ value }) => value === memory.kind)?.label || humanKey(memory.kind || "Fact")}
                         </span>
-                        {memory.source === "chat:auto" && <span className="text-[10px] text-muted-foreground">Auto-saved from chat</span>}
+                        {sourceLabel && <span className="text-[10px] text-muted-foreground">{sourceLabel}</span>}
+                        {saved && <span className="text-[10px] text-muted-foreground">{saved}</span>}
                       </div>
-                      <p className="whitespace-pre-wrap text-sm leading-6 text-foreground">{memory.content}</p>
+                      <div className="space-y-1 text-sm leading-6 text-foreground">
+                        {lines.map((line, index) => (
+                          <p key={index} className="whitespace-pre-wrap break-words" style={line.depth ? { paddingLeft: `${line.depth * 14}px` } : undefined}>
+                            {line.label && <span className="font-medium text-muted-foreground">{line.label}: </span>}
+                            {line.text}
+                          </p>
+                        ))}
+                      </div>
                     </div>
                     <div className="flex shrink-0 gap-1">
-                      <button type="button" onClick={() => beginEdit(memory)} aria-label={`Edit memory: ${memory.content.slice(0, 40)}`} disabled={Boolean(busy)} className="rounded-md p-2 text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-50">
+                      <button type="button" onClick={() => beginEdit(memory)} aria-label={`Edit memory: ${(lines[0]?.text || lines[0]?.label || "saved memory").slice(0, 40)}`} disabled={Boolean(busy)} className="rounded-md p-2 text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-50">
                         <Pencil className="h-4 w-4" />
                       </button>
                       <button type="button" onClick={() => remove(memory)} aria-label="Delete memory" disabled={Boolean(busy)} className="rounded-md p-2 text-muted-foreground hover:bg-destructive/10 hover:text-destructive disabled:opacity-50">

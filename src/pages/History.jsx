@@ -402,7 +402,7 @@ export default function History() {
                             </span>
                           </span>
                           <span className="mt-0.5 block truncate text-[12.5px] text-muted-foreground">
-                            {item.last_message || `${item.message_count || 0} messages`}
+                            {item.last_message || (item.message_count ? `${item.message_count} messages` : "No messages yet")}
                           </span>
                         </span>
                       </>

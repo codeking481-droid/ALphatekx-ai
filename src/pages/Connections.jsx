@@ -87,6 +87,7 @@ export default function Connections() {
   const [tavilySettings, setTavilySettings] = useState({ configured: false, keySuffix: null });
   const [tavilyStatus, setTavilyStatus] = useState(null);
   const [showAdvancedGmail, setShowAdvancedGmail] = useState(false);
+  const [mcpComposerOpen, setMcpComposerOpen] = useState(false);
   const [gmailStatus, setGmailStatus] = useState({ directConnected: false, email: null, method: null });
   const [googleStatus, setGoogleStatus] = useState({
     configured: false,
@@ -294,6 +295,7 @@ export default function Connections() {
       setMcpApiKey("");
       setMcpHeaders("");
       if (server.status === "connected") {
+        setMcpComposerOpen(false);
         setMcpNotice(`${server.name} connected with ${server.toolsCount} tools.`);
       } else {
         setMcpError(`${server.name} failed to connect: ${server.lastError || "The server returned no connection details."}`);
@@ -576,20 +578,337 @@ export default function Connections() {
   return (
     <PageContainer
       title="Connections"
-      description="Tools Biz can use, with your permission."
+      description="Apps Biz can use, with your permission."
     >
-      <section id="mcp-servers-list" className="mb-5 rounded-2xl border border-border/70 bg-card/60 p-4 sm:p-5">
-        <div className="flex items-start gap-3">
-          <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-border/70 text-muted-foreground">
-            <Plus className="h-4 w-4" />
-          </span>
-          <div>
-            <h2 className="text-sm font-semibold">MCP Servers</h2>
-            <p className="mt-1 text-xs text-muted-foreground">Add a server URL. Biz uses its tools when relevant.</p>
+      <section className="mb-5 rounded-2xl border border-border/70 bg-card/60 p-4 sm:p-5">
+        <h2 className="text-sm font-semibold">Connected apps</h2>
+        <p className="mt-1 text-xs text-muted-foreground">Connect an app. Biz asks before it acts.</p>
+        <div className="mt-3 divide-y divide-border/60">
+          {CONNECTED_APPS.map(({ id, name, icon: Icon, googleService, mcpPattern }) => {
+            const google = googleService
+              ? googleStatus.services?.[googleService] || { status: "not_connected", connected: false }
+              : null;
+            const mcpServer = mcpServers.find((server) => server.status === "connected" && (
+              server.name.trim().toLowerCase() === name.toLowerCase() ||
+              (mcpPattern && server.toolNames?.some((toolName) => mcpPattern.test(toolName)))
+            ));
+            const linkedinConnected = id === "linkedin" && linkedin.connected;
+            const gmailDirect = id === "gmail" && gmailStatus.directConnected && !google?.connected && !mcpServer;
+            const isConnected = linkedinConnected || google?.connected || gmailDirect || Boolean(mcpServer);
+            const statusText = id === "linkedin"
+              ? loading
+                ? "Checking connection…"
+                : linkedin.connected
+                  ? `Connected as ${linkedin.name || "your account"}`
+                  : linkedin.configured
+                    ? "Not connected"
+                    : "Not configured"
+              : googleLoading && googleService
+                ? "Checking connection…"
+                : google?.connected
+                  ? "Connected via Google"
+                  : gmailDirect
+                    ? "Connected via Gmail app password"
+                    : mcpServer
+                      ? `Connected via ${mcpServer.name}`
+                      : google?.status === "reconnect_needed"
+                        ? "Reconnect needed"
+                        : "Not connected";
+            let actionLabel = "Connect";
+            let action = () => {
+              setMcpName(name);
+              setMcpUrl("");
+              setMcpApiKey("");
+              setMcpComposerOpen(true);
+              window.setTimeout(() => {
+                document.getElementById("mcp-connect-form")?.scrollIntoView({ behavior: "smooth", block: "center" });
+              }, 0);
+            };
+            let disabled = mcpBusy;
+            if (id === "linkedin") {
+              actionLabel = linkedin.connected ? "Disconnect" : "Connect with LinkedIn";
+              action = linkedin.connected ? disconnectLinkedIn : connectLinkedIn;
+              disabled = busy || (!linkedin.connected && !linkedin.configured);
+            } else if (gmailDirect) {
+              actionLabel = "Show advanced";
+              action = () => {
+                setShowAdvancedGmail(true);
+                document.getElementById("gmail-advanced")?.scrollIntoView({ behavior: "smooth", block: "center" });
+              };
+            } else if (google?.connected) {
+              actionLabel = "Disconnect";
+              action = () => disconnectGoogleService(googleService);
+              disabled = mcpBusy || googleLoading;
+            } else if (mcpServer) {
+              actionLabel = "Manage MCP";
+              action = () => document.getElementById("mcp-servers-list")?.scrollIntoView({ behavior: "smooth", block: "center" });
+            } else if (googleService) {
+              actionLabel = google?.status === "reconnect_needed" ? "Reconnect with Google" : "Connect with Google";
+              action = () => connectGoogleService(googleService);
+              disabled = mcpBusy || googleLoading || !googleStatus.configured;
+            }
+            return (
+              <div key={id} className="flex flex-wrap items-center justify-between gap-3 py-3.5">
+                <div className="flex min-w-0 items-center gap-3">
+                  <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-border/70 text-muted-foreground">
+                    <Icon className="h-4 w-4" strokeWidth={1.7} />
+                  </span>
+                  <div className="min-w-0">
+                    <p className="text-[13.5px] font-medium">{name}</p>
+                    <p className={`mt-0.5 text-xs ${isConnected ? "text-primary" : "text-muted-foreground"}`}>{statusText}</p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  disabled={disabled}
+                  onClick={action}
+                  className="shrink-0 rounded-lg border border-border px-3 py-1.5 text-xs font-medium text-muted-foreground hover:bg-accent disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  {id === "linkedin" && busy ? "Working…" : mcpBusy && actionLabel === "Disconnect" ? "Working…" : actionLabel}
+                </button>
+              </div>
+            );
+          })}
+        </div>
+        {error && <p role="alert" className="mt-3 text-xs text-destructive">{error}</p>}
+        {notice && <p role="status" className="mt-3 text-xs text-primary">{notice}</p>}
+        <details
+          id="gmail-advanced"
+          open={showAdvancedGmail}
+          onToggle={(event) => setShowAdvancedGmail(event.currentTarget.open)}
+          className="mt-4 rounded-xl border border-border/70 p-3"
+        >
+          <summary className="cursor-pointer text-xs font-medium">Show advanced Gmail options</summary>
+          <div className="mt-3">
+            <p className="text-xs text-muted-foreground">Fallback: app-password SMTP. Sends mail; cannot read it.</p>
+            {gmailStatus.directConnected ? (
+              <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs text-primary">{gmailStatus.email} · Connected</span>
+                <button type="button" disabled={mcpBusy} onClick={disconnectDirectGmail} className="rounded-lg border border-border px-3 py-1.5 text-xs text-muted-foreground disabled:opacity-50">
+                  Disconnect
+                </button>
+              </div>
+            ) : (
+              <form onSubmit={connectDirectGmail} className="mt-3 grid gap-3 sm:grid-cols-2">
+                <label className="text-xs font-medium">
+                  Gmail address
+                  <input type="email" required value={gmailEmail} onChange={(event) => setGmailEmail(event.target.value)} placeholder="you@gmail.com" className="mt-1.5 h-10 w-full rounded-xl border border-border bg-background px-3 text-sm" />
+                </label>
+                <label className="text-xs font-medium">
+                  Gmail app password
+                  <input type="password" required autoComplete="new-password" value={gmailAppPassword} onChange={(event) => setGmailAppPassword(event.target.value)} placeholder="App password" className="mt-1.5 h-10 w-full rounded-xl border border-border bg-background px-3 text-sm" />
+                </label>
+                <button type="submit" disabled={mcpBusy} className="sm:col-span-2 inline-flex h-10 items-center justify-center rounded-xl bg-primary px-4 text-sm font-medium text-primary-foreground disabled:opacity-50">
+                  Connect Gmail direct
+                </button>
+              </form>
+            )}
+          </div>
+        </details>
+      </section>
+
+      <section className="mb-5 rounded-2xl border border-border/70 bg-card/60 p-4 sm:p-5">
+        <h2 className="text-sm font-semibold">API keys</h2>
+        <p className="mt-1 text-xs text-muted-foreground">Encrypted. Only the last 4 characters show.</p>
+        <form onSubmit={saveConnectionKey} className="mt-4 grid gap-3 sm:grid-cols-[minmax(0,0.8fr)_minmax(0,1.2fr)_auto]">
+          <label className="text-xs font-medium text-foreground/80">
+            Key name
+            <select
+              value={keyProvider}
+              onChange={(event) => setKeyProvider(event.target.value)}
+              className="mt-1.5 h-10 w-full rounded-xl border border-border/80 bg-background px-3 text-sm text-foreground"
+            >
+              {keyProviders.map((provider) => <option key={provider.id} value={provider.id}>{provider.name}</option>)}
+              <option value="tavily">Tavily</option>
+            </select>
+          </label>
+          <label className="text-xs font-medium text-foreground/80">
+            API key
+            <input
+              type="password"
+              autoComplete="new-password"
+              value={keyValue}
+              onChange={(event) => setKeyValue(event.target.value)}
+              placeholder={keyProvider === "requesty" ? "Paste your Requesty Biz Gemma key" : "Paste API key"}
+              className="mt-1.5 h-10 w-full rounded-xl border border-border/80 bg-background px-3 text-sm text-foreground placeholder:text-muted-foreground/70"
+            />
+          </label>
+          <button type="submit" disabled={!keyValue.trim() || Boolean(keyBusy)} className="inline-flex h-10 items-center justify-center gap-2 self-end rounded-xl bg-primary px-4 text-xs font-medium text-primary-foreground disabled:opacity-50">
+            {keyBusy === keyProvider ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : null}
+            Save Key
+          </button>
+        </form>
+        <p className="mt-2 text-[11px] text-muted-foreground">
+          Requesty: choose “Requesty (Gemma 4 free)”, paste your key, Save Key. Biz tests it, then uses it for your chats. Paste a new key to rotate.
+        </p>
+        <div className="mt-4 divide-y divide-border/60">
+          {keyProviders.map((provider) => {
+            const saved = savedKeys.find((item) => item.provider === provider.id);
+            return (
+              <div key={provider.id} className="flex items-center justify-between gap-3 py-3">
+                <div>
+                  <p className="text-[13px] font-medium">{provider.name}</p>
+                  <p className="mt-0.5 text-xs text-muted-foreground">{saved ? `Saved · ending in ${saved.keySuffix}` : "Not connected"}</p>
+                </div>
+                {saved && (
+                  <button type="button" disabled={Boolean(keyBusy)} onClick={() => deleteConnectionKey(provider.id)} className="rounded-lg border border-border px-3 py-1.5 text-xs text-muted-foreground disabled:opacity-50">
+                    {keyBusy === provider.id ? "Removing…" : "Delete"}
+                  </button>
+                )}
+              </div>
+            );
+          })}
+          <div className="flex items-center justify-between gap-3 py-3">
+            <div>
+              <p className="text-[13px] font-medium">Tavily</p>
+              <p className={`mt-0.5 text-xs ${tavilyStatus === "failed" ? "text-destructive" : tavilyStatus === "connected" ? "text-primary" : "text-muted-foreground"}`}>
+                {tavilyStatus === "testing" ? "Testing…" : tavilyStatus === "failed" ? "Test failed" : tavilySettings.configured ? "**** · Saved" : "Not connected"}
+              </p>
+            </div>
+            <div className="flex gap-2">
+              {tavilySettings.configured && (
+                <>
+                  <button type="button" disabled={Boolean(keyBusy)} onClick={testTavilyKey} className="rounded-lg border border-border px-3 py-1.5 text-xs text-muted-foreground disabled:opacity-50">
+                    {keyBusy === "tavily" ? "Testing…" : "Test"}
+                  </button>
+                  <button type="button" disabled={Boolean(keyBusy)} onClick={() => deleteConnectionKey("tavily")} className="rounded-lg border border-border px-3 py-1.5 text-xs text-muted-foreground disabled:opacity-50">
+                    Delete
+                  </button>
+                </>
+              )}
+            </div>
           </div>
         </div>
+        {keyError && <p role="alert" className="mt-3 text-xs text-destructive">{keyError}</p>}
+        {keyNotice && <p role="status" className="mt-3 text-xs text-primary">{keyNotice}</p>}
+      </section>
+
+      <section id="mcp-servers-list" className="mb-5 rounded-2xl border border-border/70 bg-card/60 p-4 sm:p-5">
+        <h2 className="text-sm font-semibold">Developer · MCP servers</h2>
+        <p className="mt-1 text-xs text-muted-foreground">Extra tools from a server you run or trust.</p>
+        {(mcpError || mcpNotice) && (
+          <p role={mcpError ? "alert" : "status"} className={`mt-3 text-xs ${mcpError ? "text-destructive" : "text-primary"}`}>
+            {mcpError || mcpNotice}
+          </p>
+        )}
+
+        <div className="mt-4 space-y-3">
+          {mcpLoading ? (
+            <Loader2 className="h-4 w-4 animate-spin text-muted-foreground" />
+          ) : mcpServers.length === 0 ? (
+            <p className="text-xs text-muted-foreground">No MCP servers connected yet.</p>
+          ) : mcpServers.map((server) => (
+            <div key={server.id} className="rounded-xl border border-border/70 p-3.5">
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div className="min-w-0">
+                  <p className="text-sm font-medium">{server.name}</p>
+                  <p className="mt-1 break-all text-xs text-muted-foreground">
+                    {server.transport === "stdio" ? "Local stdio" : server.url}
+                  </p>
+                  <p className={`mt-1 text-xs ${server.status === "failed" ? "text-destructive" : server.status === "connected" ? "text-primary" : "text-muted-foreground"}`}>
+                    {server.status === "failed"
+                      ? `Failed · ${server.lastError || "Connection test failed."}`
+                      : server.status === "connected"
+                        ? `Connected · ${server.toolsCount || 0} tools`
+                        : "Not connected · test the server to verify its status"}
+                  </p>
+                  {server.hasApiKey && <p className="mt-1 text-[11px] text-muted-foreground">API key saved</p>}
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  <button type="button" disabled={mcpBusy || toolsLoading} onClick={() => visibleTools?.serverId === server.id ? setVisibleTools(null) : viewMcpTools(server)} className="rounded-lg border border-border px-2.5 py-1.5 text-xs hover:bg-accent disabled:opacity-50">
+                    {toolsLoading && visibleTools?.serverId === server.id ? "Loading…" : visibleTools?.serverId === server.id ? "Hide tools" : "View tools"}
+                  </button>
+                  <button type="button" disabled={mcpBusy} onClick={() => testMcpServer(server)} className="inline-flex items-center gap-1.5 rounded-lg border border-border px-2.5 py-1.5 text-xs hover:bg-accent disabled:opacity-50">
+                    <RefreshCw className="h-3 w-3" /> Test
+                  </button>
+                  <button type="button" disabled={mcpBusy} onClick={() => disconnectMcpServer(server)} className="inline-flex items-center gap-1.5 rounded-lg border border-border px-2.5 py-1.5 text-xs text-muted-foreground hover:bg-accent disabled:opacity-50">
+                    <Unplug className="h-3 w-3" /> Disconnect
+                  </button>
+                </div>
+              </div>
+              {visibleTools?.serverId === server.id && (
+                <div className="mt-3 divide-y divide-border/60 rounded-lg bg-muted/30 px-3">
+                  {visibleTools.items.length ? visibleTools.items.map((tool) => (
+                    <div key={tool.name} className="py-2.5">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <p className="text-xs font-medium">{tool.displayName || tool.name}</p>
+                        <span className="rounded-full border border-border px-2 py-0.5 text-[10px] text-muted-foreground">
+                          {tool.requiresApproval ? "Approval required" : "Read-only"}
+                        </span>
+                        <button
+                          type="button"
+                          role="switch"
+                          aria-checked={tool.enabled}
+                          aria-label={`${tool.enabled ? "Disable" : "Enable"} ${tool.displayName || tool.name}`}
+                          disabled={mcpBusy}
+                          onClick={() => setMcpToolEnabled(server, tool)}
+                          className={`ml-auto relative h-5 w-9 rounded-full transition-colors disabled:opacity-50 ${tool.enabled ? "bg-primary" : "bg-muted"}`}
+                        >
+                          <span className={`absolute top-0.5 h-4 w-4 rounded-full bg-white transition-transform ${tool.enabled ? "translate-x-[18px]" : "translate-x-0.5"}`} />
+                        </button>
+                      </div>
+                      <p className="mt-1 line-clamp-2 text-xs text-muted-foreground">{tool.description || "No description provided."}</p>
+                    </div>
+                  )) : <p className="py-3 text-xs text-muted-foreground">This server does not currently expose tools.</p>}
+                </div>
+              )}
+            </div>
+          ))}
+        </div>
+        <details
+          open={mcpComposerOpen}
+          onToggle={(event) => setMcpComposerOpen(event.currentTarget.open)}
+          className="mt-4 rounded-xl border border-border/70 p-3"
+        >
+          <summary className="cursor-pointer text-xs font-medium">Add an MCP server</summary>
+        <form id="mcp-connect-form" onSubmit={addMcpServer} className="mt-4 grid gap-3 sm:grid-cols-2">
+          <label className="text-xs font-medium text-foreground/80">
+            Server name
+            <input
+              value={mcpName}
+              onChange={(event) => setMcpName(event.target.value)}
+              required
+              maxLength={100}
+              placeholder="My MCP server"
+              className="mt-1.5 h-10 w-full rounded-xl border border-border/80 bg-background px-3 text-sm text-foreground placeholder:text-muted-foreground/70 focus:outline-none focus:ring-2 focus:ring-ring/20"
+            />
+          </label>
+          <label className="text-xs font-medium text-foreground/80">
+            Server URL (HTTPS)
+            <input
+              type="url"
+              value={mcpUrl}
+              onChange={(event) => setMcpUrl(event.target.value)}
+              required
+              maxLength={2048}
+              placeholder="https://example.com/mcp"
+              className="mt-1.5 h-10 w-full rounded-xl border border-border/80 bg-background px-3 text-sm text-foreground placeholder:text-muted-foreground/70 focus:outline-none focus:ring-2 focus:ring-ring/20"
+            />
+          </label>
+          <label className="text-xs font-medium text-foreground/80">
+            API key <span className="font-normal text-muted-foreground">(optional)</span>
+            <input
+              type="password"
+              autoComplete="new-password"
+              value={mcpApiKey}
+              onChange={(event) => setMcpApiKey(event.target.value)}
+              maxLength={2000}
+              placeholder="Paste your server key"
+              className="mt-1.5 h-10 w-full rounded-xl border border-border/80 bg-background px-3 text-sm text-foreground placeholder:text-muted-foreground/70 focus:outline-none focus:ring-2 focus:ring-ring/20"
+            />
+          </label>
+          <button
+            type="submit"
+            disabled={mcpBusy || mcpLoading}
+            className="inline-flex h-10 items-center justify-center gap-2 rounded-xl bg-primary px-4 text-sm font-medium text-primary-foreground disabled:opacity-50"
+          >
+            {mcpBusy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Plus className="h-4 w-4" />}
+            Connect
+          </button>
+        </form>
+
         <details className="mt-4 rounded-xl border border-border/70 p-3">
-          <summary className="cursor-pointer text-xs font-medium">Show advanced MCP options</summary>
+          <summary className="cursor-pointer text-xs font-medium">Advanced options</summary>
         <div className="mt-4 rounded-xl border border-border/70 p-3.5">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
@@ -675,7 +994,7 @@ export default function Connections() {
               Import MCP configuration
             </label>
             <p className="mt-1 text-[11px] leading-relaxed text-muted-foreground">
-              Local stdio entries run only on a paired laptop, never on the cloud API.
+              Local entries run on your paired laptop only.
             </p>
             <textarea
               id="mcp-config-import"
@@ -696,318 +1015,6 @@ export default function Connections() {
             </button>
           </div>
         </details>
-        <form id="mcp-connect-form" onSubmit={addMcpServer} className="mt-4 grid gap-3 sm:grid-cols-2">
-          <label className="text-xs font-medium text-foreground/80">
-            Server name
-            <input
-              value={mcpName}
-              onChange={(event) => setMcpName(event.target.value)}
-              required
-              maxLength={100}
-              placeholder="My MCP server"
-              className="mt-1.5 h-10 w-full rounded-xl border border-border/80 bg-background px-3 text-sm text-foreground placeholder:text-muted-foreground/70 focus:outline-none focus:ring-2 focus:ring-ring/20"
-            />
-          </label>
-          <label className="text-xs font-medium text-foreground/80">
-            Server URL (HTTPS)
-            <input
-              type="url"
-              value={mcpUrl}
-              onChange={(event) => setMcpUrl(event.target.value)}
-              required
-              maxLength={2048}
-              placeholder="https://example.com/mcp"
-              className="mt-1.5 h-10 w-full rounded-xl border border-border/80 bg-background px-3 text-sm text-foreground placeholder:text-muted-foreground/70 focus:outline-none focus:ring-2 focus:ring-ring/20"
-            />
-          </label>
-          <label className="text-xs font-medium text-foreground/80">
-            API key <span className="font-normal text-muted-foreground">(optional; never displayed after save)</span>
-            <input
-              type="password"
-              autoComplete="new-password"
-              value={mcpApiKey}
-              onChange={(event) => setMcpApiKey(event.target.value)}
-              maxLength={2000}
-              placeholder="Paste your server key"
-              className="mt-1.5 h-10 w-full rounded-xl border border-border/80 bg-background px-3 text-sm text-foreground placeholder:text-muted-foreground/70 focus:outline-none focus:ring-2 focus:ring-ring/20"
-            />
-          </label>
-          <button
-            type="submit"
-            disabled={mcpBusy || mcpLoading}
-            className="inline-flex h-10 items-center justify-center gap-2 rounded-xl bg-primary px-4 text-sm font-medium text-primary-foreground disabled:opacity-50"
-          >
-            {mcpBusy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Plus className="h-4 w-4" />}
-            Connect
-          </button>
-        </form>
-
-        {(mcpError || mcpNotice) && (
-          <p role={mcpError ? "alert" : "status"} className={`mt-3 text-xs ${mcpError ? "text-destructive" : "text-primary"}`}>
-            {mcpError || mcpNotice}
-          </p>
-        )}
-
-        <div className="mt-4 space-y-3">
-          {mcpLoading ? (
-            <Loader2 className="h-4 w-4 animate-spin text-muted-foreground" />
-          ) : mcpServers.length === 0 ? (
-            <p className="text-xs text-muted-foreground">No MCP servers connected yet.</p>
-          ) : mcpServers.map((server) => (
-            <div key={server.id} className="rounded-xl border border-border/70 p-3.5">
-              <div className="flex flex-wrap items-start justify-between gap-3">
-                <div className="min-w-0">
-                  <p className="text-sm font-medium">{server.name}</p>
-                  <p className="mt-1 break-all text-xs text-muted-foreground">
-                    {server.transport === "stdio" ? "Local stdio" : server.url}
-                  </p>
-                  <p className={`mt-1 text-xs ${server.status === "failed" ? "text-destructive" : server.status === "connected" ? "text-primary" : "text-muted-foreground"}`}>
-                    {server.status === "failed"
-                      ? `Failed · ${server.lastError || "Connection test failed."}`
-                      : server.status === "connected"
-                        ? `Connected · ${server.toolsCount || 0} tools`
-                        : "Not connected · test the server to verify its status"}
-                  </p>
-                  {server.hasApiKey && <p className="mt-1 text-[11px] text-muted-foreground">API key saved</p>}
-                </div>
-                <div className="flex flex-wrap gap-2">
-                  <button type="button" disabled={mcpBusy || toolsLoading} onClick={() => visibleTools?.serverId === server.id ? setVisibleTools(null) : viewMcpTools(server)} className="rounded-lg border border-border px-2.5 py-1.5 text-xs hover:bg-accent disabled:opacity-50">
-                    {toolsLoading && visibleTools?.serverId === server.id ? "Loading…" : visibleTools?.serverId === server.id ? "Hide tools" : "View tools"}
-                  </button>
-                  <button type="button" disabled={mcpBusy} onClick={() => testMcpServer(server)} className="inline-flex items-center gap-1.5 rounded-lg border border-border px-2.5 py-1.5 text-xs hover:bg-accent disabled:opacity-50">
-                    <RefreshCw className="h-3 w-3" /> Test
-                  </button>
-                  <button type="button" disabled={mcpBusy} onClick={() => disconnectMcpServer(server)} className="inline-flex items-center gap-1.5 rounded-lg border border-border px-2.5 py-1.5 text-xs text-muted-foreground hover:bg-accent disabled:opacity-50">
-                    <Unplug className="h-3 w-3" /> Disconnect
-                  </button>
-                </div>
-              </div>
-              {visibleTools?.serverId === server.id && (
-                <div className="mt-3 divide-y divide-border/60 rounded-lg bg-muted/30 px-3">
-                  {visibleTools.items.length ? visibleTools.items.map((tool) => (
-                    <div key={tool.name} className="py-2.5">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <p className="text-xs font-medium">{tool.displayName || tool.name}</p>
-                        <span className="rounded-full border border-border px-2 py-0.5 text-[10px] text-muted-foreground">
-                          {tool.requiresApproval ? "Approval required" : "Read-only"}
-                        </span>
-                        <button
-                          type="button"
-                          role="switch"
-                          aria-checked={tool.enabled}
-                          aria-label={`${tool.enabled ? "Disable" : "Enable"} ${tool.displayName || tool.name}`}
-                          disabled={mcpBusy}
-                          onClick={() => setMcpToolEnabled(server, tool)}
-                          className={`ml-auto relative h-5 w-9 rounded-full transition-colors disabled:opacity-50 ${tool.enabled ? "bg-primary" : "bg-muted"}`}
-                        >
-                          <span className={`absolute top-0.5 h-4 w-4 rounded-full bg-white transition-transform ${tool.enabled ? "translate-x-[18px]" : "translate-x-0.5"}`} />
-                        </button>
-                      </div>
-                      <p className="mt-1 line-clamp-2 text-xs text-muted-foreground">{tool.description || "No description provided."}</p>
-                    </div>
-                  )) : <p className="py-3 text-xs text-muted-foreground">This server does not currently expose tools.</p>}
-                </div>
-              )}
-            </div>
-          ))}
-        </div>
-      </section>
-
-      <section className="mb-5 rounded-2xl border border-border/70 bg-card/60 p-4 sm:p-5">
-        <h2 className="text-sm font-semibold">API Keys</h2>
-        <form onSubmit={saveConnectionKey} className="mt-4 grid gap-3 sm:grid-cols-[minmax(0,0.8fr)_minmax(0,1.2fr)_auto]">
-          <label className="text-xs font-medium text-foreground/80">
-            Key name
-            <select
-              value={keyProvider}
-              onChange={(event) => setKeyProvider(event.target.value)}
-              className="mt-1.5 h-10 w-full rounded-xl border border-border/80 bg-background px-3 text-sm text-foreground"
-            >
-              {keyProviders.map((provider) => <option key={provider.id} value={provider.id}>{provider.name}</option>)}
-              <option value="tavily">Tavily</option>
-            </select>
-          </label>
-          <label className="text-xs font-medium text-foreground/80">
-            API key
-            <input
-              type="password"
-              autoComplete="new-password"
-              value={keyValue}
-              onChange={(event) => setKeyValue(event.target.value)}
-              placeholder={keyProvider === "requesty" ? "Paste your Requesty Biz Gemma key" : "Paste API key"}
-              className="mt-1.5 h-10 w-full rounded-xl border border-border/80 bg-background px-3 text-sm text-foreground placeholder:text-muted-foreground/70"
-            />
-          </label>
-          <button type="submit" disabled={!keyValue.trim() || Boolean(keyBusy)} className="inline-flex h-10 items-center justify-center gap-2 self-end rounded-xl bg-primary px-4 text-xs font-medium text-primary-foreground disabled:opacity-50">
-            {keyBusy === keyProvider ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : null}
-            Save Key
-          </button>
-        </form>
-        <p className="mt-2 text-[11px] text-muted-foreground">
-          For Requesty, choose “Requesty (Gemma 4 free)”, paste the key you copied, then Save Key. Biz tests google/gemma-4-31b-it first, encrypts the key, shows only its last 4 characters, and uses it for your signed-in chats. Paste a new key anytime to rotate it, or Delete to remove it.
-        </p>
-        <div className="mt-4 divide-y divide-border/60">
-          {keyProviders.map((provider) => {
-            const saved = savedKeys.find((item) => item.provider === provider.id);
-            return (
-              <div key={provider.id} className="flex items-center justify-between gap-3 py-3">
-                <div>
-                  <p className="text-[13px] font-medium">{provider.name}</p>
-                  <p className="mt-0.5 text-xs text-muted-foreground">{saved ? `Saved · ending in ${saved.keySuffix}` : "Not connected"}</p>
-                </div>
-                {saved && (
-                  <button type="button" disabled={Boolean(keyBusy)} onClick={() => deleteConnectionKey(provider.id)} className="rounded-lg border border-border px-3 py-1.5 text-xs text-muted-foreground disabled:opacity-50">
-                    {keyBusy === provider.id ? "Removing…" : "Delete"}
-                  </button>
-                )}
-              </div>
-            );
-          })}
-          <div className="flex items-center justify-between gap-3 py-3">
-            <div>
-              <p className="text-[13px] font-medium">Tavily</p>
-              <p className={`mt-0.5 text-xs ${tavilyStatus === "failed" ? "text-destructive" : tavilyStatus === "connected" ? "text-primary" : "text-muted-foreground"}`}>
-                {tavilyStatus === "testing" ? "Testing…" : tavilyStatus === "failed" ? "Test failed" : tavilySettings.configured ? "**** · Saved" : "Not connected"}
-              </p>
-            </div>
-            <div className="flex gap-2">
-              {tavilySettings.configured && (
-                <>
-                  <button type="button" disabled={Boolean(keyBusy)} onClick={testTavilyKey} className="rounded-lg border border-border px-3 py-1.5 text-xs text-muted-foreground disabled:opacity-50">
-                    {keyBusy === "tavily" ? "Testing…" : "Test"}
-                  </button>
-                  <button type="button" disabled={Boolean(keyBusy)} onClick={() => deleteConnectionKey("tavily")} className="rounded-lg border border-border px-3 py-1.5 text-xs text-muted-foreground disabled:opacity-50">
-                    Delete
-                  </button>
-                </>
-              )}
-            </div>
-          </div>
-        </div>
-        {keyError && <p role="alert" className="mt-3 text-xs text-destructive">{keyError}</p>}
-        {keyNotice && <p role="status" className="mt-3 text-xs text-primary">{keyNotice}</p>}
-      </section>
-
-      <section className="mb-5 rounded-2xl border border-border/70 bg-card/60 p-4 sm:p-5">
-        <h2 className="text-sm font-semibold">Connected Apps</h2>
-        <div className="mt-3 divide-y divide-border/60">
-          {CONNECTED_APPS.map(({ id, name, icon: Icon, googleService, mcpPattern }) => {
-            const google = googleService
-              ? googleStatus.services?.[googleService] || { status: "not_connected", connected: false }
-              : null;
-            const mcpServer = mcpServers.find((server) => server.status === "connected" && (
-              server.name.trim().toLowerCase() === name.toLowerCase() ||
-              (mcpPattern && server.toolNames?.some((toolName) => mcpPattern.test(toolName)))
-            ));
-            const linkedinConnected = id === "linkedin" && linkedin.connected;
-            const gmailDirect = id === "gmail" && gmailStatus.directConnected && !google?.connected && !mcpServer;
-            const isConnected = linkedinConnected || google?.connected || gmailDirect || Boolean(mcpServer);
-            const statusText = id === "linkedin"
-              ? loading
-                ? "Checking connection…"
-                : linkedin.connected
-                  ? `Connected as ${linkedin.name || "your account"}`
-                  : linkedin.configured
-                    ? "Not connected"
-                    : "Not configured"
-              : googleLoading && googleService
-                ? "Checking connection…"
-                : google?.connected
-                  ? "Connected via Google"
-                  : gmailDirect
-                    ? "Connected via Gmail app password"
-                    : mcpServer
-                      ? `Connected via ${mcpServer.name}`
-                      : google?.status === "reconnect_needed"
-                        ? "Reconnect needed"
-                        : "Not connected";
-            let actionLabel = "Connect";
-            let action = () => {
-              setMcpName(name);
-              setMcpUrl("");
-              setMcpApiKey("");
-              document.getElementById("mcp-connect-form")?.scrollIntoView({ behavior: "smooth", block: "center" });
-            };
-            let disabled = mcpBusy;
-            if (id === "linkedin") {
-              actionLabel = linkedin.connected ? "Disconnect" : "Connect with LinkedIn";
-              action = linkedin.connected ? disconnectLinkedIn : connectLinkedIn;
-              disabled = busy || (!linkedin.connected && !linkedin.configured);
-            } else if (gmailDirect) {
-              actionLabel = "Show advanced";
-              action = () => {
-                setShowAdvancedGmail(true);
-                document.getElementById("gmail-advanced")?.scrollIntoView({ behavior: "smooth", block: "center" });
-              };
-            } else if (google?.connected) {
-              actionLabel = "Disconnect";
-              action = () => disconnectGoogleService(googleService);
-              disabled = mcpBusy || googleLoading;
-            } else if (mcpServer) {
-              actionLabel = "Manage MCP";
-              action = () => document.getElementById("mcp-servers-list")?.scrollIntoView({ behavior: "smooth", block: "center" });
-            } else if (googleService) {
-              actionLabel = google?.status === "reconnect_needed" ? "Reconnect with Google" : "Connect with Google";
-              action = () => connectGoogleService(googleService);
-              disabled = mcpBusy || googleLoading || !googleStatus.configured;
-            }
-            return (
-              <div key={id} className="flex flex-wrap items-center justify-between gap-3 py-3.5">
-                <div className="flex min-w-0 items-center gap-3">
-                  <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-border/70 text-muted-foreground">
-                    <Icon className="h-4 w-4" strokeWidth={1.7} />
-                  </span>
-                  <div className="min-w-0">
-                    <p className="text-[13.5px] font-medium">{name}</p>
-                    <p className={`mt-0.5 text-xs ${isConnected ? "text-primary" : "text-muted-foreground"}`}>{statusText}</p>
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  disabled={disabled}
-                  onClick={action}
-                  className="shrink-0 rounded-lg border border-border px-3 py-1.5 text-xs font-medium text-muted-foreground hover:bg-accent disabled:cursor-not-allowed disabled:opacity-50"
-                >
-                  {id === "linkedin" && busy ? "Working…" : mcpBusy && actionLabel === "Disconnect" ? "Working…" : actionLabel}
-                </button>
-              </div>
-            );
-          })}
-        </div>
-        {error && <p role="alert" className="mt-3 text-xs text-destructive">{error}</p>}
-        {notice && <p role="status" className="mt-3 text-xs text-primary">{notice}</p>}
-        <details
-          id="gmail-advanced"
-          open={showAdvancedGmail}
-          onToggle={(event) => setShowAdvancedGmail(event.currentTarget.open)}
-          className="mt-4 rounded-xl border border-border/70 p-3"
-        >
-          <summary className="cursor-pointer text-xs font-medium">Show advanced Gmail options</summary>
-          <div className="mt-3">
-            <p className="text-xs text-muted-foreground">Use Gmail app-password SMTP as a fallback. It can send mail but cannot read messages.</p>
-            {gmailStatus.directConnected ? (
-              <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
-                <span className="text-xs text-primary">{gmailStatus.email} · Connected</span>
-                <button type="button" disabled={mcpBusy} onClick={disconnectDirectGmail} className="rounded-lg border border-border px-3 py-1.5 text-xs text-muted-foreground disabled:opacity-50">
-                  Disconnect
-                </button>
-              </div>
-            ) : (
-              <form onSubmit={connectDirectGmail} className="mt-3 grid gap-3 sm:grid-cols-2">
-                <label className="text-xs font-medium">
-                  Gmail address
-                  <input type="email" required value={gmailEmail} onChange={(event) => setGmailEmail(event.target.value)} placeholder="you@gmail.com" className="mt-1.5 h-10 w-full rounded-xl border border-border bg-background px-3 text-sm" />
-                </label>
-                <label className="text-xs font-medium">
-                  Gmail app password
-                  <input type="password" required autoComplete="new-password" value={gmailAppPassword} onChange={(event) => setGmailAppPassword(event.target.value)} placeholder="App password" className="mt-1.5 h-10 w-full rounded-xl border border-border bg-background px-3 text-sm" />
-                </label>
-                <button type="submit" disabled={mcpBusy} className="sm:col-span-2 inline-flex h-10 items-center justify-center rounded-xl bg-primary px-4 text-sm font-medium text-primary-foreground disabled:opacity-50">
-                  Connect Gmail direct
-                </button>
-              </form>
-            )}
-          </div>
         </details>
       </section>
 

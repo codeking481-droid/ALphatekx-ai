@@ -61,6 +61,80 @@ function fmtTime(value) {
   });
 }
 
+// Plain schedule text — raw cron never reaches the screen. Server
+// labels look like "Cron 0 */2 * * * (Africa/Lagos)" or
+// "Every day 09:00 (Africa/Lagos)"; both become words a person reads.
+export function plainSchedule(label, localTimezone) {
+  if (!label) return null;
+  const days = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+  const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+  const time = (hour, minute) => {
+    const h = Number(hour) % 24;
+    const suffix = h < 12 ? "am" : "pm";
+    return `${h % 12 || 12}:${String(Number(minute) || 0).padStart(2, "0")}${suffix}`;
+  };
+  let text = String(label).trim();
+  let timezone = null;
+  const tzMatch = text.match(/\(([^)]+)\)\s*$/);
+  if (tzMatch) { timezone = tzMatch[1]; text = text.slice(0, tzMatch.index).trim(); }
+  const local = localTimezone || Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const tzSuffix = timezone && timezone !== local ? ` (${timezone})` : "";
+
+  const fields = text.replace(/^cron\s+/i, "").split(/\s+/);
+  if (fields.length === 5 && fields.every((field) => /^[\d*\/,\-]+$/.test(field))) {
+    const [minute, hour, dayOfMonth, month, dayOfWeek] = fields;
+    const step = (field) => { const m = field.match(/^\*\/(\d+)$/); return m ? Number(m[1]) : null; };
+    const num = (field) => (/^\d+$/.test(field) ? Number(field) : null);
+    const restDaily = dayOfMonth === "*" && month === "*" && dayOfWeek === "*";
+    let plain = null;
+    if (step(minute) && hour === "*" && restDaily) {
+      plain = step(minute) === 1 ? "Every minute" : `Every ${step(minute)} minutes`;
+    } else if (step(hour) && num(minute) !== null && restDaily) {
+      plain = step(hour) === 1 ? "Every hour" : `Every ${step(hour)} hours`;
+      if (num(minute)) plain += ` at :${String(num(minute)).padStart(2, "0")}`;
+    } else if (minute === "*" && hour === "*" && restDaily) {
+      plain = "Every minute";
+    } else if (num(minute) !== null && hour === "*" && restDaily) {
+      plain = num(minute) ? `Every hour at :${String(num(minute)).padStart(2, "0")}` : "Every hour";
+    } else if (num(minute) !== null && num(hour) !== null && dayOfMonth === "*" && month === "*") {
+      const at = `at ${time(hour, minute)}`;
+      if (dayOfWeek === "*") plain = `Every day ${at}`;
+      else {
+        const chosen = new Set();
+        for (const part of dayOfWeek.split(",")) {
+          const range = part.match(/^(\d)-(\d)$/);
+          if (range) for (let d = Number(range[1]); d <= Number(range[2]); d += 1) chosen.add(d % 7);
+          else if (num(part) !== null) chosen.add(num(part) % 7);
+        }
+        const list = [...chosen].sort();
+        if (list.join() === "1,2,3,4,5") plain = `Weekdays ${at}`;
+        else if (list.join() === "0,6") plain = `Weekends ${at}`;
+        else if (list.length) plain = `Every ${list.map((d) => days[d]).join(" and ")} ${at}`;
+      }
+    } else if (num(minute) !== null && num(hour) !== null && num(dayOfMonth) !== null && dayOfWeek === "*") {
+      plain = num(month) !== null
+        ? `Yearly on ${num(dayOfMonth)} ${months[num(month) - 1] || ""} at ${time(hour, minute)}`
+        : `Monthly on day ${num(dayOfMonth)} at ${time(hour, minute)}`;
+    }
+    return `${plain || "On a schedule"}${tzSuffix}`;
+  }
+
+  if (/^manual/i.test(text)) return "Manual";
+  const once = text.match(/^once at (.+)$/i);
+  if (once) {
+    const date = new Date(once[1]);
+    return Number.isNaN(date.getTime()) ? "Once"
+      : `Once · ${date.toLocaleDateString([], { day: "numeric", month: "short" })} ${time(date.getHours(), date.getMinutes())}${tzSuffix}`;
+  }
+  const daily = text.match(/^every (day|\w+) (\d{1,2}):(\d{2})$/i);
+  if (daily) {
+    const when = daily[1].toLowerCase() === "day" ? "day"
+      : daily[1][0].toUpperCase() + daily[1].slice(1).toLowerCase();
+    return `Every ${when} at ${time(daily[2], daily[3])}${tzSuffix}`;
+  }
+  return `${text.replace(/\b(\d{1,2}):(\d{2})\b/, (_, h, m) => time(h, m))}${tzSuffix}`;
+}
+
 function StatusPill({ agent }) {
   return (
     <span className={cn(
@@ -134,7 +208,7 @@ function AgentRow({ agent, selected, onSelect }) {
             {agent.scheduleLabel && (
               <span className="inline-flex items-center gap-1">
                 <CalendarClock className="h-3.5 w-3.5" aria-hidden="true" />
-                {agent.scheduleLabel}
+                {plainSchedule(agent.scheduleLabel)}
               </span>
             )}
             {agent.progressLabel && <span>{agent.progressLabel}</span>}
@@ -267,11 +341,11 @@ function AgentDetail({ agent, busy, onAutomationAction, onClose = null }) {
           </>
         )}
       </div>
-      <p className="mt-2 text-[12px] text-muted-foreground">
-        {agent.conversationId
-          ? "Take over opens the live conversation — you can redirect Biz or drive the browser yourself, then hand back."
-          : "Take over opens the exact place this agent is controlled from. Nothing external runs without your approval."}
-      </p>
+      {agent.conversationId && (
+        <p className="mt-2 text-[12px] text-muted-foreground">
+          Opens the live conversation — redirect Biz, or drive it yourself.
+        </p>
+      )}
 
       <div className="mt-5 space-y-3.5">
         {agent.now && <DetailSection title="Now">{agent.now}</DetailSection>}
@@ -304,8 +378,7 @@ function AgentDetail({ agent, busy, onAutomationAction, onClose = null }) {
             </p>
           ) : (
             <p className="text-muted-foreground">
-              No proof on record yet. Proof means recorded evidence — a run,
-              ledger or read-back — not Biz simply saying “done”.
+              No proof on record yet. Proof means recorded evidence, not Biz saying “done”.
             </p>
           )}
           {agent.progressPercent !== null && (
@@ -320,11 +393,10 @@ function AgentDetail({ agent, busy, onAutomationAction, onClose = null }) {
           )}
         </DetailSection>
         <DetailSection title="Guardrails">
-          <ul className="space-y-1.5 text-muted-foreground">
-            <li className="flex gap-2"><ShieldCheck className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" /> Sends, posts and purchases wait for your exact approval.</li>
-            <li className="flex gap-2"><BadgeCheck className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" /> Work is only called done with proof on record.</li>
-            <li className="flex gap-2"><Hand className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" /> You can take over, redirect or pause this agent at any time.</li>
-          </ul>
+          <p className="flex gap-2 text-muted-foreground">
+            <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+            Sends, posts and purchases wait for your approval; done needs proof.
+          </p>
         </DetailSection>
         {(agent.scheduleLabel || agent.nextRunAt || agent.lastRunAt || agent.lastRunStatus) && (
           <DetailSection title="Schedule">
@@ -332,7 +404,7 @@ function AgentDetail({ agent, busy, onAutomationAction, onClose = null }) {
               {agent.scheduleLabel && (
                 <div>
                   <dt className="text-muted-foreground">Runs</dt>
-                  <dd className="mt-0.5 font-medium">{agent.scheduleLabel}</dd>
+                  <dd className="mt-0.5 font-medium">{plainSchedule(agent.scheduleLabel)}</dd>
                 </div>
               )}
               {agent.nextRunAt && (
@@ -462,27 +534,30 @@ export default function Agents() {
     }
   };
 
-  const stats = [
-    { label: "Live", value: summary.working ?? 0, detail: "working now", live: (summary.working ?? 0) > 0 },
-    { label: "For you", value: summary.needsYou ?? 0, detail: "blocked / expired" },
-    { label: "Approve", value: summary.pendingApprovals ?? 0, detail: "live pending only", href: "/approvals" },
-    {
-      label: "Next",
-      value: fmtNextRun(summary.nextRunAt),
-      detail: summary.nextRunName || "scheduled run",
-      small: true,
-    },
-  ];
+  // One summary sentence, only what is non-zero — no KPI tiles.
+  // Approvals waiting = live pending only; blocked/expired is separate.
+  const summaryParts = [];
+  if (summary.working) summaryParts.push(`${summary.working} working now`);
+  if (summary.pendingApprovals) {
+    summaryParts.push(`${summary.pendingApprovals} approval${summary.pendingApprovals === 1 ? "" : "s"} waiting for you`);
+  }
+  if (summary.needsYou) summaryParts.push(`${summary.needsYou} blocked or expired`);
+  if (summary.nextRunAt) {
+    summaryParts.push(`Next run ${fmtNextRun(summary.nextRunAt)}${summary.nextRunName ? ` · ${summary.nextRunName}` : ""}`);
+  }
+  const summaryLine = loading ? "Loading your team…"
+    : summaryParts.length ? summaryParts.join(" · ")
+    : "Nothing needs you right now.";
 
   return (
     <div className="mx-auto flex h-full min-h-0 w-full max-w-6xl flex-col px-4 pb-[calc(0.5rem+env(safe-area-inset-bottom))] pt-2 sm:px-6 sm:pb-[calc(0.75rem+env(safe-area-inset-bottom))] sm:pt-6 lg:px-8">
       <header className="flex shrink-0 flex-wrap items-end justify-between gap-x-3 gap-y-2">
-        <div className="min-w-0">
+        <div className="min-w-0 flex-1 basis-48">
           <h1 className="font-heading text-[clamp(24px,6vw,32px)] font-semibold leading-[1.1] tracking-[-0.03em]">
             Agents
           </h1>
-          <p className="hidden [font-family:var(--font-display)] text-[clamp(17px,4.6vw,21px)] sm:block leading-snug text-muted-foreground">
-            Your team. Done means proven.
+          <p className="mt-0.5 truncate text-[13px] leading-snug text-muted-foreground" title={summaryLine}>
+            {summaryLine}
           </p>
         </div>
         <div className="flex items-center gap-2">
@@ -512,47 +587,7 @@ export default function Agents() {
             Refresh
           </button>
         </div>
-      <span className="sr-only">For you counts blocked or expired agents. Approve counts live pending only; expired approvals are not pending and never count there.</span></header>
-
-      <section
-        aria-label="Control room summary"
-        className="mt-2 grid shrink-0 grid-cols-4 sm:mt-4 divide-x divide-border/60 rounded-2xl border border-border/60 bg-card/60 dark:bg-white/[0.02]"
-      >
-        {stats.map((stat) => {
-          const body = (
-            <>
-              <span className="flex items-center gap-1.5 text-[9.5px] font-medium uppercase tracking-[0.04em] sm:text-[10.5px] sm:tracking-[0.07em] text-muted-foreground">
-                {stat.live && <span className="h-1.5 w-1.5 rounded-full bg-[#1E7A4F] biz-live-dot" aria-hidden="true" />}
-                <span className="truncate">{stat.label}</span>
-              </span>
-              <span className={cn(
-                "mt-0.5 block truncate font-semibold tracking-[-0.01em]",
-                stat.small ? "text-[11px] leading-6 sm:text-[12.5px]" : "text-[20px] leading-6",
-              )}>
-                {loading ? "…" : stat.value}
-              </span>
-              {stat.detail && (
-                <span className="block truncate text-[10px] leading-4 text-muted-foreground">
-                  {stat.detail}
-                </span>
-              )}
-            </>
-          );
-          return stat.href ? (
-            <Link
-              key={stat.label}
-              to={stat.href}
-              aria-label={`${stat.label}: ${stat.value}, ${stat.detail || "live pending only"}. Open Approvals`}
-              className="min-w-0 px-2.5 py-2.5 focus-visible:outline-none sm:px-4 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring sm:px-4"
-            >
-              {body}
-            </Link>
-          ) : (
-            <div key={stat.label} className="min-w-0 px-2.5 py-2.5 sm:px-4">{body}</div>
-          );
-        })}
-      </section>
-
+      </header>
 
       {error && (
         <p role="alert" className="mt-3 shrink-0 rounded-xl border border-destructive/30 px-3 py-2 text-[13px] text-destructive">
@@ -645,10 +680,7 @@ export default function Agents() {
           {!loading && (
             <p className="flex items-center gap-1.5 px-1 pb-1 pt-2.5 text-[11.5px] leading-relaxed text-muted-foreground">
               <Wrench className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-              {summary.source === "roster"
-                ? "Live agent roster, refreshed every few seconds."
-                : "Live from your projects, automations, background work and approvals."}
-              {" "}Sends and posts always wait in Approvals.
+              Live from your projects, automations and background work.
             </p>
           )}
         </section>

@@ -4,14 +4,26 @@ import { readFile } from 'node:fs/promises'
 
 const pageSource = await readFile(new URL('./Connections.jsx', import.meta.url), 'utf8')
 
-test('Connections presents MCP servers, API keys, and apps in the requested order', () => {
+test('Connections puts apps first, then API keys, then developer MCP', () => {
   const sections = [
-    pageSource.indexOf('>MCP Servers</h2>'),
-    pageSource.indexOf('>API Keys</h2>'),
-    pageSource.indexOf('>Connected Apps</h2>'),
+    pageSource.indexOf('>Connected apps</h2>'),
+    pageSource.indexOf('>API keys</h2>'),
+    pageSource.indexOf('>Developer · MCP servers</h2>'),
   ]
   assert.ok(sections.every((position) => position >= 0))
   assert.deepEqual(sections, [...sections].sort((left, right) => left - right))
   assert.match(pageSource, /Show advanced Gmail options/)
   assert.doesNotMatch(pageSource, /<h2[^>]*>Gmail direct fallback<\/h2>/)
+})
+
+test('MCP add-server form is collapsed but app Connect opens it before scrolling', () => {
+  assert.match(pageSource, /open=\{mcpComposerOpen\}/)
+  assert.match(pageSource, />Add an MCP server<\/summary>/)
+  const openAt = pageSource.indexOf('setMcpComposerOpen(true)')
+  const scrollAt = pageSource.indexOf('getElementById("mcp-connect-form")')
+  assert.ok(openAt >= 0 && scrollAt > openAt)
+  // Server list and status stay visible outside the collapsed composer,
+  // so Google/Gmail feedback rendered there is never hidden.
+  assert.ok(pageSource.indexOf('id="mcp-servers-list"') < pageSource.indexOf('>Add an MCP server</summary>'))
+  assert.ok(pageSource.indexOf('{mcpError || mcpNotice}') < pageSource.indexOf('>Add an MCP server</summary>'))
 })

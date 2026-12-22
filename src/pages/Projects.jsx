@@ -198,10 +198,16 @@ export default function Projects() {
                   className={`w-full rounded-xl border p-3 text-left transition-colors ${selectedId === project.id ? "border-primary/40 bg-primary/[0.05]" : "border-border/70 bg-card/50 hover:bg-accent/50"}`}
                 >
                   <span className="flex items-center gap-2 text-sm font-medium"><FolderKanban className="h-4 w-4 shrink-0 text-muted-foreground" />{project.name}</span>
-                  <span className="mt-2 block text-[11px] text-muted-foreground">{completed}/{count} tasks · {project.job_count || 0} jobs</span>
-                  <span className="mt-2 block h-1.5 overflow-hidden rounded-full bg-muted">
-                    <span className="block h-full rounded-full bg-primary" style={{ width: `${percent}%` }} />
-                  </span>
+                  {(count > 0 || project.job_count > 0) && (
+                    <span className="mt-2 block text-[11px] text-muted-foreground">
+                      {[count > 0 ? `${completed}/${count} tasks` : null, project.job_count > 0 ? `${project.job_count} jobs` : null].filter(Boolean).join(" · ")}
+                    </span>
+                  )}
+                  {count > 0 && (
+                    <span className="mt-2 block h-1.5 overflow-hidden rounded-full bg-muted">
+                      <span className="block h-full rounded-full bg-primary" style={{ width: `${percent}%` }} />
+                    </span>
+                  )}
                 </button>
               );
             })}
@@ -224,10 +230,12 @@ export default function Projects() {
                       <Trash2 className="h-3.5 w-3.5" /> Delete
                     </button>
                   </div>
-                  <div className="mt-4 flex items-center gap-3">
-                    <div className="h-2 flex-1 overflow-hidden rounded-full bg-muted"><div className="h-full rounded-full bg-primary" style={{ width: `${progress}%` }} /></div>
-                    <span className="text-xs text-muted-foreground">{progress}% · {details.tasks.filter((task) => task.status === "completed").length}/{details.tasks.length} tasks</span>
-                  </div>
+                  {details.tasks.length > 0 && (
+                    <div className="mt-4 flex items-center gap-3">
+                      <div className="h-2 flex-1 overflow-hidden rounded-full bg-muted"><div className="h-full rounded-full bg-primary" style={{ width: `${progress}%` }} /></div>
+                      <span className="text-xs text-muted-foreground">{progress}% · {details.tasks.filter((task) => task.status === "completed").length}/{details.tasks.length} tasks</span>
+                    </div>
+                  )}
                 </header>
 
                 <section className="rounded-2xl border border-border/70 bg-card/50 p-4">

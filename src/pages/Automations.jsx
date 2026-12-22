@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useState } from "react";
 import {
   AlertTriangle, CalendarClock, CheckCircle2, Clock3, FolderKanban,
   Loader2, Pause, Pencil, Play, Plus, ShieldCheck, Sparkles, Trash2, Zap,
@@ -16,7 +16,6 @@ import { api } from "@/api/client";
 // hairline surfaces — no glows, no blur, no heavy shadows.
 
 const EXAMPLES = [
-  "Every day 9am draft a LinkedIn post about Biz and put it in Approvals",
   "Every Monday 9am prepare a LinkedIn post about SkinSnap, else post about Biz",
   "Every day 8am tell me the time",
 ];
@@ -31,6 +30,80 @@ function fmt(value) {
     weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit",
   });
 }
+// Plain schedule text — raw cron never reaches the screen. Server
+// labels look like "Cron 0 */2 * * * (Africa/Lagos)" or
+// "Every day 09:00 (Africa/Lagos)"; both become words a person reads.
+export function plainSchedule(label, localTimezone) {
+  if (!label) return null;
+  const days = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+  const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+  const time = (hour, minute) => {
+    const h = Number(hour) % 24;
+    const suffix = h < 12 ? "am" : "pm";
+    return `${h % 12 || 12}:${String(Number(minute) || 0).padStart(2, "0")}${suffix}`;
+  };
+  let text = String(label).trim();
+  let timezone = null;
+  const tzMatch = text.match(/\(([^)]+)\)\s*$/);
+  if (tzMatch) { timezone = tzMatch[1]; text = text.slice(0, tzMatch.index).trim(); }
+  const local = localTimezone || Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const tzSuffix = timezone && timezone !== local ? ` (${timezone})` : "";
+
+  const fields = text.replace(/^cron\s+/i, "").split(/\s+/);
+  if (fields.length === 5 && fields.every((field) => /^[\d*\/,\-]+$/.test(field))) {
+    const [minute, hour, dayOfMonth, month, dayOfWeek] = fields;
+    const step = (field) => { const m = field.match(/^\*\/(\d+)$/); return m ? Number(m[1]) : null; };
+    const num = (field) => (/^\d+$/.test(field) ? Number(field) : null);
+    const restDaily = dayOfMonth === "*" && month === "*" && dayOfWeek === "*";
+    let plain = null;
+    if (step(minute) && hour === "*" && restDaily) {
+      plain = step(minute) === 1 ? "Every minute" : `Every ${step(minute)} minutes`;
+    } else if (step(hour) && num(minute) !== null && restDaily) {
+      plain = step(hour) === 1 ? "Every hour" : `Every ${step(hour)} hours`;
+      if (num(minute)) plain += ` at :${String(num(minute)).padStart(2, "0")}`;
+    } else if (minute === "*" && hour === "*" && restDaily) {
+      plain = "Every minute";
+    } else if (num(minute) !== null && hour === "*" && restDaily) {
+      plain = num(minute) ? `Every hour at :${String(num(minute)).padStart(2, "0")}` : "Every hour";
+    } else if (num(minute) !== null && num(hour) !== null && dayOfMonth === "*" && month === "*") {
+      const at = `at ${time(hour, minute)}`;
+      if (dayOfWeek === "*") plain = `Every day ${at}`;
+      else {
+        const chosen = new Set();
+        for (const part of dayOfWeek.split(",")) {
+          const range = part.match(/^(\d)-(\d)$/);
+          if (range) for (let d = Number(range[1]); d <= Number(range[2]); d += 1) chosen.add(d % 7);
+          else if (num(part) !== null) chosen.add(num(part) % 7);
+        }
+        const list = [...chosen].sort();
+        if (list.join() === "1,2,3,4,5") plain = `Weekdays ${at}`;
+        else if (list.join() === "0,6") plain = `Weekends ${at}`;
+        else if (list.length) plain = `Every ${list.map((d) => days[d]).join(" and ")} ${at}`;
+      }
+    } else if (num(minute) !== null && num(hour) !== null && num(dayOfMonth) !== null && dayOfWeek === "*") {
+      plain = num(month) !== null
+        ? `Yearly on ${num(dayOfMonth)} ${months[num(month) - 1] || ""} at ${time(hour, minute)}`
+        : `Monthly on day ${num(dayOfMonth)} at ${time(hour, minute)}`;
+    }
+    return `${plain || "On a schedule"}${tzSuffix}`;
+  }
+
+  if (/^manual/i.test(text)) return "Manual";
+  const once = text.match(/^once at (.+)$/i);
+  if (once) {
+    const date = new Date(once[1]);
+    return Number.isNaN(date.getTime()) ? "Once"
+      : `Once · ${date.toLocaleDateString([], { day: "numeric", month: "short" })} ${time(date.getHours(), date.getMinutes())}${tzSuffix}`;
+  }
+  const daily = text.match(/^every (day|\w+) (\d{1,2}):(\d{2})$/i);
+  if (daily) {
+    const when = daily[1].toLowerCase() === "day" ? "day"
+      : daily[1][0].toUpperCase() + daily[1].slice(1).toLowerCase();
+    return `Every ${when} at ${time(daily[2], daily[3])}${tzSuffix}`;
+  }
+  return `${text.replace(/\b(\d{1,2}):(\d{2})\b/, (_, h, m) => time(h, m))}${tzSuffix}`;
+}
+
 function StatusPill({ status }) {
   const styles = {
     active: "border-primary/40 text-primary",
@@ -154,41 +227,30 @@ export default function Automations() {
     );
   };
 
-  const stats = useMemo(() => [
-    { label: "Active", value: (summary.activeAutomations || 0) + (summary.activeWorkflows || 0) },
-    { label: "Paused", value: (summary.pausedAutomations || 0) + (summary.pausedWorkflows || 0) },
-    { label: "Background now", value: summary.backgroundJobs || 0 },
-    { label: "Needs approval", value: summary.pendingApprovals || 0, accent: true },
-    // Blocked jobs and expired approvals are different counts (one
-    // expired approval may block no job, or several); label each for
-    // what it is so the two numbers never look contradictory.
-    { label: "Blocked jobs", value: summary.blockedBackgroundJobs || 0 },
-    { label: "Next run", value: summary.nextRunAt ? fmt(summary.nextRunAt) : "—", small: true },
-  ], [summary]);
+  // One summary sentence, only what is non-zero — no KPI tiles.
+  // Pending/expired approvals get their own action banners below, so
+  // they are not repeated here; blocked jobs join the sentence only
+  // when no expired banner already explains them.
+  const activeCount = (summary.activeAutomations || 0) + (summary.activeWorkflows || 0);
+  const pausedCount = (summary.pausedAutomations || 0) + (summary.pausedWorkflows || 0);
+  const summaryParts = [];
+  if (activeCount) summaryParts.push(`${activeCount} active`);
+  if (summary.backgroundJobs) summaryParts.push(`${summary.backgroundJobs} running in background`);
+  if (pausedCount) summaryParts.push(`${pausedCount} paused`);
+  if (summary.blockedBackgroundJobs && !summary.expiredApprovals) {
+    summaryParts.push(`${summary.blockedBackgroundJobs} blocked job${summary.blockedBackgroundJobs === 1 ? "" : "s"}`);
+  }
+  if (summary.nextRunAt) summaryParts.push(`Next run ${fmt(summary.nextRunAt)}`);
+  const summaryLine = loading ? "Work that runs while you're away."
+    : summaryParts.length ? summaryParts.join(" · ")
+    : "Nothing running right now — set one up below.";
 
   return (
-    <PageContainer
-      title="Automations"
-      description="Work that runs while you're away."
-    >
+    <PageContainer title="Automations" description={summaryLine}>
       <div className="space-y-5">
-        <p className="[font-family:var(--font-display)] text-[26px] leading-tight tracking-[-0.01em]">
-          Set it once. Biz keeps it moving.
-        </p>
 
         {error && <p role="alert" className="rounded-xl border border-destructive/30 px-3 py-2 text-sm text-destructive">{error}</p>}
         {notice && <p role="status" className="rounded-xl border border-border px-3 py-2 text-sm">{notice}</p>}
-
-        <section aria-label="Control room summary" className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-6">
-          {stats.map((stat) => (
-            <div key={stat.label} className={`${card} px-3.5 py-3`}>
-              <p className="text-[11px] font-medium uppercase tracking-[0.08em] text-muted-foreground">{stat.label}</p>
-              <p className={`mt-1 font-semibold ${stat.small ? "text-[13px] leading-5" : "text-[22px] leading-7"} ${stat.accent && stat.value ? "text-[#1E7A4F]" : ""}`}>
-                {loading ? "…" : stat.value}
-              </p>
-            </div>
-          ))}
-        </section>
 
         {(summary.expiredApprovals || 0) > 0 && (
           <section className={`${card} flex flex-wrap items-center justify-between gap-3 px-4 py-3`}>
@@ -226,7 +288,7 @@ export default function Automations() {
             <div>
               <h2 className="text-sm font-semibold">Create from plain words</h2>
               <p className="mt-0.5 text-xs text-muted-foreground">
-                Say the schedule and the job. Biz creates it active; sends and posts still wait in Approvals.
+                Say when and what. Sends and posts wait in Approvals.
               </p>
             </div>
             <Sparkles className="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground" aria-hidden />
@@ -280,19 +342,23 @@ export default function Automations() {
                 <button key={item.id} type="button" onClick={() => { setSelectedId(item.id); setEditing(null); }}
                   className={`${card} w-full p-3.5 text-left ${selectedId === item.id ? "border-[#1E7A4F]/60" : ""}`}>
                   <span className="flex items-start justify-between gap-2">
-                    <span className="text-sm font-medium leading-snug">{item.name}</span>
+                    <span className="line-clamp-2 text-sm font-medium leading-snug">{item.name}</span>
                     <StatusPill status={item.status} />
                   </span>
                   <span className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-muted-foreground">
-                    <span className="inline-flex items-center gap-1"><CalendarClock className="h-3 w-3" />{item.scheduleLabel}</span>
+                    {item.scheduleLabel && (
+                      <span className="inline-flex items-center gap-1"><CalendarClock className="h-3 w-3" />{plainSchedule(item.scheduleLabel, timezone)}</span>
+                    )}
                     {item.projectName && <span>{item.projectName}</span>}
-                    <span>{item.overdue ? "Due now — worker rescheduling" : `Next ${fmt(item.nextRunAt)}`}</span>
+                    {(item.overdue || item.nextRunAt) && (
+                      <span>{item.overdue ? "Due now" : `Next ${fmt(item.nextRunAt)}`}</span>
+                    )}
                     {item.lastResult && <span>Last {item.lastResult.status}</span>}
                     {item.progress?.label && <span>{item.progress.label}</span>}
                   </span>
                   {item.blocker && (
                     <span className="mt-2 flex items-center gap-1.5 text-[11px] text-destructive">
-                      <AlertTriangle className="h-3 w-3 shrink-0" />{item.blocker.message}
+                      <AlertTriangle className="h-3 w-3 shrink-0" /><span className="line-clamp-2">{item.blocker.message}</span>
                     </span>
                   )}
                 </button>
@@ -306,9 +372,9 @@ export default function Automations() {
                   <ul className="mt-2 space-y-2">
                     {background.map((job) => (
                       <li key={job.id} className="text-xs">
-                        <span className="font-medium">{job.message}</span>
+                        <span className="line-clamp-2 font-medium">{job.message}</span>
                         <span className="block text-muted-foreground">
-                          {job.status === "blocked" ? "Blocked — approval expired" : job.stage} · {job.progressMessage || "Leave the chat — Biz continues and resumes from its checkpoint."}
+                          {job.status === "blocked" ? "Blocked — approval expired" : job.stage} · {job.progressMessage || "Biz continues in the background."}
                           {job.status === "blocked" && <>{" "}<Link to="/approvals" className="font-medium underline">Reissue or dismiss</Link></>}
                         </span>
                       </li>
@@ -332,7 +398,7 @@ export default function Automations() {
                         <p className="mt-1.5 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
                           <StatusPill status={selected.status} />
                           <VerdictPill verdict={selected.ledger?.verdict} />
-                          <span>{selected.scheduleLabel}</span>
+                          {selected.scheduleLabel && <span>{plainSchedule(selected.scheduleLabel, timezone)}</span>}
                           {selected.projectName && <span>· {selected.projectName}</span>}
                         </p>
                       </div>
@@ -379,11 +445,13 @@ export default function Automations() {
                       </div>
                     </div>
 
-                    <dl className="mt-4 grid gap-3 border-t border-border/60 pt-3.5 text-xs sm:grid-cols-3">
-                      <div>
-                        <dt className="text-muted-foreground">Next run</dt>
-                        <dd className="mt-0.5 font-medium">{selected.status === "active" ? fmt(selected.nextRunAt) : "—"}</dd>
-                      </div>
+                    <dl className="mt-4 flex flex-wrap gap-x-8 gap-y-3 border-t border-border/60 pt-3.5 text-xs">
+                      {selected.status === "active" && selected.nextRunAt && (
+                        <div>
+                          <dt className="text-muted-foreground">Next run</dt>
+                          <dd className="mt-0.5 font-medium">{fmt(selected.nextRunAt)}</dd>
+                        </div>
+                      )}
                       <div>
                         <dt className="text-muted-foreground">Last result</dt>
                         <dd className="mt-0.5 font-medium">
@@ -392,10 +460,12 @@ export default function Automations() {
                             : "Never run"}
                         </dd>
                       </div>
-                      <div>
-                        <dt className="text-muted-foreground">Progress</dt>
-                        <dd className="mt-0.5 font-medium">{selected.progress?.label || "—"}</dd>
-                      </div>
+                      {selected.progress?.label && (
+                        <div>
+                          <dt className="text-muted-foreground">Progress</dt>
+                          <dd className="mt-0.5 font-medium">{selected.progress.label}</dd>
+                        </div>
+                      )}
                     </dl>
                     {selected.progress?.percent !== null && selected.progress?.percent !== undefined && (
                       <div className="mt-2.5 h-1 overflow-hidden rounded-full bg-muted" aria-hidden>
@@ -403,7 +473,7 @@ export default function Automations() {
                       </div>
                     )}
                     {selected.task && (
-                      <p className="mt-3.5 rounded-xl bg-muted/50 px-3 py-2.5 text-[13px] leading-relaxed">{selected.task}</p>
+                      <p title={selected.task} className="mt-3.5 line-clamp-3 rounded-xl bg-muted/50 px-3 py-2.5 text-[13px] leading-relaxed">{selected.task}</p>
                     )}
                     {selected.blocker && (
                       <p className="mt-3 flex items-start gap-2 rounded-xl border border-destructive/25 px-3 py-2.5 text-xs">
@@ -486,8 +556,8 @@ export default function Automations() {
                             )}
                           </p>
                           {run.error && <p className="mt-1 text-xs text-destructive">{run.error}</p>}
-                          {(run.what_was_done || []).slice(0, 3).map((item, index) => (
-                            <p key={`${run.id}-${index}`} className="mt-1.5 line-clamp-3 text-xs leading-relaxed text-muted-foreground">
+                          {(run.what_was_done || []).slice(0, 2).map((item, index) => (
+                            <p key={`${run.id}-${index}`} className="mt-1.5 line-clamp-2 text-xs leading-relaxed text-muted-foreground">
                               {typeof item.result === "string" ? item.result
                                 : item.result?.reply || item.description || ""}
                             </p>
@@ -582,10 +652,10 @@ function WorkflowsSection({ roomWorkflows, onChanged }) {
                 <p className="mt-1.5 flex flex-wrap items-center gap-2 text-[11px] text-muted-foreground">
                   <StatusPill status={workflow.status} />
                   <VerdictPill verdict={roomCard?.ledger?.verdict} />
-                  <span>{roomCard?.scheduleLabel || workflow.timezone}</span>
+                  {roomCard?.scheduleLabel && <span>{plainSchedule(roomCard.scheduleLabel, timezone)}</span>}
                   {roomCard?.projectName && <span>· {roomCard.projectName}</span>}
-                  <span>Next {fmt(workflow.next_run_at)}</span>
-                  <span>Graph {workflow.version?.approvalStatus}</span>
+                  {workflow.next_run_at && <span>Next {fmt(workflow.next_run_at)}</span>}
+                  {workflow.version?.approvalStatus !== "approved" && <span>Graph needs approval</span>}
                 </p>
                 {roomCard?.blocker && (
                   <p className="mt-2 flex items-center gap-1.5 text-[11px] text-destructive">
@@ -646,7 +716,7 @@ function WorkflowsSection({ roomWorkflows, onChanged }) {
             </div>
             <ol className="mt-3 space-y-1.5">
               {(workflow.preview?.steps || []).map((step) => (
-                <li key={step.id} className="rounded-lg bg-muted/50 px-3 py-2 text-xs">
+                <li key={step.id} className="truncate rounded-lg bg-muted/50 px-3 py-2 text-xs">
                   <span className="font-medium">{step.order}. {step.description}</span>
                   <span className="text-muted-foreground">
                     {" "}({step.readOnly ? "read-only" : "state-changing"}, approval: {step.approval}

@@ -534,14 +534,18 @@ button, a, summary { -webkit-tap-highlight-color: transparent; }
 .dark .biz-shell,.dark .biz-shell aside{background:hsl(var(--background))}
 .biz-glass,.dark .biz-glass,.biz-composer,.dark .biz-composer,.biz-week-plan,.biz-sponsored{
  background:hsl(var(--card));border:1px solid hsl(var(--border));box-shadow:0 1px 2px rgb(0 0 0/.04);backdrop-filter:none;border-radius:14px}
-.biz-hero{height:clamp(64px,13dvh,128px);width:min(220px,60vw)}
-.biz-hero--guest{height:clamp(56px,11dvh,110px);width:min(200px,56vw)}
+.biz-hero{height:clamp(52px,9dvh,88px);width:min(150px,42vw);opacity:.92}
+.biz-hero--guest{height:clamp(48px,8dvh,80px);width:min(136px,40vw);opacity:.92}
 .biz-greeting{font-family:var(--font-display);font-weight:400;letter-spacing:-.01em}
-.biz-cards{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;max-width:640px;margin-top:clamp(8px,2dvh,20px)}
-.biz-template{display:flex;align-items:center;gap:10px;min-height:56px;padding:10px 12px;text-align:left;background:hsl(var(--card));border:1px solid hsl(var(--border));border-radius:12px;transition:border-color .15s,background .15s}
+.biz-cards{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;max-width:100%;margin-top:clamp(8px,2dvh,20px)}
+.biz-template{display:flex;align-items:center;gap:10px;min-height:52px;padding:10px 12px;text-align:left;background:hsl(var(--card));border:1px solid hsl(var(--border));border-radius:12px;transition:border-color .15s,background .15s}
 .biz-template:hover{border-color:hsl(var(--foreground)/.28);background:hsl(var(--secondary)/.55)}
 .biz-template-icon{display:flex;align-items:center;justify-content:center;width:32px;height:32px;flex-shrink:0;border-radius:8px;background:hsl(var(--secondary));color:hsl(var(--foreground))}
 .biz-template-icon svg{width:16px;height:16px}
 .biz-presence-avatar{box-shadow:0 0 0 1px hsl(var(--border))}
 .biz-hamburger__line{filter:none!important;animation:none!important}
 @media(max-width:480px){.biz-cards{grid-template-columns:1fr 1fr}.biz-template{min-height:52px;padding:8px 10px;gap:8px}.biz-template-icon{width:28px;height:28px}}
+.biz-welcome{justify-content:center}
+.biz-presence-row{min-height:0}
+.biz-presence-avatar{width:2.5rem;height:2.5rem}
+@media(min-width:640px){.biz-presence-avatar{width:2.75rem;height:2.75rem}.biz-presence-row{min-height:0}}

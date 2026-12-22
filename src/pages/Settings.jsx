@@ -40,11 +40,11 @@ const THEMES = [
 const AI_PROVIDER_ORDER = [
   { id: "gemini", label: "Primary brain" },
   { id: "requesty", label: "Gemma free" },
-  { id: "openrouter_gemma", label: "Gemma free" },
+  { id: "openrouter_gemma", label: "Gemma free (backup)" },
   { id: "groq", label: "Speed" },
   { id: "openrouter", label: "Heavy" },
   { id: "workers_ai", label: "Fallback" },
-  { id: "worker1", label: "Fallback" },
+  { id: "worker1", label: "Worker fallback" },
 ];
 
 export default function Settings() {
@@ -678,7 +678,7 @@ export default function Settings() {
         </div>
       </Section>
 
-      <Section title="Language Style" description="How Biz speaks.">
+      <Section title="Language style" description="How Biz speaks.">
         <div className="flex max-w-md gap-2">
           {[{ value: "professional", label: "Professional" }, { value: "pidgin", label: "Pidgin" }].map(({ value, label }) => (
             <button
@@ -697,7 +697,7 @@ export default function Settings() {
             </button>
           ))}
         </div>
-        {settingsError && <p className="mt-3 text-[12.5px] text-destructive">{settingsError}</p>}
+        {settingsError && <p role="alert" className="mt-3 text-[12.5px] text-destructive">{settingsError}</p>}
       </Section>
 
       <Section title="Appearance" description="Theme and accent.">
@@ -792,14 +792,13 @@ export default function Settings() {
             })}
           </div>
         </div>
-        {settingsError && <p className="mt-3 text-[12.5px] text-destructive">{settingsError}</p>}
       </Section>
 
       <Section title="Biz Buddy" description="Animated companion in chat.">
         <div className="flex max-w-md items-center justify-between gap-4 rounded-xl border border-border/70 px-4 py-3">
           <div className="min-w-0">
             <p className="text-[13.5px] font-medium text-foreground">
-              Biz Buddy: {bizBuddyEnabled ? "On" : "Off"}
+              {bizBuddyEnabled ? "On" : "Off"}
             </p>
             <p className="mt-1 text-xs text-muted-foreground">
               Show the buddy while you chat and while Biz works.
@@ -859,7 +858,7 @@ export default function Settings() {
         {pushError && <p role="alert" className="mt-2 text-xs text-destructive">{pushError}</p>}
       </Section>
 
-      <Section title="Web Search" description="Real web search. Key stays encrypted.">
+      <Section title="Web search" description="Real web search. Key stays encrypted.">
         <div className="max-w-xl space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
             <span>Tavily API Key</span>
@@ -1009,7 +1008,7 @@ export default function Settings() {
           <div className="rounded-xl border border-border/70 p-3.5">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
-                <p className="text-[13px] font-medium">Fallback 5: Local</p>
+                <p className="text-[13px] font-medium">Local fallback</p>
                 <p className="mt-1 text-[11px] text-muted-foreground">Local text responses · Always Ready</p>
               </div>
               <span className="text-[11.5px] font-medium text-primary">Always Ready</span>
@@ -1290,7 +1289,7 @@ export default function Settings() {
         </div>
       </Section>
 
-      <Section title="Your API keys (BYOK)" description="Encrypted and masked.">
+      <Section title="Your API keys" description="Encrypted and masked.">
         <div className="max-w-xl space-y-3">
           {keyProviders.filter((provider) => !["groq", "gemini"].includes(provider.id)).map((provider) => {
             const existing = savedKeys.find((item) => item.provider === provider.id);
@@ -1435,9 +1434,6 @@ export default function Settings() {
             <Link to="/skills" className="text-xs font-medium text-primary hover:underline">
               Manage Skills
             </Link>
-            <Link to="/connections" className="text-xs font-medium text-primary hover:underline">
-              Manage MCP servers
-            </Link>
           </div>
 
           {pluginComposerOpen && (
@@ -1468,12 +1464,6 @@ export default function Settings() {
         </div>
       </Section>
 
-      <Section title="Your MCP servers" description="Connected tools.">
-        <Link to="/connections" className="text-[13px] font-medium text-primary hover:underline">
-          Manage MCP servers in Connections
-        </Link>
-      </Section>
-
       <Section title="Plan" description="No payment is collected.">
         <div className="max-w-xl rounded-xl border border-border/70 bg-card/60 p-4">
           <p className="text-sm font-semibold capitalize">{plan.plan || "Free"} plan</p>
@@ -1488,29 +1478,27 @@ export default function Settings() {
         </div>
       </Section>
 
-      <Section title="Advertise on Biz" description="One sponsored card. No conversation data shared.">
-        <Link to="/advertise" className="text-[13px] font-medium text-primary hover:underline">
-          Open advertiser dashboard
-        </Link>
+      <Section title="More" description="Elsewhere in Biz.">
+        <nav aria-label="More in Biz" className="max-w-xl divide-y divide-border/60">
+          {[
+            { to: "/connections", label: "Connections", hint: "Apps and MCP servers" },
+            { to: "/memory", label: "Memory", hint: "What Biz remembers" },
+            { to: "/advertise", label: "Advertise on Biz", hint: "One sponsored card" },
+            { to: "/exam-pack", label: "Hard Exam pack", hint: "Release-gate proof" },
+          ].map(({ to, label, hint }) => (
+            <Link
+              key={to}
+              to={to}
+              className="flex items-baseline justify-between gap-4 py-2.5 text-[13px] font-medium text-foreground hover:text-primary"
+            >
+              {label}
+              <span className="text-xs font-normal text-muted-foreground">{hint}</span>
+            </Link>
+          ))}
+        </nav>
       </Section>
 
-      <Section title="Memory" description="What Biz remembers.">
-        <Link to="/memory" className="text-[13px] font-medium text-primary hover:underline">
-          Manage saved memories
-        </Link>
-      </Section>
-
-      <Section title="Hard Exam pack" description="Release-gate attempts and proof.">
-        <Link to="/exam-pack" className="text-[13px] font-medium text-primary hover:underline">
-          Open Hard Exam pack
-        </Link>
-      </Section>
-
-      <Section title="Security" description="Biz full accounts use a Google-verified email only.">
-        <p className="text-[13px] text-muted-foreground">Signed in securely with Google. No Biz password to remember or leak.</p>
-      </Section>
-
-      <Section title="Account" description="Sign out of Biz on this device.">
+      <Section title="Account" description="Signed in with Google. No Biz password.">
         <div className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-border/70 px-4 py-3.5">
           <div className="min-w-0">
             <p className="truncate text-[13.5px] font-medium text-foreground">
@@ -1527,6 +1515,7 @@ export default function Settings() {
             Sign out
           </button>
         </div>
+        <p className="mt-2 text-xs text-muted-foreground">Signs out on this device only.</p>
       </Section>
     </PageContainer>
   );

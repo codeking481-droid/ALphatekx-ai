@@ -1,17 +1,17 @@
 import React, { useEffect, useState } from "react";
-import { ArrowUpRight, CalendarDays, Code2, Globe, Linkedin, Repeat, Search } from "lucide-react";
+import { CalendarDays, Code2, Globe, Linkedin, Repeat, Search } from "lucide-react";
 import BizAnimatedAvatar from "./BizAnimatedAvatar";
 
-// Exact three starter cards from the approved home mockup. Each one loads a
+// Starter cards. Each one loads a
 // real prompt into the composer (the user can edit it, then send) — no dead
 // buttons and no invented destinations.
 const SUGGESTIONS = [
-  { label: "Browse & verify", hint: "Live web, with proof", prompt: "Open your browser, search for MrBeast on YouTube, open his channel and tell me the subscriber count and latest videos.", icon: Globe },
-  { label: "Research", hint: "Compare options", prompt: "Research an app for me: compare the best options with verified sources, pricing, strengths, and weaknesses. Which app should I research?", icon: Search },
-  { label: "Plan my week", hint: "Priorities & blocks", prompt: "Plan my work week end-to-end with priorities, deep-work blocks, and review checkpoints.", icon: CalendarDays },
+  { label: "Browse & verify", hint: "Live web", prompt: "Open your browser, search for MrBeast on YouTube, open his channel and tell me the subscriber count and latest videos.", icon: Globe },
+  { label: "Research", hint: "With sources", prompt: "Research an app for me: compare the best options with verified sources, pricing, strengths, and weaknesses. Which app should I research?", icon: Search },
+  { label: "Plan my week", hint: "Priorities", prompt: "Plan my work week end-to-end with priorities, deep-work blocks, and review checkpoints.", icon: CalendarDays },
   { label: "Create a LinkedIn post", hint: "Draft only", prompt: "Draft a LinkedIn post for me in professional English. Ask me the topic first, then write the post — draft only, do not post it without my approval.", icon: Linkedin },
-  { label: "Build with code", hint: "Write, test, show files", prompt: "Build a small working project for me, test it, and show me the files. Ask what I want to build first.", icon: Code2 },
-  { label: "Automate work", hint: "Runs for you", prompt: "Set up an automation for me. Ask what should run, when, and what proof I want when it finishes.", icon: Repeat },
+  { label: "Build with code", hint: "Write & test", prompt: "Build a small working project for me, test it, and show me the files. Ask what I want to build first.", icon: Code2 },
+  { label: "Automate work", hint: "Set it running", prompt: "Set up an automation for me. Ask what should run, when, and what proof I want when it finishes.", icon: Repeat },
 ];
 
 export const DEFAULT_GREETING_TIME_ZONE = "Africa/Lagos";
@@ -101,7 +101,6 @@ export default function ChatWelcome({ onPick, userName = "", active = false }) {
     <div className="biz-welcome">
       <div className="biz-hero" aria-hidden="true">
         <BizAnimatedAvatar variant="hero" active={active} className="biz-hero__img" />
-        
       </div>
 
       <h1 className="biz-greeting font-heading text-foreground">
@@ -128,7 +127,6 @@ export default function ChatWelcome({ onPick, userName = "", active = false }) {
               <span className="block truncate text-sm font-medium text-foreground">{label}</span>
               <span className="block truncate text-xs text-muted-foreground">{hint}</span>
             </span>
-            <ArrowUpRight className="h-4 w-4 shrink-0 text-muted-foreground transition-transform group-hover:translate-x-0.5 group-hover:-translate-y-0.5" aria-hidden="true" />
           </button>
         ))}
       </div>
