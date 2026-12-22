@@ -88,10 +88,29 @@ function proofFromLedger(ledger) {
   return parts.length ? parts.join(" · ") : null;
 }
 
-function verdictLabel(verdict) {
-  // A recurring series can have a done last run while the series is
-  // still in progress; label the series, not the last run, here.
-  return { done: "Done · proven", partial: "Series in progress", blocked: "Blocked" }[verdict] || null;
+function verdictLabel(verdict, status = null) {
+  // A recurring series can have a done last run while more runs are
+  // still scheduled. Say that plainly instead of implying the last
+  // run itself is still in progress.
+  if (verdict === "partial") {
+    return status === "scheduled" ? "Series scheduled" : "Series in progress";
+  }
+  return { done: "Done · proven", blocked: "Blocked" }[verdict] || null;
+}
+
+const READY_NOW_RE = /^(ready when you are|ready to be called|ready —|ready$)/i;
+
+function canonicalNow(status, now, blocker = null) {
+  const text = cleanText(now, 220) || null;
+  if (status === "blocked") {
+    if (!text || READY_NOW_RE.test(text)) {
+      return cleanText(blocker?.message, 220) || "Blocked — see the blocker below";
+    }
+  }
+  if (status === "waiting_approval" && (!text || READY_NOW_RE.test(text))) {
+    return "Paused at an approval checkpoint — nothing runs until you decide";
+  }
+  return text;
 }
 
 export function lastRunLabel(status) {
@@ -210,20 +229,24 @@ export function normaliseBackendRoster(payload) {
         name: displayName(row.name || row.title, kind === "project" ? "Project agent" : "Biz agent"),
         role: row.role || row.description || row.purpose || "Works for you in the background",
         status,
-        now: row.now || row.current_task || row.currentTask || row.activity || row.progress?.message ||
+        now: canonicalNow(status,
+          row.now || row.current_task || row.currentTask || row.activity || row.progress?.message ||
           (status === "waiting_approval" ? "Paused at an approval checkpoint — nothing runs until you decide"
             : status === "blocked" ? (counts.expired ? "Blocked — approval expired. Nothing ran." : "Blocked — see the blocker below")
             : status === "scheduled" && counts.ready ? "Ready assignment queued for the runner"
             : status === "idle" ? "Ready when you are" : null),
+          row.blocker || (counts.expired
+            ? { message: "Blocked — approval expired. Nothing ran." }
+            : { message: row.latest_blocked_reason || row.latest_error || "Blocked — see the blocker below" })),
         next: row.next || row.next_action || row.nextAction ||
           (status === "waiting_approval" ? "Approve or decline the exact assignment"
-            : status === "blocked" && counts.expired ? "Reissue the exact action or dismiss it"
+            : status === "blocked" && counts.expired ? "Reissue the exact action or dismiss it — expired is not pending"
             : null),
         proof: proof.summary,
         proofKind: proof.kind,
         proofAt: proof.at || row.last_proof_at || row.lastProofAt,
         proofReferenceLabel: proof.referenceLabel,
-        verdict: verdictLabel(row.verdict || row.ledger?.verdict),
+        verdict: verdictLabel(row.verdict || row.ledger?.verdict, status),
         progressPercent: row.progress?.percent ?? row.progress_percent,
         progressLabel: row.progress?.label,
         projectName: row.project_name || row.projectName || row.project?.name,
@@ -241,7 +264,7 @@ export function normaliseBackendRoster(payload) {
           ? {
               message: counts.expired ? "Blocked — approval expired. Nothing ran."
                 : row.latest_blocked_reason || row.latest_error || "An assignment is blocked.",
-              next: counts.expired ? "Reissue the exact action or dismiss it." : "Resolve the blocker or dispatch a new assignment.",
+              next: counts.expired ? "Reissue the exact action or dismiss it in Approvals. Expired approvals are not pending and never count under Approve." : "Resolve the blocker or dispatch a new assignment.",
             }
           : status === "waiting_approval"
             ? { message: "An assignment is waiting for your exact approval.", next: "Approve or decline it; nothing runs until you decide." }
@@ -300,10 +323,22 @@ export function buildAgentRoster({
     liveApprovalCount(approvalRows),
   );
 
+  const expiredApprovals = Math.max(
+    Number(summary.expiredApprovals) || 0,
+    Number(approvalsCounts?.expired) || 0,
+    Array.isArray(portfolio?.expiredApprovalsQueue) ? portfolio.expiredApprovalsQueue.length : 0,
+    approvalRows.filter((item) => {
+      const status = item.effective_status || item.effectiveStatus || item.status;
+      const expires = item.expires_at || item.expiresAt;
+      return status === "expired" ||
+        (status === "pending" && expires && new Date(expires).getTime() <= Date.now());
+    }).length,
+  );
+
   const liveJob = runningJobs[0] || queuedJobs[0] || null;
   const leadStatus = runningJobs.length || backgroundWorking.length ? "working"
     : pendingApprovals > 0 || waitingJobs.length || backgroundWaiting.length ? "waiting_approval"
-    : backgroundBlocked.length ? "blocked"
+    : backgroundBlocked.length || expiredApprovals > 0 ? "blocked"
     : automations.some((item) => item.status === "active") ? "scheduled"
     : "idle";
   const leadNow = liveJob
@@ -319,18 +354,29 @@ export function buildAgentRoster({
       name: "Biz",
       role: "Your lead agent — plans the work, calls the specialists, and reports back with proof",
       status: leadStatus,
-      now: leadNow || (leadStatus === "waiting_approval"
+      now: canonicalNow(leadStatus, leadNow || (leadStatus === "waiting_approval"
         ? "Paused at an approval checkpoint — nothing runs until you decide"
-        : leadStatus === "scheduled"
-          ? "Standing work is on schedule"
-          : "Ready when you are"),
+        : leadStatus === "blocked"
+          ? expiredApprovals > 0
+            ? "Blocked — approval expired. Nothing ran."
+            : backgroundBlocked[0]?.blocker?.message || "Blocked — see the blocker below"
+          : leadStatus === "scheduled"
+            ? "Standing work is on schedule"
+            : "Ready when you are"),
+        backgroundBlocked[0]?.blocker || (expiredApprovals > 0
+          ? { message: "Blocked — approval expired. Nothing ran." } : null)),
       next: pendingApprovals > 0
-        ? `Review ${pendingApprovals} approval${pendingApprovals === 1 ? "" : "s"} to unblock paused work`
-        : summary.nextRunName
-          ? `Next standing run: ${cleanText(summary.nextRunName, 90)}`
-          : "Give Biz a task in chat, or set standing work in Automations",
+        ? `Review ${pendingApprovals} live approval${pendingApprovals === 1 ? "" : "s"} to unblock paused work`
+        : expiredApprovals > 0
+          ? `Reissue or dismiss ${expiredApprovals} expired approval${expiredApprovals === 1 ? "" : "s"} — expired is not pending`
+          : summary.nextRunName
+            ? `Next standing run: ${cleanText(summary.nextRunName, 90)}`
+            : "Give Biz a task in chat, or set standing work in Automations",
       approvals: pendingApprovals,
-      blocker: backgroundBlocked[0]?.blocker || null,
+      blocker: backgroundBlocked[0]?.blocker || (expiredApprovals > 0 ? {
+        message: "Blocked — approval expired. Nothing ran.",
+        next: "Reissue the exact action or dismiss it in Approvals. Expired approvals are not pending and never count under Approve.",
+      } : null),
       conversationId: liveJob?.conversation_id || null,
       href: "/",
       takeoverHref: liveJob?.conversation_id ? `/c/${liveJob.conversation_id}` : "/",
@@ -401,7 +447,7 @@ export function buildAgentRoster({
       next: project.nextAction || ledger?.nextAction ||
         (standing ? "Standing work continues on schedule" : "Open the project to add tasks or standing work"),
       proof: proofFromLedger(ledger),
-      verdict: verdictLabel(ledger?.verdict),
+      verdict: verdictLabel(ledger?.verdict, status),
       progressPercent: ledger?.progress?.percent ??
         (Number.isFinite(taskCount) && taskCount > 0
           ? Math.round(((completedCount || 0) / taskCount) * 100) : null),
@@ -433,11 +479,13 @@ export function buildAgentRoster({
       role: cleanText(item.task, 180) ||
         (isAutomation ? "Runs on schedule in the background" : "Runs its approved steps on schedule"),
       status,
-      now: item.progress?.running
+      now: canonicalNow(status, item.progress?.running
         ? "Running now in the background"
         : item.overdue
           ? "Due now — the worker will run it or reschedule a stale slot"
-          : item.progress?.label || null,
+          : status === "scheduled"
+            ? "Series scheduled — waiting for the next run"
+            : item.progress?.label || null, item.blocker),
       next: item.blocker?.next || item.ledger?.nextAction ||
         (item.status === "active" ? "Next run on schedule" : "Resume it to continue on schedule"),
       proof: last?.summary
@@ -445,7 +493,7 @@ export function buildAgentRoster({
         : last?.status === "done" ? "Last run completed; run record on file"
         : proofFromLedger(item.ledger),
       proofAt: last?.status === "done" ? last.completedAt : null,
-      verdict: verdictLabel(item.ledger?.verdict),
+      verdict: verdictLabel(item.ledger?.verdict, status),
       progressPercent: item.progress?.percent,
       progressLabel: last && item.progress?.label?.startsWith("Last run")
         ? `Last run: ${lastRunLabel(last.status) || last.status}`
@@ -477,13 +525,15 @@ export function buildAgentRoster({
       Object.assign(match, {
         status,
         statusText: statusLabel(status),
-        now: backendAgent.now || match.now,
+        now: canonicalNow(status, backendAgent.now || match.now,
+          backendAgent.blocker || match.blocker),
         next: backendAgent.next || match.next,
         proof: backendAgent.proof || match.proof,
         proofKind: backendAgent.proofKind || match.proofKind,
         proofAt: backendAgent.proofAt || match.proofAt,
         proofReferenceLabel: backendAgent.proofReferenceLabel || match.proofReferenceLabel,
-        verdict: backendAgent.verdict || match.verdict,
+        verdict: (backendAgent.verdict || match.verdict) === "Series in progress" && status === "scheduled"
+          ? "Series scheduled" : backendAgent.verdict || match.verdict,
         progressPercent: backendAgent.progressPercent ?? match.progressPercent,
         progressLabel: backendAgent.progressLabel || match.progressLabel,
         approvals: backendAgent.approvalsKnown ? backendAgent.approvals : match.approvals,
@@ -514,6 +564,9 @@ export function buildAgentRoster({
       needsYou: agents.filter((agent) =>
         ["waiting_approval", "blocked"].includes(agent.status)).length,
       pendingApprovals,
+      expiredApprovals,
+      blockedAgents: agents.filter((agent) => agent.status === "blocked").length,
+      waitingAgents: agents.filter((agent) => agent.status === "waiting_approval").length,
       projects: agents.filter((agent) => agent.kind === "project").length,
       standing: agents.filter((agent) => agent.kind === "standing").length,
       nextRunAt: isoOrNull(summary.nextRunAt),

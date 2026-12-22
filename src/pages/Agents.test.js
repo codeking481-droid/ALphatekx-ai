@@ -32,7 +32,7 @@ test("Agents control room: status, proof, approvals and takeover entry points", 
   assert.match(page, /takeoverHref/);
   assert.match(page, /Review approvals/);
   assert.match(page, /to="\/approvals"/);
-  assert.match(page, /title="Proof"/);
+  assert.match(page, /title="Proof — recorded evidence"/);
   assert.match(page, /No proof on record yet/);
   assert.match(page, /StatusPill/);
   // Standing agents keep real controls via existing automation routes.
@@ -58,4 +58,14 @@ test("Agents control room: one-screen responsive, green rationed, no raw ids ren
   // Internal keys/ids are routing only — never rendered as text.
   assert.doesNotMatch(page, />\s*\{agent\.(key|automationId|conversationId)\}\s*</);
   assert.doesNotMatch(page, />\s*\{selected\.(key|automationId|conversationId)\}\s*</);
+});
+
+test("Agents copy explains purpose, proof, FOR YOU expired vs APPROVE pending", async () => {
+  const page = await read("./Agents.jsx");
+  assert.match(page, /Your team for projects and standing work — done only counts with proof/);
+  assert.match(page, /detail: "blocked \/ expired"/);
+  assert.match(page, /detail: "live pending only"/);
+  assert.match(page, /expired approvals are not pending and never count there/);
+  assert.match(page, /Proof means recorded evidence/);
+  assert.doesNotMatch(page, /Your team, at work — with proof/);
 });

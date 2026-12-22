@@ -176,6 +176,33 @@ test("roster: last run done is distinct from series in progress", () => {
   const { agents } = buildAgentRoster(fixture());
   const standing = agents.find((agent) => agent.name === "LinkedIn daily");
   assert.equal(standing.lastRunStatus, "Done");
-  assert.equal(standing.verdict, "Series in progress");
+  assert.equal(standing.verdict, "Series scheduled");
+  assert.equal(standing.now, "Series scheduled — waiting for the next run");
   assert.equal(standing.proofAt, "2026-12-22T08:00:00.000Z");
+});
+
+test("roster copy: blocked NOW is never Ready; FOR YOU expired differs from APPROVE pending", () => {
+  const { agents, summary } = buildAgentRoster({
+    portfolio: {
+      summary: { pendingApprovals: 0, expiredApprovals: 1 },
+      approvalsQueue: [], expiredApprovalsQueue: [{ id: "old", status: "expired" }],
+      automations: [], workflows: [], projects: [],
+      background: [{ id: "blocked-1", status: "blocked", message: "Ready when you are" }],
+    },
+    approvalsCounts: { pending: 0, expired: 1 },
+    backendRoster: { agents: [{
+      id: "biz-backend", name: "Biz", kind: "lead", status: "active",
+      effective_status: "blocked", now: "Ready when you are",
+      blocked_count: 1, expired_approval_count: 1, pending_approvals: 0,
+    }] },
+  });
+  const biz = agents.find((agent) => agent.name === "Biz");
+  assert.equal(biz.status, "blocked");
+  assert.equal(biz.now, "Blocked — approval expired. Nothing ran.");
+  assert.doesNotMatch(biz.now, /Ready when you are/);
+  assert.match(biz.next, /expired is not pending/);
+  assert.match(biz.blocker.next, /never count under Approve/);
+  assert.equal(summary.needsYou, 1);
+  assert.equal(summary.pendingApprovals, 0);
+  assert.equal(summary.expiredApprovals, 1);
 });

@@ -289,7 +289,7 @@ function AgentDetail({ agent, busy, onAutomationAction, onClose = null }) {
             </p>
           </section>
         )}
-        <DetailSection title="Proof">
+        <DetailSection title="Proof — recorded evidence">
           {agent.proof ? (
             <p className="flex items-start gap-2">
               <BadgeCheck className="mt-0.5 h-4 w-4 shrink-0 text-[#1E7A4F] dark:text-[#7BD8A8]" aria-hidden="true" />
@@ -297,15 +297,15 @@ function AgentDetail({ agent, busy, onAutomationAction, onClose = null }) {
                 {agent.proof}
                 {agent.proofReferenceLabel && <span className="text-muted-foreground"> · {agent.proofReferenceLabel}</span>}
                 {agent.proofAt && <span className="text-muted-foreground"> · {fmtTime(agent.proofAt)}</span>}
-                {agent.verdict && agent.verdict !== "Series in progress" && (
+                {agent.verdict && !["Series in progress", "Series scheduled"].includes(agent.verdict) && (
                   <span className="text-muted-foreground"> · {agent.verdict}</span>
                 )}
               </span>
             </p>
           ) : (
             <p className="text-muted-foreground">
-              No proof on record yet. Biz only claims work done when a run,
-              ledger or read-back proves it.
+              No proof on record yet. Proof means recorded evidence — a run,
+              ledger or read-back — not Biz simply saying “done”.
             </p>
           )}
           {agent.progressPercent !== null && (
@@ -463,12 +463,13 @@ export default function Agents() {
   };
 
   const stats = [
-    { label: "Live", value: summary.working ?? 0, live: (summary.working ?? 0) > 0 },
-    { label: "For you", value: summary.needsYou ?? 0 },
-    { label: "Approve", value: summary.pendingApprovals ?? 0, href: "/approvals" },
+    { label: "Live", value: summary.working ?? 0, detail: "working now", live: (summary.working ?? 0) > 0 },
+    { label: "For you", value: summary.needsYou ?? 0, detail: "blocked / expired" },
+    { label: "Approve", value: summary.pendingApprovals ?? 0, detail: "live pending only", href: "/approvals" },
     {
       label: "Next",
       value: fmtNextRun(summary.nextRunAt),
+      detail: summary.nextRunName || "scheduled run",
       small: true,
     },
   ];
@@ -481,7 +482,7 @@ export default function Agents() {
             Agents
           </h1>
           <p className="[font-family:var(--font-display)] text-[clamp(17px,4.6vw,21px)] leading-snug text-muted-foreground">
-            Your team, at work — with proof.
+            Your team for projects and standing work — done only counts with proof.
           </p>
         </div>
         <div className="flex items-center gap-2">
@@ -530,13 +531,18 @@ export default function Agents() {
               )}>
                 {loading ? "…" : stat.value}
               </span>
+              {stat.detail && (
+                <span className="block truncate text-[10px] leading-4 text-muted-foreground">
+                  {stat.detail}
+                </span>
+              )}
             </>
           );
           return stat.href ? (
             <Link
               key={stat.label}
               to={stat.href}
-              aria-label={`${stat.label}: ${stat.value}. Open Approvals`}
+              aria-label={`${stat.label}: ${stat.value}, ${stat.detail || "live pending only"}. Open Approvals`}
               className="min-w-0 px-2.5 py-2.5 focus-visible:outline-none sm:px-4 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring sm:px-4"
             >
               {body}
@@ -546,6 +552,14 @@ export default function Agents() {
           );
         })}
       </section>
+      <p className="mt-2 shrink-0 text-[12px] leading-relaxed text-muted-foreground">
+        <span className="font-medium text-foreground">For you</span> counts agents blocked or waiting on you
+        {(summary.expiredApprovals ?? 0) > 0
+          ? `, including ${summary.expiredApprovals} expired approval${summary.expiredApprovals === 1 ? "" : "s"} to reissue or dismiss`
+          : ", including expired approvals to reissue or dismiss"}.
+        {" "}<span className="font-medium text-foreground">Approve</span> counts only live pending approvals —
+        expired approvals are not pending and never count there.
+      </p>
 
       {error && (
         <p role="alert" className="mt-3 shrink-0 rounded-xl border border-destructive/30 px-3 py-2 text-[13px] text-destructive">
