@@ -50,7 +50,7 @@ export default function MessageList({
               answerKey={String(message.id || index)}
               contextText={`${latestUserBeforeAnswer?.content || ""}\n${message.content || ""}`}
               ageConfirmed18={ageConfirmed18}
-              suppressed={wantsExactOnlyReply(latestUserBeforeAnswer?.content || "")}
+              suppressed={wantsExactOnlyReply(latestUserBeforeAnswer?.content || "") || Boolean(message.presentation || message.screenshot)}
               onConfirmAge={onConfirmAge}
             />
           )}
