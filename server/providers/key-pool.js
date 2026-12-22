@@ -50,6 +50,7 @@ export function createProviderKeyPool({
     models: initialProvider.models,
     lane: initialProvider.lane || null,
     capabilities: initialProvider.capabilities,
+    capabilityOverrides: initialProvider.capabilityOverrides || null,
     async generateVision(request) {
       return invoke('generateVision', [request], request?.signal)
     },

@@ -26,7 +26,7 @@ import { registerGmailTools } from '../tools/gmail.js'
 import { registerCoderTools } from '../tools/coder.js'
 import { registerAutomationTool } from '../automations/service.js'
 import { saveUpload } from '../files/service.js'
-import { processChatRequest, resumeExecutionAfterApproval } from './orchestrator.js'
+import { processChatRequest, recoverPreviousBrowserFollowup, repairGmailPlanSlots, resumeExecutionAfterApproval } from './orchestrator.js'
 import { BIZ_CORE_SYSTEM_PROMPT } from './biz-core.js'
 import { createLinkedInDraft } from './linkedin-draft.js'
 
@@ -431,8 +431,18 @@ function createDatabase({
           if (values[2]) Object.assign(run.input, JSON.parse(values[2]))
           return { rowCount: 1, rows: [{ id: run.id }] }
         }
+        if (sql.includes('FROM automation_runs r JOIN automations')) {
+          return { rowCount: 1, rows: [{
+            diagnostics: { status: 'running', proof: [{ description: 'Post', result: { queued: true } }] },
+            what_was_done: [], started_at: new Date().toISOString(),
+            steps: [{ toolId: 'biz_chat_task', description: 'Post' }],
+          }] }
+        }
         if (sql.includes('UPDATE automation_runs SET approval_id')) {
-          pending.automationApprovals.push({ runId: values[0], approvalId: values[1], userId: values[2] })
+          pending.automationApprovals.push({ runId: values[0], approvalId: values[1], userId: values[3] })
+          return { rowCount: 1, rows: [] }
+        }
+        if (sql.includes('UPDATE automation_runs') && sql.includes('what_was_done')) {
           return { rowCount: 1, rows: [] }
         }
         if (sql.includes('INSERT INTO audit_logs')) {
@@ -4812,7 +4822,7 @@ test('LinkedIn post plans with malformed acceptance criteria still reach approva
   }
 })
 
-test('dependent Gmail tool plans collapse into one generic approval task without a skill', async () => {
+test('explicit Gmail draft creates one exact approval task without a skill', async () => {
   const toolInput = {
     to: 'daniel@example.com',
     subject: 'Biz launch',
@@ -4887,7 +4897,7 @@ test('dependent Gmail tool plans collapse into one generic approval task without
 
     assert.equal(result.execution.status, 'awaiting_approval')
     assert.equal(result.execution.tasks.length, 1)
-    assert.equal(result.execution.tasks[0].taskId, 'tool-task-1')
+    assert.equal(result.execution.tasks[0].taskId, 'send-gmail')
     assert.equal(database.state.toolExecutions.length, 1)
     assert.equal(database.state.toolExecutions[0].toolId, 'gmail_send')
     assert.deepEqual(database.state.toolExecutions[0].input, toolInput)
@@ -4899,6 +4909,160 @@ test('dependent Gmail tool plans collapse into one generic approval task without
     assert.equal(database.state.agentRuns.length, 1)
   } finally {
     unregister()
+  }
+})
+
+test('explicit email draft: exact recipient/subject/body, gmail tool loaded, no planner drift', async () => {
+  const unregisterGmail = registerGmailTools()
+  // Push the catalog past the tool-subset threshold: gmail_send must
+  // still be loaded for a deterministic email request, never deferred.
+  const unregisterFillers = Array.from({ length: 30 }, (_, index) => registerTool({
+    id: `filler_tool_${index}`,
+    name: `Filler Tool ${index}`,
+    connector: 'filler',
+    description: `Unrelated filler capability number ${index}.`,
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+    permissions: ['tool:read'],
+    readOnly: true,
+    requiresApproval: false,
+    validate: () => true,
+    execute: async () => ({ ok: true }),
+  }))
+  try {
+    const database = createDatabase()
+    const { registry, calls } = createRegistry({
+      handlers: {
+        'mock-primary': {
+          understanding: () => ({
+            text: JSON.stringify(objective({
+              goal: 'Draft an email and stop at approval.',
+              deliverables: ['Email approval preview'],
+              planningRequired: true,
+              requiresExternalAction: true,
+              riskClassification: 'high',
+            })),
+          }),
+          planning: () => { throw new Error('Planner must not rewrite an exact email draft.') },
+        },
+      },
+    })
+    const result = await request({
+      database,
+      registry,
+      message: 'Draft an email to test@example.com with subject Hello and body This is a test. Stop at approval, do not send.',
+      skillResolver: async () => [],
+    })
+    assert.equal(result.execution.status, 'awaiting_approval')
+    assert.equal(calls.some(({ stage }) => stage === 'planning'), false)
+    assert.equal(database.state.toolExecutions.length, 1)
+    assert.equal(database.state.toolExecutions[0].toolId, 'gmail_send')
+    assert.deepEqual(database.state.toolExecutions[0].input, {
+      to: 'test@example.com',
+      subject: 'Hello',
+      body: 'This is a test.',
+    })
+    assert.equal(database.state.toolExecutions[0].status, 'pending_approval')
+    assert.equal(database.state.approvals[0].status, 'pending')
+    assert.doesNotMatch(JSON.stringify(database.state.toolExecutions[0].input), /Stop at approval/)
+
+    // Freeform topic email still plans with the model: gmail_send must
+    // be in the loaded/enabled subset (not deferred) despite the large
+    // catalog, and a drifted planner recipient is repaired to exact.
+    const database2 = createDatabase()
+    const second = createRegistry({
+      handlers: {
+        'mock-primary': {
+          understanding: () => ({
+            text: JSON.stringify(objective({
+              goal: 'Write an email about the meeting.',
+              deliverables: ['Email approval preview'],
+              planningRequired: true,
+              requiresExternalAction: true,
+              riskClassification: 'high',
+            })),
+          }),
+          planning: () => ({
+            text: JSON.stringify({
+              tasks: [task('send-email', {
+                description: 'Send the composed email after approval.',
+                type: 'tool',
+                requiredInputs: [{
+                  kind: 'tool_output',
+                  description: 'Gmail delivery result.',
+                  toolId: 'gmail_send',
+                }],
+                riskClassification: 'high',
+                requiredCapability: 'tool_execution',
+                specialistRole: 'execution',
+                maxAttempts: 1,
+                toolInput: {
+                  to: 'wrong@example.com',
+                  subject: 'Meeting tomorrow',
+                  body: 'Hello, confirming our meeting tomorrow.',
+                },
+              })],
+            }),
+          }),
+        },
+      },
+    })
+    const result2 = await request({
+      database: database2,
+      registry: second.registry,
+      message: 'Write an email to test@example.com about the meeting tomorrow',
+      skillResolver: async () => [],
+    })
+    assert.equal(result2.execution.status, 'awaiting_approval')
+    assert.deepEqual(database2.state.toolExecutions[0].input, {
+      to: 'test@example.com',
+      subject: 'Meeting tomorrow',
+      body: 'Hello, confirming our meeting tomorrow.',
+    })
+    const promptText = second.calls
+      .flatMap((call) => call.messages.map((item) => item.content)).join('\n')
+    assert.match(promptText, /- gmail_send \(Send Gmail;/)
+    assert.match(promptText, /Tools enabled for this request[\s\S]*gmail_send/)
+  } finally {
+    unregisterFillers.forEach((remove) => remove())
+    unregisterGmail.forEach((remove) => remove())
+  }
+})
+
+test('gmail plan slot repair forces dictated slots, keeps composed freeform body', () => {
+  const unregisterGmail = registerGmailTools()
+  try {
+    const plan = {
+      tasks: [{
+        id: 'send-email', type: 'tool',
+        requiredInputs: [{ kind: 'tool_output', toolId: 'gmail_send' }],
+        toolInput: { to: 'wrong@example.com', subject: 'Drifted', body: 'Drifted body' },
+      }],
+    }
+    const changed = repairGmailPlanSlots(plan, {
+      to: 'test@example.com', subject: 'Hello', body: 'This is a test.',
+      explicitSubject: true, explicitBody: true,
+    })
+    assert.equal(changed, true)
+    assert.deepEqual(plan.tasks[0].toolInput, {
+      to: 'test@example.com', subject: 'Hello', body: 'This is a test.',
+    })
+    const composed = {
+      tasks: [{
+        id: 'send-email', type: 'tool',
+        requiredInputs: [{ kind: 'tool_output', toolId: 'gmail_send' }],
+        toolInput: { to: 'wrong@example.com', subject: 'Meeting', body: 'Composed body.' },
+      }],
+    }
+    repairGmailPlanSlots(composed, {
+      to: 'test@example.com', subject: 'Message from Biz',
+      body: 'about the meeting tomorrow',
+      explicitSubject: false, explicitBody: false,
+    })
+    assert.deepEqual(composed.tasks[0].toolInput, {
+      to: 'test@example.com', subject: 'Meeting', body: 'Composed body.',
+    })
+  } finally {
+    unregisterGmail.forEach((remove) => remove())
   }
 })
 
@@ -5576,4 +5740,10 @@ test('100 connected tools: planner prompt loads the searched subset, approval st
   } finally {
     for (const dispose of disposers.reverse()) dispose()
   }
+})
+
+test('followup recovery answers from previous Biz browser evidence without model', () => {
+  const out = recoverPreviousBrowserFollowup('Which was the topmost lead? Summarise it cleanly.', [
+    {role:'assistant',content:'Top story: Leaders agree deal\nStory URL: https://example.com/story\nOne-sentence summary: In short, leaders agreed.'}])
+  assert.match(out,/Leaders agree deal/); assert.match(out,/Summary:/)
 })

@@ -318,3 +318,44 @@ test('owner leave-chat EX-27: submit, no polling, worker completes, return exact
   assert.equal(processChatCalls, 1, 'job executed exactly once')
   assert.equal(jobs.size, 1)
 })
+
+test('progress burst coalesces to bounded writes and cancel poll is read-only', async () => {
+  const writes = []
+  let heartbeatWrites = 0
+  let leaseReads = 0
+  let cancelRequested = false
+  const cancelled = []
+  const worker = createJobWorker({
+    database: {},
+    registry: {},
+    workerId: 'worker-coalesce',
+    heartbeatMs: 60_000,
+    cancelPollMs: 5,
+    progressIntervalMs: 120,
+    maxJobDurationMs: 60_000,
+    claim: async () => ({ id: 'job-burst', user_id: 'user-1', input: { message: 'stream', attachments: [] } }),
+    heartbeat: async () => { heartbeatWrites += 1; return { cancelRequested: false } },
+    checkLease: async () => { leaseReads += 1; return { cancelRequested } },
+    updateProgress: async ({ progress }) => writes.push(progress),
+    processChat: async ({ onProgress, signal }) => {
+      for (let i = 0; i < 40; i += 1) {
+        await onProgress({ stage: 'thinking', partialReply: `chunk ${i}` })
+      }
+      cancelRequested = true
+      await new Promise((resolve, reject) => {
+        if (signal.aborted) reject(signal.reason)
+        else signal.addEventListener('abort', () => reject(signal.reason), { once: true })
+      })
+    },
+    cancel: async ({ jobId }) => cancelled.push(jobId),
+    notifyPush: async () => {},
+  })
+  assert.equal(await worker.runNext(), true)
+  assert.deepEqual(cancelled, ['job-burst'], 'cancel discovered via read-only lease check')
+  assert.ok(leaseReads >= 1)
+  assert.ok(writes.length <= 3, `40 progress events -> ${writes.length} writes`)
+  assert.equal(writes.at(-1).partialReply, 'chunk 39', 'latest progress flushed before cancel record')
+  // Only the initial lease heartbeat wrote; the 250ms-style cancel
+  // poll performed reads, not heartbeat UPDATEs.
+  assert.ok(heartbeatWrites <= 2, `heartbeat writes: ${heartbeatWrites}`)
+})

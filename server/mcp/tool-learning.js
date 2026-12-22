@@ -4,7 +4,7 @@ export async function getMcpToolPreferences({ userId, database }) {
   try {
     const { rows } = await database.query(
       `SELECT content FROM memory_records
-       WHERE user_id = $1 AND source = 'mcp-tool-outcome'
+       WHERE user_id = $1 AND status = 'approved' AND source = 'mcp-tool-outcome'
          AND (expires_at IS NULL OR expires_at > now())
        ORDER BY created_at DESC LIMIT 100`,
       [userId],
@@ -32,8 +32,8 @@ export async function rememberMcpToolOutcome({ userId, tool, success, database }
   })
   try {
     await database.query(
-      `INSERT INTO memory_records (user_id, project_id, kind, content, source, expires_at)
-       VALUES ($1, NULL, 'lesson-learned', $2, 'mcp-tool-outcome', now() + interval '365 days')`,
+      `INSERT INTO memory_records (user_id, project_id, kind, content, source, expires_at, status, provenance, decided_at)
+       VALUES ($1, NULL, 'lesson-learned', $2, 'mcp-tool-outcome', now() + interval '365 days', 'approved', '{"origin":"system_tool_outcome","approval":"system"}'::jsonb, now())`,
       [userId, content],
     )
   } catch (error) {

@@ -27,3 +27,15 @@ export function deduplicateMcpTools(tools = []) {
     return true
   })
 }
+
+/**
+ * AgentZero-style qualified alias `server.tool` for display/evidence.
+ * Identity remains the uuid tool id; server names are free-text and may
+ * collide after slugifying, so this is never an approval/execution key.
+ */
+export function mcpQualifiedName(serverName, toolName) {
+  const server = String(serverName || 'mcp').trim().toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'mcp'
+  const tool = String(toolName || 'tool').trim() || 'tool'
+  return `${server}.${tool}`
+}

@@ -14,12 +14,39 @@
 const clean = (v) => String(v || '').replace(/\s+/g, ' ').trim()
 const norm = (v) => clean(v).toLowerCase()
 
+// Current-edition selection from visible header candidates
+// ({ edition, strong, marked, navLink }). Live Guardian DOM
+// (2026-12-20 Oracle probe): the picker button shows the current
+// edition as a bare label ("US" / "Int", data-testid
+// dropdown-button, no "edition" word anywhere near it), while the
+// same header carries bare section links "Europe"
+// (/world/europe-news) and "Australia" (/australia-news). Treating
+// every bare label as edition evidence made the read ambiguous and
+// blank. Rules: a picker CONTROL (button/label/select/dropdown) or
+// an explicit "X edition" label is strong evidence; bare navigation
+// links/list items are never edition evidence; weak non-link labels
+// count only when they agree on exactly one edition.
+export function selectEditionFromCandidates(candidates = []) {
+  const list = (candidates || []).filter((c) => c && c.edition)
+  const markedStrong = list.find((c) => c.marked && c.strong)
+  if (markedStrong) return markedStrong.edition
+  const strongDistinct = [...new Set(list.filter((c) => c.strong).map((c) => c.edition))]
+  if (strongDistinct.length === 1) return strongDistinct[0]
+  if (strongDistinct.length > 1) return ''
+  const weakDistinct = [...new Set(list.filter((c) => !c.navLink).map((c) => c.edition))]
+  return weakDistinct.length === 1 ? weakDistinct[0] : ''
+}
+
 // Canonical fields: key, display label, and the phrasings that ask
 // for it anywhere in the goal (not only after "report").
 export const CANONICAL_FIELDS = [
-  ['banner', 'Banner/popup', /\b(?:banner|popup|pop-up|consent|cookie|edition indicator|edition line)\b/i],
+  ['edition', 'Edition shown', /\bedition\b/i],
+  ['banner', 'Banner/popup', /\b(?:banner|popup|pop-up|consent|cookie)\b/i],
   ['action', 'Action taken', /\b(?:action(?:s)? (?:you )?took|what you did|how you recovered|recovery action)\b/i],
   ['story', 'Top story', /\b(?:top|first|main|latest|lead(?:ing)?)\s+(?:story|headline|article|news)\b/i],
+  ['headline', 'Headline', /\bheadline\b/i],
+  ['standfirst', 'Standfirst', /\b(?:standfirst|deck|subheading)\b/i],
+  ['byline', 'Byline', /\b(?:byline|author)\b/i],
   ['headlines', 'Headlines', /\b(?:\d{1,2}|one|two|three|four|five|six|seven|eight|nine|ten)\s+(?:\w+\s+)?headlines?\b|\bheadlines\b/i],
   ['usability', 'Page usable', /\b(?:usable|usability|page (?:works|working|usable)|whether (?:the )?page (?:was|is) usable|can (?:i|you) use)\b/i],
   ['final_page', 'Final title/URL', /\b(?:final (?:page|title|url)|exact (?:page )?title|page title|urls? of the pages|pages you used|section url|url and (?:the )?title|title and (?:the )?url)\b/i],
@@ -33,9 +60,10 @@ export const CANONICAL_FIELDS = [
   ['forks', 'Fork count', /\bforks?(?:\s+count)?\b/i],
   ['licence', 'Licence', /\b(?:licence|license)\b/i],
   ['last_commit', 'Last commit', /\b(?:last|latest|most recent|recent)\s+commit\b/i],
+  ['explanation', 'Explanation', /\bexplanation\b|\bexplain\b[^.;]{0,60}\b(?:mdn|documentation|docs?)\b/i],
   ['syntax', 'Syntax', /\bsyntax\b/i],
   ['callback_parameters', 'Callback parameters', /\bcallbackFn\s+parameters?\b|\bparameters?\s+(?:of|for)\s+(?:the\s+)?callback\b|\bcallback\s+parameters?\b/i],
-  ['parameter_meanings', 'Parameter meanings', /\bparameter meanings?\b|\bwhat\s+(?:callbackFn|thisArg)\b[^.;]{0,40}\bmean/i],
+  ['parameter_meanings', 'Parameter meanings', /\bparameter meanings?\b|\bparameters?\b[^.;]{0,40}\bmeanings?\b|\bwhat\s+(?:callbackFn|thisArg|iterable)\b[^.;]{0,40}\bmean/i],
   ['thisarg', 'thisArg meaning', /\bthisArg\b/i],
   ['return_value', 'Return value', /\breturn value\b|\bwhat (?:it|the function|the method) returns?\b/i],
   ['example', 'Example', /\b(?:one\s+|an?\s+)?example\b/i],
@@ -45,10 +73,13 @@ export const CANONICAL_FIELDS = [
   ['seller', 'Seller', /\bseller\b/i],
   ['availability', 'Availability', /\bavailability\b|\bin stock\b/i],
   ['verdict', 'Cheaper verdict', /\bwhich is cheaper\b|\bcheaper\b[^.;]{0,40}\bby how much\b/i],
-  ['date', 'Date shown', /\bdate shown\b|\bdate on the page\b|\bwhat date\b/i],
+  ['publication_time', 'Publication time', /\b(?:publication|published) time\b|\btime published\b|\bdate\s+time\b/i],
+  ['article_section', 'Article section', /\barticle section\b|\bsection\/category\b|\bcategory\b|\btime\s+section\b|\bsection\s+summary\b/i],
+  ['date', 'Date shown', /\b(?:date shown|date on the page|what date|publication date|published date|date\/time|exact date)\b|\bdate\b/i],
   ['url', 'URL', /\b(?:exact\s+)?(?:repository\s+|listing\s+|article\s+|page\s+|mdn\s+)?url\b|\burls?\b/i],
   ['first_sentence', 'Opening sentence', /\b(?:opening|first|lead)\s+sentence\b|\bquote the (?:opening|first)\b/i],
   ['subscriber_count', 'Subscriber count', /\bsubscriber count\b|\bhow many subscribers\b/i],
+  ['channel', 'Channel', /\bchannel name\b/i],
   ['video_titles', 'Video titles', /\b(?:first\s+\w+\s+)?(?:video\s+)?titles?\b/i],
 ]
 
@@ -75,6 +106,11 @@ export function requestedReportFields(goal) {
     .replace(/;?\s*never substitute an unrelated repository\.?/gi, '')
     .replace(/;?\s*open the first structured result in page order;?/gi, '')
     .replace(/;?\s*visible evidence only;?\s*say explicitly if a field is not shown;?/gi, '')
+    // Routing/source contracts, never user fields: "current fact
+    // only, never answer from memory" became a fake field whose
+    // "not verified" line contradicted a correct MrBeast answer.
+    .replace(/;?\s*current fact only,?\s*never answer from memory\.?/gi, '')
+    .replace(/;?\s*exact term inclusion only[^.;]*/gi, '')
   const fields = []
   const add = (key, label) => {
     if (!fields.some((f) => f.key === key)) fields.push({ key, label })
@@ -85,7 +121,11 @@ export function requestedReportFields(goal) {
     || /\bclick\s+(?:the\s+)?([A-Z][a-z]{2,20})\b/.exec(text)?.[1]
     || /\bopen\s+(?:the\s+)?([A-Z][A-Za-z&'-]{1,30})(?=\s*(?:,|\s+and\b|\s+then\b))/.exec(text)?.[1]
     || /\b([A-Z][A-Za-z&'-]{1,30})\s+section\b/.exec(text)?.[1]
-  if (section && !/^(?:the|a|an|first|top|main|latest|result|channel|video|videos|home|page|link|button|popular|subscribe|guardian|bbc|github|mdn|youtube|wikipedia|jumia|konga)$/i.test(section)) {
+    // Shorthand "dismiss banners World top story report … World URL":
+    // label before the top-story phrase, or "<Label> URL" in report list.
+    || /\b([A-Z][A-Za-z&'-]{1,30})\s+(?:top|first|main|latest|lead(?:ing)?)\s+(?:story|headline|article)\b/.exec(text)?.[1]
+    || /\breport\b[^.;]*\b([A-Z][A-Za-z&'-]{1,30})\s+URL\b/.exec(text)?.[1]
+  if (section && !/^(?:the|a|an|first|top|main|latest|result|channel|video|videos|home|page|link|button|popular|subscribe|guardian|bbc|github|mdn|youtube|wikipedia|jumia|konga|summary|headline|story|article|final|edition|banner|report)$/i.test(section)) {
     add('section', `${clean(section)} section`)
   }
   for (const [key, label, pattern] of CANONICAL_FIELDS) {
@@ -113,13 +153,22 @@ export function requestedReportFields(goal) {
   for (const part of listSources) {
     const label = clean(part)
       .replace(/^\(?\d+\)?[.)]?\s*/, '')
-      .replace(/^(?:the|a|an|whether|if)\s+/i, '')
+      .replace(/^(?:and\s+)?(?:tell me\s+)?(?:the|a|an|whether|if)\s+/i, '')
+      .replace(/^and\s+/i, '')
       .replace(/\s+(?:as shown|as displayed|exactly|in page order|each with.*|if shown|if any|you opened|opened)$/i, '')
       .replace(/[.!?]+$/g, '')
     if (label.length < 3 || label.length > 60 || /[()]/.test(label)) continue
     if (/\b(?:do not|don't|never|no login|buy|submit|base every|live page)\b/i.test(label)) continue
     if (/bot check|captcha|take over|no price is guessed|visible evidence|count or fact|never substitute/i.test(label)) continue
     if (/^(?:only|what|how|where|when|why|exactly|in order|each|as displayed|as shown|say|tell|state|note|channel|evidence|stop)\b/i.test(label)) continue
+    // Scope/source constraints on a field are not fields themselves:
+    // "from the Videos tab only", "not Shorts", "in Latest order",
+    // "first 5 results" each became a "not shown / not verified"
+    // caveat under an otherwise ordered, verified title list.
+    if (/^(?:not|no|never|from|in|on|without|excluding|current fact|visible evidence)\b/i.test(label)) continue
+    if (/\bonly$/i.test(label) || /\b(?:videos? tab|latest order|popular order|as (?:the )?source)\b/i.test(label)) continue
+    if (/^(?:first|top)\s+(?:\d{1,2}|one|two|three|four|five|six|seven|eight|nine|ten)\s+(?:results?|videos?|titles?)\b/i.test(label) &&
+        fields.some((f) => f.key === 'video_titles' || f.key === 'headlines')) continue
     if (canonicalKeyForLabel(label)) continue
     if (fields.some((f) => norm(f.label).includes(norm(label)) || norm(label).includes(norm(f.label)))) continue
     add(`field:${norm(label)}`, label[0].toUpperCase() + label.slice(1))
@@ -155,10 +204,14 @@ function fieldCovered(field, base) {
   const low = norm(text)
   if (low.includes(norm(field.label))) return true
   switch (field.key) {
-    case 'banner': return /edition indicator|international edition|banner\/popup|no dismissal was needed|dismissed/i.test(text)
+    case 'edition': return /edition(?: shown)?:\s*(?:international|uk|us|australia|europe)/i.test(text) || /\b(?:international|uk|us|australia|europe) edition\b/i.test(text)
+    case 'banner': return /banner\/popup|no dismissal was needed|dismissed/i.test(text)
+    case 'headline': return fieldCovered({ key: 'story', label: 'Top story' }, base) || /headline:\s*\S.{15,}/i.test(text)
+    case 'standfirst': return /standfirst:\s*\S/i.test(text)
+    case 'byline': return /(?:byline|author):\s*\S/i.test(text)
     case 'story': return /(?:top story(?: opened)?|first story|top headline|headline):\s*\S.{15,}/i.test(text) || /opened "[^"]{20,}"/i.test(text) || (/top story|headline/i.test(text) && /['"“][^'"”]{20,}['"”]/i.test(text))
     case 'final_page': case 'url': case 'story_url': return /https?:\/\//i.test(text)
-    case 'headlines': return (/headlines?:/i.test(text) && /^\s*1\.\s+\S/m.test(text)) || /(?:top story|top headline):\s*\S.{15,}/i.test(text) || /^\s*1\.\s+\S.{20,}/m.test(text)
+    case 'headlines': return /headlines?:/i.test(text) && /^\s*1\.\s+\S/m.test(text) && /^\s*2\.\s+\S/m.test(text)
     case 'full_name': return /repository:\s*[\w.-]+\/[\w.-]+/i.test(text) || /full name:\s*[\w.-]+\/[\w.-]+/i.test(text)
     case 'description': return /description:\s*\S/i.test(text)
     case 'primary_language': return /(?:primary|main) language[^:\n]*:\s*\S|main language of the repository is/i.test(text)
@@ -169,7 +222,8 @@ function fieldCovered(field, base) {
     case 'last_commit': return /last commit:\s*\S/i.test(text)
     case 'syntax': return /syntax[^:\n]*:\s*\S+\(/i.test(text)
     case 'callback_parameters': return /callback parameters?:/i.test(text) || /\belement\b[^.\n]*\bindex\b[^.\n]*\barray\b/i.test(text)
-    case 'parameter_meanings': return /\bcallbackFn\s*:/.test(text)
+    case 'explanation': return /explanation:\s*\S.{20,}/i.test(text)
+    case 'parameter_meanings': return /\b(?:callbackFn|thisArg|iterable|[A-Za-z_$][\w$]*)\s*:\s*\S.{15,}/.test(text) && /parameter/i.test(text) || /\bcallbackFn\s*:/.test(text)
     case 'thisarg': return /\bthisArg\s*:/.test(text)
     case 'return_value': return /return value\s*:/i.test(text)
     case 'example': return /example:\s*\S/i.test(text)
@@ -179,13 +233,16 @@ function fieldCovered(field, base) {
     case 'seller': return /seller:\s*\S/i.test(text)
     case 'availability': return /availability:\s*\S/i.test(text)
     case 'verdict': return /verdict:/i.test(text)
+    case 'publication_time': return /publication time:\s*\S/i.test(text)
+    case 'article_section': return /article section:\s*\S/i.test(text)
     case 'date': return /date shown:\s*\S|date:\s*\S/i.test(text)
     case 'summary': return /summary:\s*\S/i.test(text)
     case 'usability': return /page usable:|no usability issues|usability issues|usable: yes|no banner blocked/i.test(text)
     case 'action': return /action taken:|dismissed|clicked|scrolled/i.test(text)
     case 'first_sentence': return /from the article|first sentence|opening sentence/i.test(text) && text.length > 80
     case 'subscriber_count': return /subscriber count:\s*[\d]/i.test(text)
-    case 'video_titles': return /visible videos:|youtube results|most viewed video/i.test(text)
+    case 'channel': return /(?:^|\n)(?:page summary:\s*)?channel:\s*\S/i.test(text)
+    case 'video_titles': return /most viewed video/i.test(text) || (/(?:latest|visible) videos|video titles|youtube results/i.test(text) && /^\s*1\.\s+\S/m.test(text))
     default: {
       const words = norm(field.label).split(/[^a-z0-9]+/)
         .filter((w) => w.length > 3 && !/^(?:exact|exactly|shown|visible|displayed|pages|used|first|matching)$/.test(w))
@@ -197,6 +254,11 @@ function fieldCovered(field, base) {
 }
 
 export function completeBrowserReport({ goal, answer, history = [], steps = [], observation = {}, verified = true } = {}) {
+  // Official UI-fact answers are already extractive and source-bound;
+  // generic field-ledger additions would contradict verified lines.
+  if (/^Open the official .+ help result and verify this current UI fact:/i.test(clean(goal))) {
+    return String(answer || '').split('\n').map((line) => line.trim()).filter(Boolean).join('\n')
+  }
   // Titles-only is a format contract: numbered organic titles and
   // nothing else — no heading, URL, snippet, or report additions.
   if (/\btitles?\s+only\b|\bonly\s+(?:the\s+)?titles?\b/i.test(goal || '')) {
@@ -214,6 +276,64 @@ export function completeBrowserReport({ goal, answer, history = [], steps = [], 
   const lines = evidenceLines({ history, steps, observation })
   const corpus = norm(`${base}\n${lines.join('\n')}\n${observation.text || ''}`)
   const structured = observation.structuredFields || observation.fields || {}
+  const structuredValue = (field) => {
+    const aliases = {
+      headline: ['headline', 'story', 'h1', 'title'],
+      story: ['story', 'headline', 'h1'],
+      byline: ['byline', 'author'],
+      date: ['date', 'dateText', 'published', 'publication_date'],
+      publication_time: ['publication_time', 'publishedTime', 'published_time'],
+      article_section: ['article_section', 'sectionName', 'section_name'],
+      standfirst: ['standfirst', 'dek', 'subheading'],
+      channel: ['channel', 'channel_name'],
+    }[field.key] || [field.key, norm(field.label).replace(/[^a-z0-9]+/g, '_')]
+    for (const key of aliases) if (structured[key] != null && clean(structured[key])) return clean(structured[key])
+    if (field.key === 'headline' && clean(observation.h1)) return clean(observation.h1)
+    if (field.key === 'standfirst' && clean(observation.standfirst)) return clean(observation.standfirst)
+    if (field.key === 'byline' && clean(observation.byline || observation.author)) return clean(observation.byline || observation.author)
+    if (field.key === 'date' && clean(observation.dateText)) return clean(observation.dateText)
+    return ''
+  }
+  // A field with live structured evidence must never keep a stale
+  // "not shown / not verified" line from an earlier lane.
+  let effectiveBase = base
+  for (const field of fields) {
+    const value = structuredValue(field)
+    if (!value) continue
+    const label = field.label.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+    effectiveBase = effectiveBase.split('\n').filter((line) =>
+      !(new RegExp(`^${label}:.*(?:not shown|not verified|not claimed)`, 'i').test(line) ||
+        (field.key === 'headline' && /^(?:headline|top story):.*(?:not shown|not verified|not claimed)/i.test(line)))).join('\n')
+  }
+  // Verification contradiction fountain: a stale "X: not verified"
+  // line must never survive beside verified evidence for X in the
+  // same answer (headline + story link, channel + subs, titles).
+  // Only the stale line is dropped; a genuinely missing field with
+  // no covering evidence keeps its honest not-verified line.
+  {
+    const lines = effectiveBase.split('\n')
+    effectiveBase = lines.filter((line, index) => {
+      const m = /^([^:]{2,80}):.*(?:not shown|not verified|not claimed|could not be verified)/i.exec(line)
+      if (!m) return true
+      const label = clean(m[1]).replace(/^(?:and\s+)?(?:tell me\s+)?/i, '')
+      const key = canonicalKeyForLabel(label) ||
+        (/channel/i.test(label) ? 'channel' : /link|url/i.test(label) ? 'url' :
+         /headline|story/i.test(label) ? 'story' : /title/i.test(label) ? 'video_titles' : null)
+      if (!key) return true
+      const rest = lines.filter((_, i) => i !== index).join('\n')
+      if (fieldCovered({ key, label }, rest)) return false
+      const value = structuredValue({ key, label })
+      if (value && norm(rest).includes(norm(value))) return false
+      // Headline/story/link: a claimed headline plus its story URL
+      // in the same answer is verified evidence, whatever an older
+      // lane appended.
+      if (['story', 'headline', 'url', 'story_url', 'final_page'].includes(key) &&
+          /https?:\/\//i.test(rest) &&
+          /(?:top story|headline|top headline):\s*\S.{15,}/i.test(rest)) return false
+      if (key === 'channel' && /(?:page summary:\s*)?channel:\s*\S/i.test(rest)) return false
+      return true
+    }).join('\n')
+  }
   const verifiedActions = history.filter((h) => h.verified && h.action && h.action !== 'interstitial')
     .map((h) => clean(`${h.action}${h.label ? ` "${h.label}"` : ''}`))
   const dismiss = history.find((h) => h.verified && h.action === 'click' &&
@@ -232,8 +352,8 @@ export function completeBrowserReport({ goal, answer, history = [], steps = [], 
       !/^(home|world|news|sport|business|sign in|menu|search|cookie|privacy)\b/i.test(t))[0]
   const additions = []
   for (const field of fields) {
-    if (fieldCovered(field, base)) continue
-    const value = structured[field.key]
+    const value = structuredValue(field)
+    if (fieldCovered(field, effectiveBase) || (value && norm(effectiveBase).includes(norm(value)))) continue
     if (value != null && clean(value)) {
       additions.push(`${field.label}: ${clean(value)}`)
       continue
@@ -256,7 +376,7 @@ export function completeBrowserReport({ goal, answer, history = [], steps = [], 
         ? `${field.label}: reached — final page "${clean(observation.title)}" (${clean(observation.url)}).`
         : `${field.label}: reaching it could not be verified on the final page.`)
     } else if (field.key === 'story') {
-      if (story && !norm(base).includes(norm(story))) additions.push(`${field.label}: ${story}`)
+      if (story && !norm(effectiveBase).includes(norm(story))) additions.push(`${field.label}: ${story}`)
       else if (!story) additions.push(`${field.label}: no story headline could be verified on the final page.`)
     } else if (field.key === 'usability') {
       additions.push(usable
@@ -303,10 +423,21 @@ export function completeBrowserReport({ goal, answer, history = [], steps = [], 
       additions.push(`${field.label}: not shown / not verified from the final page evidence, so it is not claimed.`)
     }
   }
-  // Internal lane wording never belongs in a user report.
-  const scrubbed = base
+  // Internal lane/contract wording never belongs in a user report:
+  // routing contracts, binding jargon and structured-card language
+  // are Biz's machinery, not the answer.
+  const scrubInternal = (value) => String(value || '')
     .replace(/[^.\n]*\b(?:daemon|Playwright)\b[^.\n]*\.\s*/gi, '')
     .replace(/\bPricing evidence from the opened page:\s*/gi, 'Page evidence: ')
+    .replace(/;?\s*visible evidence only;?\s*never substitute\/invent another channel,? title,? count or fact\.?/gi, '')
+    .replace(/;?\s*never substitute an unrelated repository\.?/gi, '')
+    .replace(/\bScreenshot binding:\s*the retained frame could not be bound to ([^.\n]*), so this is partial\./gi,
+      'Screenshot check: the final screenshot could not be checked against $1, so this is partial.')
+    .replace(/\bScreenshot binding:/gi, 'Screenshot check:')
+    .replace(/\bretained frame\b/gi, 'final screenshot')
+    .replace(/\bstructured (?:video-card|channel|repository) (?:titles?|card)\b/gi, (m) => m.replace(/^structured\s+/i, '').replace(/video-card/i, 'video'))
+    .replace(/\bfirst structured (repository|result|card)\b/gi, 'first $1')
+    .replace(/\bselected from the first structured repository card and opened live\b/gi, 'opened live from the search results')
     .trim()
-  return [scrubbed, ...additions].filter(Boolean).join('\n')
+  return [scrubInternal(effectiveBase), ...additions.map(scrubInternal)].filter(Boolean).join('\n')
 }

@@ -214,3 +214,86 @@ test('resume still delivers a terminal state the client has not seen', async () 
   assert.equal(events[0].type, 'done')
   assert.equal(events[0].progress.partial.draft, 'kept')
 })
+
+test('heartbeat updated_at churn emits no phantom progress events', async () => {
+  let tick = 0
+  const events = []
+  for await (const event of streamJobEvents({
+    userId: 'user-1',
+    jobId: 'job-hb',
+    database: {},
+    getJob: async () => {
+      tick += 1
+      if (tick > 6) {
+        return { id: 'job-hb', status: 'completed', progress: { stage: 'done' }, result: { reply: 'ok' }, updated_at: `t${tick}` }
+      }
+      // Same durable progress; only the heartbeat timestamp moves.
+      return { id: 'job-hb', status: 'running', progress: { stage: 'writing', message: 'Writing.' }, updated_at: `t${tick}` }
+    },
+    sleep: noSleep,
+  })) {
+    events.push(event)
+  }
+  assert.deepEqual(events.map((event) => event.type), ['snapshot', 'done'])
+  assert.ok(events.every((event) => event.emittedAt))
+})
+
+test('adaptive polling: fast after change, backs off while idle', async () => {
+  const delays = []
+  let tick = 0
+  const events = []
+  for await (const event of streamJobEvents({
+    userId: 'user-1',
+    jobId: 'job-adaptive',
+    database: {},
+    pollMs: 100,
+    maxPollMs: 1000,
+    getJob: async () => {
+      tick += 1
+      if (tick <= 5) return { id: 'job-adaptive', status: 'running', progress: { stage: 'writing' } }
+      if (tick === 6) return { id: 'job-adaptive', status: 'running', progress: { stage: 'synthesizing' } }
+      return { id: 'job-adaptive', status: 'completed', progress: { stage: 'done' }, result: { reply: 'ok' } }
+    },
+    sleep: async (ms) => delays.push(ms),
+  })) {
+    events.push(event)
+  }
+  assert.equal(events.length, 3)
+  // Idle polls back off 160 -> 256 -> 410 -> 656; after the change
+  // the interval resets to the fast 100ms poll.
+  assert.deepEqual(delays, [100, 160, 256, 410, 656, 100])
+})
+
+test('transient lookup failures recover in-stream; repeated failure surfaces', async () => {
+  let tick = 0
+  const events = []
+  for await (const event of streamJobEvents({
+    userId: 'user-1',
+    jobId: 'job-blip',
+    database: {},
+    getJob: async () => {
+      tick += 1
+      if (tick === 2 || tick === 3) throw new Error('connection reset')
+      if (tick === 1) return { id: 'job-blip', status: 'running', progress: { stage: 'writing' } }
+      return { id: 'job-blip', status: 'completed', progress: { stage: 'done' }, result: { reply: 'recovered' } }
+    },
+    sleep: noSleep,
+  })) {
+    events.push(event)
+  }
+  assert.deepEqual(events.map((event) => event.type), ['snapshot', 'done'])
+  assert.equal(events[1].result.reply, 'recovered')
+
+  await assert.rejects(async () => {
+    for await (const event of streamJobEvents({
+      userId: 'user-1',
+      jobId: 'job-down',
+      database: {},
+      maxLookupFailures: 2,
+      getJob: async () => { throw new Error('db down') },
+      sleep: noSleep,
+    })) {
+      assert.fail(`unexpected event ${JSON.stringify(event)}`)
+    }
+  }, /db down/)
+})

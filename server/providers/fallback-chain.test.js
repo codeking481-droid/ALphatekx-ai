@@ -865,3 +865,82 @@ test('conversation: 503 advances lane without same-lane retry, partials stream',
   assert.equal(result.result.text, 'Mute notifications.')
   assert.equal(partials.at(-1), 'Mute notifications.')
 })
+
+test('hedged conversation: slow first lane, second lane wins and loser is aborted', async () => {
+  const calls = []
+  let groqAborted = false
+  const groq = mockProvider('groq', 'Groq', ({ signal }) => new Promise((resolve, reject) => {
+    calls.push('groq')
+    const timer = setTimeout(() => resolve({ text: 'slow groq answer' }), 400)
+    signal?.addEventListener('abort', () => {
+      groqAborted = true
+      clearTimeout(timer)
+      reject(signal.reason)
+    }, { once: true })
+  }))
+  const requesty = mockProvider('requesty', 'Requesty', async () => {
+    calls.push('requesty')
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    return { text: 'fast requesty answer' }
+  })
+  const started = Date.now()
+  const result = await invokeFallbackChain(mockRegistry([groq, requesty]), groq,
+    [{ role: 'user', content: 'Explain photosynthesis simply please.' }],
+    { ...noDb, routeClass: 'conversation', deadlineMs: 10_000, providerHedgeMs: 50 })
+  const elapsed = Date.now() - started
+  assert.equal(result.provider.id, 'requesty')
+  assert.equal(result.result.text, 'fast requesty answer')
+  assert.deepEqual(calls, ['groq', 'requesty'])
+  assert.ok(elapsed < 300, `hedged answer in ${elapsed}ms, not the 400ms sequential lane`)
+  await new Promise((resolve) => setTimeout(resolve, 30))
+  assert.equal(groqAborted, true, 'loser lane aborted')
+  assert.ok(result.fallbackTrace.some((item) => item.provider === 'groq' && item.status === 'hedged_loser'))
+  assert.equal(result.fallbackTrace.at(-1).status, 'used')
+})
+
+test('hedged conversation: fast first lane never starts the second lane', async () => {
+  const calls = []
+  const groq = mockProvider('groq', 'Groq', async () => { calls.push('groq'); return { text: 'quick answer' } })
+  const requesty = mockProvider('requesty', 'Requesty', async () => { calls.push('requesty'); return { text: 'unused' } })
+  const result = await invokeFallbackChain(mockRegistry([groq, requesty]), groq,
+    [{ role: 'user', content: 'What is the capital of France?' }],
+    { ...noDb, routeClass: 'conversation', deadlineMs: 10_000, providerHedgeMs: 50 })
+  assert.equal(result.provider.id, 'groq')
+  assert.deepEqual(calls, ['groq'], 'no quota burned on a second lane')
+  assert.equal(result.fallbackUsed, false)
+})
+
+test('hedged conversation: both lanes fail, sequential chain continues to next lane', async () => {
+  const calls = []
+  const groq = mockProvider('groq', 'Groq', async () => {
+    calls.push('groq')
+    await new Promise((resolve) => setTimeout(resolve, 80))
+    throw new ProviderError('high demand', { provider: 'groq', retryable: true, upstreamStatus: 503, status: 503 })
+  })
+  const requesty = mockProvider('requesty', 'Requesty', async () => {
+    calls.push('requesty')
+    throw new ProviderError('high demand', { provider: 'requesty', retryable: true, upstreamStatus: 503, status: 503 })
+  })
+  const gemini = mockProvider('gemini', 'Google Gemini', async () => { calls.push('gemini'); return { text: 'gemini answer' } })
+  const result = await invokeFallbackChain(mockRegistry([groq, requesty, gemini]), groq,
+    [{ role: 'user', content: 'Explain gravity simply please.' }],
+    { ...noDb, routeClass: 'conversation', deadlineMs: 10_000, providerHedgeMs: 30 })
+  assert.equal(result.provider.id, 'gemini')
+  assert.deepEqual(calls, ['groq', 'requesty', 'gemini'], 'failed hedged lanes are not retried')
+  assert.equal(result.fallbackTrace.filter((item) => item.status === 'failed').length, 2)
+})
+
+test('hedge disabled with providerHedgeMs 0 keeps pure sequential order', async () => {
+  const calls = []
+  const groq = mockProvider('groq', 'Groq', async () => {
+    calls.push('groq')
+    await new Promise((resolve) => setTimeout(resolve, 60))
+    return { text: 'groq answer' }
+  })
+  const requesty = mockProvider('requesty', 'Requesty', async () => { calls.push('requesty'); return { text: 'unused' } })
+  const result = await invokeFallbackChain(mockRegistry([groq, requesty]), groq,
+    [{ role: 'user', content: 'Explain tides simply please.' }],
+    { ...noDb, routeClass: 'conversation', deadlineMs: 10_000, providerHedgeMs: 0 })
+  assert.equal(result.provider.id, 'groq')
+  assert.deepEqual(calls, ['groq'])
+})

@@ -11,6 +11,7 @@ const TERMINAL_JOB_STATES = new Set(["completed", "failed", "cancelled", "waitin
 
 export default function Approvals() {
   const [items, setItems] = useState([]);
+  const [counts, setCounts] = useState(null);
   const [permissions, setPermissions] = useState([]);
   const [skillApprovals, setSkillApprovals] = useState([]);
   const [recent, setRecent] = useState([]);
@@ -40,6 +41,7 @@ export default function Approvals() {
         api.skills.pendingApprovals(),
       ]);
       setItems(approvalData.items || []);
+      setCounts(approvalData.counts || null);
       setPermissions(permissionData.items || []);
       setSkillApprovals(skillApprovalData.items || []);
       setDecisions({});
@@ -283,8 +285,13 @@ export default function Approvals() {
     ...items,
     ...recent.filter((recentItem) => !items.some((item) => item.id === recentItem.id)),
   ]);
-  const pendingCount = displayedItems.filter((item) => approvalState(item).pending).length;
-  const expiredCount = displayedItems.filter((item) => approvalState(item).expired).length;
+  // Header totals come from the API counts (same definition as
+  // Automations) so a capped item list cannot under-report; derived
+  // counts are only a fallback for older responses.
+  const pendingCount = counts?.pending ??
+    displayedItems.filter((item) => approvalState(item).pending).length;
+  const expiredCount = counts?.expired ??
+    displayedItems.filter((item) => approvalState(item).expired).length;
 
   return (
     <div className="mx-auto w-full max-w-3xl px-4 py-6 pb-[calc(3rem+env(safe-area-inset-bottom))] sm:px-8 sm:py-12">

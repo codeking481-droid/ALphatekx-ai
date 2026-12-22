@@ -614,6 +614,12 @@ export const api = {
     fromChat: (body) => request('/api/automations/from-chat', { method: 'POST', body }),
   },
   portfolio: () => request('/api/portfolio'),
+  agents: {
+    // Dedicated roster endpoint (backend slice may not be merged yet).
+    // Callers must fall back to the derived roster from portfolio +
+    // active jobs + approvals + projects on any failure, incl. 404.
+    roster: () => request('/api/agents', { timeoutMs: 8000 }),
+  },
   workflows: {
     list: () => request('/api/workflows'),
     compile: (body) => request('/api/workflows/compile', { method: 'POST', body }),

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { registerTool } from '../tools/registry.js'
 import { registerLinkedInTools } from '../linkedin/tools.js'
 import { registerTimeNowTool } from '../tools/time-now.js'
-import { parsePlanGraph, topologicalOrder, validatePlanGraph } from './plan-graph.js'
+import { clampToolInputToSchema, parsePlanGraph, topologicalOrder, validatePlanGraph } from './plan-graph.js'
 
 function task(id, overrides = {}) {
   return {
@@ -495,4 +495,10 @@ test('time_now is inferred from a direct time request', () => {
   } finally {
     unregister()
   }
+})
+
+test('tool input strings clamp to schema maxLength instead of task-length failure', () => {
+  const out = clampToolInputToSchema({type:'object',properties:{goal:{type:'string',maxLength:20},steps:{type:'array',maxItems:1,items:{type:'object',properties:{goal:{type:'string',maxLength:10}}}}}},
+    {goal:'clarify which story was topmost and summarise it cleanly please',steps:[{goal:'123456789012345'}]})
+  assert.ok(out.goal.length<=20); assert.ok(out.steps[0].goal.length<=10)
 })

@@ -1,5 +1,98 @@
 import { fetchProvider, ProviderError, providerError, providerRequestSignal } from './errors.js'
 
+
+/**
+ * Per-lane capability overrides (OpenHands transplant, e.g.
+ * supports_prompt_cache_key: false): OpenAI-compatible lanes differ
+ * in which request params they accept, and an unsupported param is a
+ * hard 400 on Groq/Requesty-style routers. Each lane declares what
+ * it supports; the request builder strips everything else, so that
+ * whole 400 class dies at the fountain instead of per-call patches.
+ */
+const PARAM_CAPABILITIES = {
+  prompt_cache_key: 'supports_prompt_cache_key',
+  promptCacheKey: 'supports_prompt_cache_key',
+  reasoning_effort: 'supports_reasoning_effort',
+  reasoning: 'supports_reasoning_effort',
+  temperature: 'supports_temperature',
+  top_p: 'supports_temperature',
+  response_format: 'supports_response_format',
+  max_completion_tokens: 'supports_max_completion_tokens',
+  service_tier: 'supports_service_tier',
+  store: 'supports_store',
+  metadata: 'supports_metadata',
+  parallel_tool_calls: 'supports_parallel_tool_calls',
+  logit_bias: 'supports_logit_bias',
+  logprobs: 'supports_logprobs',
+  seed: 'supports_seed',
+}
+
+const DEFAULT_CAPABILITY_OVERRIDES = {
+  openai: { supports_prompt_cache_key: true, supports_reasoning_effort: true, supports_temperature: true },
+  groq: { supports_prompt_cache_key: false, supports_reasoning_effort: true, supports_temperature: true },
+  requesty: { supports_prompt_cache_key: false, supports_reasoning_effort: true, supports_temperature: false },
+  openrouter: { supports_prompt_cache_key: false, supports_reasoning_effort: true, supports_temperature: true },
+  deepseek: { supports_prompt_cache_key: false, supports_reasoning_effort: false, supports_temperature: true },
+  mistral: { supports_prompt_cache_key: false, supports_reasoning_effort: false, supports_temperature: true },
+  xai: { supports_prompt_cache_key: false, supports_reasoning_effort: false, supports_temperature: true },
+  pollinations: { supports_prompt_cache_key: false, supports_reasoning_effort: false, supports_temperature: false },
+  ollama: { supports_prompt_cache_key: false, supports_reasoning_effort: false, supports_temperature: true },
+}
+
+export function normalizeCapabilityOverrides(id, overrides = {}) {
+  const declared = overrides && typeof overrides === 'object' ? overrides : {}
+  const unsupported = new Set(Array.isArray(declared.unsupportedParams) ? declared.unsupportedParams : [])
+  const normalized = { ...(DEFAULT_CAPABILITY_OVERRIDES[id] || { supports_prompt_cache_key: false }), ...declared }
+  delete normalized.unsupportedParams
+  for (const param of unsupported) {
+    const capability = PARAM_CAPABILITIES[param]
+    if (capability) normalized[capability] = false
+    normalized[`supports_${param}`] = false
+  }
+  return normalized
+}
+
+/** Return a copy of body with every param the lane does not support removed. */
+export function applyCapabilityOverrides(body, capabilityOverrides = {}) {
+  const result = { ...body }
+  for (const [param, capability] of Object.entries(PARAM_CAPABILITIES)) {
+    if (capabilityOverrides[capability] === false) delete result[param]
+  }
+  for (const key of Object.keys(result)) {
+    if (capabilityOverrides[`supports_${key}`] === false) delete result[key]
+  }
+  if (result.extra_body && typeof result.extra_body === 'object') {
+    result.extra_body = applyCapabilityOverrides(result.extra_body, capabilityOverrides)
+    if (!Object.keys(result.extra_body).length) delete result.extra_body
+  }
+  return result
+}
+
+export function buildChatCompletionBody({
+  id, model, messages, tools = null, jsonSchema = null, maxTokens = null,
+  stream = false, requestParams = {}, capabilityOverrides = null,
+} = {}) {
+  const overrides = normalizeCapabilityOverrides(id, capabilityOverrides || {})
+  const body = {
+    model,
+    messages,
+    ...(stream ? { stream: true } : {}),
+    // Existing lane defaults, unchanged: temperature only where it
+    // was already sent, low reasoning only on reasoning lanes.
+    ...(['groq', 'openrouter'].includes(id) ? { temperature: 0.3 } : {}),
+    ...(['groq', 'requesty', 'openrouter'].includes(id) ? { reasoning_effort: 'low' } : {}),
+    ...(jsonSchema ? {
+      response_format: id === 'openrouter'
+        ? { type: 'json_schema', json_schema: { name: 'biz_response', strict: false, schema: jsonSchema } }
+        : { type: 'json_object' },
+    } : {}),
+    ...(maxTokens ? { max_tokens: maxTokens } : {}),
+    ...(tools?.length ? { tools, tool_choice: 'auto' } : {}),
+    ...(requestParams && typeof requestParams === 'object' ? requestParams : {}),
+  }
+  return applyCapabilityOverrides(body, overrides)
+}
+
 export function createOpenAICompatibleProvider({
   id,
   name,
@@ -12,7 +105,9 @@ export function createOpenAICompatibleProvider({
   supports = { textGeneration: true, streaming: true, toolCalling: true },
   visionModel = null,
   lane = null,
+  capabilityOverrides = {},
 }) {
+  const normalizedOverrides = normalizeCapabilityOverrides(id, capabilityOverrides)
   const models = [...new Set([model, ...fallbackModels].filter((value) => typeof value === 'string' && value.trim()))]
   return {
     id,
@@ -20,6 +115,7 @@ export function createOpenAICompatibleProvider({
     model,
     models,
     lane,
+    capabilityOverrides: normalizedOverrides,
     capabilities: {
       textGeneration: Boolean(model),
       streaming: Boolean(model) && Boolean(supports.streaming),
@@ -30,7 +126,7 @@ export function createOpenAICompatibleProvider({
       embeddings: false,
     },
     isAvailable: Boolean(baseUrl && apiKey && model),
-    async generate({ messages, tools, jsonSchema, signal, images = [], modelOverride = null, maxTokens = null }) {
+    async generate({ messages, tools, jsonSchema, signal, images = [], modelOverride = null, maxTokens = null, requestParams = {} }) {
       if (!baseUrl || !apiKey || !model) throw new ProviderError(`${name} is not configured.`, { provider: id, status: 503 })
       let lastError
       const activeModels = modelOverride ? [modelOverride] : models
@@ -77,19 +173,11 @@ export function createOpenAICompatibleProvider({
             method: 'POST',
             signal: providerRequestSignal(signal, timeoutMs),
             headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json', ...extraHeaders },
-            body: JSON.stringify({
-              model: activeModel,
-              messages: attachImages(messages, images),
-              ...(['groq', 'openrouter'].includes(id) ? { temperature: 0.3 } : {}),
-              ...(['groq', 'requesty', 'openrouter'].includes(id) ? { reasoning_effort: 'low' } : {}),
-              ...(jsonSchema ? {
-                response_format: id === 'openrouter'
-                  ? { type: 'json_schema', json_schema: { name: 'biz_response', strict: false, schema: jsonSchema } }
-                  : { type: 'json_object' },
-              } : {}),
-              ...(maxTokens ? { max_tokens: maxTokens } : {}),
-              ...(tools?.length ? { tools, tool_choice: 'auto' } : {}),
-            }),
+            body: JSON.stringify(buildChatCompletionBody({
+              id, model: activeModel, messages: attachImages(messages, images),
+              tools, jsonSchema, maxTokens, requestParams,
+              capabilityOverrides: normalizedOverrides,
+            })),
           })
           if (!response.ok) throw providerError(id, response, await responseErrorDetail(response, apiKey))
           const data = await response.json()
@@ -127,13 +215,13 @@ export function createOpenAICompatibleProvider({
       if (!visionModel) throw new ProviderError(`${name} vision is not configured.`, { provider: id, status: 503 })
       return this.generate({ messages, images, signal, modelOverride: visionModel })
     },
-    async *stream({ messages, signal, maxTokens = null, modelOverride = null }) {
+    async *stream({ messages, signal, maxTokens = null, modelOverride = null, requestParams = {} }) {
       if (!baseUrl || !apiKey || !model) throw new ProviderError(`${name} is not configured.`, { provider: id, status: 503 })
       const response = await fetchProvider(id, `${baseUrl}/chat/completions`, {
         method: 'POST',
         signal: providerRequestSignal(signal, timeoutMs),
         headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json', ...extraHeaders },
-        body: JSON.stringify({ model: modelOverride || model, messages, stream: true, ...(['groq', 'requesty', 'openrouter'].includes(id) ? { reasoning_effort: 'low' } : {}), ...(maxTokens ? { max_tokens: maxTokens } : {}) }),
+        body: JSON.stringify(buildChatCompletionBody({ id, model: modelOverride || model, messages, stream: true, maxTokens, requestParams, capabilityOverrides: normalizedOverrides })),
       })
       if (!response.ok) throw providerError(id, response, await responseErrorDetail(response, apiKey))
       if (!response.body) throw new ProviderError(`${name} did not return a response stream.`, { provider: id })

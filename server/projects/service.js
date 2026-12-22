@@ -85,7 +85,7 @@ export async function getProjectDetails({ userId, projectId, database = pool }) 
       database, userId, projectId, collection: 'memories',
       sql:
       `SELECT id, kind, content, created_at, updated_at
-       FROM memory_records WHERE user_id = $1 AND project_id = $2
+       FROM memory_records WHERE user_id = $1 AND project_id = $2 AND status = 'approved'
        ORDER BY updated_at DESC LIMIT 50`,
       values: [userId, projectId],
     }),

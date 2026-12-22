@@ -97,6 +97,21 @@ test('browser task queue caps waiting tasks with honest busy error', async () =>
   release2()
 })
 
+test('ephemeral profile is unique eph-* under root, null without root, removal refuses user profiles', async () => {
+  const {
+    resolveEphemeralBizBrowserProfileDir,
+    removeEphemeralBizBrowserProfileDir,
+  } = await import('./browser-runtime.js')
+  assert.equal(resolveEphemeralBizBrowserProfileDir({ env: {} }), null)
+  const env = { BIZ_BROWSER_PROFILE_ROOT: '/var/lib/biz-browser/profiles' }
+  const first = resolveEphemeralBizBrowserProfileDir({ env })
+  const second = resolveEphemeralBizBrowserProfileDir({ env })
+  assert.match(first, /^\/var\/lib\/biz-browser\/profiles\/eph-[a-f0-9]{32}$/)
+  assert.notEqual(first, second)
+  assert.equal(await removeEphemeralBizBrowserProfileDir(
+    '/var/lib/biz-browser/profiles/' + 'a'.repeat(64), { env }), false)
+})
+
 test('guest ephemeral profile under bizbrowser root when egress layer configured', async () => {
   const { resolveBizBrowserProfileDir } = await import('./browser-runtime.js')
   assert.equal(resolveBizBrowserProfileDir(null, { env: {} }), null)

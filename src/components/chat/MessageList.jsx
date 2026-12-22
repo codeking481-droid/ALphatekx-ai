@@ -1,13 +1,14 @@
 import React from "react";
 import MessageItem from "@/components/chat/MessageItem";
 import SponsoredCard from "@/components/chat/SponsoredCard";
+import { wantsExactOnlyReply } from "@/lib/exact-only";
 import { TypingIndicator } from "@/components/chat/JobProgress";
 
 export default function MessageList({
   messages,
   thinking,
   showAds = false,
-  ageConfirmed18 = false,
+  ageConfirmed18 = null,
   onConfirmAge,
   hiddenMessageId = null,
   onApprovalDecision,
@@ -49,6 +50,7 @@ export default function MessageList({
               answerKey={String(message.id || index)}
               contextText={`${latestUserBeforeAnswer?.content || ""}\n${message.content || ""}`}
               ageConfirmed18={ageConfirmed18}
+              suppressed={wantsExactOnlyReply(latestUserBeforeAnswer?.content || "")}
               onConfirmAge={onConfirmAge}
             />
           )}

@@ -156,3 +156,30 @@ test('Bing HTML parser uses b_algo h2 cards, excludes Videos nav, keeps snippet'
   assert.deepEqual(results.map((r) => r.title), ['Deep-sea volcanoes | NOAA', 'Submarine volcano - Wikipedia'])
   assert.equal(results[0].snippet, 'Underwater volcano guide')
 })
+
+test('extractExactUrls preserves full path/query/hash and derives topic+entity', async () => {
+  const { extractExactUrls } = await import('./site-resolution.js')
+  const wiki = extractExactUrls('open https://en.wikipedia.org/wiki/Quantum_computing and quote the first sentence')
+  assert.deepEqual(wiki.map(({ url, topic, query }) => ({ url, topic, query })), [{
+    url: 'https://en.wikipedia.org/wiki/Quantum_computing',
+    topic: 'wikipedia',
+    query: 'Quantum computing',
+  }])
+  const yt = extractExactUrls('open https://www.youtube.com/results?search_query=mr+beast&sp=EgIQAQ%3D%3D please')
+  assert.equal(yt[0].url, 'https://www.youtube.com/results?search_query=mr+beast&sp=EgIQAQ%3D%3D')
+  assert.equal(yt[0].topic, 'youtube')
+  assert.equal(yt[0].query, 'mr beast')
+  const gh = extractExactUrls('check github.com/facebook/react/issues?q=is%3Aopen#top')
+  assert.equal(gh[0].url, 'https://github.com/facebook/react/issues?q=is%3Aopen#top')
+  assert.equal(gh[0].topic, 'github')
+  assert.equal(gh[0].query, 'facebook/react')
+  // Balanced brackets in a path survive; sentence punctuation does not.
+  assert.equal(
+    extractExactUrls('see https://en.wikipedia.org/wiki/Map_(mathematics).')[0].url,
+    'https://en.wikipedia.org/wiki/Map_(mathematics)',
+  )
+  // Bare site names, dotted code and emails are not exact pages.
+  assert.deepEqual(extractExactUrls('browse muse.ai and tell me what it does'), [])
+  assert.deepEqual(extractExactUrls('explain Array.prototype.map syntax'), [])
+  assert.deepEqual(extractExactUrls('mail a@example.com/path'), [])
+})

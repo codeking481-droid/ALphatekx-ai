@@ -6,11 +6,24 @@
 // restrictive operators removed), try other engines, and merge/dedupe
 // until the requested count is met or every road is honestly partial.
 
+import { hasExactDescriptor, stripExactDescriptor, stripInstructionClauses } from './query-clause.js'
+
 const clean = (value) => String(value || '').replace(/\s+/g, ' ').trim()
+// Defence in depth for every search lane/provider: a polluted
+// "the exact word alphatekx" query becomes quoted "alphatekx" before
+// it reaches an engine or the relevance filter. Ordinary queries and
+// already-quoted exact queries pass through unchanged.
+export function normalizeWebSearchQuery(value) {
+  const raw = clean(value)
+  if (!hasExactDescriptor(raw)) return raw
+  const term = stripInstructionClauses(stripExactDescriptor(raw, clean), clean)
+    .replace(/^["“]|["”]$/g, '').trim()
+  return term ? `"${term}"` : raw
+}
 const normTitle = (value) => clean(value).toLowerCase().replace(/[^a-z0-9]+/g, '')
 
 export function broadenWebSearchQueries(query) {
-  const original = clean(query)
+  const original = normalizeWebSearchQuery(query)
   if (!original) return []
   // Remove phrase quotes (double, smart, and paired single quotes)
   // while preserving apostrophes inside words such as "children's".
@@ -125,7 +138,7 @@ const stem = (word) => word.length > 4 && word.endsWith('ies') ? `${word.slice(0
 const tokens = (value) => clean(value).toLowerCase().normalize('NFKD').replace(/[\u0300-\u036f]/g,'')
   .split(/[^a-z0-9]+/).filter(Boolean).map(stem)
 export function webSearchQueryTerms(query) {
-  const subject = broadenWebSearchQueries(query).at(-1) || clean(query)
+  const subject = broadenWebSearchQueries(query).at(-1) || normalizeWebSearchQuery(query)
   return [...new Set(tokens(subject).filter((term) => term.length > 1 && !STOP.has(term)))]
 }
 function termVariants(term) {
@@ -151,7 +164,7 @@ function nearBrandMatch(term, token) {
   return edits + (term.length - i) + (token.length - j) <= 1
 }
 export function scoreWebSearchResult(result, query) {
-  const exactTerm = /^["“]([^"”]+)["”]$/.exec(clean(query))?.[1]
+  const exactTerm = /^["“]([^"”]+)["”]$/.exec(normalizeWebSearchQuery(query))?.[1]
   if (exactTerm) {
     const needle = exactTerm.toLowerCase()
     const haystack = `${result?.title || ''} ${result?.href || result?.url || ''} ${result?.snippet || result?.content || result?.description || ''}`.toLowerCase()

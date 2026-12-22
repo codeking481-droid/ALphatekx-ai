@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { decideApproval, deleteResolvedApproval, editPendingApproval, executeTool, reissueExpiredApproval } from './executor.js'
+import { decideApproval, deleteResolvedApproval, editPendingApproval, executeTool, reissueExpiredApproval, toolExecutionEvidence } from './executor.js'
 import { getTool, registerTool, serializeApprovalDescription, withScopedTools } from './registry.js'
 import { registerLinkedInTools } from '../linkedin/tools.js'
 import { registerGmailTools } from './gmail.js'
@@ -1042,4 +1042,14 @@ test('approval decisions are idempotent and opposite/expired decisions are expli
     assert.equal(expiredDb.state.approvalStatus, 'expired')
     assert.equal(expiredDb.state.toolStatus, 'pending_approval')
   } finally { unregister() }
+})
+
+test('tool evidence carries qualified MCP name and exact output excerpt', () => {
+  const evidence = toolExecutionEvidence({
+    tool: { id: 'mcp:x:reverse:1', qualifiedName: 'benchtools.reverse_text' },
+    result: { content: [{ type: 'text', text: 'BENCH:oreztnega' }] },
+    executionId: 'e1', verified: true,
+  })
+  assert.equal(evidence.qualifiedName, 'benchtools.reverse_text')
+  assert.equal(evidence.exactOutput, 'BENCH:oreztnega')
 })

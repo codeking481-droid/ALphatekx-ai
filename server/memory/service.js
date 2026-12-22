@@ -10,7 +10,7 @@ function requireUserId(userId) {
   return userId
 }
 
-export async function createMemory({ userId, kind, content, source, projectId = null, database = pool }) {
+export async function createMemory({ userId, kind, content, source, projectId = null, status = 'approved', provenance = { origin: 'manual', approval: 'owner' }, database = pool }) {
   requireUserId(userId)
   validateMemory(kind, content)
   if (typeof source !== 'string' || !source.trim() || source.length > 240) {
@@ -20,10 +20,12 @@ export async function createMemory({ userId, kind, content, source, projectId = 
     const project = await database.query('SELECT 1 FROM projects WHERE id = $1 AND user_id = $2', [projectId, userId])
     if (!project.rowCount) throw new Error('Project not found.')
   }
+  if (!['pending', 'approved', 'denied'].includes(status)) throw Object.assign(new Error('Unsupported memory status.'), { status: 400 })
   const { rows } = await database.query(
-    `INSERT INTO memory_records (user_id, kind, content, source, project_id)
-     VALUES ($1, $2, $3, $4, $5) RETURNING id, kind, content, source, project_id, created_at`,
-    [userId, kind, content.trim(), source, projectId],
+    `INSERT INTO memory_records (user_id, kind, content, source, project_id, status, provenance, decided_at)
+     VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, CASE WHEN $6 = 'pending' THEN NULL ELSE now() END)
+     RETURNING id, kind, content, source, project_id, status, provenance, created_at, decided_at`,
+    [userId, kind, content.trim(), source, projectId, status, JSON.stringify(provenance || {})],
   )
   return rows[0]
 }
@@ -47,7 +49,7 @@ export async function updateMemory({ userId, memoryId, kind, content, projectId,
     `UPDATE memory_records
      SET kind = $3, content = $4, project_id = $5, updated_at = now()
      WHERE id = $1 AND user_id = $2
-     RETURNING id, kind, content, source, project_id, created_at, updated_at`,
+     RETURNING id, kind, content, source, project_id, status, provenance, created_at, updated_at, decided_at`,
     [memoryId, userId, nextKind, nextContent.trim(), nextProjectId],
   )
   return rows[0] || null
@@ -56,7 +58,7 @@ export async function updateMemory({ userId, memoryId, kind, content, projectId,
 export async function listMemories(userId, database = pool) {
   requireUserId(userId)
   const { rows } = await database.query(
-    'SELECT id, kind, content, source, project_id, created_at, updated_at FROM memory_records WHERE user_id = $1 ORDER BY updated_at DESC',
+    `SELECT id, kind, content, source, project_id, status, provenance, created_at, updated_at, decided_at FROM memory_records WHERE user_id = $1 ORDER BY CASE WHEN status = 'pending' THEN 0 ELSE 1 END, updated_at DESC`,
     [userId],
   )
   return rows
@@ -101,4 +103,22 @@ export function containsSensitiveMemoryData(value) {
     /\b\d{3}[- ]\d{2}[- ]\d{4}\b/.test(value) ||
     /\bI (?:live|reside) (?:in|at)\b/i.test(value)
   )
+}
+
+
+export async function decideMemoryWrite({ userId, memoryId, decision, database = pool }) {
+  requireUserId(userId)
+  if (!['approved', 'denied'].includes(decision)) {
+    throw Object.assign(new Error('Memory decision must be approved or denied.'), { status: 400 })
+  }
+  const { rows } = await database.query(
+    `UPDATE memory_records
+     SET status = $3,
+         provenance = provenance || jsonb_build_object('approval', 'owner_decision', 'decided_by', 'owner'),
+         decided_at = now(), updated_at = now()
+     WHERE id = $1 AND user_id = $2 AND status = 'pending'
+     RETURNING id, kind, content, source, project_id, status, provenance, created_at, updated_at, decided_at`,
+    [memoryId, userId, decision],
+  )
+  return rows[0] || null
 }

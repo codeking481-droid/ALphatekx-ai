@@ -138,3 +138,57 @@ test('browser-shaped gate does not hijack coding/drafting', () => {
   assert.equal(looksLikeBrowserTask('Only titles for volcanoes on YouTube'), true)
   assert.equal(looksLikeBrowserTask('Whatever is listed first for ente on GitHub'), true)
 })
+
+test('bare Guardian is theguardian.com, never guardian.ng, unless explicit', () => {
+  const bare = validateDecomposition({ isBrowserTask: true, steps: [{ site: 'guardian.ng', kind: 'navigate', selection: 'top_story' }] }, 'guardian top headline rn + link')
+  assert.equal(bare.url, 'https://www.theguardian.com/')
+  const explicit = validateDecomposition({ isBrowserTask: true, steps: [{ site: 'guardian.ng', kind: 'navigate', selection: 'top_story' }] }, 'open guardian.ng top story')
+  assert.match(explicit.url, /guardian\.ng/)
+  const nigerian = validateDecomposition({ isBrowserTask: true, steps: [{ site: 'nigerian guardian', kind: 'navigate', selection: 'top_story' }] }, 'nigerian guardian top story')
+  assert.match(nigerian.url, /guardian\.ng/)
+})
+
+test('semantic decomposition: exact URL overrides site homepage, entity grounded by URL', () => {
+  const wikiMessage = 'open https://en.wikipedia.org/wiki/Quantum_computing and quote the first sentence of the article'
+  // Model proposed only the site name and no query — the guest-proof
+  // shape that used to land on the Wikipedia homepage.
+  const wiki = validateDecomposition({
+    isBrowserTask: true,
+    steps: [{ site: 'wikipedia', kind: 'open', requestedFields: ['first sentence'] }],
+  }, wikiMessage)
+  assert.equal(wiki.url, 'https://en.wikipedia.org/wiki/Quantum_computing')
+  assert.equal(wiki.steps[0].exactUrl, true)
+  assert.equal(wiki.steps[0].query, 'Quantum computing')
+  assert.match(wiki.steps[0].goal, /exact URL https:\/\/en\.wikipedia\.org\/wiki\/Quantum_computing/)
+  assert.equal(parseDeterministicStep(wiki.steps[0]).url, wiki.url)
+  assert.equal(browserIntentEntityProblem(wiki), null)
+
+  const ytMessage = 'open https://www.youtube.com/results?search_query=mr+beast and tell me the channel and video titles you can see'
+  for (const rawStep of [
+    { site: 'youtube', kind: 'open', requestedFields: ['channel', 'video titles'] },
+    { site: 'youtube', kind: 'search', query: 'mr beast', requestedFields: ['channel', 'video titles'] },
+  ]) {
+    const yt = validateDecomposition({ isBrowserTask: true, steps: [rawStep] }, ytMessage)
+    assert.ok(yt, JSON.stringify(rawStep))
+    assert.equal(yt.url, 'https://www.youtube.com/results?search_query=mr+beast')
+    assert.equal(yt.steps[0].kind, 'open')
+    assert.equal(yt.steps[0].query, 'mr beast')
+  }
+  assert.equal(isGroundedInMessage('mr beast', ytMessage), true)
+  assert.equal(isGroundedInMessage('Quantum computing', wikiMessage), true)
+
+  // An exact URL no proposed step matched becomes its own step.
+  const mixed = validateDecomposition({
+    isBrowserTask: true,
+    steps: [{ site: 'youtube', kind: 'search', query: 'alphatekx', requestedFields: ['subscriber count'] }],
+  }, 'search youtube for alphatekx subs then open https://en.wikipedia.org/wiki/Nigeria and quote the first sentence')
+  assert.deepEqual(mixed.steps.map((step) => step.topic), ['youtube', 'wikipedia'])
+  assert.equal(mixed.steps[1].url, 'https://en.wikipedia.org/wiki/Nigeria')
+  assert.equal(mixed.steps[1].exactUrl, true)
+
+  // A model-invented exact URL not in the user words is rejected.
+  assert.equal(validateDecomposition({
+    isBrowserTask: true,
+    steps: [{ site: 'https://en.wikipedia.org/wiki/Quantum_computing', kind: 'open' }],
+  }, 'open wikipedia and quote the first sentence'), null)
+})

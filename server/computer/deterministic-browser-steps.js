@@ -6,10 +6,11 @@
 // read-only steps therefore run search-first deterministic roads in
 // the same live Chrome for BOTH lanes: no recipe replay, no guessed
 // owner/repo/channel URL, and no claim without page evidence.
-import { splitInstructionClause } from './query-clause.js'
+import { splitInstructionClause, hasExactDescriptor } from './query-clause.js'
 import { requestedReportFields, requestedCountBefore } from './browser-report.js'
 import { broadenWebSearchQueries, mergeWebSearchResults, parseWebSearchOutputRequest } from './web-search-recovery.js'
-import { canonicalSiteTopic } from './site-resolution.js'
+import { canonicalSiteTopic, extractExactUrls } from './site-resolution.js'
+import { fetchYouTubeFallback } from './site-fallbacks.js'
 import { abortableDelay, gateTakeover, isCancellationError, raceCancellation, registerTakeoverPage, takeoverHappenedSince, takeoverSnapshot, throwIfStopped, waitWhileTakeover } from './cancellation.js'
 
 const clean = (v) => String(v || '').replace(/\s+/g, ' ').trim()
@@ -35,7 +36,9 @@ export function requestedEdition(step) {
   return m[1] === 'au' ? 'australia' : m[1]
 }
 export function parseNavigationStep(step) {
-  const topic = canonicalSiteTopic(step?.topic)
+  const topic = step?.exactUrl && step?.url
+    ? (extractExactUrls(step.url)[0]?.topic || canonicalSiteTopic(step?.topic))
+    : canonicalSiteTopic(step?.topic)
   const goal = clean(step?.goal)
   if (!goal) return null
   const actions = []
@@ -128,6 +131,16 @@ export function parseNavigationStep(step) {
           : null)
       : null)
   if (storyOpen) actions.push({ kind: 'story', index: Math.max(storyOpen.index, 90) })
+  // News shorthand report ("guardian top headline rn + link") is
+  // still top-story work: dismiss fundraiser/banner, open the lead
+  // story, bind text to its headline frame. Generic page summary
+  // claimed a headline the fundraiser screenshot did not show.
+  if (!actions.some((a) => a.kind === 'story') &&
+      /\b(?:top|first|main|latest|lead(?:ing)?)\s+(?:story|headline|article)\b/i.test(goal) &&
+      !['youtube','wikipedia','github','mdn','jumia','konga','amazon','ebay','aliexpress','temu','shein','web','bing','google','duckduckgo','brave','yahoo','ecosia','mojeek','startpage'].includes(topic)) {
+    if (!actions.some((a) => a.kind === 'banner')) actions.push({ kind: 'banner', index: 0 })
+    actions.push({ kind: 'story', index: 90 })
+  }
   actions.sort((a, b) => a.index - b.index)
   const edition = requestedEdition(step)
   if (edition) actions.unshift({ kind: 'edition', edition, index: -1 })
@@ -182,7 +195,7 @@ function webSearchTerm(goal, stepUrl) {
       raw = url.searchParams.get('q') || url.searchParams.get('query') || url.searchParams.get('p') || ''
     } catch {}
   }
-  return stripInstructionClauses(raw)
+  const term = stripInstructionClauses(raw)
     .replace(/^(?:the\s+)?(?:web|internet|online)\s+(?:for\s+)?/i, '')
     .replace(/[;,.]?\s*(?:(?:give|list|show|report|return)\s+(?:me\s+)?)?(?:the\s+)?(?:first|top)\s+(?:\d{1,2}|one|two|three|four|five|six|seven|eight|nine|ten)\b.*$/i, '')
     .replace(/[;,.]?\s*(?:(?:give|list|show|report|return)\s+(?:me\s+)?)?(?:\d{1,2}|one|two|three|four|five|six|seven|eight|nine|ten)\s+(?:result\s+)?(?:titles?|results?)\b.*$/i, '')
@@ -190,11 +203,109 @@ function webSearchTerm(goal, stepUrl) {
     .replace(/[;,.]?\s*(?:exact\s+)?(?:titles?|urls?|links?)(?:\s+and\s+(?:titles?|urls?|links?))?\s*$/i, '')
     .replace(/^(?:for|about)\s+/i, '')
     .trim()
+  // "the exact word X" -> quoted "X": descriptor never reaches the
+  // engine, and exact inclusion replaces near-spelling relevance.
+  if (term && hasExactDescriptor(clean(raw)) && !/^["“].*["”]$/.test(term)) {
+    return `"${term.replace(/^["“]|["”]$/g, '')}"`
+  }
+  return term
+}
+// Structured query/entity can carry the same polluted descriptor a
+// planner copied from the prompt; normalise it through the same road.
+function structuredWebTerm(value) {
+  const raw = clean(value)
+  if (!raw) return ''
+  return webSearchTerm(`search the web for ${raw}`, null) || raw
+}
+
+
+/**
+ * Exact-URL step plan. A user-supplied address is the destination:
+ * navigate it literally (path/query/hash preserved) and read that
+ * page. Read/report goals run deterministically here; interaction
+ * goals (click/type/fill/open a result/scroll) return null so the
+ * agent loop starts ON the exact page — they must never fall through
+ * to a site search that abandons the supplied address.
+ */
+export function parseExactUrlStep(step) {
+  if (!step?.exactUrl || typeof step.url !== 'string') return null
+  const exact = extractExactUrls(step.url)[0]
+  if (!exact || exact.url !== step.url) {
+    // Still honour an explicit https URL the extractor normalised
+    // differently (trailing slash etc.) as long as it parses.
+    try {
+      const parsed = new URL(step.url)
+      if (parsed.protocol !== 'https:') return null
+    } catch { return null }
+  }
+  const url = exact?.url || step.url
+  const topic = exact?.topic || canonicalSiteTopic(step.topic) || clean(step.topic)
+  const goal = clean(step.goal)
+  // Search-engine results URLs keep the proven web-search road
+  // (term + engine preserved there); exact-page reading would only
+  // list raw engine links.
+  if (webEngineFromUrl(url)) return null
+  const instruction = goal
+    .replace(/open the exact URL\s+\S+\s+and stay on that page[^;]*;?/i, '')
+    .replace(/open the exact URL supplied for this step and stay on that page[^;]*;?/i, '')
+    .split(url).join(' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+  const actions = Array.isArray(step.actions) ? step.actions : []
+  const wantsYouTubeChannel = topic === 'youtube' &&
+    (actions.includes('open_channel') ||
+      /\b(?:open\s+(?:the\s+)?(?:exact\s+)?(?:matching\s+)?channel|subscriber|latest\s+(?:videos?|titles?)|most\s+viewed|popular\s+videos?)\b/i.test(instruction))
+  const wantsWikiSection = topic === 'wikipedia' &&
+    Boolean(clean(step.section) || /\bscroll\s+to\b|\bsection\b/i.test(instruction) ||
+      (() => { try { return Boolean(new URL(url).hash) } catch { return false } })())
+  const interaction =
+    actions.some((action) => ['open_top_story', 'open_result'].includes(action)) ||
+    (actions.includes('open_section') && !wantsWikiSection) ||
+    (actions.includes('open_channel') && !wantsYouTubeChannel) ||
+    /\b(?:click|tap|press|type|fill|submit|select|choose|log\s*in|sign\s*in|buy|add\s+to\s+cart|checkout|upload)\b/i.test(instruction) ||
+    /\bscroll\s+(?:down|up)\b/i.test(instruction) ||
+    /\b(?:open|go\s+to|visit)\s+(?:the\s+)?(?:first|top|most\s+relevant|matching)?\s*(?:result|video|article|story|headline|link|button|tab|page)\b/i.test(instruction) ||
+    (/\bopen\s+(?:the\s+)?(?:exact\s+)?(?:matching\s+)?channel\b/i.test(instruction) && !wantsYouTubeChannel) ||
+    /\bsearch\s+(?:for\s+)?(?!results?\b)/i.test(instruction.replace(/search results only/gi, ''))
+  if (interaction) return null
+  let section = clean(step.section)
+  if (!section) {
+    section = clean(/\bscroll\s+to\s+(?:the\s+)?([A-Za-z][A-Za-z -]{1,40}?)(?:\s+section)?(?:,| and\b| tell\b|;|$)/i.exec(instruction)?.[1])
+  }
+  if (!section && topic === 'wikipedia') {
+    try {
+      const hash = decodeURIComponent(new URL(url).hash.replace(/^#/, '')).replace(/_/g, ' ')
+      if (hash && /\b(?:section|fact|scroll)\b/i.test(instruction)) section = hash
+    } catch { /* no hash section */ }
+  }
+  return {
+    topic,
+    term: clean(step.query || step.entity) || exact?.query || '',
+    section,
+    goal,
+    url,
+    exactUrl: true,
+    selection: step.selection || 'none',
+    actions,
+    fields: Array.isArray(step.fields) ? step.fields : [],
+    outputFormat: step.outputFormat || 'normal',
+    ...(step.count ? { count: step.count } : {}),
+  }
 }
 
 export function parseDeterministicStep(step) {
+  if (step?.currentUiFact) {
+    return { topic: 'official-ui', term: step.currentUiFact.query, goal: clean(step.goal), currentUiFact: step.currentUiFact }
+  }
   const navigation = parseNavigationStep(step)
   if (navigation) return navigation
+  if (step?.exactUrl && !webEngineFromUrl(step.url)) {
+    // Exact destination: deterministic read here, or null for the
+    // agent loop starting on that page. Never a fresh site search.
+    // (Search-engine results URLs keep the web road below, which
+    // preserves their term and engine.)
+    return parseExactUrlStep(step)
+  }
   const topic = canonicalSiteTopic(step?.topic)
   const goal = clean(step?.goal)
   const urlEngine = webEngineFromUrl(step?.url)
@@ -204,12 +315,12 @@ export function parseDeterministicStep(step) {
     : /\bbrave\b/i.test(goal) ? 'brave' : null
   const webEngine = (topic === 'web' && goalEngine) ? goalEngine : WEB_TOPIC_ENGINES[topic] || urlEngine || goalEngine
   if (webEngine && (topic === 'web' || WEB_TOPIC_ENGINES[topic] || urlEngine)) {
-    const term = clean(step?.query || step?.entity) || webSearchTerm(goal, step?.url)
+    const term = structuredWebTerm(step?.query || step?.entity) || webSearchTerm(goal, step?.url)
     if (!term) return null
     const output = parseWebSearchOutputRequest(goal)
     const requestedCount = output.requestedCount
     return {
-      topic: 'web', term, goal, engine: webEngine,
+      topic: 'web', term, goal, engine: webEngine, engineExplicit: Boolean(goalEngine || urlEngine || (topic !== 'web' && WEB_TOPIC_ENGINES[topic])),
       titlesOnly: output.titlesOnly || (!output.includeUrls && /\bresult titles visible\b[^.]*\btitles only\b/i.test(goal)),
       includeUrls: output.includeUrls,
       includeSnippets: output.includeSnippets,
@@ -222,7 +333,7 @@ export function parseDeterministicStep(step) {
   // must survive whole (splitting on '.' searched "Array" and failed).
   const search = /\bsearch\s+(?:for\s+)?(.+)$/i.exec(goal)?.[1]
   // Structured entity wins over prose re-parsing (paraphrase fountain).
-  let term = clean(step?.query || step?.entity) ||
+  let term = stripInstructionClauses(clean(step?.query || step?.entity)) ||
     stripInstructionClauses(search).replace(/^(?:the\s+)/i, '')
   if (!term && topic === 'mdn') {
     // "Open MDN page for Array.prototype.map, tell syntax" has no
@@ -276,7 +387,14 @@ export function deterministicSearchUrl(plan) {
 }
 
 export function webSearchEngineUrls(plan, term = plan.term) {
-  const order = [plan.engine || 'bing', 'bing', 'duckduckgo', 'duckduckgo-lite', 'brave', 'mojeek']
+  // Exact quoted terms: DuckDuckGo Lite is a light static page and
+  // returns organic cards far faster than Bing's heavy JS page on the
+  // 1-CPU VM. Exact-term filtering/evidence rules are unchanged, and
+  // Bing remains the next road. An explicitly named engine still wins.
+  const exactQuoted = /^"[^"]+"$/.test(String(term || '').trim())
+  const order = exactQuoted && !plan.engineExplicit
+    ? ['duckduckgo-lite', 'bing', 'duckduckgo', 'brave', 'mojeek']
+    : [plan.engine || 'bing', 'bing', 'duckduckgo', 'duckduckgo-lite', 'brave', 'mojeek']
   return [...new Set(order)].map((engine) => ({
     engine, label: WEB_ENGINES[engine].label, term,
     url: WEB_ENGINES[engine].url(encodeURIComponent(term)),
@@ -313,7 +431,7 @@ const extractGateContext = new WeakMap()
 export function setExtractGateContext(page, context) {
   if (page && context) extractGateContext.set(page, context)
 }
-const MUTATING_EXTRACTS = new Set(['clickLink', 'dismissBanner', 'scroll', 'clickPopular', 'bindScreenshot', 'applySearchQuery', 'applyPriceFilter', 'selectEdition'])
+const MUTATING_EXTRACTS = new Set(['clickLink', 'dismissBanner', 'scroll', 'clickPopular', 'clickLatest', 'bindScreenshot', 'applySearchQuery', 'applyPriceFilter', 'selectEdition'])
 async function extract(page, kind, arg = {}) {
   const gate = extractGateContext.get(page)
   if (gate?.control) {
@@ -323,6 +441,21 @@ async function extract(page, kind, arg = {}) {
   const snapshot = takeoverSnapshot(gate?.control)
   const result = await page.evaluate(({ kind: k, arg: a }) => {
     const text = (el) => (el?.innerText || el?.textContent || '').replace(/\s+/g, ' ').trim()
+    // Subscriber count in every live header shape: "531M subscribers",
+    // aria "531 million subscribers", metadata row "@MrBeast 531M 1K"
+    // (second number = videos) or "@handle • 531M • 992 videos".
+    // Mirrors subscriberEvidence() on the Node side; header-bound
+    // callers only, never whole-page text.
+    const subsFrom = (value) => {
+      const v = String(value || '')
+      const explicit = /\d[\d.,]*\s*[KMB]?\s+subscribers/i.exec(v)?.[0]
+      if (explicit) return explicit.replace(/\s+/g, ' ')
+      const longForm = /(\d[\d.,]*)\s*(thousand|million|billion)\s+subscribers/i.exec(v)
+      if (longForm) return `${longForm[1]}${{ thousand: 'K', million: 'M', billion: 'B' }[longForm[2].toLowerCase()]} subscribers`
+      const metadata = /@[\w.-]+\s*[•·]?\s*(\d[\d.,]*\s*[KMB])\s*[•·]?\s*[\d.,]+\s*[KMB]?\s*(?:videos)?\b/i.exec(v)
+        || /@[\w.-]+\s*[•·]\s*(\d[\d.,]*\s*[KMB]?)\s*[•·]/i.exec(v)
+      return metadata ? `${metadata[1].replace(/\s+/g, '')} subscribers` : ''
+    }
     const links = [...document.querySelectorAll('a[href]')].map((el) => {
       const card = el.closest('li.b_algo, .b_algo, .result, .result__body, article, li, [data-type="web"], .snippet, .g')
       return { href: el.href, text: text(el), aria: el.getAttribute('aria-label') || '',
@@ -425,13 +558,11 @@ async function extract(page, kind, arg = {}) {
         // "@handle • 531M subscribers • 992 videos" as one metadata
         // row, sometimes without the word subscribers in a child node.
         const rootText = text(root)
-        const explicit = /\d[\d.,]*\s*[KMB]?\s+subscribers/i.exec(rootText)?.[0]
-        if (explicit) return explicit
-        const metadata = /@[\w.-]+\s*[•·]\s*(\d[\d.,]*\s*[KMB]?)\s*[•·]\s*[\d.,]+\s*[KMB]?\s+videos/i.exec(rootText)
-        if (metadata) return `${metadata[1]} subscribers`
+        const fromText = subsFrom(rootText)
+        if (fromText) return fromText
         const aria = [...root.querySelectorAll('[aria-label]')]
           .map(el=>el.getAttribute('aria-label')||'').join(' ')
-        const ariaSubs = /\d[\d.,]*\s*[KMB]?\s+subscribers/i.exec(aria)?.[0]
+        const ariaSubs = subsFrom(aria)
         if (ariaSubs) return ariaSubs
         const candidates=[...root.querySelectorAll('span,yt-formatted-string,div,p')]
           .map(el=>text(el)).filter(t=>t.length<=120 && /\d[\d.,]*\s*[KMB]?\s+subscribers/i.test(t))
@@ -458,20 +589,28 @@ async function extract(page, kind, arg = {}) {
         const meta=firstText(card,['#metadata-line','#metadata','[class*="metadata"]'])
         return { title:cleanTitle(titleEl?.getAttribute?.('title') || text(titleEl)), href:a?.href||'',
           channel:firstText(card,['#channel-name a','ytd-channel-name a','[class*="channel-name"] a']),
-          views:(/([\d.,]+\s*[KMB]?\s+views)/i.exec(`${meta} ${text(card)}`)?.[1]||'') }
+          views:(/([\d.,]+\s*[KMB]?\s+views)/i.exec(`${meta} ${text(card)}`)?.[1]||''),
+          age:(/([\d.,]+\s*(?:seconds?|minutes?|hours?|days?|weeks?|months?|years?)\s+ago)/i.exec(`${meta} ${text(card)}`)?.[1]||'') }
       }).filter(v=>v.title && /\/(?:watch\?|shorts\/)/.test(v.href))
       return { title:document.title, url:location.href, header, channels, videos }
     }
     if (k === 'bindYouTubeHeader') {
       const root=document.querySelector('yt-page-header-renderer, yt-page-header-view-model, ytd-c4-tabbed-header-renderer, #channel-header, ytd-channel-header-renderer, [class*="page-header-view-model"]')
-        || [...document.querySelectorAll('div,section')].find((el)=>{const t=text(el);return /@[\\w.-]+/.test(t)&&/\\d[\\d.,]*\\s*[KMB]?\\s+subscribers/i.test(t)&&el.getBoundingClientRect().height<420})
+        || [...document.querySelectorAll('div,section')].find((el)=>{const t=text(el);return Boolean(subsFrom(t))&&el.getBoundingClientRect().height<420&&el.getBoundingClientRect().height>0})
       if (!root) return { bound:false, headerVisible:false, subscribers:'', name:'' }
       root.scrollIntoView({ block:'start' })
-      const r=root.getBoundingClientRect()
-      const headerVisible=r.bottom>0 && r.top<window.innerHeight
+      let r=root.getBoundingClientRect()
+      if (!(r.bottom>0 && r.top<window.innerHeight)) {
+        // Sticky masthead / late layout can leave the header just
+        // outside the frame after scrollIntoView; align its top
+        // under the masthead and re-read before declaring unbound.
+        window.scrollTo(0, Math.max(0, r.top + window.scrollY - 64))
+        r=root.getBoundingClientRect()
+      }
+      const headerVisible=r.bottom>0 && r.top<window.innerHeight && r.right>0 && r.left<window.innerWidth
       const rootText=text(root)
-      const subscribers=(/\d[\d.,]*\s*[KMB]?\s+subscribers/i.exec(rootText)?.[0]||'')
-        || ((/@[\w.-]+\s*[•·]\s*(\d[\d.,]*\s*[KMB]?)\s*[•·]\s*[\d.,]+\s*[KMB]?\s+videos/i.exec(rootText)?.[1]||'') ? `${/@[\w.-]+\s*[•·]\s*(\d[\d.,]*\s*[KMB]?)\s*[•·]\s*[\d.,]+\s*[KMB]?\s+videos/i.exec(rootText)[1]} subscribers` : '')
+      const ariaText=[...root.querySelectorAll('[aria-label]')].map((el)=>el.getAttribute('aria-label')||'').join(' ')
+      const subscribers=subsFrom(rootText) || subsFrom(ariaText)
       const name=text(root.querySelector('h1,#channel-name #text,ytd-channel-name #text,[class*="page-header-title"]'))
       return { bound:headerVisible && Boolean(subscribers), headerVisible, subscribers, name, title:document.title, url:location.href }
     }
@@ -508,6 +647,66 @@ async function extract(page, kind, arg = {}) {
         .find((el) => /^popular$/i.test(text(el)))
       if (chip) { chip.scrollIntoView({ block: 'center' }); chip.click() }
       return { clicked: Boolean(chip), url: location.href }
+    }
+    if (k === 'youtubeSort') {
+      // Videos-tab ordering state: which sort chip is actually
+      // selected and whether the Videos tab itself is selected.
+      // "Latest" claimed from a Popular-sorted grid (or channel-home
+      // shelves) was the ordering failure — never infer it.
+      const chipSelected = (el) => {
+        if (!el) return false
+        const holder = el.closest('yt-chip-cloud-chip-renderer') || el
+        return el.hasAttribute('selected') || holder.hasAttribute('selected') ||
+          el.getAttribute('aria-selected') === 'true' || holder.getAttribute('aria-selected') === 'true' ||
+          el.getAttribute('aria-pressed') === 'true' || holder.getAttribute('aria-pressed') === 'true' ||
+          /\bselected\b/i.test(el.className || '') || /\bselected\b/i.test(holder.className || '') ||
+          Boolean(el.closest('[selected]'))
+      }
+      const chips = [...document.querySelectorAll('yt-chip-cloud-chip-renderer, button, [role="tab"]')]
+      const byLabel = (label) => chips.find((el) => new RegExp(`^${label}$`, 'i').test(text(el)))
+      const latest = byLabel('latest'); const popularChip = byLabel('popular'); const oldest = byLabel('oldest')
+      const selectedSort = chipSelected(latest) ? 'latest'
+        : chipSelected(popularChip) ? 'popular'
+        : chipSelected(oldest) ? 'oldest' : ''
+      const videosTab = [...document.querySelectorAll('a[href], [role="tab"], yt-tab-shape, tp-yt-paper-tab')]
+        .find((el) => /^videos$/i.test(text(el)) &&
+          (/\/videos(?:[/?#]|$)/.test(el.href || '') || el.getAttribute('role') === 'tab' || /tab/i.test(el.tagName)))
+      const videosTabSelected = Boolean(videosTab && (
+        videosTab.getAttribute('aria-selected') === 'true' ||
+        videosTab.closest('[aria-selected="true"]') ||
+        /\bselected\b/i.test(videosTab.className || '') ||
+        /\/videos(?:[/?#]|$)/.test(location.pathname)))
+      return { title: document.title, url: location.href, selectedSort,
+        latestSelected: selectedSort === 'latest', popularSelected: selectedSort === 'popular',
+        hasLatestChip: Boolean(latest), hasPopularChip: Boolean(popularChip),
+        videosTabSelected }
+    }
+    if (k === 'clickLatest') {
+      const chip = [...document.querySelectorAll('yt-chip-cloud-chip-renderer, button, [role="tab"]')]
+        .find((el) => /^latest$/i.test(text(el)))
+      if (chip) { chip.scrollIntoView({ block: 'center' }); chip.click() }
+      return { clicked: Boolean(chip), url: location.href }
+    }
+    if (k === 'bindYouTubeVideo') {
+      // Evidence frame must show the claimed first video title.
+      const wanted = String(a.title || '').replace(/\s+/g, ' ').trim().toLowerCase()
+      const visibleEl = (el) => { const r=el.getBoundingClientRect(); const st=getComputedStyle(el); return r.width>0 && r.height>0 && st.visibility!=='hidden' && st.display!=='none' }
+      const el = wanted ? [...document.querySelectorAll('#video-title, a#video-title-link, h3 a[href*="/watch"], .yt-lockup-metadata-view-model__title, a[href*="/watch?v="]')]
+        .filter((node) => visibleEl(node) && text(node).length >= 4)
+        .find((node) => {
+          const shown = text(node).toLowerCase()
+          const titled = String(node.getAttribute?.('title') || '').replace(/\s+/g, ' ').trim().toLowerCase()
+          return shown === wanted || titled === wanted ||
+            shown.includes(wanted.slice(0, 80)) || titled.includes(wanted.slice(0, 80)) ||
+            (shown.length >= 24 && wanted.includes(shown))
+        }) : null
+      let videoVisible = false
+      if (el) {
+        el.scrollIntoView({ block: 'center' })
+        const r = el.getBoundingClientRect()
+        videoVisible = r.bottom > 0 && r.top < window.innerHeight && r.right > 0 && r.left < window.innerWidth
+      }
+      return { videoVisible, title: document.title, url: location.href, scrollY: window.scrollY }
     }
     if (k === 'wikiSection') {
       const wanted = String(a.section || '').toLowerCase()
@@ -804,40 +1003,185 @@ async function extract(page, kind, arg = {}) {
         })(),
         byline: text(document.querySelector('[rel="author"], [class*="byline" i] a, [data-testid*="byline" i] a, [class*="byline" i], [data-testid*="byline" i], address a, address')).replace(/^by\s+/i, '').slice(0, 120),
         edition: (() => {
-          // Current edition only: selected/aria-current control, or a
-          // standalone header line — never the picker menu listing
-          // every edition, never inferred from the pathname.
-          const controls = [...document.querySelectorAll('header a, header button, [role="banner"] a, [role="banner"] button, nav a, nav button')]
-          const current = controls.find((el) => el.getAttribute('aria-current') || el.getAttribute('aria-selected') === 'true' ||
-            /\b(current|selected|active)\b/i.test(el.className || ''))
-          const fromCurrent = current && /\b(international|int|uk|us|australia|europe)\b/i.exec(`${text(current)} ${current.getAttribute('aria-label')||''} ${current.getAttribute('title')||''}`)
-          if (fromCurrent) return fromCurrent[1].toLowerCase() === 'int' ? 'international' : fromCurrent[1].toLowerCase()
-          const lines = [...document.querySelectorAll('header *, [role="banner"] *')]
-            .map((el) => text(el)).filter((t) => t.length <= 40)
-          const exact = lines.find((t) => /^(international|int|uk|us|australia|europe)(\s+edition)?$/i.test(t))
-          const v = exact ? exact.replace(/\s+edition$/i, '').toLowerCase() : ''; return v === 'int' ? 'international' : v
+          // Current edition only, from a VISIBLE indicator. The old
+          // read scanned hidden picker-menu items (every edition is
+          // in the DOM) and any aria-current/active nav control
+          // ("US news" section), so it could "verify" an edition the
+          // header never showed. Rules: visible only; exact edition
+          // label only; preference links are choices, not current;
+          // menu/listbox/dialog items are choices, not current; if
+          // several distinct editions are visibly offered with none
+          // marked current, the edition is ambiguous -> ''.
+          const editionOf = (value) => {
+            const raw = String(value || '').replace(/\s+/g, ' ').trim()
+              .replace(/\s*[▾▼⌄›»]+\s*$/i, '')
+            const m = /^(?:(?:current\s+)?edition[:\s]+|select\s+edition[:\s,]+(?:current(?:ly)?[:\s]+)?|change\s+edition\s*\(?\s*)?(international|int|uk|us|australia|europe)(?:\s+edition)?\s*\)?$/i.exec(raw)
+              || /\bcurrent(?:ly)?\s+(?:edition\s+)?(international|int|uk|us|australia|europe)\b/i.exec(raw)
+            if (!m) return ''
+            const v = m[1].toLowerCase(); return v === 'int' ? 'international' : v
+          }
+          const inMenu = (el) => Boolean(el.closest('[role="menu"], [role="listbox"], [role="dialog"], [aria-modal="true"]'))
+          const isChoiceLink = (el) => /\/preference\/edition\//i.test(el.href || '')
+          // Section links named Europe/Australia/US live in the same
+          // header as the edition picker; treating every exact label
+          // as an edition made the read "ambiguous" and blank live.
+          // Edition controls are strong evidence (the word edition,
+          // an edition picker/button, marked current); bare section
+          // links are not edition evidence at all.
+          const isSectionLink = (el) => {
+            if (el.tagName !== 'A' || !el.href) return false
+            try {
+              const path = new URL(el.href).pathname.replace(/\/+$/, '').toLowerCase()
+              return /^\/(?:(?:world|news)\/)?(?:europe|australia|us|uk|americas|asia|middle-east|africa)(?:-news)?$/.test(path) || /^\/(?:world|us-news|uk-news)$/.test(path)
+            } catch { return false }
+          }
+          const candidates = [...document.querySelectorAll('header *, [role="banner"] *, [data-testid*="masthead" i] *, [class*="masthead" i] *, [data-component*="header" i] *')]
+            .filter((el) => visibleEl(el) && !inMenu(el) && !isChoiceLink(el) && !isSectionLink(el))
+            .map((el) => {
+              const label = text(el)
+              const aria = el.getAttribute('aria-label') || ''
+              const edition = editionOf(label) || editionOf(aria)
+              if (!edition) return null
+              const context = `${label} ${aria} ${el.getAttribute('data-testid') || ''} ${el.id || ''} ${typeof el.className === 'string' ? el.className : ''}`
+              const marked = Boolean(el.getAttribute('aria-current') ||
+                el.getAttribute('aria-selected') === 'true' ||
+                el.getAttribute('aria-pressed') === 'true')
+              // Live Guardian: picker button is a bare label ("US"/"Int",
+              // data-testid dropdown-button) with no "edition" word;
+              // bare Europe/Australia section links share the header.
+              // A picker control is strong evidence; nav links never are.
+              const control = el.closest('button, label, select, [role="button"], [role="combobox"], [aria-haspopup]') ||
+                (el.querySelector?.('button, label, select, [role="button"]') ? el : null)
+              const strong = /\bedition\b/i.test(context) || Boolean(control) ||
+                (marked && el.tagName !== 'A')
+              const navLink = el.tagName === 'A' || Boolean(el.querySelector?.('a[href]'))
+              return { el, edition, strong, marked, navLink }
+            })
+            .filter(Boolean)
+          const markedStrong = candidates.find((c) => c.marked && c.strong)
+          if (markedStrong) return markedStrong.edition
+          const strongDistinct = [...new Set(candidates.filter((c) => c.strong).map((c) => c.edition))]
+          if (strongDistinct.length === 1) return strongDistinct[0]
+          if (strongDistinct.length > 1) return ''
+          const distinct = [...new Set(candidates.filter((c) => !c.navLink).map((c) => c.edition))]
+          return distinct.length === 1 ? distinct[0] : ''
         })(),
         bannerPresent,
       }
     }
     if (k === 'bindScreenshot') {
-      // Final proof must show the claimed headline and the claimed
-      // banner state: scroll the first claimed headline into view,
-      // then verify it is actually in the viewport.
-      const wanted = String(a.headline || '').replace(/\s+/g,' ').trim().toLowerCase()
-      let headlineVisible = false
-      if (wanted) {
-        const el = [...document.querySelectorAll('a[href], h1, h2, h3')]
-          .find((node)=>text(node).toLowerCase().includes(wanted.slice(0,60)) || wanted.includes(text(node).toLowerCase().slice(0,60)))
-        if (el) {
-          el.scrollIntoView({ block:'start' }); window.scrollBy(0,-90)
-          const r = el.getBoundingClientRect()
-          headlineVisible = r.top>=-4 && r.top<window.innerHeight*0.65 && r.bottom>0
-        }
-      }
+      // Final proof must show the claimed headline, the claimed
+      // edition indicator, and the claimed banner state in ONE
+      // frame. Headline matching is visible + scored (exact h1
+      // first): the old first-substring match could bind to a nav
+      // label, a hidden node, or a related-rail headline whose text
+      // merely overlapped the claim.
       const visibleEl2 = (el) => { const r=el.getBoundingClientRect(); const st=getComputedStyle(el); return r.width>0 && r.height>0 && st.visibility!=='hidden' && st.display!=='none' }
+      const normText = (v) => String(v || '').replace(/\s+/g, ' ').trim().toLowerCase()
+        .replace(/[‘’]/g, "'").replace(/[“”]/g, '"').replace(/[^a-z0-9]+/g, ' ').trim()
+      const wanted = normText(a.headline)
+      const wantedTokens = new Set(wanted.split(' ').filter((t) => t.length > 3))
+      let headlineEl = null
+      if (wanted) {
+        headlineEl = [...document.querySelectorAll('h1, h2, h3, a[href]')]
+          .filter((node) => visibleEl2(node) && text(node).length >= 12 &&
+            !node.closest('header, nav, footer, [role="navigation"]'))
+          .map((node) => {
+            const nodeNorm = normText(node.innerText)
+            const nodeTokens = new Set(nodeNorm.split(' '))
+            const hits = wantedTokens.size
+              ? [...wantedTokens].filter((t) => nodeTokens.has(t)).length / wantedTokens.size : 0
+            const exact = nodeNorm === wanted ? 3
+              : nodeNorm.includes(wanted) || (wanted.includes(nodeNorm) && nodeNorm.length >= wanted.length * 0.85) ? 2 : 0
+            const tagRank = node.tagName === 'H1' ? 0.3 : node.tagName === 'H2' ? 0.2 : node.tagName === 'H3' ? 0.1 : 0
+            const rail = node.closest('aside, [class*="most-viewed" i], [class*="related" i], [class*="more-on" i], [class*="popular" i], [class*="trending" i]') ? -1 : 0
+            return { node, score: exact + hits + tagRank + rail, exact }
+          })
+          .filter(({ exact }) => exact > 0)
+          .sort((x, y) => y.score - x.score)[0]?.node || null
+      }
+      // Edition indicator: same visible/exact/non-menu rules as the
+      // reportPage edition read, so binding and claim cannot drift.
+      const editionOf = (value) => {
+        const raw = String(value || '').replace(/\s+/g, ' ').trim()
+          .replace(/\s*[▾▼⌄›»]+\s*$/i, '')
+        const m = /^(?:(?:current\s+)?edition[:\s]+|select\s+edition[:\s,]+(?:current(?:ly)?[:\s]+)?|change\s+edition\s*\(?\s*)?(international|int|uk|us|australia|europe)(?:\s+edition)?\s*\)?$/i.exec(raw)
+          || /\bcurrent(?:ly)?\s+(?:edition\s+)?(international|int|uk|us|australia|europe)\b/i.exec(raw)
+        if (!m) return ''
+        const v = m[1].toLowerCase(); return v === 'int' ? 'international' : v
+      }
+      const isSectionLink2 = (el) => {
+        if (el.tagName !== 'A' || !el.href) return false
+        try {
+          const path = new URL(el.href).pathname.replace(/\/+$/, '').toLowerCase()
+          return /^\/(?:(?:world|news)\/)?(?:europe|australia|us|uk|americas|asia|middle-east|africa)(?:-news)?$/.test(path) || /^\/(?:world|us-news|uk-news)$/.test(path)
+        } catch { return false }
+      }
+      const editionCandidates = [...document.querySelectorAll('header *, [role="banner"] *, [data-testid*="masthead" i] *, [class*="masthead" i] *, [data-component*="header" i] *')]
+        .filter((el) => visibleEl2(el) &&
+          !el.closest('[role="menu"], [role="listbox"], [role="dialog"], [aria-modal="true"]') &&
+          !/\/preference\/edition\//i.test(el.href || '') && !isSectionLink2(el))
+        .map((el) => {
+          const label = text(el)
+          const aria = el.getAttribute('aria-label') || ''
+          const edition = editionOf(label) || editionOf(aria)
+          if (!edition) return null
+          const context = `${label} ${aria} ${el.getAttribute('data-testid') || ''} ${el.id || ''} ${typeof el.className === 'string' ? el.className : ''}`
+          const marked = Boolean(el.getAttribute('aria-current') ||
+            el.getAttribute('aria-selected') === 'true' ||
+            el.getAttribute('aria-pressed') === 'true')
+          const control = el.closest('button, label, select, [role="button"], [role="combobox"], [aria-haspopup]') ||
+            (el.querySelector?.('button, label, select, [role="button"]') ? el : null)
+          const strong = /\bedition\b/i.test(context) || Boolean(control) ||
+            (marked && el.tagName !== 'A')
+          const navLink = el.tagName === 'A' || Boolean(el.querySelector?.('a[href]'))
+          return { el, edition, strong, marked, navLink }
+        })
+        .filter(Boolean)
+      const markedEdition = editionCandidates.find((c) => c.marked && c.strong)
+      const strongDistinct = [...new Set(editionCandidates.filter((c) => c.strong).map((c) => c.edition))]
+      const distinctEditions = [...new Set(editionCandidates.filter((c) => !c.navLink).map((c) => c.edition))]
+      const edition = markedEdition?.edition ||
+        (strongDistinct.length === 1 ? strongDistinct[0]
+          : strongDistinct.length > 1 ? ''
+          : distinctEditions.length === 1 ? distinctEditions[0] : '')
+      const editionEl = edition
+        ? (markedEdition?.el ||
+          editionCandidates.find((c) => c.edition === edition && c.strong)?.el ||
+          editionCandidates.find((c) => c.edition === edition)?.el || null)
+        : null
+      // Choose a scroll position showing headline AND edition when
+      // one exists (article top usually does); headline wins if the
+      // two can never share a frame, and editionVisible says so.
+      const inFrame = (el) => {
+        if (!el) return false
+        const r = el.getBoundingClientRect()
+        return r.bottom > 0 && r.top < window.innerHeight && r.right > 0 && r.left < window.innerWidth
+      }
+      const docTop = (el) => el.getBoundingClientRect().top + window.scrollY
+      if (headlineEl || editionEl) {
+        const candidates = [0]
+        if (headlineEl) candidates.push(Math.max(0, docTop(headlineEl) - 90),
+          Math.max(0, docTop(headlineEl) - window.innerHeight * 0.45))
+        if (editionEl) candidates.push(Math.max(0, docTop(editionEl) - 10))
+        let best = null
+        for (const y of candidates) {
+          window.scrollTo(0, y)
+          const score = (inFrame(headlineEl) ? 2 : 0) + (inFrame(editionEl) ? 1 : 0)
+          if (!best || score > best.score) best = { y, score }
+          if (score === 3) break
+        }
+        if (best) window.scrollTo(0, best.y)
+      }
+      const headlineVisible = headlineEl ? (() => {
+        const r = headlineEl.getBoundingClientRect()
+        return r.top >= -4 && r.top < window.innerHeight * 0.85 && r.bottom > 0
+      })() : false
+      const editionVisible = editionEl ? inFrame(editionEl) : false
       const bannerPresent = Boolean([...document.querySelectorAll('[role="dialog"], [aria-modal="true"], [class*="cookie" i], [id*="cookie" i], [class*="consent" i], [class*="popup" i], [class*="banner" i], [class*="fundrais" i], [id*="fundrais" i], [class*="support" i][class*="banner" i], [data-testid*="banner" i], [data-testid*="fundrais" i], [data-testid*="support" i], [class*="epic" i], [id*="epic" i], [data-testid*="epic" i], [class*="appeal" i], [id*="appeal" i], [data-testid*="appeal" i]')].some((el)=>{const r=el.getBoundingClientRect();const st=getComputedStyle(el);if(!(r.width>0&&r.height>0&&st.visibility!=='hidden'&&st.display!=='none'))return false;if(/ad-slot|banner-ad|top-banner-ad|dfp-ad/i.test(`${el.className} ${el.id}`))return false;const appeal=/fundrais|support.*appeal|appeal/i.test(`${el.className} ${el.id}`)||/fundrais|year-end|support us|support the guardian|not for sale|maybe later|support our|reader[- ]funded|independent journalism/i.test((el.innerText||'').slice(0,500));if(el.closest('header,nav,[role="navigation"],[role="banner"]')&&!appeal)return false;const overlay=st.position==='fixed'||st.position==='sticky'||el.getAttribute('role')==='dialog'||el.getAttribute('aria-modal')==='true'||appeal;const big=r.width>=window.innerWidth*(appeal?0.35:0.5)&&r.height>=(appeal?36:80);const inView=r.bottom>0&&r.top<window.innerHeight;return overlay&&big&&inView}))
-      return { headlineVisible, bannerPresent, title:document.title, url:location.href, scrollY:window.scrollY }
+      return { headlineVisible, edition, editionVisible, bannerPresent,
+        matchedHeadline: headlineEl ? text(headlineEl) : '',
+        title:document.title, url:location.href, scrollY:window.scrollY }
     }
     if (k === 'docsSyntax') {
       const rawText=(el)=>(el?.textContent||'').replace(/\s+/g,' ').trim()
@@ -850,7 +1194,8 @@ async function extract(page, kind, arg = {}) {
         }
         return out
       }
-      const heads=[...document.querySelectorAll('h1,h2,h3')]
+      const mainScope=document.querySelector('main article, article, main') || document.body
+      const heads=[...mainScope.querySelectorAll('h1,h2,h3')]
       const syn=heads.find((el)=>/^syntax\b/i.test(rawText(el)))
       let code=''
       if(syn){
@@ -863,9 +1208,17 @@ async function extract(page, kind, arg = {}) {
       }
       if(!code) code=rawText(document.querySelector('section#syntax pre, #syntax pre'))
       if(!code){
+        // Fallback signatures only: empty/known parameter names.
+        // Example code like Map(kvArray) is never syntax evidence.
         const leaf=String(a.term||'').split('.').pop()
-        const pres=allPres().map(el=>rawText(el)).filter(Boolean)
-        code=pres.find(t=>leaf && new RegExp(`^${leaf}\\s*\\(`).test(t) && t.length<500) || ''
+        const known=/^(?:callbackFn|thisArg|iterable|options|element|index|array|value|key|initialValue|accumulator|currentValue|currentIndex|separator|limit|start|end|depth|source|target|object|properties|descriptor|prototype|name|message|cause)$/
+        const pres=allPres(mainScope).map(el=>rawText(el)).filter(Boolean)
+        code=pres.find((t)=>{
+          const m=leaf && new RegExp(`^(?:new\\s+)?${leaf}\\s*\\(([^)]*)\)`).exec(t)
+          if(!m || t.length>=500) return false
+          const params=m[1].split(',').map((x)=>x.trim().replace(/[\[\]]/g,'')).filter(Boolean)
+          return params.every((x)=>known.test(x))
+        }) || ''
       }
       if(!code){
         const lines=(document.body?.innerText||document.body?.textContent||'').split('\n').map(x=>x.trim()).filter(Boolean)
@@ -873,6 +1226,16 @@ async function extract(page, kind, arg = {}) {
         if(i>=0) code=lines.slice(i+1,i+5).filter(x=>x.includes('(')).join(' ')
       }
       const h1=rawText(document.querySelector('h1'))
+      const mainRoot=document.querySelector('main article, article, main') || document.body
+      const synTop=syn ? syn.getBoundingClientRect().top + window.scrollY : Infinity
+      const leadParas=[...mainRoot.querySelectorAll('p')]
+        .filter((el)=>!el.closest('nav,aside,header,footer,[class*="sidebar" i],[class*="breadcrumb" i]'))
+        .filter((el)=>(el.getBoundingClientRect().top + window.scrollY) < synTop)
+        .map((el)=>rawText(el))
+        .filter((t)=>t.length>=50 && t.length<=900 && !/^(?:skip to|in this article|see also|browser compatibility)/i.test(t))
+      const termLeaf=String(a.term||'').split('.').pop()
+      const explanation=(leadParas.find((t)=>termLeaf && t.toLowerCase().includes(termLeaf.toLowerCase())) || leadParas[0] ||
+        document.querySelector('meta[name="description"],meta[property="og:description"]')?.content || '').slice(0,900)
       const retHead=heads.find((el)=>/^return value\b/i.test(rawText(el)))
       let returnValue=''
       if(retHead){
@@ -886,12 +1249,17 @@ async function extract(page, kind, arg = {}) {
       // callback parameters (element/index/array under callbackFn).
       const parameters=[]
       const paramHead=heads.find((el)=>/^parameters\b/i.test(rawText(el)))
-      const paramRoot=paramHead?.closest('section') || document
+      const paramRoot=paramHead?.closest('section') || mainScope
       for(const dt of paramRoot.querySelectorAll('dt')){
+        if(dt.closest('nav,aside,header,footer')) continue
         const name=rawText(dt).replace(/\s+Optional$/i,'')
         let dd=dt.nextElementSibling
         const desc=dd && dd.tagName==='DD' ? rawText(dd) : ''
-        if(name && name.length<60) parameters.push({name, description:desc.slice(0,600)})
+        // Real parameters are identifiers with prose descriptions;
+        // mega-menu dt/dd categories are nav junk, never parameters.
+        if(/^[A-Za-z_$][\w$]*$/.test(name) && desc.length>=20 &&
+           !/^(?:HTML|CSS|JavaScript|Markup|Layout|Web APIs?)\b.*(?:reference|guides?|See all)/i.test(desc))
+          parameters.push({name, description:desc.slice(0,600)})
       }
       // First example with its output: example section pre blocks;
       // output is the console/result comment or following pre.
@@ -922,7 +1290,7 @@ async function extract(page, kind, arg = {}) {
           if(next && !/\b(?:const|let|var|function)\b/.test(next.text)) exampleOutput=next.raw.slice(0,300)
         }
       }
-      return {title:document.title,url:location.href,h1,syntax:code.slice(0,1200),returnValue:returnValue.slice(0,500),parameters,example,exampleOutput,text:document.body?.innerText||document.body?.textContent||''}
+      return {title:document.title,url:location.href,h1,explanation,syntax:code.slice(0,1200),returnValue:returnValue.slice(0,500),parameters,example,exampleOutput,text:document.body?.innerText||document.body?.textContent||''}
     }
     if (k === 'price') {
       const body=document.body?.innerText||''
@@ -1183,6 +1551,13 @@ const tokens = (v) => clean(v).toLowerCase().split(/[^a-z0-9]+/).filter((t)=>t.l
 // "MrBeast Gaming" (and vice versa when Gaming is requested). Exact
 // name/handle wins absolutely; qualified siblings are penalised for
 // every extra qualifier word, subscriber size only breaks exact ties.
+export function isExactYouTubeChannel(channel, term) {
+  const wanted = norm(term)
+  if (!wanted || !channel) return false
+  const hrefHandle = (() => { try { return decodeURIComponent(new URL(channel.href).pathname.split('/').filter(Boolean)[0] || '').replace(/^@/, '') } catch { return '' } })()
+  return [channel.name, clean(channel.handle).replace(/^@/, ''), hrefHandle]
+    .some((identity) => identity && norm(identity) === wanted)
+}
 export function selectYouTubeChannel(channels, term) {
   const wanted = norm(term)
   const wantedWords = clean(term).toLowerCase().split(/[^a-z0-9]+/).filter(Boolean)
@@ -1420,9 +1795,27 @@ function alternateSearchUrls(plan) {
   // because they can reset the query to generic results.
   return [...new Set([...variantUrls, ...base])]
 }
-function subscriberEvidence(text) {
-  return /(\d[\d.,]*\s*[KMB]?)\s+subscribers/i.exec(text || '')?.[0] ||
-    (() => { const m = /@\S+\s*[•·]\s*(\d[\d.,]*\s*[KMB]?)\s*[•·]/i.exec(text || ''); return m ? `${m[1]} subscribers` : null })()
+// Subscriber count evidence in every shape the live header uses
+// (2026-12-20 Oracle probe, MrBeast): visible metadata row
+// "@MrBeast 531M 1K" (no "subscribers", no bullet separators — the
+// second number is the video count), aria-label "531 million
+// subscribers, 1K videos", plus the older "@handle • 531M
+// subscribers • 992 videos" and plain "531M subscribers". All
+// normalise to compact "<n> subscribers" so header, search-card and
+// screenshot-binding claims compare equal. Header-bound callers only:
+// never run this over whole-page text (other channels leak in).
+export function subscriberEvidence(text) {
+  const value = String(text || '')
+  const explicit = /(\d[\d.,]*\s*[KMB]?)\s+subscribers/i.exec(value)?.[0]
+  if (explicit) return explicit.replace(/\s+/g, ' ')
+  const longForm = /(\d[\d.,]*)\s*(thousand|million|billion)\s+subscribers/i.exec(value)
+  if (longForm) {
+    const suffix = { thousand: 'K', million: 'M', billion: 'B' }[longForm[2].toLowerCase()]
+    return `${longForm[1]}${suffix} subscribers`
+  }
+  const metadata = /@[\w.-]+\s*[•·]?\s*(\d[\d.,]*\s*[KMB])\s*[•·]?\s*[\d.,]+\s*[KMB]?\s*(?:videos)?\b/i.exec(value)
+    || /@[\w.-]+\s*[•·]\s*(\d[\d.,]*\s*[KMB]?)\s*[•·]/i.exec(value)
+  return metadata ? `${metadata[1].replace(/\s+/g, '')} subscribers` : null
 }
 
 export function normalizeYouTubeObservation(raw = {}) {
@@ -1434,7 +1827,7 @@ export function normalizeYouTubeObservation(raw = {}) {
     let id = href; try { const u=new URL(href); id=u.searchParams.get('v') || u.pathname } catch {}
     const key = `${id}|${norm(title)}`; if (seenV.has(key) || seenV.has(norm(title))) continue
     seenV.add(key); seenV.add(norm(title))
-    videos.push({ title, href, channel: clean(v.channel), views: clean(v.views) })
+    videos.push({ title, href, channel: clean(v.channel), views: clean(v.views), age: clean(v.age) })
   }
   const seenC = new Set(); const channels = []
   for (const c of raw.channels || []) {
@@ -1449,9 +1842,22 @@ export function verifyYouTubeEvidence(answer, observation, selectedChannel = nul
   const claims = [...String(answer||'').matchAll(/\d[\d.,]*\s*[KMB]?\s+subscribers/gi)].map(m=>norm(m[0]))
   if (claims.some(c=>!allowedSubs.includes(c))) return false
   const titles = new Set((observation?.videos||[]).map(v=>norm(v.title)))
-  const listed = /(?:Visible videos|YouTube results[^\n:]*):\s*([\s\S]+)$/i.exec(answer||'')?.[1] || ''
-  const items = listed.split(/\n/).map(x=>clean(x).replace(/^\d+\.\s*/,'')).filter(Boolean)
+  // Numbered items under a Latest/Visible/results heading only;
+  // trailing report lines (most viewed, screenshot notes) are not
+  // list items and must not fail or enter the verification.
+  const listed = /(?:Latest videos[^\n:]*|Visible videos|YouTube results[^\n:]*):\s*\n([\s\S]+)$/i.exec(answer||'')?.[1] || ''
+  const items = listed.split(/\n/)
+    .map(x=>/^\s*\d+\.\s+(.+)$/.exec(x)?.[1] || '')
+    .map(x=>clean(x).replace(/\s+\((?:[\d.,]+\s*[KMB]?\s+views|[\d.,]+\s*(?:seconds?|minutes?|hours?|days?|weeks?|months?|years?)\s+ago)\)$/i, ''))
+    .filter(Boolean)
   if (items.some(t=>!titles.has(norm(t)))) return false
+  // Latest ordering: listed titles must appear in the observation's
+  // own order (the Videos-tab grid order), never re-sorted.
+  if (/^Latest videos/im.test(answer || '') && items.length > 1) {
+    const order = (observation?.videos || []).map(v => norm(v.title))
+    const positions = items.map(t => order.indexOf(norm(t)))
+    if (positions.some((p, i) => p < 0 || (i > 0 && p <= positions[i - 1]))) return false
+  }
   const channelClaim = /^Channel:\s*([^\n(]+)/im.exec(answer||'')?.[1]
   if (channelClaim) {
     const allowed=[observation?.header?.name, selectedChannel?.name].filter(Boolean).map(norm)
@@ -1522,6 +1928,23 @@ export function parseDocsSyntaxFromText(textValue, term) {
   if (retAt >= 0) returnValue = lines.slice(retAt + 1, retAt + 4).find((x) => x.length >= 10) || ''
   return { syntax: (cleanDocsSyntax(syntax, term) || clean(syntax)).slice(0, 1200), returnValue: clean(returnValue).slice(0, 500) }
 }
+export function parseDocsExplanationFromText(textValue, term) {
+  const text = String(textValue || '').replace(/\\n/g, '\n').replace(/\\"/g, '"')
+  const leaf = String(term || '').split('.').pop()
+  const strip = (html) => clean(String(html || '').replace(/<[^>]+>/g, ' '))
+  for (const id of ['summary', 'description']) {
+    const block = new RegExp(`"id":"${id}"[\\s\\S]{0,3000}?<p>([\\s\\S]{40,1200}?)</p>`).exec(text)?.[1]
+    const value = strip(block)
+    if (value.length >= 40) return value.slice(0, 900)
+  }
+  const meta = /"summary"\s*:\s*"([^"]{40,900})"/.exec(text)?.[1]
+  if (meta && (!leaf || meta.toLowerCase().includes(leaf.toLowerCase()))) return clean(meta).slice(0, 900)
+  const beforeSyntax = text.split(/\n\s*Syntax\s*\n/i)[0]
+  const paras = beforeSyntax.split(/\n+/).map((x) => clean(x))
+    .filter((t) => t.length >= 60 && t.length <= 900 &&
+      !/^(?:skip to|mdn|references|guides|learn|about|blog|sign in|get mdn|in this article)/i.test(t))
+  return (paras.find((t) => leaf && t.toLowerCase().includes(leaf.toLowerCase())) || '').slice(0, 900)
+}
 export function parseDocsParametersFromText(textValue, names = []) {
   const text = String(textValue || '')
   const wanted = [...new Set((names || []).filter(Boolean))]
@@ -1537,7 +1960,7 @@ export function parseDocsParametersFromText(textValue, names = []) {
     for (const re of patterns) {
       const m = re.exec(text)
       const desc = clean((m?.[1] || '').replace(/<[^>]+>/g, ' '))
-      if (desc.length >= 20 && !/syntax|return value/i.test(desc.slice(0, 40))) { out.push({ name, description: desc.slice(0, 420) }); break }
+      if (desc.length >= 20 && /^[A-Z]/.test(desc) && !/syntax|return value/i.test(desc.slice(0, 40)) && !/"isH3"|"content"|<\/?[a-z]+>|\\n|console\.log|const\s+\w+\s*=/.test(desc)) { out.push({ name, description: desc.slice(0, 420) }); break }
     }
   }
   return out
@@ -1550,7 +1973,15 @@ export function cleanDocsSyntax(value, term) {
     .map((m) => ({ full: `${m[1] ? 'new ' : ''}${leaf}(${m[2].trim()})`, params: m[2].trim() }))
     // Signature params are identifiers/options, never example code:
     // reject arrows, statements, and nested-call example fragments.
-    .filter(({ params }) => (!params || /^[A-Za-z_$][\w$,\s.\[\]=]*$/.test(params)) && !/=>|;/.test(params))
+    .filter(({ full, params }) => {
+      if (params && !/^[A-Za-z_$][\w$,\s.\[\]=]*$/.test(params)) return false
+      if (/=>|;/.test(params)) return false
+      const names = params.split(',').map((x) => x.trim().replace(/[\[\]]/g, '').replace(/\s*=.*$/, '')).filter(Boolean)
+      const known = /^(?:callbackFn|thisArg|iterable|options|element|index|array|value|key|initialValue|accumulator|currentValue|currentIndex|separator|limit|start|end|depth|source|target|object|properties|descriptor|prototype|name|message|cause|searchValue|fromIndex|position|replacement|pattern|flags|locale|locales|digit|radix|exponent|base|function|context|event|listener|type|selector|attributeName|node|child|parent|text|data|url|method|headers|body|signal|timeout|delay|duration|count|length|size|capacity|seed|input|output|result|error|reason|promise|executor|resolve|reject)$/
+      // Example variables (kvArray, myMap, pairs) are not signatures
+      // unless the form is a constructor call with known/empty params.
+      return names.every((x) => known.test(x)) || (/^new\s/.test(full) && names.length <= 2 && names.every((x) => !/^(?:kvArray|myMap|pairs|arr|array1|items1)$/.test(x)))
+    })
   const unique = [...new Set(found.map((x) => x.full))]
   return unique.slice(0, 3).join(' ')
 }
@@ -1609,7 +2040,8 @@ export function parseDocsExampleFromText(textValue) {
     if (!code) continue
     const out = /\/\/\s*expected output:?\s*(.+)$/im.exec(code)?.[1]
       || /console\.log\([^)]*\)[^\n]*\/\/\s*(.+)$/im.exec(code)?.[1] || ''
-    return { example: clean(code).slice(0, 900), exampleOutput: clean(out).slice(0, 300) }
+    const cleanCode = clean(code).split(/<\/code>|"isH3"|"content"\s*:/)[0].trim()
+    return { example: cleanCode.slice(0, 900), exampleOutput: clean(out).slice(0, 300) }
   }
   return { example: '', exampleOutput: '' }
 }
@@ -1617,7 +2049,7 @@ export function parseDocsExampleFromText(textValue) {
 export function renderDocsReport(goal, term, target, result = {}) {
   const fields = requestedReportFields(goal)
   const wants = (key) => fields.some((f) => f.key === key)
-  const params = result.parameters || []
+  const params = (result.parameters || []).filter((x) => /^[A-Za-z_$][\w$]*$/.test(x.name || '') && String(x.description || '').length >= 20)
   const paramByName = (name) => params.find((x) => norm(x.name) === norm(name))
   const callback = paramByName('callbackFn')
   const callbackAt = params.findIndex((x) => norm(x.name) === 'callbackfn')
@@ -1628,18 +2060,19 @@ export function renderDocsReport(goal, term, target, result = {}) {
     ? `Callback parameters: callbackFn${callback?.description ? ` — ${oneSentence(callback.description)}` : ''}${nested.length ? `; called with ${nested.map((x) => `${x.name}${x.description ? ` (${oneSentence(x.description)})` : ''}`).join(', ')}` : ''}`
     : ''
   const thisArg = paramByName('thisArg')
-  const example = clean(result.example)
+  const example = String(result.example || '').replace(/\\n/g, '\n').replace(/\\"/g, '"').trim()
   const values = {
+    explanation: result.explanation ? `Explanation: ${oneSentence(result.explanation)}` : '',
     final_page: `Page title: ${clean(result.title)} (${target})`,
     syntax: result.syntax ? `Syntax: ${result.syntax}` : '',
     callback_parameters: callbackLine,
     parameter_meanings: params.length
-      ? params.slice(0, 6).map((x) => `${x.name}: ${oneSentence(x.description)}`).join('\n') : '',
+      ? `Parameter meanings:\n${params.slice(0, 6).map((x) => `${x.name}: ${oneSentence(x.description)}`).join('\n')}` : '',
     thisarg: thisArg?.description ? `thisArg: ${oneSentence(thisArg.description)}` : '',
     return_value: result.returnValue ? `Return value: ${oneSentence(result.returnValue)}` : '',
     example: example ? `Example: ${example}` : '',
     example_output: result.exampleOutput ? `Example output: ${clean(result.exampleOutput)}` : '',
-    url: `URL: ${target}`,
+    url: `URL: ${target}${result.constructorUrl ? `\nConstructor URL: ${result.constructorUrl}` : ''}`,
   }
   const lines = []
   const missing = []
@@ -1926,7 +2359,20 @@ async function runNavigationStep({ plan, session, onProgress, signal = null, con
       if (action.kind === 'edition') {
         await progress(`Selecting the ${action.edition} edition`)
         let page = await extract(session.page, 'reportPage').catch(() => ({}))
-        if (clean(page.edition).toLowerCase() !== action.edition) {
+        // Header hydrates late on heavy news pages: a blank first
+        // read is not proof the edition is wrong. Re-read briefly
+        // before touching preference/picker roads.
+        for (let attempt = 0; attempt < 3 && !clean(page.edition); attempt += 1) {
+          await wait(800)
+          page = await extract(session.page, 'reportPage').catch(() => page)
+        }
+        const laterDone = state.some((a) => (a.kind === 'click' || a.kind === 'story') && a.done)
+        if (clean(page.edition).toLowerCase() !== action.edition && laterDone) {
+          // Never navigate back home for edition after the section/
+          // story is already opened — that abandons the story frame.
+          // Final-page binding below decides honestly.
+          action.evidence = `requested ${action.edition} edition but the page header still showed ${clean(page.edition) || 'no verified edition'}`
+        } else if (clean(page.edition).toLowerCase() !== action.edition) {
           // Direct preference navigation FIRST. The edition picker
           // button is labelled with the CURRENT edition ("UK"/"US"),
           // so clicking it to reach International recorded a bogus
@@ -1942,11 +2388,19 @@ async function runNavigationStep({ plan, session, onProgress, signal = null, con
             await wait(900)
             if (plan.url) { await nav(plan.url).catch((error) => { if (isCancellationError(error, signal) || control?.stopped) throw error }); await wait(900) }
             page = await extract(session.page, 'reportPage').catch(() => page)
+            for (let attempt = 0; attempt < 3 && clean(page.edition).toLowerCase() !== action.edition; attempt += 1) {
+              await wait(800)
+              page = await extract(session.page, 'reportPage').catch(() => page)
+            }
           }
           if (clean(page.edition).toLowerCase() !== action.edition) {
             const sel = await extract(session.page, 'selectEdition', { edition: action.edition }).catch(() => ({}))
             await wait(1200)
             page = await extract(session.page, 'reportPage').catch(() => page)
+            for (let attempt = 0; attempt < 2 && clean(page.edition).toLowerCase() !== action.edition; attempt += 1) {
+              await wait(800)
+              page = await extract(session.page, 'reportPage').catch(() => page)
+            }
             if (sel.clicked) {
               history.push({ action: 'click', label: `${action.edition} edition`, verified: clean(page.edition).toLowerCase() === action.edition })
             }
@@ -2189,8 +2643,8 @@ async function runNavigationStep({ plan, session, onProgress, signal = null, con
     // show a banner the answer claims is gone.
     for (let attempt = 0; attempt < 3; attempt += 1) {
       await dismissFinalBanners()
-      if (firstHeadline) {
-        screenshotBinding = await extract(session.page, 'bindScreenshot', { headline: firstHeadline }).catch(() => screenshotBinding)
+      if (firstHeadline || plan.requestedEdition) {
+        screenshotBinding = await extract(session.page, 'bindScreenshot', { headline: firstHeadline, edition: plan.requestedEdition || '' }).catch(() => screenshotBinding)
       }
       await wait(900)
       observation = await extract(session.page, 'reportPage').catch(() => observation)
@@ -2199,8 +2653,8 @@ async function runNavigationStep({ plan, session, onProgress, signal = null, con
       if (!lateBanner) continue
       if (!(await dismissFinalBanners())) break
       observation = await extract(session.page, 'reportPage').catch(() => observation)
-      if (firstHeadline) {
-        screenshotBinding = await extract(session.page, 'bindScreenshot', { headline: firstHeadline }).catch(() => screenshotBinding)
+      if (firstHeadline || plan.requestedEdition) {
+        screenshotBinding = await extract(session.page, 'bindScreenshot', { headline: firstHeadline, edition: plan.requestedEdition || '' }).catch(() => screenshotBinding)
         await wait(300)
         observation = await extract(session.page, 'reportPage').catch(() => observation)
       }
@@ -2210,8 +2664,8 @@ async function runNavigationStep({ plan, session, onProgress, signal = null, con
     // if the previous read said clear.
     if (await dismissFinalBanners()) {
       observation = await extract(session.page, 'reportPage').catch(() => observation)
-      if (firstHeadline) {
-        screenshotBinding = await extract(session.page, 'bindScreenshot', { headline: firstHeadline }).catch(() => screenshotBinding)
+      if (firstHeadline || plan.requestedEdition) {
+        screenshotBinding = await extract(session.page, 'bindScreenshot', { headline: firstHeadline, edition: plan.requestedEdition || '' }).catch(() => screenshotBinding)
         observation = await extract(session.page, 'reportPage').catch(() => observation)
       }
     }
@@ -2254,11 +2708,49 @@ async function runNavigationStep({ plan, session, onProgress, signal = null, con
     (key === 'banner' && /banner|popup|consent/i.test(f.label || '')))
   const lines = []
   const missing = []
-  const edition = clean(observation.edition || sectionObservation?.edition || '')
-  if (wants('edition') || /\bedition\b/i.test(plan.goal)) {
+  // Edition claim binds to the FINAL page/frame only. Falling back
+  // to the section page's edition masked a final article page that
+  // showed a different (or no) edition in the screenshot. The
+  // binding read is the same visible-indicator rules; a section
+  // value only counts when the final page IS the section page.
+  const finalIsSection = sectionObservation?.url && observation.url &&
+    norm(observation.url) === norm(sectionObservation.url)
+  const edition = clean(observation.edition || screenshotBinding?.edition ||
+    (finalIsSection ? sectionObservation?.edition : '') || '')
+  const editionClaimed = wants('edition') || /\bedition\b/i.test(plan.goal) || Boolean(plan.requestedEdition)
+  if (editionClaimed) {
     lines.push(edition ? `Edition shown: ${edition}` : 'Edition shown: not verified from the page header.')
     if (!edition) missing.push('edition shown')
     else if (plan.requestedEdition && edition.toLowerCase() !== plan.requestedEdition) missing.push(`${plan.requestedEdition} edition (page showed ${edition})`)
+    // The retained screenshot itself must show the claimed edition
+    // indicator (explicit false only: legacy fakes without the
+    // field do not demote, the real extractor always returns it).
+    if (edition && screenshotBinding?.editionVisible === false) {
+      missing.push('screenshot showing the claimed edition')
+    }
+    if (edition && screenshotBinding?.edition &&
+        clean(screenshotBinding.edition).toLowerCase() !== edition.toLowerCase()) {
+      missing.push('screenshot showing the claimed edition')
+    }
+  }
+  // Claimed story/headline must be visible in the bound frame even
+  // when a story was opened (previously only section-headline
+  // claims were checked, so an article screenshot scrolled past
+  // its own headline still verified).
+  if ((storyObservation || claimedHeadlines.length) &&
+      screenshotBinding?.headlineVisible === false) {
+    missing.push('screenshot showing the claimed headline')
+  }
+  // Matched text must be the claimed headline itself, not a similar
+  // neighbour the binder scrolled to.
+  const claimedForFrame = clean(storyObservation?.h1 || storyObservation?.storyText || '') || claimedHeadlines[0]?.text || ''
+  if (claimedForFrame && screenshotBinding?.matchedHeadline) {
+    const normFrame = (v) => clean(v).toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()
+    const wantFrame = normFrame(claimedForFrame); const gotFrame = normFrame(screenshotBinding.matchedHeadline)
+    if (!(gotFrame === wantFrame || gotFrame.includes(wantFrame) ||
+        (wantFrame.includes(gotFrame) && gotFrame.length >= wantFrame.length * 0.85))) {
+      missing.push('screenshot showing the claimed headline')
+    }
   }
   if (wants('banner') || state.some((a) => a.kind === 'banner')) {
     const bannerAction = state.find((a) => a.kind === 'banner')
@@ -2357,8 +2849,11 @@ async function runNavigationStep({ plan, session, onProgress, signal = null, con
   }
   lines.push(`Final page: ${clean(observation.title) || 'title unavailable'} (${clean(observation.url)}).`)
   const answer = lines.join('\n')
-  const result = missing.length
-    ? partial(`Partial — ${missing.join(', ')} could not be verified live.\n${answer}`, steps)
+  const uniqueMissing = [...new Set(missing)]
+  const result = uniqueMissing.length
+    ? partial(story && storyUrl
+      ? `Partial — headline and story link verified live; ${uniqueMissing.join(', ')} could not be verified.\n${answer}`
+      : `Partial — ${uniqueMissing.join(', ')} could not be verified live.\n${answer}`, steps)
     : done(answer, steps)
   // Evidence ledger: headlines were captured live on the section page
   // before the story opened; keep them in the observation so report
@@ -2406,7 +2901,112 @@ async function runNavigationStep({ plan, session, onProgress, signal = null, con
   return { ...result, history, observation: evidenceObservation, elapsedMs: Date.now() - started }
 }
 
-export async function runDeterministicStep({ step, session, onProgress = async () => {}, signal = null, control = null }) {
+
+const UI_STOPWORDS = new Set(['what','which','does','offer','offers','give','gives','have','with','from','that','this','official','help','current','currently','exact','options','option','choices','choice','durations','duration','limits','limit','settings','setting','available','feature','features','please','tell','show','report','verify','app','research','search','find','look','check','compare','investigate','android','iphone','ipad','windows','macos','web','browser'])
+function uiTokens(value, fact = null) {
+  const excluded = new Set([
+    ...UI_STOPWORDS,
+    ...clean(fact?.app || '').toLowerCase().split(/[^a-z0-9]+/),
+    ...(Array.isArray(fact?.platforms) ? fact.platforms.flatMap((platform) => clean(platform).toLowerCase().split(/[^a-z0-9]+/)) : []),
+  ])
+  return [...new Set(clean(value).toLowerCase().split(/[^a-z0-9]+/)
+    .filter((token) => token.length > 2 && !excluded.has(token)))]
+}
+function hostMatchesDomain(hostname, domain) {
+  const host = String(hostname || '').toLowerCase().replace(/^www\./, '')
+  const expected = String(domain || '').toLowerCase().replace(/^www\./, '')
+  return Boolean(expected && (host === expected || host.endsWith(`.${expected}`)))
+}
+const UI_VARIANTS = ['desktop', 'web', 'community', 'communities', 'channel', 'channels', 'business', 'broadcast']
+function variantPenalty(text, fact) {
+  const question = `${fact?.question || ''} ${fact?.query || ''}`.toLowerCase()
+  const platforms = (Array.isArray(fact?.platforms) ? fact.platforms : []).join(' ').toLowerCase()
+  let penalty = 0
+  for (const variant of UI_VARIANTS) {
+    if (question.includes(variant) || platforms.includes(variant)) continue
+    if (new RegExp(`\\b${variant}\\b`).test(String(text || '').toLowerCase())) penalty += 6
+  }
+  return penalty
+}
+export function selectOfficialUiResults(results, fact) {
+  const wanted = uiTokens(`${fact?.question || ''} ${fact?.query || ''}`, fact)
+  return (Array.isArray(results) ? results : [])
+    .map((result, index) => {
+      let url
+      try { url = new URL(result.href || result.url) } catch { return null }
+      if (url.protocol !== 'https:') return null
+      const official = fact?.domain
+        ? hostMatchesDomain(url.hostname, fact.domain)
+        : /(?:help|support|faq)/i.test(`${url.hostname} ${url.pathname} ${result.title || ''}`) &&
+          uiTokens(fact?.app).some((token) => `${url.hostname} ${result.title || ''}`.toLowerCase().includes(token))
+      if (!official) return null
+      const haystack = `${result.title || ''} ${result.snippet || ''} ${url.pathname}`.toLowerCase()
+      let score = wanted.reduce((total, token) => total + (haystack.includes(token) ? 2 : 0), 0) - index / 100
+      if (/\b\d+(?:\.\d+)?\s*(?:seconds?|minutes?|hours?|days?|weeks?|months?|years?|mb|gb|people|members?|characters?)\b/i.test(haystack)) score += 3
+      if (/\b(?:choose|options?|always|forever|unlimited|maximum|minimum)\b/i.test(haystack)) score += 2
+      score -= variantPenalty(haystack, fact)
+      return { ...result, href: url.href, score }
+    })
+    .filter(Boolean)
+    .sort((a, b) => b.score - a.score)
+}
+export function relevantOfficialUiLines(text, fact) {
+  const wanted = uiTokens(`${fact?.question || ''} ${fact?.query || ''}`, fact)
+  const sentences = clean(text)
+    .split(/(?<=[.!?])\s+|\n+/)
+    .map((line) => clean(line))
+    .filter((line) => line.length >= 12 && line.length <= 420)
+  const scored = sentences.map((line, index) => {
+    const lower = line.toLowerCase()
+    const context = `${sentences[index - 1] || ''} ${line} ${sentences[index + 1] || ''}`.toLowerCase()
+    let score = wanted.reduce((total, token) => total + (lower.includes(token) ? 3 : context.includes(token) ? 1 : 0), 0)
+    if (/\b(?:choose|select|tap|options?|durations?|limits?|maximum|minimum|always|forever|permanently)\b/i.test(line)) score += 3
+    if (/\b\d+(?:\.\d+)?\s*(?:seconds?|minutes?|hours?|days?|weeks?|months?|years?|mb|gb|people|members?|characters?)\b/i.test(line)) score += 4
+    if (/\b(?:privacy|terms|cookies?|sign in|log in|download the app|get the app)\b/i.test(line)) score -= 4
+    score -= variantPenalty(line, fact)
+    return { line, index, score }
+  }).filter((item) => item.score >= 5)
+    .sort((a, b) => b.score - a.score || a.index - b.index)
+    .slice(0, 8)
+    .sort((a, b) => a.index - b.index)
+  const seen = new Set()
+  return scored.map((item) => item.line).filter((line) => {
+    const key = line.toLowerCase()
+    if (seen.has(key)) return false
+    seen.add(key); return true
+  })
+}
+
+export function officialUiLinesAnswerQuestion(lines, fact) {
+  const text = (Array.isArray(lines) ? lines : []).join(' ')
+  if (!text) return false
+  const question = `${fact?.question || ''} ${fact?.query || ''}`
+  const quantity = /\b\d[\d,]*(?:\.\d+)?\s*(?:seconds?|minutes?|hours?|days?|weeks?|months?|years?|mb|gb|tb|people|members?|characters?|messages?|chats?|groups?|devices?|files?)\b/i
+  if (/\b(?:durations?|how\s+long|for\s+how\s+long|lengths?)\b/i.test(question)) {
+    const quantities = new Set([...text.matchAll(new RegExp(quantity.source, 'gi'))]
+      .map((match) => match[0].toLowerCase().replace(/\s+/g, ' ')))
+    const openEnded = /\b(?:always|forever|permanently|until\s+you\s+turn\s+it\s+off)\b/i.test(text)
+    // Plural durations/options asks need the full option set, not one
+    // stray quantity from a wrong-variant page. Singular asks may
+    // legitimately have one answer.
+    if (/\b(?:durations|options|choices|lengths)\b/i.test(question)) {
+      return quantities.size >= 2 || (quantities.size >= 1 && openEnded)
+    }
+    return quantities.size >= 1 || openEnded
+  }
+  if (/\b(?:limits?|maximum|minimum|max|min|how\s+many)\b/i.test(question)) {
+    return quantity.test(text) || /\b(?:unlimited|no\s+limit|maximum|minimum|up\s+to\s+\d|at\s+least\s+\d)\b/i.test(text)
+  }
+  if (/\b(?:available|availability|still\s+(?:have|support|allow)|does\b[^?]{0,80}\b(?:have|support|allow))\b/i.test(question)) {
+    return /\b(?:available|not\s+available|supported|not\s+supported|you\s+can|you\s+cannot|isn't\s+available)\b/i.test(text)
+  }
+  if (/\bexact\s+(?:steps?|menu|setting|button|label|name|wording)\b/i.test(question)) {
+    return /\b(?:tap|click|select|open|go\s+to|settings?|menu|button)\b/i.test(text)
+  }
+  return true
+}
+
+export async function runDeterministicStep({ step, session, onProgress = async () => {}, signal = null, control = null, fetchImpl = undefined, resolveHost = undefined, allowExactFallback = false }) {
   // Freeze wrapper: progress, step completion and the final return
   // never advance while the owner holds control. If the owner moved
   // the page during the final freeze, the read-only step re-runs
@@ -2423,20 +3023,20 @@ export async function runDeterministicStep({ step, session, onProgress = async (
   session.__bizOnProgress = frozenProgress
   await gateTakeover({ page: session.page, control, signal, onProgress })
   throwIfStopped(signal, control)
-  let result = await runDeterministicStepInner({ step, session, onProgress: frozenProgress, signal, control })
+  let result = await runDeterministicStepInner({ step, session, onProgress: frozenProgress, signal, control, fetchImpl, resolveHost, allowExactFallback })
   const urlBeforeFreeze = typeof session.page.url === 'function' ? session.page.url() : ''
   const froze = await gateTakeover({ page: session.page, control, signal, onProgress })
   throwIfStopped(signal, control)
   const urlAfterFreeze = typeof session.page.url === 'function' ? session.page.url() : ''
   if (froze && urlBeforeFreeze && urlAfterFreeze && norm(urlBeforeFreeze) !== norm(urlAfterFreeze)) {
-    result = await runDeterministicStepInner({ step, session, onProgress: frozenProgress, signal, control })
+    result = await runDeterministicStepInner({ step, session, onProgress: frozenProgress, signal, control, fetchImpl, resolveHost, allowExactFallback })
     await gateTakeover({ page: session.page, control, signal, onProgress })
     throwIfStopped(signal, control)
   }
   return result
 }
 
-async function runDeterministicStepInner({ step, session, onProgress = async () => {}, signal = null, control = null }) {
+async function runDeterministicStepInner({ step, session, onProgress = async () => {}, signal = null, control = null, fetchImpl = undefined, resolveHost = undefined, allowExactFallback = false }) {
   throwIfStopped(signal, control)
   const plan = parseDeterministicStep(step)
   if (!plan || !session?.page || !session?.navigate) return null
@@ -2446,21 +3046,21 @@ async function runDeterministicStepInner({ step, session, onProgress = async () 
   if (plan.navigation) return runNavigationStep({ plan, session, onProgress, signal, control })
   const started = Date.now()
   const steps = []
-  const go = async (url, action) => {
+  const go = async (url, action, options = {}) => {
     await waitWhileTakeover({ page: session.page, control, signal, onProgress })
     throwIfStopped(signal, control)
     steps.push(action)
     await onProgress({ message: action, current_url: url, current_action: action, steps: [...steps] })
-    try { await raceCancellation(() => session.navigate(url), signal, control) } catch (error) {
+    try { await raceCancellation(() => session.navigate(url, options.navigateOptions || {}), signal, control) } catch (error) {
       if (isCancellationError(error, signal) || control?.stopped) throw error
       if (!/interrupted by another navigation|ERR_TUNNEL|ERR_CONNECTION|ERR_NETWORK/i.test(error.message||'')) throw error
       await abortableDelay(1500, signal, control)
       throwIfStopped(signal, control)
-      await raceCancellation(() => session.navigate(url), signal, control)
+      await raceCancellation(() => session.navigate(url, options.navigateOptions || {}), signal, control)
     }
     throwIfStopped(signal, control)
     await gateTakeover({ page: session.page, control, signal, onProgress })
-    const page = await extract(session.page, 'page').catch(() => ({}))
+    const page = options.skipPageExtract ? { title: '', url } : await extract(session.page, 'page').catch(() => ({}))
     await gateTakeover({ page: session.page, control, signal, onProgress })
     await onProgress({
       message: `Opened ${page.title || url}`, current_url: page.url || url,
@@ -2469,6 +3069,419 @@ async function runDeterministicStepInner({ step, session, onProgress = async () 
     return page
   }
   try {
+    if (plan.exactUrl) {
+      // Exact destination road: navigate the supplied address
+      // literally and read THAT page. No site search, no homepage
+      // substitution; a redirect back to the homepage is reported
+      // partial instead of claiming the requested terms.
+      const requested = new URL(plan.url)
+      const currentUrl = (() => { try { return session.page.url() } catch { return '' } })()
+      const sameAddress = (() => {
+        try { return new URL(currentUrl).href === requested.href } catch { return false }
+      })()
+      if (sameAddress) {
+        steps.push(`Opened the exact URL ${plan.url}`)
+        await onProgress({
+          message: `Opened ${plan.url}`, current_url: plan.url,
+          current_action: `Opening the exact URL ${plan.url}`, steps: [...steps],
+        })
+      } else {
+        await go(plan.url, `Opening the exact URL ${plan.url}`, { skipPageExtract: true })
+      }
+      const banner = await extract(session.page, 'dismissBanner').catch(() => ({}))
+      if (banner?.clicked) {
+        steps.push(`Dismissed a banner (${banner.label || 'close'})`)
+        await abortableDelay(500, signal, control)
+      }
+      const redirectedHome = (finalUrl) => {
+        try {
+          const final = new URL(finalUrl)
+          const requestedDeep = (requested.pathname && requested.pathname !== '/') || requested.search
+          return Boolean(requestedDeep && final.hostname === requested.hostname &&
+            (!final.pathname || final.pathname === '/') && !final.search)
+        } catch { return false }
+      }
+      const homePartial = (observation) => ({
+        ...partial(
+          `The exact URL ${plan.url} redirected to the ${requested.hostname} homepage (${observation?.url || requested.origin}/), so the requested page terms were not verified and none are claimed.`,
+          steps,
+        ),
+        observation, elapsedMs: Date.now() - started,
+      })
+      const readWithRetry = async (kind, predicate, arg = {}) => {
+        let result = await extract(session.page, kind, arg).catch(() => ({}))
+        for (let attempt = 0; attempt < 3 && !predicate(result) && !redirectedHome(result?.url); attempt += 1) {
+          await abortableDelay(700, signal, control)
+          const again = await extract(session.page, kind, arg).catch(() => result)
+          if (kind === 'youtube') {
+            const before = normalizeYouTubeObservation(result)
+            const after = normalizeYouTubeObservation(again)
+            result = {
+              ...again,
+              channels: [...before.channels, ...after.channels.filter((c) =>
+                !before.channels.some((b) => norm(b.href) === norm(c.href)))],
+              videos: after.videos.length >= before.videos.length ? after.videos : before.videos,
+              header: after.header?.subscribers || after.header?.name ? after.header : before.header,
+            }
+          } else {
+            result = again
+          }
+        }
+        return result
+      }
+      const count = plan.count || requestedCountBefore(plan.goal, '(?:video\\s+)?(?:titles?|videos?|headlines?|results?)') || 8
+
+      if (plan.topic === 'youtube') {
+        const found = normalizeYouTubeObservation(await readWithRetry('youtube',
+          (r) => (r.videos?.length || r.channels?.length || r.header?.name)))
+        if (redirectedHome(found.url)) return homePartial(found)
+        const wantsChannelOpen = plan.actions?.includes('open_channel') ||
+          /\b(?:open\s+(?:the\s+)?(?:exact\s+)?(?:matching\s+)?channel|subscriber|latest\s+(?:videos?|titles?)|most\s+viewed|popular\s+videos?)\b/i.test(plan.goal) ||
+          (plan.fields || []).some((field) => field.key === 'subscriber_count')
+        const isResults = requested.pathname.replace(/\/$/, '') === '/results'
+        const isChannelPage = /^\/(@|channel\/)/.test(requested.pathname)
+        if ((isResults && wantsChannelOpen) || (isChannelPage && /\b(?:latest|most\s+viewed|popular)\b/i.test(plan.goal))) {
+          let channel = isChannelPage
+            ? { name: found.header?.name || plan.term, handle: found.header?.handle || '', subscribers: found.header?.subscribers || '', href: plan.url.replace(/\/(videos|shorts|streams|playlists|community|about)\/?$/, '') }
+            : selectYouTubeChannel(found.channels, plan.term)
+          if (!channel?.href) {
+            return { ...partial(`The exact YouTube page ${plan.url} opened, but no matching channel was visible on it, so no channel or subscriber claim is made.`, steps), observation: found, elapsedMs: Date.now() - started }
+          }
+          if (isResults && plan.term && !isExactYouTubeChannel(channel, plan.term) &&
+              /\bexact\b/i.test(plan.goal)) {
+            return { ...partial(`The exact YouTube results page for ${plan.term} opened, but the exact matching channel was not shown (only "${channel.name || 'a different channel'}"), so it was not substituted.`, steps), observation: found, elapsedMs: Date.now() - started }
+          }
+          let channelObs = found
+          if (isResults) {
+            await go(channel.href, `Opening the ${channel.name || plan.term} channel`, { skipPageExtract: true })
+            channelObs = normalizeYouTubeObservation(await readWithRetry('youtube',
+              (r) => Boolean(r.header?.subscribers || r.videos?.length)))
+          }
+          const chanName = channelObs.header?.name || channel.name || plan.term
+          const subs = channelObs.header?.subscribers || channel.subscribers || ''
+          const wantsLatest = /\blatest\b|\bnewest\b|\bvideos?\s+tab\b/i.test(plan.goal)
+          const wantsPopular = /\bmost\s+viewed\b|\bpopular\b/i.test(plan.goal)
+          let titlesObs = channelObs
+          let heading = 'Visible videos'
+          if (wantsLatest || wantsPopular) {
+            const base = new URL(channel.href).pathname.replace(/\/$/, '')
+            const videosUrl = wantsPopular
+              ? `https://www.youtube.com${base}/videos?view=0&sort=p&flow=grid`
+              : `https://www.youtube.com${base}/videos`
+            await go(videosUrl, wantsPopular ? `Opening the ${chanName} Videos tab (Popular)` : `Opening the ${chanName} Videos tab (Latest)`, { skipPageExtract: true })
+            titlesObs = normalizeYouTubeObservation(await readWithRetry('youtube',
+              (r) => (r.videos || []).some((v) => /\/watch\?/.test(v.href))))
+            heading = wantsPopular ? 'Most viewed videos (Videos tab, Popular order)' : 'Latest videos (Videos tab, Latest order)'
+          }
+          const titles = titlesObs.videos.filter((v) => /\/watch\?/.test(v.href)).slice(0, Math.min(count, 8))
+          if (!subs && !titles.length) {
+            return { ...partial(`Channel ${chanName} opened from the exact URL, but its subscriber count and video titles were not visible, so none are claimed.`, steps), observation: titlesObs, elapsedMs: Date.now() - started }
+          }
+          const answer = [
+            `Channel: ${chanName} (${channel.href}).`,
+            subs ? `Subscriber count: ${subs}.` : 'Subscriber count was not visible in the channel header, so it is not claimed.',
+            titles.length ? `${heading}:\n${titles.map((v, i) => `${i + 1}. ${v.title}`).join('\n')}` : 'No video titles were visible on the channel page.',
+          ].join('\n')
+          const observation = {
+            ...titlesObs,
+            structuredFields: {
+              channel: chanName, subscriber_count: subs,
+              ...(titles.length ? { video_titles: titles.map((v, i) => `${i + 1}. ${v.title}`).join('\n') } : {}),
+            },
+          }
+          return { ...done(answer, steps), observation, elapsedMs: Date.now() - started }
+        }
+        const titles = found.videos.slice(0, count)
+        const channelNames = [...new Set([
+          ...found.channels.map((c) => c.name),
+          ...found.videos.map((v) => v.channel),
+          ...(found.header?.name ? [found.header.name] : []),
+        ].filter(Boolean))]
+        if (!titles.length && !channelNames.length) {
+          // Consent/bot wall on the exact page: YouTube's public
+          // results road (same fallback the agent loop uses),
+          // honestly partial — titles real, page not verified live.
+          // Tool-enabled only, so unit fakes never hit the network.
+          if (allowExactFallback && plan.term) {
+            const fallback = await fetchYouTubeFallback({
+              url: plan.url, query: plan.term, fetchImpl, resolveHost, signal,
+            }).catch(() => null)
+            if (fallback?.results?.length) {
+              const fbChannels = [...new Set(fallback.results
+                .map((item) => item.kind === 'channel' ? item.title : item.channel).filter(Boolean))]
+              const fbTitles = fallback.results.filter((item) => item.kind === 'video').map((item) => item.title)
+              const answer = [
+                `Opened the exact YouTube page ${plan.url}, but it showed a consent/bot wall in Biz Browser, so Biz read YouTube's public results road for ${plan.term} instead. These titles are real; the page itself was not verified live.`,
+                ...(fbChannels.length ? [`Channel: ${fbChannels.slice(0, 3).join(', ')}`] : []),
+                ...(fbTitles.length ? [`Video titles:\n${fbTitles.slice(0, count).map((title, i) => `${i + 1}. ${title}`).join('\n')}`] : []),
+              ].join('\n')
+              return {
+                ...partial(answer, steps),
+                fallbackRoad: fallback.road,
+                observation: {
+                  title: found.title || `${plan.term} - YouTube`, url: plan.url,
+                  text: answer, headings: fbChannels,
+                  links: fallback.results.map((item) => ({ title: item.title, url: item.url })),
+                },
+                elapsedMs: Date.now() - started,
+              }
+            }
+          }
+          return { ...partial(`The exact YouTube page ${plan.url} opened (title: ${found.title || 'unknown'}), but no channel or video titles were visible on it, so none are claimed.`, steps), observation: found, elapsedMs: Date.now() - started }
+        }
+        const answer = [
+          isResults
+            ? `YouTube results for ${plan.term || 'the exact URL'} (${found.url || plan.url}):`
+            : `Page: ${found.title || plan.url} (${found.url || plan.url})`,
+          ...(channelNames.length ? [`Channel: ${channelNames.slice(0, 3).join(', ')}`] : []),
+          ...(found.header?.subscribers ? [`Subscriber count: ${found.header.subscribers}.`] : []),
+          ...(titles.length ? [`Video titles:\n${titles.map((v, i) => `${i + 1}. ${v.title}`).join('\n')}`] : []),
+        ].join('\n')
+        const observation = {
+          ...found,
+          structuredFields: {
+            ...(channelNames.length ? { channel: channelNames[0] } : {}),
+            ...(found.header?.subscribers ? { subscriber_count: found.header.subscribers } : {}),
+            ...(titles.length ? { video_titles: titles.map((v, i) => `${i + 1}. ${v.title}`).join('\n') } : {}),
+          },
+        }
+        if (titles.length && !verifyYouTubeEvidence(answer, found)) {
+          return { ...partial(`The exact YouTube page opened, but the visible titles could not be verified against the page cards, so none are claimed.`, steps), observation, elapsedMs: Date.now() - started }
+        }
+        return { ...done(answer, steps), observation, elapsedMs: Date.now() - started }
+      }
+
+      if (plan.topic === 'wikipedia') {
+        if (plan.section) {
+          const result = await readWithRetry('wikiSection',
+            (r) => Boolean(r.heading && r.fact), { section: plan.section })
+          if (redirectedHome(result.url)) return homePartial(result)
+          if (!result.heading || !result.fact) {
+            return { ...partial(`The exact Wikipedia page ${plan.url} opened, but the ${plan.section} section fact could not be verified on it, so nothing is quoted.`, steps), observation: result, elapsedMs: Date.now() - started }
+          }
+          const answer = `One fact from the ${result.heading} section (${result.title}; ${result.url || plan.url}): ${result.fact}`
+          return { ...done(answer, steps), observation: result, elapsedMs: Date.now() - started }
+        }
+        const isSearch = /\/w\/index\.php$/.test(requested.pathname) || requested.searchParams.has('search')
+        if (isSearch) {
+          const found = await readWithRetry('links',
+            (r) => (r.links || []).some((l) => /\/wiki\//.test(l.href)))
+          if (redirectedHome(found.url)) return homePartial(found)
+          const articles = (found.links || [])
+            .filter((l) => /^https:\/\/[^/]*wikipedia\.org\/wiki\/[^:?#]+$/.test(l.href))
+            .slice(0, count)
+          if (!articles.length) {
+            return { ...partial(`The exact Wikipedia search page ${plan.url} opened, but no article results were visible, so none are claimed.`, steps), observation: found, elapsedMs: Date.now() - started }
+          }
+          const answer = `Wikipedia results for ${plan.term || 'the exact URL'} (${found.url || plan.url}):\n${articles.map((l, i) => `${i + 1}. ${clean(l.text) || decodeURIComponent(new URL(l.href).pathname.split('/').pop()).replace(/_/g, ' ')} — ${l.href}`).join('\n')}`
+          return { ...done(answer, steps), observation: found, elapsedMs: Date.now() - started }
+        }
+        const lead = await readWithRetry('wikiLead', (r) => Boolean(r.sentence || r.lead))
+        if (redirectedHome(lead.url)) return homePartial(lead)
+        const wantsFirst = /\bfirst sentence\b|\bopening sentence\b/i.test(plan.goal)
+        const quote = wantsFirst ? lead.sentence : (lead.sentence || lead.lead)
+        // Server redirect to the canonical article (USA -> United
+        // States) is still the exact destination resolving; only a
+        // homepage bounce (handled above) or an unreadable lead fails.
+        const finalIsArticle = (() => {
+          try { return /^\/wiki\/[^:?#]+$/.test(new URL(lead.url || plan.url).pathname) } catch { return false }
+        })()
+        const titleOk = !plan.term || finalIsArticle ||
+          norm(lead.title).includes(norm(plan.term)) ||
+          norm(plan.term).includes(norm(String(lead.title || '').replace(/\s*-\s*Wikipedia\s*$/i, '')))
+        if (!quote || !titleOk) {
+          return { ...partial(`The exact Wikipedia page ${plan.url} opened (title: ${lead.title || 'unknown'}), but its article lead could not be verified for ${plan.term || 'that page'}, so nothing is quoted.`, steps), observation: lead, elapsedMs: Date.now() - started }
+        }
+        const answer = `${wantsFirst ? 'First sentence' : 'From the article'} (${lead.title}; ${lead.url || plan.url}): ${quote}`
+        const observation = { ...lead, structuredFields: { first_sentence: quote } }
+        return { ...done(answer, steps), observation, elapsedMs: Date.now() - started }
+      }
+
+      if (plan.topic === 'github') {
+        const segments = requested.pathname.split('/').filter(Boolean)
+        if (segments[0] === 'search') {
+          const found = normalizeGitHubSearchObservation(await readWithRetry('githubSearch',
+            (r) => (r.repos || []).length > 0))
+          if (redirectedHome(found.url)) return homePartial(found)
+          if (!found.repos?.length) {
+            return { ...partial(`The exact GitHub search page ${plan.url} opened, but no repository results were visible, so none are claimed.`, steps), observation: found, elapsedMs: Date.now() - started }
+          }
+          const answer = `GitHub results for ${plan.term || 'the exact URL'} (${found.url || plan.url}):\n${found.repos.slice(0, count).map((r, i) => `${i + 1}. ${r.fullName} — ${r.href}`).join('\n')}`
+          return { ...done(answer, steps), observation: found, elapsedMs: Date.now() - started }
+        }
+        if (segments.length === 2) {
+          const repo = { href: `https://github.com/${segments[0]}/${segments[1]}`, fullName: `${segments[0]}/${segments[1]}` }
+          let result = await readWithRetry('githubRepo',
+            (r) => Boolean(r.stars || r.lastCommit?.message || r.language))
+          if (redirectedHome(result.url)) return homePartial(result)
+          if (!result.fullName) result = { ...result, fullName: repo.fullName }
+          if (!result.url) result = { ...result, url: plan.url }
+          const rendered = renderGitHubRepoReport(plan.goal, repo, result)
+          const observation = {
+            ...result,
+            structuredFields: {
+              full_name: result.fullName, description: result.description,
+              stars: result.stars,
+              last_commit: result.lastCommit?.message
+                ? `${result.lastCommit.message}${result.lastCommit.date ? ` (${String(result.lastCommit.date).slice(0, 10)})` : ''}` : '',
+              url: result.url,
+            },
+          }
+          if (rendered.missing.length) {
+            return { ...partial(`Opened the exact repository ${rendered.fullName}, but ${rendered.missing.join(', ')} could not be verified on the page.\n${rendered.lines.join('\n')}`, steps), observation, elapsedMs: Date.now() - started }
+          }
+          return { ...done(rendered.lines.join('\n'), steps), observation, elapsedMs: Date.now() - started }
+        }
+      }
+
+      if (plan.topic === 'mdn') {
+        const result = await readWithRetry('docsSyntax', (r) => Boolean(r.syntax), { term: plan.term })
+        if (redirectedHome(result.url)) return homePartial(result)
+        if (result.syntax) {
+          const rendered = renderDocsReport(plan.goal, plan.term, plan.url, result)
+          const answer = rendered.lines.join('\n')
+          if (rendered.missing.length) {
+            return { ...partial(answer, steps), observation: result, elapsedMs: Date.now() - started }
+          }
+          return { ...done(answer, steps), observation: result, elapsedMs: Date.now() - started }
+        }
+      }
+
+      if (['jumia', 'konga', 'amazon', 'ebay', 'aliexpress', 'temu', 'shein'].includes(plan.topic)) {
+        const result = await readWithRetry('price',
+          (r) => Boolean(r.structured?.price || (r.cards || []).some((c) => c.price) || r.prices?.length))
+        if (redirectedHome(result.url)) return homePartial(result)
+        const card = result.structured?.price
+          ? result.structured
+          : (result.cards || []).find((c) => c.price) || null
+        const price = card?.price || result.prices?.[0] || ''
+        if (price) {
+          const lines = [
+            `Page: ${result.title || card?.title || plan.url} (${result.url || plan.url})`,
+            ...(card?.title ? [`Listing title: ${card.title}`] : []),
+            `Price: ${price}`,
+            ...(card?.seller ? [`Seller: ${card.seller}`] : []),
+            ...(card?.availability ? [`Availability: ${card.availability}`] : []),
+            'Nothing was bought or added to a cart.',
+          ]
+          const observation = {
+            ...result,
+            structuredFields: {
+              listing_title: card?.title || '', price,
+              seller: card?.seller || '', availability: card?.availability || '',
+              url: result.url || plan.url,
+            },
+          }
+          return { ...done(lines.join('\n'), steps), observation, elapsedMs: Date.now() - started }
+        }
+        if (result.wall) {
+          return { ...partial(`${plan.topic} showed a bot check/CAPTCHA on the exact page ${plan.url}; please take over in the live view to clear it — no price is guessed.`, steps), observation: result, takeover: true, reason: 'bot_check', elapsedMs: Date.now() - started }
+        }
+      }
+
+      // Generic exact page: title, headline, summary and visible
+      // text from that page only.
+      const page = await readWithRetry('reportPage',
+        (r) => Boolean(clean(r.title) && (clean(r.text).length > 80 || clean(r.summary) || clean(r.h1))))
+      if (redirectedHome(page.url)) return homePartial(page)
+      const text = clean(page.text)
+      if (!clean(page.title) || (!text && !clean(page.summary) && !clean(page.h1))) {
+        return { ...partial(`The exact page ${plan.url} opened, but no readable title or page text was visible on it, so nothing from it is claimed.`, steps), observation: page, elapsedMs: Date.now() - started }
+      }
+      const headlines = [...new Set((page.headlineLinks || []).map((l) => clean(l.text)).filter(Boolean))].slice(0, count)
+      const wantsHeadlines = /\bheadlines?\b/i.test(plan.goal)
+      const lines = [
+        `Page: ${clean(page.title)} (${page.url || plan.url})`,
+        ...(clean(page.h1) && norm(page.h1) !== norm(page.title) ? [`Headline: ${clean(page.h1)}`] : []),
+        ...(clean(page.standfirst) ? [`Standfirst: ${clean(page.standfirst)}`] : []),
+        ...(clean(page.summary) && norm(page.summary) !== norm(page.standfirst)
+          ? [`Summary: ${clean(page.summary).slice(0, 600)}`] : []),
+        ...(clean(page.byline) ? [`Byline: ${clean(page.byline)}`] : []),
+        ...(clean(page.dateText) ? [`Date shown: ${clean(page.dateText)}`] : []),
+        ...(clean(page.sectionName) ? [`Article section: ${clean(page.sectionName)}`] : []),
+        ...(wantsHeadlines && headlines.length
+          ? [`Headlines:\n${headlines.map((h, i) => `${i + 1}. ${h}`).join('\n')}`] : []),
+        ...(text ? [`Visible text: ${text.slice(0, 1100)}`] : []),
+      ]
+      const observation = {
+        ...page,
+        structuredFields: {
+          headline: clean(page.h1) || clean(page.title),
+          summary: clean(page.summary),
+          byline: clean(page.byline),
+          date: clean(page.dateText),
+          article_section: clean(page.sectionName),
+          url: page.url || plan.url,
+        },
+      }
+      return { ...done(lines.join('\n'), steps), observation, elapsedMs: Date.now() - started }
+    }
+    if (plan.topic === 'official-ui') {
+      const fact = plan.currentUiFact
+      const searchQuery = fact.domain ? `site:${fact.domain} ${fact.query}` : `${fact.query} official help center`
+      const engines = [
+        { label: 'Bing', url: `https://www.bing.com/search?q=${encodeURIComponent(searchQuery)}` },
+        { label: 'DuckDuckGo', url: `https://html.duckduckgo.com/html/?q=${encodeURIComponent(searchQuery)}` },
+      ]
+      const candidates = []
+      const candidateUrls = new Set()
+      const triedUrls = new Set()
+      const roads = []
+      let lastObservation = null
+      for (const engine of engines) {
+        try {
+          await go(engine.url, `Searching official ${fact.app} help`)
+          let found = normalizeWebSearchObservation(await extract(session.page, 'webSearch').catch(() => ({})))
+          for (let attempt = 0; attempt < 3 && !found.results.length && !found.wall; attempt += 1) {
+            await abortableDelay(1000, signal, control)
+            found = normalizeWebSearchObservation(await extract(session.page, 'webSearch').catch(() => found))
+          }
+          const selected = selectOfficialUiResults(found.results, fact)
+          roads.push(`${engine.label}: ${selected.length} official result${selected.length === 1 ? '' : 's'}`)
+          for (const candidate of selected) {
+            if (candidateUrls.has(candidate.href)) continue
+            candidateUrls.add(candidate.href)
+            candidates.push(candidate)
+          }
+          candidates.sort((a, b) => (b.score || 0) - (a.score || 0))
+        } catch (error) {
+          if (isCancellationError(error, signal) || control?.stopped) throw error
+          roads.push(`${engine.label}: ${error.message}`)
+        }
+        // Relevant official steps are not enough when the user asked
+        // for a duration/limit: keep trying official candidates and
+        // the second engine until the extracted lines actually
+        // answer the requested detail, or honestly say unverified.
+        for (const candidate of candidates.filter((item) => !triedUrls.has(item.href)).slice(0, 3)) {
+          triedUrls.add(candidate.href)
+          const page = await go(candidate.href, `Opening official ${fact.app} help: ${candidate.title || fact.app}`)
+          const observation = { title: page.title || candidate.title, url: page.url || candidate.href, text: page.text || '' }
+          lastObservation = observation
+          let host = ''
+          try { host = new URL(observation.url).hostname } catch {}
+          if (fact.domain && !hostMatchesDomain(host, fact.domain)) continue
+          const lines = relevantOfficialUiLines(observation.text, fact)
+          if (!officialUiLinesAnswerQuestion(lines, fact)) continue
+          const answer = [
+            `Verified from official ${fact.app} help:`,
+            ...lines.map((line) => `- ${line}`),
+            ...(fact.platforms?.length
+              ? [`Platform note: checked for ${fact.platforms.join(' and ')} on official ${fact.app} help; only platform differences shown in the lines above are claimed.`]
+              : []),
+            `Source: ${observation.url}`,
+          ].join('\n')
+          return { ...done(answer, steps), observation, elapsedMs: Date.now() - started }
+        }
+      }
+      if (!candidates.length) {
+        return partial(`I could not verify that current ${fact.app} UI fact from official help (${roads.join('; ')}), so I will not list guessed options.`, steps)
+      }
+      return {
+        ...partial(`I opened official ${fact.app} help, but it did not show the exact current options/durations/limits asked for, so I could not verify them and will not list guessed options.${lastObservation?.url ? ` Source checked: ${lastObservation.url}` : ''}`, steps),
+        ...(lastObservation ? { observation: lastObservation } : {}),
+        elapsedMs: Date.now() - started,
+      }
+    }
     if (plan.topic === 'web') {
       const requested = plan.requestedCount || null
       const target = requested || plan.maxResults || 8
@@ -2485,7 +3498,7 @@ async function runDeterministicStepInner({ step, session, onProgress = async () 
         if (merged.length >= target) break
         let found
         try {
-          await go(road.url, `Searching ${road.label} for ${road.term}`)
+          await go(road.url, `Searching ${road.label} for ${road.term}`, { skipPageExtract: true, navigateOptions: { contentWaitMs: 3000 } })
           found = normalizeWebSearchObservation(await extract(session.page, 'webSearch').catch(() => ({})))
           for (let attempt = 0; attempt < 3 && !found.results.length && !found.wall; attempt += 1) {
             await abortableDelay(1000, signal, control)
@@ -2541,44 +3554,127 @@ async function runDeterministicStepInner({ step, session, onProgress = async () 
       return { ...done(answer, steps), observation, elapsedMs: Date.now() - started }
     }
     if (plan.topic === 'youtube') {
-      await go(deterministicSearchUrl(plan), `Searching YouTube for ${plan.term}`)
+      await go(deterministicSearchUrl(plan), `Searching YouTube for ${plan.term}`, { skipPageExtract: true, navigateOptions: { contentWaitMs: 4000 } })
       let found = normalizeYouTubeObservation(await extract(session.page, 'youtube').catch(() => ({})))
-      for (let attempt=0; attempt<4 && !found.videos.length && !found.channels.length; attempt+=1) {
-        await abortableDelay(1200, signal, control)
-        found = normalizeYouTubeObservation(await extract(session.page, 'youtube').catch(() => found))
+      // First-attempt reliability: channel cards lazy-render after
+      // video shelves. Merge every read and scroll for more cards
+      // until the EXACT channel appears — one early read that only
+      // rendered a qualified sibling (MrBeast Gaming) must never
+      // settle the entity.
+      for (let attempt=0; attempt<5 && !found.channels.some((c) => isExactYouTubeChannel(c, plan.term)); attempt+=1) {
+        if (found.channels.length && attempt >= 1 && found.videos.length) {
+          // Exact card may be below the fold; scroll once, then stop
+          // burning time and use direct-handle recovery below.
+          await extract(session.page, 'scroll').catch(() => {})
+        }
+        await abortableDelay(700, signal, control)
+        const again = normalizeYouTubeObservation(await extract(session.page, 'youtube').catch(() => found))
+        const seen = new Set(found.channels.map((c) => norm(c.href)))
+        found = { ...again,
+          channels: [...found.channels, ...again.channels.filter((c) => !seen.has(norm(c.href)))],
+          videos: again.videos.length >= found.videos.length ? again.videos : found.videos }
+        if (found.channels.some((c) => isExactYouTubeChannel(c, plan.term))) break
+        if (attempt >= 1) break
       }
-      const channel=selectYouTubeChannel(found.channels, plan.term)
+      let channel=selectYouTubeChannel(found.channels, plan.term)
       const fieldKeys = new Set((plan.fields || []).map((f) => f.key))
       const wantsChannel = plan.actions?.includes('open_channel') || fieldKeys.has('subscriber_count') ||
         /\b(?:open (?:the )?channel|subscriber|most viewed|popular|latest videos?)\b/i.test(plan.goal)
+      const conditionalExactChannel = /if no exact channel is shown, report the verified search-result video titles/i.test(plan.goal)
+      const searchResultsFallback = () => {
+        const titles = found.videos.slice(0, plan.count || 8).map((v) => v.title)
+        if (!titles.length) return null
+        const answer = `YouTube results for ${plan.term} (no exact channel was shown, so no channel was substituted):\n${titles.map((t, i) => `${i + 1}. ${t}`).join('\n')}`
+        if (!verifyYouTubeEvidence(answer, found)) return null
+        return { ...done(answer, steps), observation: found, elapsedMs: Date.now() - started }
+      }
       if (!wantsChannel) {
         const titles=found.videos.slice(0, plan.count || 8).map(v=>v.title)
-        if (!titles.length) return partial(`YouTube search for ${plan.term} did not show structured video-card titles, so none are claimed.`, steps)
+        if (!titles.length) return partial(`YouTube search for ${plan.term} did not show video titles, so none are claimed.`, steps)
         const answer=`YouTube results for ${plan.term} (search only; no video or channel opened):\n${titles.map((t,i)=>`${i+1}. ${t}`).join('\n')}`
         if (!verifyYouTubeEvidence(answer, found)) return partial(`YouTube result titles could not be verified against the visible video cards, so none are claimed.`, steps)
         return { ...done(answer, steps), elapsedMs: Date.now()-started }
       }
-      if (!channel) return partial(`YouTube search for ${plan.term} showed no matching structured channel card to open; no subscriber or most-viewed claim is made.`, steps)
-      await go(channel.href, `Opening the ${channel.name || plan.term} channel`)
-      let channelObs = normalizeYouTubeObservation(await extract(session.page, 'youtube').catch(() => ({})))
+      // Exact-entity recovery: a qualified sibling is not a
+      // substitute. Try the compact handle directly and accept it
+      // only when the opened header name/handle exactly matches.
+      let directChannelObs = null
+      if (!isExactYouTubeChannel(channel, plan.term)) {
+        const handle = clean(plan.term).replace(/[^A-Za-z0-9._-]/g, '')
+        const qualifiedSibling = channel && norm(channel.name).startsWith(norm(plan.term))
+        if (handle && handle.length >= 3) {
+          const directHref = `https://www.youtube.com/@${handle}`
+          await go(directHref, `Opening the exact ${plan.term} channel`, { skipPageExtract: true, navigateOptions: { contentWaitMs: 4000 } }).catch(() => {})
+          const directObs = normalizeYouTubeObservation(await extract(session.page, 'youtube').catch(() => ({})))
+          directChannelObs = directObs
+          // Never synthesize the handle we guessed: exactness must be
+          // observed in the opened header name/handle itself, or a
+          // nonexistent @handle page would verify against itself.
+          const direct = { name: directObs.header?.name || '', handle: directObs.header?.handle || '',
+            subscribers: directObs.header?.subscribers || '', href: directHref }
+          if (isExactYouTubeChannel({ ...direct, href: '' }, plan.term)) channel = direct
+          else if (conditionalExactChannel) {
+            const fallback = searchResultsFallback()
+            if (fallback) return fallback
+            return partial(`YouTube search for ${plan.term} did not verify an exact channel or search-result titles, so none are claimed.`, steps)
+          } else if (qualifiedSibling || /exact matching channel/i.test(plan.goal)) {
+            return partial(`YouTube search for ${plan.term} did not verify the exact matching channel${channel?.name ? ` (only the qualified sibling "${channel.name}" was shown, so it was not substituted)` : ''}; no subscriber or video claim is made.`, steps)
+          }
+        } else if (conditionalExactChannel) {
+          const fallback = searchResultsFallback()
+          if (fallback) return fallback
+          return partial(`YouTube search for ${plan.term} did not verify an exact channel or search-result titles, so none are claimed.`, steps)
+        } else if (qualifiedSibling) {
+          return partial(`YouTube search for ${plan.term} only verified the qualified sibling "${channel.name}", so it was not substituted for the exact channel; no subscriber or video claim is made.`, steps)
+        }
+      }
+      if (!channel) {
+        if (conditionalExactChannel) {
+          const fallback = searchResultsFallback()
+          if (fallback) return fallback
+        }
+        return partial(`YouTube search for ${plan.term} showed no matching channel to open; no subscriber or most-viewed claim is made.`, steps)
+      }
+      // Direct-handle recovery already opened this exact channel:
+      // reopening the same URL was pure latency (live guest proof).
+      let channelObs
+      if (directChannelObs && norm(channel.href) === norm(`https://www.youtube.com/@${clean(plan.term).replace(/[^A-Za-z0-9._-]/g, '')}`)) {
+        channelObs = directChannelObs
+      } else {
+        await go(channel.href, `Opening the ${channel.name || plan.term} channel`, { skipPageExtract: true, navigateOptions: { contentWaitMs: 4000 } })
+        channelObs = normalizeYouTubeObservation(await extract(session.page, 'youtube').catch(() => ({})))
+      }
       for (let attempt=0; attempt<4 && !channelObs.header?.subscribers && !channelObs.videos.length; attempt+=1) {
-        await abortableDelay(1200, signal, control)
+        await abortableDelay(700, signal, control)
         channelObs = normalizeYouTubeObservation(await extract(session.page, 'youtube').catch(() => channelObs))
       }
       // Header-bound only. Search-card count is fallback only for the
       // exact selected channel href; whole-page/other-channel text never.
       let subs = channelObs.header?.subscribers || channel.subscribers || ''
-      const chanName = channelObs.header?.name || channel.name || plan.term
+      let chanName = channelObs.header?.name || channel.name || plan.term
       // Screenshot/DOM binding: retained evidence must show THIS
       // channel header with THIS count. Scroll it into view, verify
       // in the DOM, capture that exact frame.
       const evidenceScreenshots = []
-      const headerBinding = await extract(session.page, 'bindYouTubeHeader').catch(() => null)
-      if (headerBinding?.subscribers && subs &&
-          norm(headerBinding.subscribers) !== norm(subs)) {
-        // Header moved/changed under us: trust only the bound header.
+      // Header renders after the video shelves on slow pages; one
+      // early bind read demoted a correct count to a screenshot
+      // caveat. Retry binding (and the header read) until bound.
+      let headerBinding = await extract(session.page, 'bindYouTubeHeader').catch(() => null)
+      for (let attempt = 0; attempt < 4 && !(headerBinding?.bound && headerBinding?.subscribers); attempt += 1) {
+        await abortableDelay(650, signal, control)
+        const againObs = normalizeYouTubeObservation(await extract(session.page, 'youtube').catch(() => channelObs))
+        if (againObs.header?.subscribers) {
+          channelObs = againObs
+          subs = againObs.header.subscribers
+          chanName = againObs.header.name || chanName
+        }
+        headerBinding = await extract(session.page, 'bindYouTubeHeader').catch(() => headerBinding)
+      }
+      if (headerBinding?.bound && headerBinding?.subscribers) {
+        // Trust only the bound (visible) header count/name.
         subs = headerBinding.subscribers
-        channelObs = { ...channelObs, header: { ...(channelObs.header || {}), subscribers: subs, name: headerBinding.name || chanName } }
+        chanName = headerBinding.name || chanName
+        channelObs = { ...channelObs, header: { ...(channelObs.header || {}), subscribers: subs, name: chanName } }
       }
       if (session.screenshot) {
         const shot = await session.screenshot().catch(() => null)
@@ -2588,51 +3684,189 @@ async function runDeterministicStepInner({ step, session, onProgress = async () 
           screenshot: `data:image/jpeg;base64,${shot.toString('base64')}`,
         })
       }
-      const screenshotBound = Boolean(headerBinding?.bound && subs &&
+      let screenshotBound = Boolean(headerBinding?.bound && subs &&
         norm(headerBinding.subscribers) === norm(subs))
-      if (!/\b(?:most viewed|popular)\b/i.test(plan.goal)) {
+      const wantsPopular = /\b(?:most viewed|most popular|popular)\b/i.test(plan.goal)
+      // Latest means the Videos tab in Latest order — never the
+      // channel-home shelves (featured/popular mixes) and never a
+      // Popular-sorted grid left over from an earlier sort.
+      const wantsLatest = /\blatest\b[^.;]{0,40}\b(?:videos?|titles?|uploads?)\b|\b(?:videos?|titles?|uploads?)\b[^.;]{0,40}\blatest\b|\bnewest\s+(?:videos?|uploads?)\b|\bvideos?\s+tab\b/i.test(plan.goal)
+      if (!wantsPopular && !wantsLatest) {
         const titles=channelObs.videos.slice(0,5).map(v=>v.title)
-        if (!subs && !titles.length) return partial(`Channel ${chanName} opened live, but its header subscriber count and structured video titles were not visible, so none are claimed.`, steps)
-        const answer=[`Channel: ${chanName} (${channel.href}).`, subs?`Subscriber count: ${subs}.`:'Subscriber count was not visible in the channel header, so it is not claimed.', titles.length?`Visible videos:\n${titles.map((t,i)=>`${i+1}. ${t}`).join('\n')}`:'No structured video titles were visible on the channel page.'].join('\n')
-        if (!verifyYouTubeEvidence(answer, channelObs, channel)) return partial(`Channel ${chanName} opened live, but the report did not match its header/video-card evidence, so inconsistent claims are withheld.`, steps)
+        if (!subs && !titles.length) return partial(`Channel ${chanName} opened live, but its header subscriber count and video titles were not visible, so none are claimed.`, steps)
+        const answer=[`Channel: ${chanName} (${channel.href}).`, subs?`Subscriber count: ${subs}.`:'Subscriber count was not visible in the channel header, so it is not claimed.', titles.length?`Visible videos:\n${titles.map((t,i)=>`${i+1}. ${t}`).join('\n')}`:'No video titles were visible on the channel page.'].join('\n')
+        if (!verifyYouTubeEvidence(answer, channelObs, channel)) return partial(`Channel ${chanName} opened live, but the report did not match the page, so inconsistent claims are withheld.`, steps)
         const observation = { ...channelObs, structuredFields: { subscriber_count: subs, channel: chanName }, screenshotBinding: { bound: screenshotBound, headerVisible: headerBinding?.headerVisible === true } }
-        if (subs && !screenshotBound) return { ...partial(`${answer}\nScreenshot binding: the retained frame could not be bound to the channel header subscriber count, so this is partial.`, steps), observation, evidenceScreenshots, elapsedMs: Date.now()-started }
+        if (subs && !screenshotBound) return { ...partial(`${answer}\nScreenshot check: the final screenshot could not be checked against the channel header subscriber count, so this is partial.`, steps), observation, evidenceScreenshots, elapsedMs: Date.now()-started }
         return { ...done(answer, steps), observation, evidenceScreenshots, elapsedMs: Date.now()-started }
       }
       const base = new URL(channel.href).pathname.replace(/\/$/, '')
-      const popularUrl = `https://www.youtube.com${base}/videos?view=0&sort=p&flow=grid`
-      await go(popularUrl, 'Opening Videos sorted by Popular')
-      await extract(session.page, 'clickPopular').catch(() => {})
-      await abortableDelay(2000, signal, control)
-      let popular = await extract(session.page, 'youtubePopular')
-      let popularObs = normalizeYouTubeObservation(await extract(session.page, 'youtube').catch(() => ({})))
-      for (let attempt = 0; attempt < 3 && !popularObs.videos.length; attempt += 1) {
-        await abortableDelay(1500, signal, control)
-        popular = await extract(session.page, 'youtubePopular').catch(()=>popular)
-        popularObs = normalizeYouTubeObservation(await extract(session.page, 'youtube').catch(() => popularObs))
+      const lines = [`Channel: ${chanName} (${channel.href}).`,
+        subs ? `Subscriber count: ${subs}.` : 'Subscriber count was not visible in the channel header, so it is not claimed.']
+      let evidenceObs = { ...channelObs }
+      let latestOk = !wantsLatest
+      let popularOk = !wantsPopular
+      let latestTitles = []
+      let mostViewed = null
+      let latestVideoBinding = null
+      let popularVideoBinding = null
+      if (wantsLatest) {
+        const videosUrl = `https://www.youtube.com${base}/videos`
+        const wantedCount = plan.count || requestedCountBefore(plan.goal, '(?:video\\s+)?(?:titles?|videos?)') || 5
+        await go(videosUrl, `Opening the ${chanName} Videos tab (Latest)`, { skipPageExtract: true, navigateOptions: { contentWaitMs: 4000 } })
+        // If a Popular/Oldest sort is active, select Latest and let
+        // the grid reorder before reading anything.
+        let sort = await extract(session.page, 'youtubeSort').catch(() => ({}))
+        if (sort.selectedSort && sort.selectedSort !== 'latest') {
+          await extract(session.page, 'clickLatest').catch(() => {})
+          await abortableDelay(1500, signal, control)
+          sort = await extract(session.page, 'youtubeSort').catch(() => sort)
+        }
+        const readLatest = async () => {
+          const obs = normalizeYouTubeObservation(await extract(session.page, 'youtube').catch(() => ({})))
+          // Videos tab uploads only: Shorts shelves never enter a
+          // latest-videos list.
+          return { ...obs, videos: obs.videos.filter((v) => /\/watch\?/.test(v.href)) }
+        }
+        let latestObs = await readLatest()
+        // Ordering must be stable across two reads: a grid still
+        // re-sorting/lazy-loading can hand back Popular order first.
+        for (let attempt = 0; attempt < 4; attempt += 1) {
+          const enough = latestObs.videos.length >= Math.min(wantedCount, 1)
+          await abortableDelay(650, signal, control)
+          const again = await readLatest()
+          const sameOrder = JSON.stringify(again.videos.slice(0, wantedCount).map((v) => v.title)) ===
+            JSON.stringify(latestObs.videos.slice(0, wantedCount).map((v) => v.title))
+          latestObs = again.videos.length >= latestObs.videos.length ? again : latestObs
+          sort = await extract(session.page, 'youtubeSort').catch(() => sort)
+          if (enough && sameOrder && latestObs.videos.length) break
+        }
+        const onVideosTab = (() => {
+          try { return new URL(sort.url || latestObs.url || videosUrl).pathname.replace(/\/$/, '') === `${base}/videos` } catch { return false }
+        })()
+        const latestSortVerified = onVideosTab &&
+          sort.selectedSort !== 'popular' && sort.selectedSort !== 'oldest' &&
+          (sort.latestSelected === true || sort.selectedSort === 'latest' ||
+            // No sort chips rendered at all: plain /videos with no
+            // sort parameter is YouTube's Latest order by default.
+            (!sort.hasLatestChip && !sort.hasPopularChip &&
+              !/[?&]sort=/.test(sort.url || latestObs.url || '')))
+        latestTitles = latestSortVerified ? latestObs.videos.slice(0, wantedCount) : []
+        latestOk = Boolean(latestSortVerified && latestTitles.length >= Math.min(wantedCount, latestObs.videos.length) && latestTitles.length)
+        if (latestTitles.length) {
+          lines.push(`Latest videos (Videos tab, Latest order):\n${latestTitles.map((v, i) => `${i + 1}. ${v.title}`).join('\n')}`)
+          latestVideoBinding = await extract(session.page, 'bindYouTubeVideo', { title: latestTitles[0].title }).catch(() => null)
+          for (let attempt = 0; attempt < 3 && latestVideoBinding?.videoVisible !== true; attempt += 1) {
+            await abortableDelay(900, signal, control)
+            latestVideoBinding = await extract(session.page, 'bindYouTubeVideo', { title: latestTitles[0].title }).catch(() => latestVideoBinding)
+          }
+          if (latestVideoBinding?.videoVisible !== true) latestOk = false
+          if (session.screenshot) {
+            const shot = await session.screenshot().catch(() => null)
+            if (shot) evidenceScreenshots.push({
+              label: `Latest videos (Videos tab): ${latestTitles[0].title}`,
+              url: videosUrl,
+              screenshot: `data:image/jpeg;base64,${shot.toString('base64')}`,
+            })
+          }
+        } else {
+          lines.push('Latest videos: the Videos tab Latest order could not be verified, so no latest titles are claimed.')
+        }
+        evidenceObs = { ...latestObs, header: channelObs.header }
       }
-      const first=popularObs.videos[0]
-      const sortVerified = popular.selected || /[?&]sort=p(?:&|$)/.test(popular.url || popularObs.url || '')
-      const evidenceObs={...popularObs, header:channelObs.header}
-      const answer=[`Channel: ${chanName} (${channel.href}).`,
-        subs ? `Subscriber count: ${subs}.` : 'Subscriber count was not visible in the channel header, so it is not claimed.',
-        sortVerified && first ? `Most viewed video (Popular sort verified, first video card shown): ${first.title}${first.views ? ` (${first.views})` : ''}.` : 'Popular sorting or the first structured video card could not be verified, so no most-viewed claim is made.'].join('\n')
-      if (session.screenshot && first) {
-        const shot = await session.screenshot().catch(() => null)
-        if (shot) evidenceScreenshots.push({
-          label: `Most viewed (Popular sort): ${first.title}`,
-          url: popularUrl,
-          screenshot: `data:image/jpeg;base64,${shot.toString('base64')}`,
-        })
+      if (wantsPopular) {
+        const popularUrl = `https://www.youtube.com${base}/videos?view=0&sort=p&flow=grid`
+        await go(popularUrl, 'Opening Videos sorted by Popular')
+        await extract(session.page, 'clickPopular').catch(() => {})
+        await abortableDelay(2000, signal, control)
+        let popular = await extract(session.page, 'youtubePopular')
+        let popularObs = normalizeYouTubeObservation(await extract(session.page, 'youtube').catch(() => ({})))
+        for (let attempt = 0; attempt < 3 && !popularObs.videos.length; attempt += 1) {
+          await abortableDelay(1500, signal, control)
+          popular = await extract(session.page, 'youtubePopular').catch(()=>popular)
+          popularObs = normalizeYouTubeObservation(await extract(session.page, 'youtube').catch(() => popularObs))
+        }
+        const first=popularObs.videos[0]
+        const sortVerified = popular.selected || /[?&]sort=p(?:&|$)/.test(popular.url || popularObs.url || '')
+        mostViewed = sortVerified && first ? first : null
+        popularOk = Boolean(mostViewed)
+        lines.push(mostViewed
+          ? `Most viewed video (Videos tab, Popular order): ${first.title}${first.views ? ` (${first.views})` : ''}.`
+          : 'Popular order or the first video could not be verified, so no most-viewed claim is made.')
+        if (mostViewed) {
+          popularVideoBinding = await extract(session.page, 'bindYouTubeVideo', { title: first.title }).catch(() => null)
+          if (popularVideoBinding?.videoVisible !== true) popularOk = false
+        }
+        if (session.screenshot && first) {
+          const shot = await session.screenshot().catch(() => null)
+          if (shot) evidenceScreenshots.push({
+            label: `Most viewed (Popular order): ${first.title}`,
+            url: popularUrl,
+            screenshot: `data:image/jpeg;base64,${shot.toString('base64')}`,
+          })
+        }
+        // Keep latest titles verifiable alongside the popular read.
+        evidenceObs = { ...popularObs, header: channelObs.header,
+          videos: [...latestTitles, ...popularObs.videos.filter((v) => !latestTitles.some((l) => norm(l.title) === norm(v.title)))] }
       }
-      // Final retained frame returns to the bound channel header so
-      // the subscriber claim and screenshot agree; the Popular frame
-      // is kept as labelled evidence above.
-      await go(channel.href, `Returning to the ${chanName} channel header for evidence`).catch(() => {})
-      await extract(session.page, 'bindYouTubeHeader').catch(() => null)
-      const observation = { ...evidenceObs, structuredFields: { subscriber_count: subs, channel: chanName, most_viewed: first?.title || '' }, screenshotBinding: { bound: screenshotBound, headerVisible: headerBinding?.headerVisible === true } }
-      if (!subs || !sortVerified || !first || !screenshotBound || !verifyYouTubeEvidence(answer, evidenceObs, channel)) {
-        return { ...partial(screenshotBound ? answer : `${answer}\nScreenshot binding: the retained frame could not be bound to the channel header subscriber count, so this is partial.`, steps), observation, evidenceScreenshots, elapsedMs: Date.now() - started }
+      const answer = lines.join('\n')
+      // Final screenshot must show the claimed title itself, not
+      // only the channel header: stay/return to the Videos tab and
+      // bind the first latest (or most-viewed) title in-frame.
+      // Header identity/subs were bound on the channel page and are
+      // re-checked in the Videos-tab header root before scrolling
+      // to the title.
+      const finalTitle = latestTitles[0]?.title || mostViewed?.title || ''
+      if (finalTitle) {
+        const finalUrl = latestTitles.length
+          ? `https://www.youtube.com${base}/videos`
+          : `https://www.youtube.com${base}/videos?view=0&sort=p&flow=grid`
+        // Already on the Videos tab after the latest read: reloading
+        // the same URL was pure latency. Only navigate when the
+        // current frame is genuinely elsewhere (Popular road).
+        const currentPath = (() => {
+          try { return new URL(session.page.url()).pathname.replace(/\/$/, '') } catch { return '' }
+        })()
+        if (currentPath !== `${base}/videos`) {
+          await go(finalUrl, `Returning to the ${chanName} Videos tab for the final frame`, { skipPageExtract: true }).catch(() => {})
+        }
+        let finalHeader = await extract(session.page, 'bindYouTubeHeader').catch(() => null)
+        const headerProof = screenshotBound || Boolean(finalHeader?.bound && finalHeader?.subscribers &&
+          norm(finalHeader.subscribers) === norm(subs) &&
+          (!finalHeader.name || norm(finalHeader.name) === norm(chanName)))
+        let finalVideo = await extract(session.page, 'bindYouTubeVideo', { title: finalTitle }).catch(() => null)
+        for (let attempt = 0; attempt < 3 && finalVideo?.videoVisible !== true; attempt += 1) {
+          await abortableDelay(900, signal, control)
+          finalVideo = await extract(session.page, 'bindYouTubeVideo', { title: finalTitle }).catch(() => finalVideo)
+        }
+        if (latestTitles.length) latestVideoBinding = finalVideo
+        else popularVideoBinding = finalVideo
+        screenshotBound = Boolean(headerProof && finalVideo?.videoVisible === true)
+        if (latestTitles.length && finalVideo?.videoVisible !== true) latestOk = false
+        if (!latestTitles.length && mostViewed && finalVideo?.videoVisible !== true) popularOk = false
+        evidenceObs = { ...evidenceObs, url: finalUrl, title: `${chanName} - YouTube` }
+      } else {
+        await go(channel.href, `Returning to the ${chanName} channel header`).catch(() => {})
+        let finalBinding = await extract(session.page, 'bindYouTubeHeader').catch(() => null)
+        for (let attempt = 0; attempt < 3 && !(finalBinding?.bound && finalBinding?.subscribers); attempt += 1) {
+          await abortableDelay(1000, signal, control)
+          finalBinding = await extract(session.page, 'bindYouTubeHeader').catch(() => finalBinding)
+        }
+        if (finalBinding?.bound && finalBinding?.subscribers &&
+            norm(finalBinding.subscribers) === norm(subs)) {
+          screenshotBound = true
+          headerBinding = finalBinding
+        }
+      }
+      const observation = { ...evidenceObs, structuredFields: {
+          subscriber_count: subs, channel: chanName,
+          ...(mostViewed ? { most_viewed: mostViewed.title } : {}),
+          ...(latestTitles.length ? { latest_videos: latestTitles.map((v, i) => `${i + 1}. ${v.title}`).join('\n'), video_titles: latestTitles.map((v, i) => `${i + 1}. ${v.title}`).join('\n') } : {}),
+        }, screenshotBinding: { bound: screenshotBound, headerVisible: headerBinding?.headerVisible === true,
+          videoVisible: (latestVideoBinding || popularVideoBinding)?.videoVisible === true,
+          matchedTitle: latestTitles[0]?.title || mostViewed?.title || '' } }
+      if (!subs || !latestOk || !popularOk || !screenshotBound || !verifyYouTubeEvidence(answer, evidenceObs, channel)) {
+        return { ...partial(screenshotBound ? answer : `${answer}\nScreenshot check: the final screenshot could not be checked against the claimed channel/title, so this is partial.`, steps), observation, evidenceScreenshots, elapsedMs: Date.now() - started }
       }
       return { ...done(answer, steps), observation, evidenceScreenshots, elapsedMs: Date.now() - started }
     }
@@ -2713,9 +3947,29 @@ async function runDeterministicStepInner({ step, session, onProgress = async () 
         const doc=[...docs].sort((a,b)=>scoreDoc(b)-scoreDoc(a))[0]
         return doc && scoreDoc(doc)>=40 ? doc : null
       }
+      // Canonical MDN page first for known JS globals/dotted APIs:
+      // opening + verifying the exact H1/syntax there is faster and
+      // more complete than MDN search + engine fallbacks. If the
+      // canonical page does not verify, search roads run as before.
+      const canonical=mdnCanonicalUrl(plan.term)
+      let target=null
+      let result=null
+      const exactDocPage=(r,url)=>norm(r?.h1||'')===norm(plan.term) ||
+        (norm(`${r?.h1||''} ${r?.title||''}`).includes(norm(plan.term)) && !/^[A-Z][A-Za-z0-9_$]*$/.test(plan.term)) ||
+        norm(decodeURIComponent(r?.url||url||'')).endsWith(norm(plan.term))
+      if(canonical){
+        await go(canonical, `Opening the MDN page for ${plan.term}`, { skipPageExtract: true, navigateOptions: { contentWaitMs: 3000 } }).catch(()=>{})
+        const quick=await waitExtract(session,'docsSyntax',(r)=>Boolean(r.syntax),3,{term:plan.term}).catch(()=>({}))
+        const quickSyntax=cleanDocsSyntax(quick.syntax, plan.term)
+        if(quickSyntax && exactDocPage(quick,canonical)){
+          target=canonical; result={...quick, syntax:quickSyntax}; roads.push('MDN canonical page verified')
+        } else roads.push('MDN canonical page did not verify')
+      }
+      let doc=null
+      if(!target){
       await go(deterministicSearchUrl(plan), `Searching MDN for ${plan.term}`)
       let found=await waitExtract(session,'links',hasDoc)
-      let doc=pickDoc(found)
+      doc=pickDoc(found)
       roads.push(doc ? 'MDN search' : 'MDN search showed no exact doc')
       if(!doc){
         // Alternate engines locate the exact MDN doc; the doc itself
@@ -2734,11 +3988,12 @@ async function runDeterministicStepInner({ step, session, onProgress = async () 
           roads.push(doc ? `${label} located the MDN doc` : `${label} showed no exact MDN doc`)
         }
       }
-      const target=(doc && doc.href) || mdnCanonicalUrl(plan.term)
+      target=(doc && doc.href) || canonical
       if(!target) return partial(`MDN documentation for ${plan.term} could not be located (${roads.join('; ')}), so no syntax is claimed and no link list is substituted.`,steps)
-      await go(target, `Opening the MDN page for ${plan.term}`)
-      let result=await waitExtract(session,'docsSyntax',(r)=>Boolean(r.syntax),4,{term:plan.term})
+      await go(target, `Opening the MDN page for ${plan.term}`, { skipPageExtract: true, navigateOptions: { contentWaitMs: 3000 } })
+      result=await waitExtract(session,'docsSyntax',(r)=>Boolean(r.syntax),4,{term:plan.term})
       result={...result, syntax:cleanDocsSyntax(result.syntax, plan.term)}
+      }
       if(result.text){
         // DOM may surface only the first signature form; merge every
         // signature form visible in the visited page text (thisArg).
@@ -2750,45 +4005,75 @@ async function runDeterministicStepInner({ step, session, onProgress = async () 
         const parsed=parseDocsSyntaxFromText(result.text, plan.term)
         result={...result, syntax:parsed.syntax, returnValue:result.returnValue||parsed.returnValue}
       }
-      {
+      if(!result.explanation || !result.parameters?.length || !result.returnValue || !result.example || !/thisArg|iterable/.test(result.syntax||'')) {
         // MDN index.json carries every signature form; merge it so
         // thisArg forms are never dropped by a thin DOM/text read.
+        // Skipped when the DOM already proved every field (speed).
         try{
-          await go(`${target.replace(/\/$/,'')}/index.json`,`Reading the MDN document data for ${plan.term}`)
-          const raw=await extract(session.page,'page').catch(()=>({}))
+          const raw=await go(`${target.replace(/\/$/,'')}/index.json`,`Reading the MDN document data for ${plan.term}`, { navigateOptions: { contentWaitMs: 3000 } })
           const parsed=parseDocsSyntaxFromText(raw.text||'', plan.term)
           const merged=[...new Set(`${result.syntax||''} ${parsed.syntax}`.split(/(?<=\))\s+(?=[A-Za-z_$][\w$]*\()/).map(x=>x.trim()).filter(Boolean))]
-          result={...result, syntax:merged.join(' '), returnValue:result.returnValue||parsed.returnValue}
-          if(result.syntax) await go(target,`Returning to the MDN page for ${plan.term}`)
+          const syntaxNames=[...new Set((merged.join(' ').match(/\(([^)]*)\)/g)||[]).flatMap((g)=>g.slice(1,-1).split(',').map((x)=>x.trim().replace(/\s*=.*$/,'')).filter((x)=>/^[A-Za-z_$][\w$]*$/.test(x))))]
+          const indexParams=parseDocsParametersFromText(raw.text||'', [...syntaxNames,'iterable','callbackFn','thisArg','element','index','array'])
+          const indexExample=parseDocsExampleFromText(raw.text||'')
+          result={...result, syntax:merged.join(' '), returnValue:result.returnValue||parsed.returnValue,
+            explanation:result.explanation||parseDocsExplanationFromText(raw.text||'', plan.term),
+            parameters:(result.parameters?.length?result.parameters:indexParams),
+            example:result.example||indexExample.example||'',
+            exampleOutput:result.exampleOutput||indexExample.exampleOutput||''}
+          if(result.syntax) await go(target,`Returning to the MDN page for ${plan.term}`, { skipPageExtract: true, navigateOptions: { contentWaitMs: 3000 } })
         }catch{}
       }
-      if(!result.example){
+      if(!result.example || !result.parameters?.length || !result.explanation){
         // MDN lazy-renders below-fold sections: Examples/code blocks
         // do not exist in the DOM until Biz scrolls through the page.
-        for(let i=0;i<8 && !result.example;i+=1){
+        for(let i=0;i<8 && (!result.example || !result.parameters?.length || !result.explanation);i+=1){
           await extract(session.page,'scroll',{direction:'down'}).catch(()=>{})
           await abortableDelay(700, signal, control)
           const again=await extract(session.page,'docsSyntax',{term:plan.term}).catch(()=>({}))
-          if(again.example || (again.text||'').length>(result.text||'').length){
+          if(again.example || again.explanation || again.parameters?.length || (again.text||'').length>(result.text||'').length){
             result={...result, example:again.example||result.example,
               exampleOutput:again.exampleOutput||result.exampleOutput,
+              explanation:result.explanation||again.explanation||'',
               parameters:(again.parameters?.length?again.parameters:result.parameters),
               text:(again.text||'').length>(result.text||'').length?again.text:result.text}
           }
         }
         await extract(session.page,'scroll',{direction:'up'}).catch(()=>{})
       }
-      const exactPage=norm(result.h1||'')===norm(plan.term) || norm(`${result.h1||''} ${result.title||''}`).includes(norm(plan.term)) && !/^[A-Z][A-Za-z0-9_$]*$/.test(plan.term) || norm(decodeURIComponent(result.url||target)).endsWith(norm(plan.term))
+      result={...result, syntax:cleanDocsSyntax(result.syntax, plan.term)}
+      // Global-object pages (Map, Array, Promise) carry explanation/
+      // examples but no Syntax/Parameters: those live on the
+      // constructor subpage (Map/Map). Follow it for completeness.
+      if((!result.syntax || !result.parameters?.length) && /^[A-Z][A-Za-z0-9_$]*$/.test(plan.term)){
+        const ctorUrl=`${target.replace(/\/$/,'')}/${encodeURIComponent(plan.term)}`
+        try{
+          await go(ctorUrl, `Opening the MDN ${plan.term} constructor page`, { skipPageExtract: true, navigateOptions: { contentWaitMs: 3000 } })
+          const ctor=await waitExtract(session,'docsSyntax',(r)=>Boolean(r.syntax),3,{term:plan.term}).catch(()=>({}))
+          const ctorSyntax=cleanDocsSyntax(ctor.syntax, plan.term)
+          if(ctorSyntax || ctor.parameters?.length){
+            result={...result, syntax:result.syntax||ctorSyntax,
+              parameters:(result.parameters?.length?result.parameters:(ctor.parameters||[])),
+              returnValue:result.returnValue||ctor.returnValue||'',
+              constructorUrl:ctorUrl}
+            roads.push('MDN constructor page for syntax/parameters')
+          }
+          await go(target, `Returning to the MDN page for ${plan.term}`, { skipPageExtract: true, navigateOptions: { contentWaitMs: 3000 } }).catch(()=>{})
+        }catch{}
+      }
+      const exactPage=exactDocPage(result,target)
       if(!result.syntax || !exactPage) {
         return partial(`Opened ${target} (title: ${result.title||'unknown'}), but the exact Syntax section for ${plan.term} could not be verified on the page (${roads.join('; ')}), so no syntax is claimed and no link list is substituted.`,steps)
       }
       // Merge parameter/example evidence from DOM + visited text.
-      const paramNames=[...new Set(plan.goal.match(/\b(?:callbackFn|thisArg|[A-Za-z_$][\w$]*Arg)\b/g)||[])]
-      const textParams=parseDocsParametersFromText(result.text||'', [...paramNames,'element','index','array'])
+      const syntaxNames=[...new Set((String(result.syntax||'').match(/\(([^)]*)\)/g)||[]).flatMap((g)=>g.slice(1,-1).split(',').map((x)=>x.trim().replace(/\s*=.*$/,'')).filter((x)=>/^[A-Za-z_$][\w$]*$/.test(x))))]
+      const paramNames=[...new Set([...(plan.goal.match(/\b(?:callbackFn|thisArg|[A-Za-z_$][\w$]*Arg)\b/g)||[]), ...syntaxNames])]
+      const textParams=parseDocsParametersFromText(result.text||'', [...paramNames,'iterable','element','index','array'])
       const mergedParams=[...(result.parameters||[])]
       for(const tp of textParams) if(!mergedParams.some((x)=>norm(x.name)===norm(tp.name))) mergedParams.push(tp)
       const textExample=(!result.example || !result.exampleOutput) ? parseDocsExampleFromText(result.text||'') : {}
       result={...result, parameters:mergedParams,
+        explanation:result.explanation||parseDocsExplanationFromText(result.text||'', plan.term),
         example:result.example||textExample.example||'',
         exampleOutput:result.exampleOutput||textExample.exampleOutput||''}
       const rendered=renderDocsReport(plan.goal, plan.term, target, result)

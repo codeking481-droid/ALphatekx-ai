@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { browsePublicPage, normalizeBizBrowserUrl } from '../computer/biz-browser.js'
+import { extractExactUrls } from '../computer/site-resolution.js'
 import {
   MOTION_GRAPHIC_CSP,
   MAX_MOTION_HTML_BYTES,
@@ -13,7 +14,7 @@ import { isMotionGraphicsRequest } from '../intelligence/motion-graphics-intent.
 import { invokeWithProviderFallback } from '../intelligence/error-recovery.js'
 import { selectProvider } from '../intelligence/provider-selector.js'
 import { providerRegistry } from '../providers/registry.js'
-import { BIZ_IDENTITY_REPLY, isBizIdentityQuestion } from '../intelligence/identity.js'
+import { BIZ_BRAND_REPLY, BIZ_IDENTITY_REPLY, BIZ_IDENTITY_SYSTEM_PROMPT, isBizBrandQuestion, isBizIdentityQuestion } from '../intelligence/identity.js'
 import { BIZ_CORE_SYSTEM_PROMPT, generateBizCoreResponse } from '../intelligence/biz-core.js'
 import { generateLinkedInDrafts } from '../intelligence/linkedin-draft-generation.js'
 import {
@@ -106,6 +107,9 @@ export function createGuestService({
     if (isBizIdentityQuestion(cleanMessage)) {
       return { reply: BIZ_IDENTITY_REPLY, results: {} }
     }
+    if (isBizBrandQuestion(cleanMessage)) {
+      return { reply: BIZ_BRAND_REPLY, results: {} }
+    }
     const privateToolCategory = guestPrivateToolCategory(cleanMessage)
     if (privateToolCategory) {
       return {
@@ -121,7 +125,7 @@ export function createGuestService({
       const completion = await answerDirectConversation({
         classification: conversation,
         messages: [
-          { role: 'system', content: `You are Biz, a helpful AI assistant.\n${conversationSystemPrompt({ classification: conversation })}\nGuest runtime limitations: no account data or tools; answer directly.` },
+          { role: 'system', content: `${BIZ_IDENTITY_SYSTEM_PROMPT}\n${conversationSystemPrompt({ classification: conversation })}\nGuest mode: no account data; answer directly. Public browsing is available when the user asks to open, search, or verify something live.` },
           { role: 'user', content: cleanMessage },
         ],
         generate: (messages) => generateBizCoreResponse({
@@ -139,7 +143,8 @@ export function createGuestService({
     const wantsLinkedIn = /\blinkedin\b/i.test(cleanMessage) &&
       /\b(?:draft|write|create|post|schedule|publish)\b/i.test(cleanMessage)
     const guestBrowserIntent = parseNaturalBrowserRequest(cleanMessage)
-    const wantsBrowser = Boolean(guestBrowserIntent) || looksLikeBrowserTask(cleanMessage, guestBrowserIntent) ||
+    const wantsBrowser = Boolean(guestBrowserIntent) || conversation.route === 'browse' ||
+      looksLikeBrowserTask(cleanMessage, guestBrowserIntent) ||
       /\b(?:browse|open|visit|go to)\b/i.test(cleanMessage)
     const requestedUrl = wantsBrowser ? extractGuestUrl(cleanMessage) : null
     // Multi-intent: "plan am for me and draft 3 LinkedIn posts about it"
@@ -229,7 +234,7 @@ export function createGuestService({
     let semanticGuestIntent = null
     // Deterministic guest road is the protected checkpoint: semantic
     // decomposition only rescues missing/garbage-entity parses.
-    if (looksLikeBrowserTask(cleanMessage, guestBrowserIntent) && !wantsMotion && !wantsLinkedIn &&
+    if ((looksLikeBrowserTask(cleanMessage, guestBrowserIntent) || conversation.route === 'browse') && !wantsMotion && !wantsLinkedIn &&
         (!guestBrowserIntent || browserIntentEntityProblem(guestBrowserIntent))) {
       semanticGuestIntent = await decomposeBrowserRequest({
         message: cleanMessage,
@@ -248,7 +253,12 @@ export function createGuestService({
         status: 'failed',
         error: 'I could not tell exactly what to search for from that wording, so I did not search the instruction words or guess. Tell me the exact channel, topic, repository or product name.',
       }
-    } else if (wantsBrowser && effectiveGuestIntent?.action === 'task') {
+    } else if (wantsBrowser && effectiveGuestIntent?.action === 'task' &&
+        // Composite motion/LinkedIn + one exact page keeps the plain
+        // exact-page browse road (summary included); a pure browser
+        // task runs the shared deterministic engine.
+        !(requestedUrl && (wantsMotion || wantsLinkedIn) &&
+          effectiveGuestIntent.exactUrl && effectiveGuestIntent.steps?.length === 1)) {
       progress('biz_browser', 'Biz is browsing live for you…')
       try {
         // Guest runs the shared engine that signed-in Biz now inherits
@@ -482,6 +492,10 @@ function guestPrivateToolCategory(message) {
 }
 
 function extractGuestUrl(message) {
+  // Exact user-supplied address first, full path/query preserved,
+  // wherever it sits in the instruction ("quote … from https://…").
+  const exact = extractExactUrls(message)[0]
+  if (exact) return exact.url
   const match = /\b(?:open|browse|visit|go to)\s+(https:\/\/[^\s<>"']+|www\.[a-z0-9.-]+\.[a-z]{2,}(?:\/[^\s<>"']*)?|[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+(?:\/[^\s<>"']*)?)/i.exec(message)
   if (!match) return null
   return normalizeBizBrowserUrl(match[1])

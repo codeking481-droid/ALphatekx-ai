@@ -10,9 +10,10 @@
 // Nigerian phrasing ("abeg", "make you", "I wan see… for youtube") is
 // first-class. Local/laptop actions are the only exclusion.
 
-import { splitInstructionClause } from '../computer/query-clause.js'
-import { KNOWN_SITES, resolveKnownSiteUrl } from '../computer/site-resolution.js'
-import { requestedFieldPhrase } from '../computer/browser-report.js'
+import { splitInstructionClause, hasExactDescriptor } from '../computer/query-clause.js'
+import { KNOWN_SITES, canonicalSiteTopic, extractExactUrls, resolveKnownSiteUrl } from '../computer/site-resolution.js'
+import { requestedFieldPhrase, requestedReportFields } from '../computer/browser-report.js'
+import { currentUiFactBrowserIntent } from './current-ui-facts.js'
 
 export { KNOWN_SITES }
 
@@ -32,7 +33,7 @@ function stripFillers(message) {
     // me titles." must parse exactly like the bare search sentence.
     // Signed-in sentence-form prompts leaked to the planner (whole
     // instruction searched) while the bare guest form parsed clean.
-    .replace(/^(?:(?:bro|biz|please|abeg)[,.]?\s+)?(?:(?:use|using)\s+(?:your|biz(?:'s)?|the)\s+browser(?:\s+only)?|(?:use|using)\s+biz\s+computer(?:\s+only)?|browser\s+only|in\s+(?:your|biz(?:'s)?|the)\s+browser|in\s+biz\s+computer|with\s+(?:your|biz(?:'s)?|the)\s+browser|with\s+biz\s+computer)\b\s*(?:to\s+)?[.,:]?\s*/i, '')
+    .replace(/^(?:(?:bro|biz|please|abeg)[,.]?\s+)?(?:(?:use|using|open|launch|start)\s+(?:your|biz(?:'s)?|the)\s+browser(?:\s+only)?|(?:use|using|open|launch|start)\s+biz\s+computer(?:\s+only)?|browser\s+only|in\s+(?:your|biz(?:'s)?|the)\s+browser|in\s+biz\s+computer|with\s+(?:your|biz(?:'s)?|the)\s+browser|with\s+biz\s+computer)\b\s*(?:(?:and|then)\s+)?(?:to\s+)?[.,:]?\s*/i, '')
     .replace(/^(?:show\s+me\s+(?:each\s+page\s+)?in\s+(?:your|the)\s+browser\b\s*[.,:]?\s*)/i, '')
     .replace(/^(?:bro[,.]?\s+|abeg[,.]?\s+|please[,.]?\s+|pls[,.]?\s+|kindly\s+|hey\s+biz[,.]?\s+|biz[,.]?\s+)+/i, '')
     .replace(/\s+(?:abeg|please|pls|bro)\s*[.!?]*$/i, '')
@@ -63,7 +64,19 @@ export function splitQueryClause(value) {
 export function stripInstructionClauses(value) {
   return splitQueryClause(value).query
 }
-function webSearchGoal(query, original = '') {
+// "search for the exact word alphatekx" searches quoted "alphatekx";
+// the descriptor is an exactness instruction, never query text.
+function normalizeWebSearchQuery(value) {
+  const raw = String(value || '')
+  const term = stripInstructionClauses(raw)
+    .replace(/\s+(?:titles?\s+only|results?\s+only)$/i, '').trim()
+  if (term && hasExactDescriptor(raw) && !/^["“].*["”]$/.test(term)) {
+    return `"${term.replace(/^["“]|["”]$/g, '')}"`
+  }
+  return term
+}
+function webSearchGoal(rawQuery, original = '') {
+  const query = normalizeWebSearchQuery(rawQuery)
   const output = String(original || '')
   const wantsUrls = /\b(?:urls?|links?)\b/i.test(output)
   const exact = /\bexact\s+titles?\b/i.test(output)
@@ -87,6 +100,152 @@ function siteIntent(siteName, goal) {
   return goalText
     ? { action: 'task', topic: siteName.toLowerCase(), url, goal: goalText }
     : { action: 'open', topic: siteName.toLowerCase(), url }
+}
+
+/**
+ * Exact-URL browser request — host-owned, deterministic, before any
+ * site-name/search/semantic road.
+ *
+ * Guest-proof regression: "open https://en.wikipedia.org/wiki/
+ * Quantum_computing …" returned null here, semantic decomposition
+ * proposed only site "wikipedia", and the known-site homepage
+ * replaced the article (same for a YouTube results URL with
+ * ?search_query=mr+beast). A user-supplied address is never a hint
+ * to search the site: the full path/query/hash is the destination,
+ * the entity carried by the URL (article title, search term,
+ * owner/repo) is grounded by construction, and the requested fields
+ * ride in the step goal/fields ledger.
+ */
+export function parseExactUrlBrowserRequest(message) {
+  if (typeof message !== 'string') return null
+  const raw = message.trim()
+  if (!raw || LOCAL_ONLY.test(raw) || NOT_BROWSER.test(raw)) return null
+  const exactUrls = extractExactUrls(raw)
+  if (!exactUrls.length) return null
+  let withoutUrls = raw
+  for (const exact of exactUrls) {
+    withoutUrls = withoutUrls.split(exact.raw).join(' ')
+    withoutUrls = withoutUrls.split(exact.url).join(' ')
+  }
+  withoutUrls = withoutUrls.replace(/\s+/g, ' ').trim()
+  const browseVerb = /\b(?:open|browse|visit|go\s+to|check|read|look\s+(?:at|up)|show\s+me|enter|load|quote|report|tell\s+me|what|which|how|compare|price|summary|summari[sz]e)\b/i
+    .test(withoutUrls)
+  const bareUrlOnly = !withoutUrls.replace(/^(?:open|browse|visit|go\s+to|check|read|please|abeg|bro)[\s,.!]*$/i, '').trim()
+  if (!browseVerb && !bareUrlOnly) return null
+  // Drafting/coding/posting ABOUT a link is not browsing it, unless
+  // the user also explicitly asks to open/read the page (composite
+  // deliverables are separated by the guest/orchestrator lanes).
+  if (/\b(?:draft|write|create|compose|schedule|publish|post|code|build|implement|generate)\b/i.test(withoutUrls) &&
+      !/\b(?:open|browse|visit|go\s+to|check|read|look\s+at)\b/i.test(withoutUrls)) return null
+  // A second, different site leg ("…then search YouTube for X") is a
+  // multi-step task: let combined/multi/semantic decomposition split
+  // it, with the exact URL host-assigned to its matching step there.
+  const exactTopics = new Set(exactUrls.map((exact) => canonicalSiteTopic(exact.topic)))
+  const legPattern = new RegExp(
+    `\\b(?:start(?:ing)?\\s+(?:on|at|with)|open|go\\s+to|visit|browse|then\\s+(?:open|go\\s+to|visit|check|search)|search(?:\\s+for)?\\s+.+?\\s+(?:on|in|for))\\s+(?:the\\s+)?(${SITE_PATTERN})\\b`,
+    'gi',
+  )
+  for (const leg of withoutUrls.matchAll(legPattern)) {
+    if (!exactTopics.has(canonicalSiteTopic(leg[1]))) return null
+  }
+  if (/\bthen\s+(?:search|find|look\s+up)\b/i.test(withoutUrls) &&
+      !/\bthen\s+(?:search|find|look\s+up)\s+(?:for\s+)?(?:the\s+)?(?:channel|result|video|article|section|page)\b/i.test(withoutUrls)) {
+    return null
+  }
+  const instruction = cleanGoal(stripFillers(withoutUrls)
+    .replace(/^(?:open|browse|visit|go\s+to|check|read|look\s+at|enter|load)\b[\s,.]*/i, '')
+    .replace(/^and\s+/i, '')
+    .trim())
+  // Fields come from the instruction words, never from URL text
+  // itself ("example.com" is not an Example field request).
+  const fields = requestedReportFields(withoutUrls)
+  const fieldPhrase = requestedFieldPhrase(withoutUrls)
+  const steps = exactUrls.slice(0, 6).map((exact) => {
+    const goalParts = [
+      exact.url.length <= 420
+        ? `open the exact URL ${exact.url} and stay on that page (full path and query preserved; do not replace it with the site homepage)`
+        : 'open the exact URL supplied for this step and stay on that page (full path and query preserved; do not replace it with the site homepage)',
+      instruction || 'report the page title and what is visible on the page',
+      ...(fieldPhrase && !instruction.toLowerCase().includes(fieldPhrase.split(', ')[0])
+        ? [`report ${fieldPhrase}`] : []),
+      'visible evidence only; say explicitly if a requested field is not shown',
+    ]
+    return {
+      topic: exact.topic,
+      url: exact.url,
+      exactUrl: true,
+      kind: 'open',
+      ...(exact.query ? { query: exact.query, entity: exact.query } : {}),
+      ...(fields.length ? { fields } : {}),
+      goal: goalParts.join('; ').slice(0, 900),
+    }
+  })
+  const first = steps[0]
+  return {
+    action: 'task',
+    topic: first.topic,
+    url: first.url,
+    exactUrl: true,
+    goal: `open the exact URL ${first.url.length <= 320 ? first.url : 'supplied'} and report ${fieldPhrase || 'what is visible on that page'} from that page`.slice(0, 500),
+    steps,
+  }
+}
+
+/**
+ * Host-assign user-supplied exact URLs onto an intent another road
+ * produced (combined/multi-site/price/navigation): a matching step
+ * navigates to the exact address instead of the known-site homepage
+ * its site name resolved to. Unmatched exact URLs are left for the
+ * semantic lane, never guessed onto a different site's step.
+ */
+export function applyExactUrlsToIntent(intent, message) {
+  if (!intent || typeof message !== 'string') return intent
+  const exactUrls = extractExactUrls(message)
+  if (!exactUrls.length) return intent
+  const matches = (step, exact) => {
+    if (!step) return false
+    if (canonicalSiteTopic(step.topic || '') === canonicalSiteTopic(exact.topic)) return true
+    try {
+      return Boolean(step.url) &&
+        new URL(step.url).hostname.toLowerCase() === exact.hostname
+    } catch { return false }
+  }
+  const assign = (step, exact) => ({
+    ...step,
+    topic: step.topic || exact.topic,
+    url: exact.url,
+    exactUrl: true,
+    kind: step.kind || 'open',
+    ...(exact.query && !step.query ? { query: exact.query, entity: exact.query } : {}),
+    goal: String(step.goal || '').includes(exact.url)
+      ? step.goal
+      : `open the exact URL ${exact.url.length <= 420 ? exact.url : 'supplied for this step'} and stay on that page (full path and query preserved; do not replace it with the site homepage); ${step.goal || 'report what is visible on the page'}`.slice(0, 900),
+  })
+  if (Array.isArray(intent.steps) && intent.steps.length) {
+    let changed = false
+    const usedExact = new Set(intent.steps.map((step) => step.url).filter(Boolean))
+    const steps = intent.steps.map((step) => {
+      const exact = exactUrls.find((candidate) =>
+        matches(step, candidate) && (candidate.url === step.url || !usedExact.has(candidate.url)))
+      if (!exact || step.url === exact.url) return step
+      usedExact.add(exact.url)
+      changed = true
+      return assign(step, exact)
+    })
+    if (!changed) return intent
+    return {
+      ...intent,
+      steps,
+      ...(steps[0]?.exactUrl ? { url: steps[0].url, exactUrl: true } : {}),
+    }
+  }
+  const exact = exactUrls.find((candidate) => matches(intent, candidate))
+  if (!exact) return intent
+  const step = assign(
+    { topic: intent.topic, goal: intent.goal || 'report what is visible on the page' },
+    exact,
+  )
+  return { ...intent, url: exact.url, exactUrl: true, steps: [step] }
 }
 
 const LOCAL_ONLY = /\b(?:my\s+(?:laptop|computer|pc|desktop|phone|files?|documents?|downloads?|vs\s*code)|on\s+my\s+(?:laptop|computer|pc|desktop)|local\s+(?:file|folder|app))\b/i
@@ -150,7 +309,7 @@ export function parseBrowserOnlyMultiStep(message) {
       ? searchGoal(site, searchLeg[1])
       : segment
     const goal = [
-      normalized.slice(0, 300),
+      normalized.slice(0, 700),
       ...(/(?:most\s+viewed|most\s+popular|top\s+video)/i.test(segment)
         ? ['FIRST read and remember the subscriber count on the channel home page, THEN open the channel Videos tab sorted by Popular: click Videos, then click the Popular sort chip and verify it is selected (or navigate to the channel videos URL with ?view=0&sort=p&flow=grid). Read the first video title and its view count as the most viewed; only if Popular sorting truly cannot be verified, say so plainly and name the featured video instead.']
         : []),
@@ -232,7 +391,15 @@ function searchGoal(site, query, extra='') {
   if (site==='youtube') {
     const positiveTail = tail.replace(/\b(?:do\s+not|don't|never|no)\s+(?:open|play|watch)[^,;]*/gi,' ')
     const searchOnly = /\b(?:search(?:\s+results)?\s+only|results?\s+only|do\s+not\s+(?:open|play)|don't\s+(?:open|play)|titles?\s+(?:visible|on\s+the\s+results))\b/i.test(tail)
-    const wantsOpen = !searchOnly && /\b(?:open\s+(?:the\s+)?(?:channel|result|video)|channel|subs?|subscribers?|most viewed|popular|latest(?:\s+(?:videos?|titles?))?|video titles?|titles?|play|watch)\b/i.test(`${q} ${positiveTail}`)
+    // Explicit-browser YouTube search ("Open your browser enter
+    // YouTube search Mr beast") is a watch-me-browse instruction:
+    // open the exact channel when one is shown and present subs +
+    // latest; a generic topic with no exact channel falls back to
+    // verified search-result titles instead of substituting a
+    // sibling or dead-ending. Search-only wording still wins.
+    const exactChannelIfShown = !searchOnly && /\bexact\s+channel\s+if\s+shown\b/i.test(extra)
+    const wantsOpen = !searchOnly && (exactChannelIfShown ||
+      /\b(?:open\s+(?:the\s+)?(?:channel|result|video)|channel|subs?|subscribers?|most viewed|popular|latest(?:\s+(?:videos?|titles?))?|video titles?|titles?|play|watch)\b/i.test(`${q} ${positiveTail}`))
     if (wantsOpen) {
       // Field words are the requested output, never part of the
       // channel entity: "MrBeast subs titles" / "MrBeast channel
@@ -240,12 +407,22 @@ function searchGoal(site, query, extra='') {
       q = q
         .replace(/\s+(?:channel\s+)?(?:subs?|subscribers?|subscriber\s+count|sub\s+count)(?:\s+(?:and\s+)?(?:latest\s+)?(?:video\s+)?(?:titles?|videos?))?$/i, '')
         .replace(/\s+(?:latest\s+)?(?:video\s+)?(?:titles?|videos?)$/i, '')
+        .replace(/\s+(?:latest|newest|most\s+recent)$/i, '')
         .replace(/\s+channel$/i, '')
         .trim()
     }
+    const wantsLatest = exactChannelIfShown || /\blatest\b|\bnewest\b|\bvideos?\s+tab\b/i.test(`${query} ${extra} ${tail}`)
+    const cleanTail = tail.replace(/\bexact\s+channel\s+if\s+shown\b[,\s]*/gi, '').trim()
     return wantsOpen
-      ? `search for ${q}, open the exact matching channel/result (channel name or handle exactly matching the entity; a qualified sibling channel is not a substitute), and report subscriber count and first five visible video titles from the opened page${tail?`; ${tail}`:''}`
+      ? `search for ${q}, open the exact matching channel/result (channel name or handle exactly matching the entity; a qualified sibling channel is not a substitute)${exactChannelIfShown ? ' if an exact channel is shown; if no exact channel is shown, report the verified search-result video titles instead and do not substitute a sibling' : ''}, and report subscriber count and ${wantsLatest ? 'the first five latest video titles from the channel Videos tab in Latest order' : 'first five visible video titles from the opened page'}${cleanTail?`; ${cleanTail}`:''}`
       : `search for ${q} and report the channel and video titles visible on the results page; do not open or play any video or channel — search results only`
+  }
+  // News shorthand: "guardian top story/headline/news" is homepage
+  // navigation to the top story, never a site search for the words
+  // "top story" (which can wander to a same-name different paper).
+  if (/^(?:top\s+)?(?:story|headline|headlines|news|latest)$/i.test(q) ||
+      /^(?:top|main|lead(?:ing)?|latest)\s+(?:story|headline|article|news)$/i.test(q)) {
+    return `open the top story on this site's homepage (dismiss any banner first), and report its headline, standfirst/summary if shown, section, and the story URL as a link${tail?`; ${tail}`:''}`
   }
   return `search for ${q}, open the most relevant result, and report what you find${tail?`; ${tail}`:''}`
 }
@@ -287,7 +464,10 @@ export function parseSiteNavigationRequest(message) {
     // Known site named anywhere in a multi-action navigation ask,
     // including site-first shorthand with no opening verb.
     || new RegExp(`\\b(?:the\\s+)?(${SITE_PATTERN})\\b`, 'i').exec(text)
-  const urlMatch = /\bhttps?:\/\/[^\s,;]+/i.exec(text)?.[0]?.replace(/[.!?]+$/, '')
+  // A user-supplied exact URL outranks the known-site homepage the
+  // site name alone would resolve to (path/query preserved).
+  const exact = extractExactUrls(text)[0] || null
+  const urlMatch = exact?.url || null
   const domainMatch = !siteMatch && !urlMatch
     ? /\b(?:open|go\s+to|visit|browse|enter|load)\s+(?:the\s+)?([a-z0-9-]+(?:\.[a-z0-9-]+)+(?:\/[^\s,;]*)?)/i.exec(text)?.[1]
     : null
@@ -303,22 +483,27 @@ export function parseSiteNavigationRequest(message) {
   const nameTopic = nameMatch && !/\b(?:browser|page|website|site|link|file|app|video|channel)\b/i.test(nameMatch[1])
     ? cleanQuery(nameMatch[1]).toLowerCase()
     : null
-  const topic = siteMatch?.[1]?.toLowerCase() || nameTopic ||
-    (urlMatch || domainMatch ? new URL(urlMatch || `https://${domainMatch}`).hostname.replace(/^www\./, '') : null)
-  const url = siteMatch
+  const topic = siteMatch?.[1]?.toLowerCase() || nameTopic || exact?.topic ||
+    (domainMatch ? new URL(`https://${domainMatch}`).hostname.replace(/^www\./, '') : null)
+  const url = urlMatch || (siteMatch
     ? (resolveKnownSiteUrl(topic) || KNOWN_SITES.get(topic))
-    : (urlMatch || (domainMatch ? `https://${domainMatch}` : resolveKnownSiteUrl(topic)))
+    : (domainMatch ? `https://${domainMatch}` : resolveKnownSiteUrl(topic)))
   if (!topic) return null
   let finalTopic = topic; let finalUrl = url
-  if (/guardian/i.test(topic) && /\binternational\b/i.test(text)) {
+  if (!exact && /guardian/i.test(topic) && /\binternational\b/i.test(text)) {
     finalTopic = 'guardian international'; finalUrl = 'https://www.theguardian.com/international'
   }
   const goal = cleanGoal(/\b(?:open|go\s+to|visit|browse|check|enter|load|click|dismiss|scroll)\b/i.test(text)
     ? text
     : `Open ${finalTopic}, ${text}`)
   return {
-    action: 'task', topic: finalTopic, ...(finalUrl ? { url: finalUrl } : {}), goal,
-    steps: [{ topic: finalTopic, ...(finalUrl ? { url: finalUrl } : {}), goal }],
+    action: 'task', topic: finalTopic, ...(finalUrl ? { url: finalUrl } : {}),
+    ...(exact ? { exactUrl: true } : {}), goal,
+    steps: [{
+      topic: finalTopic, ...(finalUrl ? { url: finalUrl } : {}),
+      ...(exact ? { exactUrl: true, ...(exact.query ? { query: exact.query, entity: exact.query } : {}) } : {}),
+      goal,
+    }],
     siteNavigation: true,
   }
 }
@@ -340,9 +525,16 @@ export function parseExplicitComputerBrowserRequest(message) {
     .replace(/^(?:bro|please|abeg)[,.]?\s+/i, '')
     .replace(/^biz[,.]\s+/i, '')
     .replace(/\b(?:using|use|with|in|via|through|on)\s+(?:biz\s+computer|your\s+browser|the\s+browser|biz\s+browser)(?:\s+only)?\b\s*[:.,-]?\s*(?:to\s+)?/gi, '')
+    // Imperative preamble: "Open your browser enter YouTube search
+    // Mr beast" — the browser words are routing, never the entity.
+    .replace(/^(?:open|launch|start)\s+(?:your|the|biz(?:'s)?)\s+browser\b\s*(?:(?:and|then)\s+)?[:.,-]?\s*/i, '')
     .replace(/^(?:biz\s+computer|your\s+browser|the\s+browser|biz\s+browser|browser\s+only)\b\s*[:.,-]?\s*(?:to\s+)?/i, '')
     .replace(/\s+/g, ' ').trim()
   if (!/\b(?:go\s+to|open|search|browse|visit|check|find|look\s+(?:up|for|at)|enter|load|show\s+me)\b/i.test(text)) return null
+  // Exact URL supplied: never let the site-name branch below replace
+  // its path/query with the known-site homepage.
+  const exactIntent = parseExactUrlBrowserRequest(text)
+  if (exactIntent) return { ...exactIntent, explicitComputer: true }
   const evidence = 'Visible evidence only; never substitute/invent another channel, title, count or fact'
   const siteMatch = new RegExp(`\\b(${SITE_PATTERN})\\b`, 'i').exec(text)
   const site = siteMatch?.[1]?.toLowerCase() || null
@@ -368,7 +560,8 @@ export function parseExplicitComputerBrowserRequest(message) {
     if (match && !/^(?:search|open|go)$/i.test(match[1].trim())) {
       const entity = cleanQuery(match[1]).replace(/\s+(?:channel|profile|page)$/i, '')
       const extra = cleanQuery(match[2])
-      if (entity && entity.toLowerCase() !== site) {
+      if (entity && entity.toLowerCase() !== site &&
+          !/\b(?:browser|computer|enter|search)\b/i.test(entity)) {
         const openExtra = /\b(?:channel|profile|account)\b/i.test(text) ? `channel ${extra}` : extra
         return { ...siteIntent(site, `${searchGoal(site, entity, openExtra)}; ${evidence}`), explicitComputer: true }
       }
@@ -381,7 +574,11 @@ export function parseExplicitComputerBrowserRequest(message) {
     match = new RegExp(`\\bsearch\\s+(?:(?:the\\s+)?${site}\\b\\s+)?(?:for\\s+)?(.+)$`, 'i').exec(text)
     if (match) {
       const query = cleanQuery(match[1])
-      if (query) return { ...siteIntent(site, `${searchGoal(site, query)}; ${evidence}`), explicitComputer: true }
+      if (query) {
+        const searchOnly = /\b(?:search(?:\s+results)?\s+only|results?\s+only|do\s+not\s+(?:open|play)|don't\s+(?:open|play)|titles?\s+(?:visible|on\s+the\s+results)|tell\s+me\s+(?:the\s+)?titles?|show\s+me\s+(?:the\s+)?titles?)\b/i.test(text)
+        const extra = site === 'youtube' && !searchOnly ? 'exact channel if shown' : ''
+        return { ...siteIntent(site, `${searchGoal(site, query, extra)}; ${evidence}`), explicitComputer: true }
+      }
     }
     // General explicit site task: preserve the whole instruction as
     // the goal on that site (deterministic step parser extracts any
@@ -407,12 +604,11 @@ export function parseExplicitComputerBrowserRequest(message) {
   }
   match = match || openMatch
   if (match) {
-    const query = stripInstructionClauses(match[1])
-      .replace(/\s+(?:titles?\s+only|results?\s+only)$/i, '').trim()
+    const query = normalizeWebSearchQuery(match[1])
     if (query && !/^(?:browser|computer|page|website|site)$/i.test(query)) return {
       action: 'task', topic: 'web', explicitComputer: true,
       url: `https://www.bing.com/search?q=${encodeURIComponent(query)}`,
-      goal: `${webSearchGoal(query, text)}. ${evidence}`,
+      goal: `${webSearchGoal(match[1], text)}. ${evidence}`,
     }
   }
   return null
@@ -421,30 +617,48 @@ export function parseExplicitComputerBrowserRequest(message) {
 
 function isDirectDocsExplain(text) {
   return /^(?:(?:explain|teach(?:\s+me)?|help\s+me\s+understand)\b[\s\S]*\b(?:mdn|javascript|js|array(?:\.prototype)?\.?map|map\s*\(\s*\))|(?:mdn|javascript|js)\b[\s\S]*\b(?:explain|teach|meaning|understand))\b/i.test(text) &&
-    !/\b(?:open|search|browse|visit|check|go\s+to|syntax|report|quote|url|link|page)\b/i.test(text)
+    !/\b(?:open|search|browse|visit|check|go\s+to|syntax|report|quote|url|link|page|verify|verified|live|current|latest|official|source)\b/i.test(text)
 }
 
 function shorthandCurrentFactIntent(text) {
+  // Channel-latest shorthand is direct YouTube channel work, never
+  // YouTube Help/current-UI verification: "MrBeast latest",
+  // "MrBeast latest videos", "what is MrBeast's newest upload".
+  // The entity is the channel; latest/videos are output fields.
+  const latestChannel = /^(?:(?:open|show(?:\s+me)?|check|find)\s+)?(?:what(?:'s|\s+is)\s+)?(?:the\s+)?(.+?)(?:'s)?\s+(?:latest|newest|most\s+recent)(?:\s+(?:videos?|uploads?|video\s+titles?|titles?))?(?:\s+on\s+youtube)?[.!?]*$/i.exec(text)
+    || /^(?:youtube\s+)?(.+?)\s+(?:latest|newest)\s+(?:videos?|uploads?|titles?)[.!?]*$/i.exec(text)
+  if (latestChannel) {
+    const entity = cleanQuery(latestChannel[1])
+      .replace(/^(?:(?:youtube|channel|for)\s+)+/i, '')
+      .replace(/(?:\s+(?:youtube|channel|subs?|subscribers?|subscriber\s+count))+$/i, '')
+    if (entity && entity.split(/\s+/).length <= 3 &&
+        !/^(?:my|me|i|you|biz|how|what|the|guardian|bbc|news)$/i.test(entity) &&
+        !/\b(?:search|open|browser|youtube|videos?|titles?|news|headline|story|options?|settings?|features?)\b/i.test(entity)) {
+      return siteIntent('youtube', `search for ${entity}, open the exact matching channel result (channel name or handle exactly matching the entity; a qualified sibling channel is not a substitute), go directly to the channel Videos tab in Latest order, and report the subscriber count exactly as shown on the opened channel page and the first five latest video titles from the channel Videos tab in Latest order, with the channel title and URL as the source; current fact only, never answer from memory`)
+    }
+  }
   const metric = text.split(/\s+/).length <= 8
     ? /^(?:how\s+many\s+(?:subs?|subscribers?)\s+(?:does\s+)?(.+?)(?:\s+have)?|(.+?)\s+(?:subs?|subscribers?|subscriber\s+count|sub\s+count)(?:\s+(?:and\s+)?(?:latest\s+)?(?:video\s+)?(?:titles?|videos?))?)(?:\s+on\s+youtube)?[.!?]*$/i.exec(text)
     : null
   if (metric) {
-    const entity = cleanQuery(metric[1] || metric[2]).replace(/\s+(?:youtube|channel)$/i, '')
+    const entity = cleanQuery(metric[1] || metric[2]).replace(/\s+(?:youtube|channel|subs?|subscribers?|subscriber\s+count)$/i, '')
     if (entity && entity.split(/\s+/).length <= 3 &&
         !/^(?:my|me|i|you|biz|how|what)$/i.test(entity) &&
         !/\b(?:search|open|go|report|channel|using|browser|youtube|videos?)\b/i.test(entity)) {
       const wantsTitles = /\b(?:titles?|videos?)\b/i.test(text)
-      return siteIntent('youtube', `search for ${entity}, open the exact matching channel result (channel name or handle exactly matching the entity; a qualified sibling channel is not a substitute), and report the subscriber count exactly as shown on the opened channel page${wantsTitles ? ' and the first five latest visible video titles from the opened channel page' : ''}, with the channel title and URL as the source; current fact only, never answer from memory`)
+      return siteIntent('youtube', `search for ${entity}, open the exact matching channel result (channel name or handle exactly matching the entity; a qualified sibling channel is not a substitute), and report the subscriber count exactly as shown on the opened channel page${wantsTitles ? ' and the first five latest video titles from the channel Videos tab in Latest order' : ''}, with the channel title and URL as the source; current fact only, never answer from memory`)
     }
   }
-  const exactSearch = /^(?:search|find|look\s+up)\s+(?:exact(?:ly)?\s+)?["']?([\w][\w.-]{1,80})["']?(?:\s+(?:only|search\s+only|results?\s+only)(?:\s+(?:and\s+)?(?:list|show|report|return)\s+(?:me\s+)?(?:the\s+)?(?:exact\s+)?(?:titles?|results?|urls?|links?))?|\s+(?:and\s+)?(?:list|show|report|return)\s+(?:me\s+)?(?:the\s+)?(?:exact\s+)?(?:titles?|results?|urls?|links?))?[.!?]*$/i.exec(text)
+  const exactSearch = /^(?:search|find|look\s+up)\s+(?:(?:the\s+)?(?:web|internet|online)\s+)?(?:for\s+)?(?:(?:the\s+)?exact(?:ly)?\s+(?:word|term|phrase|spelling|name|text)\s+|exact(?:ly)?\s+)?["']?([\w][\w.-]{1,80})["']?(?:\s*,?\s*(?:(?:and\s+)?(?:list|show|report|return|give)(?:\s+me)?\s+(?:the\s+)?(?:(?:first|top)\s+)?(?:\d{1,2}|one|two|three|four|five|six|seven|eight|nine|ten)?\s*(?:exact\s+)?(?:result\s+)?(?:titles?|results?|urls?|links?)(?:\s+and\s+(?:urls?|links?|titles?))?(?:\s+only)?|(?:first|top)\s+(?:\d{1,2}|one|two|three|four|five|six|seven|eight|nine|ten)\s+(?:result\s+)?(?:titles?|results?)(?:\s+only)?|only(?:\s*,?\s*(?:and\s+)?(?:(?:list|show|report|return|give)(?:\s+me)?\s+(?:the\s+)?(?:(?:first|top)\s+)?(?:\d{1,2}|one|two|three|four|five|six|seven|eight|nine|ten)?\s*(?:exact\s+)?(?:result\s+)?(?:titles?|results?|urls?|links?)(?:\s+and\s+(?:urls?|links?|titles?))?|(?:first|top)\s+(?:\d{1,2}|one|two|three|four|five|six|seven|eight|nine|ten)\s+(?:result\s+)?(?:titles?|results?)(?:\s+only)?))?|search\s+only|results?\s+only|titles?\s+only))?[.!?]*$/i.exec(text)
     || /^["']?([\w][\w.-]{1,80})["']?\s+search[.!?]*$/i.exec(text)
   if (exactSearch && !KNOWN_SITES.has(exactSearch[1].toLowerCase())) {
     const term = exactSearch[1]
+    const count = /\b(?:first|top)\s+(\d{1,2}|one|two|three|four|five|six|seven|eight|nine|ten)\b/i.exec(text)?.[0] || ''
+    const titlesOnly = /\btitles?\s+only\b/i.test(text) && !/\b(?:urls?|links?)\b/i.test(text)
     return {
       action: 'task', topic: 'web',
       url: `https://www.bing.com/search?q=${encodeURIComponent(`"${term}"`)}`,
-      goal: `search the web for "${term}"; list result titles with URLs displayed as text; exact term inclusion only — include only results whose title, URL or snippet contains the exact term ${term}, never near-spellings`,
+      goal: `search the web for "${term}"; list result titles${count ? ` ${count}` : ''}${titlesOnly ? '; titles only' : ' with URLs displayed as text'}; exact term inclusion only — include only results whose title, URL or snippet contains the exact term ${term}, never near-spellings`,
     }
   }
   return null
@@ -507,14 +721,101 @@ function canonicalGitHubIntent(rawText) {
   return siteIntent('github', `search for ${term}, open the ${first ? 'first structured repository result' : 'exact matching repository result'}, and report ${fields || 'repository full name, description, primary language, star count, fork count, licence, URL'} from the selected structured card and opened repository page; say if any field is not shown; never substitute an unrelated repository`)
 }
 
+
+// Combined shorthand completeness fountain: one prompt may request
+// several browser deliverables without explicit "open X then open Y"
+// legs ("Guardian top headline + link and MrBeast subs titles").
+// Single-site shorthand/navigation parsers must never swallow the
+// other requested part. Detect distinct deliverable anchors, build
+// one ordered step per part, and let the shared engine execute and
+// report every step (partial only if a part truly cannot verify).
+export function parseCombinedBrowserRequest(message) {
+  if (typeof message !== 'string') return null
+  const raw = message.trim()
+  if (!raw || LOCAL_ONLY.test(raw) || NOT_BROWSER.test(raw)) return null
+  const text = stripFillers(raw)
+  const parts = []
+  const news = /\b(guardian|bbc)\b[^.;]{0,80}?\b(top\s+(?:story|headline)|headline|headlines|latest\s+news|world\s+(?:story|headline|news)|news)\b/i.exec(text)
+    || /\b(top\s+(?:story|headline)|headline)\b[^.;]{0,40}?\b(?:on|from)\s+(?:the\s+)?(guardian|bbc)\b/i.exec(text)
+  if (news) {
+    const site = (news[1] && /guardian|bbc/i.test(news[1]) ? news[1] : news[2]).toLowerCase()
+    const international = site === 'guardian' && /\binternational\b/i.test(text)
+    const world = /\bworld\b/i.test(text)
+    parts.push({
+      index: news.index,
+      topic: international ? 'guardian international' : site,
+      url: international ? 'https://www.theguardian.com/international' : KNOWN_SITES.get(site),
+      goal: `Open ${site}${international ? ' international edition' : ''}${world ? ', go to the World section,' : ''} dismiss any banner, open the top story, and report its headline and the story URL as a link, with standfirst/summary, section, byline, date/time and usability if shown; bind the headline to the opened story page evidence`,
+    })
+  }
+  // YouTube channel deliverable: "<entity> subs/latest titles" or
+  // "YouTube search <entity> subs/latest".
+  let channel = null
+  const ytSearch = /\byoutube\b[^.;]{0,40}?\bsearch\s+(?:for\s+)?([A-Za-z0-9][\w .'-]{0,40}?)(?=\s+(?:subs?|subscribers?|latest|newest|titles?|videos?|channel)\b|[.;,]|$)/i.exec(text)
+  if (ytSearch) channel = { entity: cleanQuery(ytSearch[1]), index: ytSearch.index }
+  if (!channel) {
+    const metric = /(?:^|[.;,]\s*|\b(?:and|then|also)\s+)([A-Za-z0-9][\w.'-]*(?:\s+[A-Za-z0-9][\w.'-]*){0,2}?)\s+(?:subs?|subscribers?|subscriber\s+count|latest\s+(?:videos?|titles?|uploads?)|newest\s+(?:videos?|uploads?))\b/i.exec(text)
+    if (metric) {
+      const entity = cleanQuery(metric[1]).replace(/^(?:open|check|show me|find|the|and|then|also)\s+/i, '').replace(/^(?:and|then|also)\s+/i, '')
+      if (entity && !/^(?:guardian|bbc|youtube|top|headline|latest)$/i.test(entity)) {
+        channel = { entity, index: metric.index }
+      }
+    }
+  }
+  if (channel?.entity) {
+    parts.push({
+      index: channel.index,
+      topic: 'youtube',
+      url: KNOWN_SITES.get('youtube'),
+      goal: `search for ${channel.entity}, open the exact matching channel result (channel name or handle exactly matching the entity; a qualified sibling channel is not a substitute), and report the subscriber count exactly as shown on the opened channel page and the first five latest video titles from the channel Videos tab in Latest order, with the channel title and URL as the source; current fact only, never answer from memory`,
+    })
+  }
+  const mdn = /\bmdn\b[^.;]{0,60}?\b([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)+|Map|Array\.prototype\.map)\b/i.exec(text)
+  if (mdn && /\b(?:syntax|explain|verify|report|quote)\b/i.test(text)) {
+    parts.push({ index: mdn.index, topic: 'mdn', url: KNOWN_SITES.get('mdn'), goal: searchGoal('mdn', mdn[1], text) })
+  }
+  const exact = /\bsearch\s+(?:the\s+web\s+)?(?:for\s+)?(?:the\s+)?exact\s+(?:word\s+|term\s+)?["']?([\w][\w.-]{1,80})["']?/i.exec(text)
+  if (exact && !KNOWN_SITES.has(exact[1].toLowerCase())) {
+    parts.push({ index: exact.index, topic: 'web', url: `https://www.bing.com/search?q=${encodeURIComponent(`"${exact[1]}"`)}`, goal: `search the web for "${exact[1]}"; list result titles with URLs displayed as text; exact term inclusion only — include only results whose title, URL or snippet contains the exact term ${exact[1]}, never near-spellings` })
+  }
+  const unique = []
+  for (const part of parts.sort((a, b) => a.index - b.index)) {
+    if (!unique.some((item) => item.topic === part.topic)) unique.push(part)
+  }
+  if (unique.length < 2) return null
+  const constraints = browserConstraints(raw)
+  const steps = unique.slice(0, 6).map(({ index, ...step }) => ({
+    ...step,
+    goal: `${step.goal}${constraints.length ? `; ${constraints.join('; ')}` : ''}`.slice(0, 900),
+  }))
+  return {
+    action: 'task',
+    topic: steps[0].topic,
+    url: steps[0].url,
+    goal: `Complete ${steps.length} requested browser parts in order (${steps.map((s) => s.topic).join(' → ')}), showing each page live, and report every requested part; never omit a part — if one cannot be verified after retry, mark only that part partial with the reason.${constraints.length ? ` Constraints: ${constraints.join('; ')}.` : ''}`,
+    steps,
+    combined: true,
+  }
+}
+
 export function parseNaturalBrowserRequest(message, { history = [] } = {}) {
   if (typeof message !== 'string') return null
   const raw = message.trim()
   if (!raw || LOCAL_ONLY.test(raw) || NOT_BROWSER.test(raw)) return null
   const stripped = stripFillers(raw)
+  // Exact user-supplied URL first: site-name, price, combined, docs,
+  // channel and semantic roads must never replace its path/query
+  // with a homepage or a fresh search. Multi-leg requests return
+  // null here and get the exact URL assigned to their matching step.
+  const exactUrlIntent = parseExactUrlBrowserRequest(raw)
+  if (exactUrlIntent) return exactUrlIntent
   if (isDirectDocsExplain(stripped)) return null
+  const currentUiFact = currentUiFactBrowserIntent(raw, { history })
+  if (currentUiFact) return currentUiFact
   const earlyPrice = priceCompareIntent(stripped)
-  if (earlyPrice) return earlyPrice
+  if (earlyPrice) return applyExactUrlsToIntent(earlyPrice, raw)
+  const combined = parseCombinedBrowserRequest(raw)
+  if (combined) return applyExactUrlsToIntent(combined, raw)
   const shorthand = shorthandCurrentFactIntent(stripped)
   if (shorthand) return shorthand
   const legSites = new Set([...raw.matchAll(new RegExp(`\\b(?:start(?:ing)?\\s+(?:on|at|with)|open|go\\s+to|visit|browse|then\\s+(?:open|go\\s+to|visit|check)|search)\\s+(?:the\\s+)?(${SITE_PATTERN})\\b`, 'gi'))].map((m) => m[1].toLowerCase()))
@@ -531,15 +832,15 @@ export function parseNaturalBrowserRequest(message, { history = [] } = {}) {
     if (entity && !/^youtube$/i.test(entity) && !/^(?:search|find|look)\b/i.test(entity)) return siteIntent('youtube', searchGoal('youtube', entity, 'channel'))
   }
   const navigation = parseSiteNavigationRequest(raw)
-  if (navigation) return navigation
+  if (navigation) return applyExactUrlsToIntent(navigation, raw)
   const multi = parseBrowserOnlyMultiStep(raw)
-  if (multi) return multi
+  if (multi) return applyExactUrlsToIntent(multi, raw)
   const explicitComputer = parseExplicitComputerBrowserRequest(raw)
-  if (explicitComputer) return explicitComputer
+  if (explicitComputer) return applyExactUrlsToIntent(explicitComputer, raw)
   const text = stripFillers(raw)
   const lower = text.toLowerCase()
   const priceCompare = priceCompareIntent(text)
-  if (priceCompare) return priceCompare
+  if (priceCompare) return applyExactUrlsToIntent(priceCompare, raw)
   // Docs lookup any phrasing: "Open MDN page for Array.prototype.map
   // and tell me syntax/return value" must be deterministic MDN work,
   // never planner/web-search link fallback.
@@ -549,11 +850,11 @@ export function parseNaturalBrowserRequest(message, { history = [] } = {}) {
   }
   const webMatch = /^search\s+(?:the\s+)?(?:web|internet|online)\s+(?:for\s+)?(.+)$/i.exec(text)
   if (webMatch) {
-    const query = stripInstructionClauses(webMatch[1]).replace(/\s+(?:titles?\s+only|results?\s+only)$/i, '').trim()
+    const query = normalizeWebSearchQuery(webMatch[1])
     if (query) return {
       action: 'task', topic: 'web',
       url: `https://www.bing.com/search?q=${encodeURIComponent(query)}`,
-      goal: webSearchGoal(query, text),
+      goal: webSearchGoal(webMatch[1], text),
     }
   }
 

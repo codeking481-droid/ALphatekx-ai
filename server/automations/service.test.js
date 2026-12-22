@@ -125,6 +125,7 @@ test('scheduled read-only tools receive the owning user and database context', a
     readOnly: true,
     requiresApproval: false,
     validate: () => true,
+    verifyResult: (result) => result?.read === true,
     execute: async (context) => {
       received = context
       return { read: true }
@@ -467,7 +468,7 @@ test('one broken due automation does not block the next', async () => {
   const base = {
     user_id: 'u1', status: 'active', trigger_type: 'schedule',
     schedule: { kind: 'daily', hour: 11, minute: 0 }, timezone: 'UTC',
-    next_run_at: now.toISOString(), runs_done: 0, steps: [], conditions: [],
+    next_run_at: now.toISOString(), runs_done: 0, steps: [{ toolId: 'time_now', input: {}, description: 'time' }], conditions: [],
   }
   const database = { async query(sql, values) {
     if (sql.includes('FROM automations a')) return { rows: [{ ...base, id: 'bad' }, { ...base, id: 'good' }], rowCount: 2 }

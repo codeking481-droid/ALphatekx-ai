@@ -97,6 +97,8 @@ export const KNOWN_SITES = new Map(Object.entries({
   'the guardian': 'https://www.theguardian.com/',
   'guardian international': 'https://www.theguardian.com/international',
   'the guardian international': 'https://www.theguardian.com/international',
+  'nigerian guardian': 'https://guardian.ng/',
+  'guardian nigeria': 'https://guardian.ng/',
   'bbc news': 'https://www.bbc.com/news',
   reuters: 'https://www.reuters.com/',
   'associated press': 'https://apnews.com/',
@@ -252,4 +254,216 @@ export function canonicalSiteTopic(value) {
     }
   }
   return name
+}
+
+/**
+ * Canonical-identity guard: bare "Guardian" is The Guardian
+ * (theguardian.com). The Nigerian Guardian (guardian.ng) is a
+ * different paper and is used ONLY when the user explicitly says
+ * Nigerian Guardian / guardian.ng. A model/search-proposed
+ * guardian.ng URL for a bare-Guardian request is rewritten.
+ */
+export function canonicalGuardianUrl(url, userWords = '') {
+  const words = String(userWords || '').toLowerCase()
+  const explicitNigerian = /guardian\.ng|nigerian guardian|guardian nigeria/.test(words)
+  if (explicitNigerian) return url
+  try {
+    const parsed = new URL(url)
+    if (/(^|\.)guardian\.ng$/i.test(parsed.hostname)) {
+      return 'https://www.theguardian.com/'
+    }
+  } catch { /* not a URL */ }
+  return url
+}
+
+export function mentionsBareGuardian(userWords = '') {
+  const words = String(userWords || '').toLowerCase()
+  return /\bguardian\b/.test(words) && !/guardian\.ng|nigerian guardian|guardian nigeria/.test(words)
+}
+
+/**
+ * Exact URLs supplied by the user are host-owned ground truth.
+ *
+ * Regression (guest proof): "open https://en.wikipedia.org/wiki/
+ * Quantum_computing …" and "open https://www.youtube.com/results?
+ * search_query=mr+beast …" landed on the Wikipedia/YouTube homepages
+ * with the requested terms missing. The deterministic intent parser
+ * returned null for exact URLs, so semantic decomposition proposed
+ * only a site name ("wikipedia"/"youtube"), resolveSite replaced it
+ * with the known-site homepage, and the path/query the user actually
+ * gave was silently dropped. Every lane therefore extracts exact
+ * URLs here, once, and carries the full path + query + hash through
+ * routing, decomposition validation, and navigation — a known-site
+ * homepage is never a substitute for a user-supplied address.
+ */
+const BARE_DOMAIN_TLDS = new Set([
+  'ai', 'app', 'blog', 'co', 'com', 'dev', 'edu', 'gov', 'info', 'io',
+  'me', 'net', 'news', 'ng', 'org', 'shop', 'site', 'store', 'tech',
+  'tv', 'uk', 'us', 'xyz',
+])
+
+function trimUrlCandidate(raw) {
+  let candidate = String(raw || '').trim()
+  // Sentence punctuation and markdown/link wrappers are not part of
+  // the address; a balanced closing bracket inside the path is.
+  for (;;) {
+    const before = candidate
+    candidate = candidate.replace(/[.,!?;:]+$/g, '')
+    const last = candidate.at(-1)
+    const pairs = { ')': '(', ']': '[', '}': '{', '>': '<' }
+    if (pairs[last]) {
+      const opens = candidate.split(pairs[last]).length - 1
+      const closes = candidate.split(last).length - 1
+      if (closes > opens) candidate = candidate.slice(0, -1)
+    }
+    if (candidate === before) return candidate
+  }
+}
+
+export function exactUrlTopic(value) {
+  let host = ''
+  try { host = new URL(value).hostname.toLowerCase() } catch { return '' }
+  // Exact known host first (mail.google.com is gmail, not google;
+  // en.wikipedia.org is wikipedia, not a generic subdomain).
+  for (const [name, knownUrl] of KNOWN_SITES) {
+    try {
+      if (new URL(knownUrl).hostname.toLowerCase() === host) {
+        return canonicalSiteTopic(name)
+      }
+    } catch { /* known-site table is static */ }
+  }
+  const bareHost = host.replace(/^www\./, '')
+  for (const [name, knownUrl] of KNOWN_SITES) {
+    try {
+      const knownHost = new URL(knownUrl).hostname.toLowerCase().replace(/^www\./, '')
+      if (bareHost === knownHost || bareHost.endsWith(`.${knownHost}`)) {
+        return canonicalSiteTopic(name)
+      }
+    } catch { /* known-site table is static */ }
+  }
+  // Language/regional subdomains of a known site (fr.wikipedia.org,
+  // m.youtube.com): the registrable label is the site identity.
+  const labels = bareHost.split('.')
+  const registrable = labels.length >= 2 ? labels[labels.length - 2] : ''
+  if (registrable && KNOWN_SITES.has(registrable) && !registrable.includes(' ')) {
+    return registrable
+  }
+  return bareHost
+}
+
+const GITHUB_RESERVED_PATHS = new Set([
+  'search', 'login', 'join', 'features', 'topics', 'explore',
+  'marketplace', 'sponsors', 'enterprise', 'pricing', 'settings',
+  'notifications', 'orgs', 'users', 'about', 'apps', 'collections',
+  'events', 'pulls', 'issues', 'codespaces', 'dashboard', 'new',
+  'organizations', 'account', 'readme',
+])
+
+/** Entity/query carried by an exact URL itself (search term, article
+ * title, owner/repo, channel handle). Derived by the host from the
+ * user's own address, so it is grounded by construction — a model
+ * proposing "mr beast" for ?search_query=mr+beast is grounded even
+ * though the words never appear separated in the message. */
+export function exactUrlQuery(value, topic = exactUrlTopic(value)) {
+  let url
+  try { url = new URL(value) } catch { return '' }
+  const param = (...names) => {
+    for (const name of names) {
+      const found = url.searchParams.get(name)
+      if (found && found.trim()) return found.trim().slice(0, 200)
+    }
+    return ''
+  }
+  const segments = url.pathname.split('/').filter(Boolean)
+    .map((segment) => {
+      try { return decodeURIComponent(segment) } catch { return segment }
+    })
+  if (topic === 'youtube') {
+    const search = param('search_query', 'q', 'query')
+    if (search) return search
+    const handle = segments.find((segment) => segment.startsWith('@'))
+    return handle ? handle.slice(1) : ''
+  }
+  if (topic === 'wikipedia') {
+    const search = param('search', 'q', 'query')
+    if (search) return search
+    const wikiIndex = segments.indexOf('wiki')
+    const title = wikiIndex >= 0 ? segments[wikiIndex + 1] : ''
+    return title && !title.includes(':') ? title.replace(/_/g, ' ') : ''
+  }
+  if (topic === 'github') {
+    const search = param('q', 'query')
+    if (search && segments[0] === 'search') return search
+    if (segments.length >= 2 && !GITHUB_RESERVED_PATHS.has(segments[0].toLowerCase())) {
+      return `${segments[0]}/${segments[1]}`
+    }
+    return ''
+  }
+  if (topic === 'mdn') {
+    const globalIndex = segments.indexOf('Global_Objects')
+    if (globalIndex >= 0 && segments[globalIndex + 1]) {
+      const owner = segments[globalIndex + 1]
+      const leaf = segments[globalIndex + 2]
+      return leaf ? `${owner}.prototype.${leaf}` : owner
+    }
+    return param('q', 'query')
+  }
+  return param('q', 'query', 'search', 'search_query', 'keyword', 'keywords', 'p')
+}
+
+/**
+ * Every exact public HTTPS address in the user's words, in order,
+ * deduplicated, with full path/query/hash preserved. Explicit
+ * https:// addresses always count; www./bare domains count when they
+ * carry a path or query (a bare "muse.ai" mention is a site name
+ * for the plain-open road, not an exact-page instruction, and dotted
+ * code like Array.prototype.map is never a domain).
+ */
+export function extractExactUrls(message) {
+  const text = String(message || '')
+  const found = []
+  const seen = new Set()
+  const add = (rawCandidate, index, { bare = false } = {}) => {
+    const candidate = trimUrlCandidate(rawCandidate)
+    if (!candidate) return
+    let url
+    try {
+      url = new URL(/^https:\/\//i.test(candidate) ? candidate : `https://${candidate}`)
+    } catch { return }
+    if (url.protocol !== 'https:' || !url.hostname.includes('.')) return
+    if (bare) {
+      const tld = url.hostname.split('.').at(-1)?.toLowerCase()
+      const hasPathOrQuery = (url.pathname && url.pathname !== '/') || url.search || url.hash
+      if (!BARE_DOMAIN_TLDS.has(tld) || !hasPathOrQuery) return
+    }
+    const href = url.href
+    if (seen.has(href)) return
+    seen.add(href)
+    const topic = exactUrlTopic(href)
+    found.push({
+      url: href,
+      hostname: url.hostname.toLowerCase(),
+      topic,
+      query: exactUrlQuery(href, topic),
+      index,
+      raw: candidate,
+    })
+  }
+  for (const match of text.matchAll(/https:\/\/[^\s<>"'`]+/gi)) {
+    add(match[0], match.index)
+  }
+  // www./bare domain with a path or query, not already inside an
+  // explicit https:// match and not an email address.
+  const barePattern = /(?<![\w@./-])((?:www\.)?[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+(?:\/[^\s<>"'`]*)?(?:\?[^\s<>"'`]*)?(?:#[^\s<>"'`]*)?)/gi
+  for (const match of text.matchAll(barePattern)) {
+    const candidate = match[1]
+    const insideExplicit = found.some((item) =>
+      match.index >= item.index && match.index < item.index + item.raw.length)
+    if (insideExplicit) continue
+    // A www. address counts even at the root; a bare domain needs a
+    // path/query so site-name mentions keep their existing road.
+    if (/^www\./i.test(candidate)) add(candidate, match.index)
+    else add(candidate, match.index, { bare: true })
+  }
+  return found.sort((a, b) => a.index - b.index)
 }

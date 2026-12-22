@@ -23,6 +23,10 @@ export function browserIntentEntityProblem(intent) {
     ? intent.steps : [intent]
   for (const step of steps) {
     if (!step) continue
+    // Exact user-supplied URL: the address itself is the entity, so
+    // a query carried by its path/query can never be an instruction
+    // fragment blocking the destination.
+    if (step.exactUrl && step.url) continue
     if (step.query && isInstructionOnlyQuery(step.query)) return step.query
     const plan = parseDeterministicStep(step)
     if (plan?.term && isInstructionOnlyQuery(plan.term)) return plan.term
@@ -43,6 +47,7 @@ export function sharedBrowserIntent(message, options = {}) {
     action: intent.action || 'open',
     topic: intent.topic,
     ...(intent.url ? { url: intent.url } : {}),
+    ...(intent.exactUrl ? { exactUrl: true } : {}),
     ...(intent.goal ? { goal: intent.goal } : {}),
     ...(intent.steps ? { steps: intent.steps } : {}),
     ...(intent.target ? { target: intent.target } : {}),
@@ -96,10 +101,18 @@ export function priceVerdict(stepResults) {
 }
 export function renderSharedBrowserReply(page) {
   if (Array.isArray(page?.step_results) && page.step_results.length > 1) {
-    // Trivial step answers must not bury a richer verified agent answer.
+    // Completeness gate: a combined prompt must report EVERY
+    // requested step. A richer agent answer may replace trivial
+    // step answers only when it demonstrably covers every step
+    // topic and every step verified; otherwise the per-step ledger
+    // renders, so a requested part (e.g. MrBeast latest titles)
+    // can never silently disappear behind a Guardian-only answer.
     const stepText = page.step_results.map((s) => String(s.answer || '').trim()).join(' ')
     const agentAnswer = String(page.agent?.answer || '').trim()
-    if (agentAnswer.length > stepText.length + 40 && page.step_results.every((s) => s.verified)) {
+    const coversEveryStep = page.step_results.every((s) =>
+      agentAnswer.toLowerCase().includes(String(s.topic || '').toLowerCase().split(' ')[0]))
+    if (agentAnswer.length > stepText.length + 40 && coversEveryStep &&
+        page.step_results.every((s) => s.verified)) {
       return agentAnswer
     }
     const lines = page.step_results.map((step, index) =>
@@ -128,9 +141,9 @@ export function sharedBrowserPresentation(page) {
   const takeoverOnly = page.takeover_needed === true && unverifiedSteps.length > 0 &&
     unverifiedSteps.every((step) => step.takeover)
   return {
-    status: takeoverOnly ? 'takeover' : page.partial ? 'partial' : 'done',
+    status: takeoverOnly ? 'takeover' : (page.partial || unverifiedSteps.length) ? 'partial' : 'done',
     ...(page.takeover_needed ? { takeoverNeeded: true } : {}),
-    verifiedPage: page.verified_page !== false && !page.partial,
+    verifiedPage: page.verified_page !== false && !page.partial && unverifiedSteps.length === 0,
     screenshotMeaningful: page.screenshot_meaningful === true,
     notice: page.fallback_notice || null,
     road: page.fallback_road || null,
@@ -169,6 +182,7 @@ export async function runSharedBrowserEngine({
     ? (browserIntentEntityProblem(intent) ? null : { intent, input: {
       action: intent.action || 'open', topic: intent.topic,
       ...(intent.url ? { url: intent.url } : {}),
+      ...(intent.exactUrl ? { exactUrl: true } : {}),
       ...(intent.goal ? { goal: intent.goal } : {}),
       ...(intent.steps ? { steps: intent.steps } : {}),
       ...(intent.target ? { target: intent.target } : {}),
@@ -198,7 +212,7 @@ export async function runSharedBrowserEngine({
       presentation: sharedBrowserPresentation(page),
       screenshot: typeof page.screenshot === 'string' && page.screenshot.startsWith('data:image/')
         ? page.screenshot : null,
-      partial: page.partial === true,
+      partial: page.partial === true || (Array.isArray(page.step_results) && page.step_results.some((step) => !step.verified)),
       stepResults: page.step_results || null,
       goalLedger: shared.intent.goalLedger || null,
       decomposition: shared.intent.decomposition || 'deterministic',

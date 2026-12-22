@@ -3,7 +3,7 @@ import { lstat, readFile, readdir } from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { config } from '../config.js'
-import { getUserWorkspaceRoot, isSensitiveWorkspacePath, normalizeWorkspacePath } from '../tools/workspace.js'
+import { getUserWorkspaceRoot, isSensitiveWorkspacePath, normalizeWorkspacePath, verifySafeRootPath } from '../tools/workspace.js'
 import { getWorkspaceProjectPath, normalizeProjectName } from './projects.js'
 
 export const CODER_IGNORED = new Set(['.git','node_modules','dist','coverage','.next','.vite','.coder-sessions'])
@@ -70,13 +70,14 @@ async function project(userId,projectName,workspaceDir){
 const listOptions=(p,extra={})=>({...(p.selfRepo?{fencedTopLevel:SELF_REPO_FENCED}:{}),...extra})
 export async function exploreProject({userId,projectName,workspaceDir,maxEntries}={}){
   const p=await project(userId,projectName,workspaceDir); const entries=await listProjectFiles(p.path,listOptions(p,{maxEntries:maxEntries||(p.selfRepo?2500:500)}))
-  for(const e of entries) if(e.kind==='file'&&e.bytes<=MAX_FILE) e.sha256=sha256(await readFile(path.join(p.path,e.path)))
+  for(const e of entries) if(e.kind==='file'&&e.bytes<=MAX_FILE){ const verified=await verifySafeRootPath(p.path,e.path,{ignoredSegments:new Set([...CODER_IGNORED,...(p.selfRepo?SELF_REPO_FENCED:[])])}); e.sha256=sha256(await readFile(verified.path)) }
   return {project_name:p.name,...(p.resolved_from?{resolved_from:p.resolved_from}:{}),entries,file_count:entries.filter(e=>e.kind==='file').length}
 }
 export async function readProjectFile({userId,projectName,filePath,startLine=1,endLine,workspaceDir}={}){
   const p=await project(userId,projectName,workspaceDir); const rel=normalizeWorkspacePath(filePath).join('/')
   if(rel.split('/').some(s=>CODER_IGNORED.has(s))||(p.selfRepo&&SELF_REPO_FENCED.has(rel.split('/')[0]))) throw new Error('That path is not available to the coder.')
-  const full=path.join(p.path,rel); const st=await lstat(full)
+  const verified=await verifySafeRootPath(p.path,rel,{ignoredSegments:new Set([...CODER_IGNORED,...(p.selfRepo?SELF_REPO_FENCED:[])])})
+  const full=verified.path; const st=await lstat(full)
   if(st.isSymbolicLink()||!st.isFile()) throw new Error('Coder read target must be a regular file.')
   if(st.size>MAX_FILE) throw new Error('File exceeds the 256 KB coder read limit.')
   const text=await readFile(full,'utf8'); const lines=text.split('\n')
@@ -95,7 +96,7 @@ export async function searchProject({userId,projectName,query,regex=false,glob,m
   const hits=[]; let scanned=0
   for(const e of entries){
     if(e.kind!=='file'||e.bytes>MAX_FILE||(globRe&&!globRe.test(e.path))) continue
-    scanned++; const text=await readFile(path.join(p.path,e.path),'utf8').catch(()=>null); if(text==null||text.includes('\0')) continue
+    scanned++; const verified=await verifySafeRootPath(p.path,e.path,{ignoredSegments:new Set([...CODER_IGNORED,...(p.selfRepo?SELF_REPO_FENCED:[])])}).catch(()=>null); if(!verified) continue; const text=await readFile(verified.path,'utf8').catch(()=>null); if(text==null||text.includes('\0')) continue
     const lines=text.split('\n')
     lines.forEach((line,i)=>{
       const column=re?line.search(re):line.toLowerCase().indexOf(lowerQuery)

@@ -250,6 +250,7 @@ function inferBrowserIntent(message) {
     return {
       topic: natural.topic,
       url: natural.url || null,
+      ...(natural.exactUrl ? { exactUrl: true } : {}),
       action: natural.action,
       ...(natural.goal ? { goal: natural.goal } : {}),
       ...(natural.steps ? { steps: natural.steps } : {}),
@@ -304,6 +305,7 @@ function createBrowserPlan(intent) {
       toolInput: {
         topic: intent.topic,
         ...(intent.url ? { url: intent.url } : {}),
+        ...(intent.exactUrl ? { exactUrl: true } : {}),
         action: isTask ? 'task' : 'open',
         ...(isTask ? { goal: intent.goal } : {}),
         ...(isTask && Array.isArray(intent.steps) && intent.steps.length ? { steps: intent.steps } : {}),

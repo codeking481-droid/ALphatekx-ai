@@ -407,3 +407,47 @@ test('generic profile words are not used as a greeting name', async () => {
   const context = await retrieveContext({ userId:'u', database:{ async query(sql){ return sql.includes('FROM "user"') ? {rows:[{name:'Good Example'}]} : {rows:[]} } } })
   assert.equal(context.preferredName, null)
 })
+
+test('fresh-chat recall phrasings keep explicit code word ahead of preferences', async () => {
+  const memories = [
+    ...Array.from({ length: 25 }, (_, index) => ({
+      project_id: null, kind: 'preference', content: `Prefers option ${index}.`, source: 'settings', status: 'approved',
+    })),
+    { project_id: null, kind: 'fact', content: 'Code word: mango-731', source: 'chat:explicit', status: 'approved' },
+  ]
+  for (const message of ['What code word did I ask you to remember?', 'What have you saved for me?']) {
+    const context = await retrieveContext({
+      userId: 'user-1',
+      message,
+      database: {
+        async query(sql) {
+          if (sql.includes('FROM memory_records')) return { rows: memories }
+          return { rows: [] }
+        },
+      },
+    })
+    assert.equal(context.memories[0].content, 'Code word: mango-731', message)
+  }
+})
+
+test('fresh-chat exact-code recall keeps legacy mango first and drops meta fragments', async () => {
+  const memories = [
+    { project_id: null, kind: 'fact', content: 'It to your memory and confirm once saved', source: 'chat:explicit', status: 'approved' },
+    ...Array.from({ length: 25 }, (_, index) => ({
+      project_id: null, kind: 'preference', content: `Prefers option ${index}.`, source: 'settings', status: 'approved',
+    })),
+    { project_id: null, kind: 'fact', content: 'This code for later: mango-731', source: 'chat:explicit', status: 'approved' },
+  ]
+  const context = await retrieveContext({
+    userId: 'user-1',
+    message: 'Please check your saved Memory. What is that exact code?',
+    database: {
+      async query(sql) {
+        if (sql.includes('FROM memory_records')) return { rows: memories }
+        return { rows: [] }
+      },
+    },
+  })
+  assert.equal(context.memories[0].content, 'This code for later: mango-731')
+  assert.equal(context.memories.some(({ content }) => /confirm once/.test(content)), false)
+})

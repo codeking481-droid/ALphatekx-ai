@@ -5,7 +5,7 @@ import { Readable } from 'node:stream'
 import { completeAgentTask } from '../agents/manager.js'
 import { decryptCredential, encryptCredential } from '../integrations/credential-vault.js'
 import { getTool, listTools, withScopedTools } from '../tools/registry.js'
-import { connectMcpConfig, connectMcpServer, listMcpServers, loadUserMcpTools, refreshAllMcpToolBooks, setMcpToolEnabled, withUserMcpTools } from './registry.js'
+import { buildMcpTestResult, connectMcpConfig, connectMcpServer, listMcpServers, loadUserMcpTools, refreshAllMcpToolBooks, refreshMcpServer, setMcpToolEnabled, withUserMcpTools } from './registry.js'
 
 const serverId = 'c65d4ec2-bde4-4d4c-88b6-0d2f55b6022e'
 
@@ -722,4 +722,55 @@ test('duplicate image MCP servers both load with alternates annotated, neither d
   assert.equal(tools.length,2)
   assert.ok(tools.every(t=>t.duplicateAlternates?.length===1))
   assert.equal(tools.find(t=>t.mcpServerName==='Image B').credit,9)
+})
+
+test('MCP test/refresh returns deterministic test shape plus existing fields', async () => {
+  assert.deepEqual(buildMcpTestResult({ ok: true, tools: [{ name: 'a' }, 'b'], latencyMs: 12.6 }),
+    { ok: true, tools: ['a', 'b'], qualifiedTools: [], toolCount: 2, latencyMs: 13, error: null })
+  assert.deepEqual(buildMcpTestResult({ ok: true, tools: ['reverse_text'], serverName: 'benchtools' }).qualifiedTools,
+    ['benchtools.reverse_text'])
+  assert.deepEqual(buildMcpTestResult({ ok: false, tools: [{ name: 'a' }], error: 'down' }),
+    { ok: false, tools: [], qualifiedTools: [], toolCount: 0, latencyMs: null, error: 'down' })
+
+  const sealed = encryptCredential(JSON.stringify({
+    serverId, name: 'Workspace', url: 'https://mcp.example.com/mcp', apiKey: '', headers: {},
+    tools: [{ name: 'old_tool', description: 'Old', inputSchema: { type: 'object', properties: {} }, requiresApproval: false }],
+  }))
+  const database = {
+    async query(sql) {
+      if (sql.includes('SELECT encrypted_credentials')) {
+        return { rows: [{ encrypted_credentials: sealed.value, credential_key_version: sealed.version }], rowCount: 1 }
+      }
+      return { rows: [], rowCount: 1 }
+    },
+  }
+  const ok = await refreshMcpServer({
+    userId: 'user-1', serverId, database,
+    discoverImpl: async () => ({
+      tools: [
+        { name: 'search_pages', description: 'Search pages', inputSchema: { type: 'object', properties: {} }, requiresApproval: false },
+        { name: 'create_page', description: 'Create page', inputSchema: { type: 'object', properties: {} }, requiresApproval: true },
+      ],
+      resources: [], prompts: [], protocolVersion: '2025-01-01', serverInfo: null,
+    }),
+  })
+  assert.equal(ok.status, 'connected')
+  assert.equal(ok.toolsCount, 2)
+  assert.deepEqual(ok.toolNames, ['search_pages', 'create_page'])
+  assert.equal(ok.test.ok, true)
+  assert.deepEqual(ok.test.tools, ['search_pages', 'create_page'])
+  assert.equal(ok.test.toolCount, 2)
+  assert.equal(typeof ok.test.latencyMs, 'number')
+  assert.equal(ok.test.error, null)
+
+  const failed = await refreshMcpServer({
+    userId: 'user-1', serverId, database,
+    discoverImpl: async () => { throw new Error('connection refused') },
+  })
+  assert.equal(failed.status, 'failed')
+  assert.equal(failed.test.ok, false)
+  assert.deepEqual(failed.test.tools, [])
+  assert.equal(failed.test.toolCount, 0)
+  assert.match(failed.test.error, /connection refused/)
+  assert.equal(typeof failed.test.latencyMs, 'number')
 })

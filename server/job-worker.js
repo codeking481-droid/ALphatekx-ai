@@ -26,8 +26,8 @@ import { registerCoderTools } from './tools/coder.js'
 import { expireComputerCommands } from './computer/commands.js'
 import { registerLinkedInTools } from './linkedin/tools.js'
 import { initializeSkills } from './skills/service.js'
-import { recoverStaleJobs } from './jobs/service.js'
-import { recoverStaleGuestJobs } from './guest/jobs.js'
+import { checkJobLease, recoverStaleJobs } from './jobs/service.js'
+import { checkGuestLease, recoverStaleGuestJobs } from './guest/jobs.js'
 import { createJobWorker } from './jobs/worker.js'
 import { log } from './observability/logger.js'
 import { installProcessGuards, retryWithBackoff } from './observability/process-guards.js'
@@ -75,6 +75,8 @@ if (!process.env.TAVILY_API_KEY) {
 const worker = createJobWorker({
   database: pool,
   registry: providerRegistry,
+  checkLease: checkJobLease,
+  checkGuestLease,
   withUserContext: ({ userId, database }, operation) => withUserMcpTools(
     { userId, database },
     () => withUserProviderRegistry(
@@ -110,7 +112,11 @@ const processManagerTick = async () => {
         { userId: automation.user_id, database: pool },
         () => executeAutomationStep({ ...stepContext, automation, database: pool }),
       ),
-      wrapUser: (userId, operation) => withUserMcpTools({ userId, database: pool }, operation),
+      registry: providerRegistry,
+      wrapUser: (userId, operation) => withUserMcpTools(
+        { userId, database: pool },
+        () => withUserProviderRegistry(
+          { userId, database: pool, registry: providerRegistry }, operation)),
     })
   } catch (error) {
     log('error', 'manager.tick.failed', { message: error.message })

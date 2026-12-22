@@ -4,6 +4,7 @@ import { createAnthropicProvider, DEFAULT_ANTHROPIC_MODEL } from '../providers/a
 import { createGeminiProvider, GEMMA_PRIMARY_MODEL } from '../providers/gemini.js'
 import { createOpenAICompatibleProvider } from '../providers/openai-compatible.js'
 import { PROVIDER_LANES } from '../providers/provider-routing.js'
+import { modelPresetSlots } from '../providers/presets.js'
 
 const GROQ_FREE_MODEL = 'qwen/qwen3.8-27b'
 export const REQUESTY_GEMMA_MODEL = 'google/gemma-4-31b-it'
@@ -206,6 +207,7 @@ export async function withUserProviderRegistry({ userId, database, registry, env
   if (!userProviders.size) return operation(registry)
   const mergedProviders = new Map(userProviders)
   const userRegistry = {
+    preset() { return modelPresetSlots(this.list()) },
     list: () => [
       ...registry.list().filter(({ id }) => !mergedProviders.has(id)),
       ...[...mergedProviders.values()].map(({ id, name, model, models, lane, capabilities, isAvailable }) => ({

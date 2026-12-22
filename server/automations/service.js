@@ -3,6 +3,10 @@ import { pool } from '../db/pool.js'
 import { log } from '../observability/logger.js'
 import { getTool, registerTool } from '../tools/registry.js'
 import { cancelOwnedJob, submitChatJob } from '../jobs/service.js'
+import { classifyFailure } from '../governance/policy.js'
+import { CONTEXT_MESSAGE_BUDGET_CHARS } from '../intelligence/context-budget.js'
+import { evaluateToolResult } from '../intelligence/result-evaluator.js'
+import { plannedTaskFields } from './planned-task.js'
 
 export function parseAutomationRequest(message, timezone = null, now = new Date()) {
   if (typeof message !== 'string') return null
@@ -340,6 +344,54 @@ export async function listAutomationRuns({ userId, automationId, database = pool
   return rows
 }
 
+
+export function buildRoutineDiagnostics({
+  automation = {}, status, trigger = 'schedule', scheduledFor = null,
+  startedAt = new Date(), completedAt = null, proof = [], error = null,
+} = {}) {
+  const steps = Array.isArray(automation.steps) ? automation.steps : []
+  const promptChars = steps.reduce((sum, step) => sum + String(step?.input?.prompt || step?.description || '').length, 0)
+  const estimatedTokens = Math.ceil(promptChars / 4)
+  const budgetTokens = Math.floor(CONTEXT_MESSAGE_BUDGET_CHARS / 4)
+  const proofItems = Array.isArray(proof) ? proof : []
+  const queued = proofItems.some((item) => item?.result?.queued === true)
+  const verifiedSteps = proofItems.filter((item) => item?.result && item.result.queued !== true && item.result.skipped !== true).length
+  const start = new Date(startedAt)
+  const end = completedAt ? new Date(completedAt) : null
+  return {
+    version: 1,
+    trigger,
+    scheduled_for: scheduledFor ? new Date(scheduledFor).toISOString() : null,
+    started_at: Number.isFinite(start.getTime()) ? start.toISOString() : null,
+    completed_at: end && Number.isFinite(end.getTime()) ? end.toISOString() : null,
+    duration_ms: end && Number.isFinite(start.getTime()) ? Math.max(0, end.getTime() - start.getTime()) : null,
+    status,
+    step_count: steps.length,
+    proof: proofItems,
+    proof_count: proofItems.length,
+    verified_steps: verifiedSteps,
+    completion_proof: status === 'success'
+      ? (proofItems.length ? 'all_steps_returned_verified_results' : 'no_steps_required')
+      : queued ? 'queued_job_pending_completion' : status === 'skipped' ? 'stale_slot_skipped' : 'not_complete',
+    context_budget: {
+      prompt_chars: promptChars,
+      estimated_tokens: estimatedTokens,
+      budget_tokens: budgetTokens,
+      within_budget: estimatedTokens <= budgetTokens,
+    },
+    delivery: {
+      channel: 'in_app',
+      status: status === 'success' ? 'recorded' : queued ? 'queued' : status === 'failed' ? 'failure_recorded' : 'pending',
+    },
+    failure_class: error ? classifyFailure(error) : null,
+    approval_policy: 'unattended-deny',
+    ...plannedTaskFields({
+      steps, status, proof: proofItems,
+      startedAt: start, completedAt: end, error,
+    }),
+  }
+}
+
 export const AUTOMATION_CATCHUP_GRACE_MS = 15 * 60_000
 export async function processDueAutomations({
   database = pool,
@@ -387,13 +439,14 @@ export async function processDueAutomations({
          RETURNING id, user_id
        )
        INSERT INTO automation_runs
-         (automation_id, user_id, status, scheduled_for, what_was_done, completed_at)
+         (automation_id, user_id, status, scheduled_for, what_was_done, completed_at, diagnostics)
        SELECT id, user_id, $5, $4::timestamptz, $6::jsonb,
-         CASE WHEN $5='skipped' THEN now() ELSE NULL END FROM claimed
+         CASE WHEN $5='skipped' THEN now() ELSE NULL END, $7::jsonb FROM claimed
        ON CONFLICT (automation_id, scheduled_for) WHERE scheduled_for IS NOT NULL DO NOTHING
        RETURNING id`,
       [automation.id, automation.user_id, nextRunAt, automation.next_run_at,
-        stale ? 'skipped' : 'running', JSON.stringify(skippedProof)],
+        stale ? 'skipped' : 'running', JSON.stringify(skippedProof),
+        JSON.stringify(buildRoutineDiagnostics({ automation, status: stale ? 'skipped' : 'running', scheduledFor, startedAt: now, completedAt: stale ? now : null, proof: skippedProof }))],
     )
     if (!run.rowCount) continue
     if (stale) {
@@ -404,17 +457,19 @@ export async function processDueAutomations({
       const whatWasDone = await runAutomationSteps({ automation, now, runStep, runId: run.rows[0].id, runNumber, database })
       const awaitingChatJobs = whatWasDone.some((item) => item.result?.queued === true)
       await database.query(
-        `UPDATE automation_runs SET status=$4, what_was_done=$3::jsonb,
+        `UPDATE automation_runs SET status=$4, what_was_done=$3::jsonb, diagnostics=$5::jsonb,
          completed_at=CASE WHEN $4='success' THEN now() ELSE NULL END
          WHERE id=$1 AND user_id=$2 AND status='running'`,
-        [run.rows[0].id, automation.user_id, JSON.stringify(whatWasDone), awaitingChatJobs ? 'running' : 'success'],
+        [run.rows[0].id, automation.user_id, JSON.stringify(whatWasDone), awaitingChatJobs ? 'running' : 'success',
+          JSON.stringify(buildRoutineDiagnostics({ automation, status: awaitingChatJobs ? 'running' : 'success', scheduledFor, startedAt: now, completedAt: awaitingChatJobs ? null : new Date(), proof: whatWasDone }))],
       )
       results.push({ id: automation.id, status: awaitingChatJobs ? 'running' : 'success' })
     } catch (error) {
       await database.query(
-        `UPDATE automation_runs SET status='failed', error=$3, completed_at=now()
+        `UPDATE automation_runs SET status='failed', error=$3, diagnostics=$4::jsonb, completed_at=now()
          WHERE id=$1 AND user_id=$2`,
-        [run.rows[0].id, automation.user_id, error.message || 'Automation step failed'],
+        [run.rows[0].id, automation.user_id, error.message || 'Automation step failed',
+          JSON.stringify(buildRoutineDiagnostics({ automation, status: 'failed', scheduledFor, startedAt: now, completedAt: new Date(), error, proof: error.proof || [] }))],
       )
       results.push({ id: automation.id, status: 'failed', error: error.message })
       log('error', 'automation.run.failed', { automationId: automation.id, userId: automation.user_id, message: error.message })
@@ -458,10 +513,10 @@ export async function runAutomationNow({
     runNumber = (Number(count.rows[0]?.runs_done) || 0) + 1
     const inserted = await client.query(
       `INSERT INTO automation_runs
-        (automation_id, user_id, status, scheduled_for, what_was_done)
-       VALUES ($1,$2,'running',$3,'[]'::jsonb)
+        (automation_id, user_id, status, scheduled_for, what_was_done, diagnostics)
+       VALUES ($1,$2,'running',$3,'[]'::jsonb,$4::jsonb)
        RETURNING id`,
-      [automationId, userId, now],
+      [automationId, userId, now, JSON.stringify(buildRoutineDiagnostics({ automation, status: 'running', trigger: 'manual', scheduledFor: now, startedAt: now }))],
     )
     runId = inserted.rows[0]?.id
     if (!runId) throw new Error('The automation run could not be recorded.')
@@ -479,18 +534,20 @@ export async function runAutomationNow({
     const status = awaitingChatJobs ? 'running' : 'success'
     await database.query(
       `UPDATE automation_runs
-       SET status=$3, what_was_done=$4::jsonb,
+       SET status=$3, what_was_done=$4::jsonb, diagnostics=$5::jsonb,
            completed_at=CASE WHEN $3='success' THEN now() ELSE NULL END
        WHERE id=$1 AND user_id=$2 AND status='running'`,
-      [runId, userId, status, JSON.stringify(whatWasDone)],
+      [runId, userId, status, JSON.stringify(whatWasDone),
+        JSON.stringify(buildRoutineDiagnostics({ automation, status, trigger: 'manual', scheduledFor: now, startedAt: now, completedAt: status === 'success' ? new Date() : null, proof: whatWasDone }))],
     )
-    return { id: runId, automationId, status, proof: whatWasDone }
+    return { id: runId, automationId, status, proof: whatWasDone, diagnostics: buildRoutineDiagnostics({ automation, status, trigger: 'manual', scheduledFor: now, startedAt: now, completedAt: status === 'success' ? new Date() : null, proof: whatWasDone }) }
   } catch (error) {
     await database.query(
       `UPDATE automation_runs
-       SET status='failed', error=$3, completed_at=now()
+       SET status='failed', error=$3, diagnostics=$4::jsonb, completed_at=now()
        WHERE id=$1 AND user_id=$2 AND status='running'`,
-      [runId, userId, error.message || 'Automation step failed'],
+      [runId, userId, error.message || 'Automation step failed',
+        JSON.stringify(buildRoutineDiagnostics({ automation, status: 'failed', trigger: 'manual', scheduledFor: now, startedAt: now, completedAt: new Date(), error, proof: error.proof || [] }))],
     )
     log('error', 'automation.run.failed', { automationId, runId, userId, message: error.message })
     throw error
@@ -513,9 +570,17 @@ async function runAutomationSteps({ automation, now, runStep, runId, runNumber, 
       }
     }
   }
+  if (!steps.length) throw new Error('Automation routine selected no steps; nothing was done, so it cannot be marked successful.')
   for (const step of steps) {
-    const result = await runStep({ automation, step, now, runId, runNumber, database })
-    done.push({ toolId: step.toolId, description: step.description, result })
+    try {
+      const result = await runStep({ automation, step, now, runId, runNumber, database })
+      done.push({ toolId: step.toolId, description: step.description, result })
+    } catch (error) {
+      // Preserve verified partial proof so diagnostics never claim
+      // earlier completed steps are still todo after a later failure.
+      if (error && typeof error === 'object') error.proof = [...done]
+      throw error
+    }
   }
   return done
 }
@@ -585,7 +650,10 @@ export async function executeAutomationStep({ automation, step, runId, runNumber
     throw new Error(`${step.toolId} is not a read-only automation step. Route it through Biz so it can request approval before acting.`)
   }
   if (!tool.validate(step.input || {})) throw new Error(`Automation step ${step.toolId} has invalid input.`)
-  return tool.execute({ input: step.input || {}, userId: automation.user_id, database })
+  const result = await tool.execute({ input: step.input || {}, userId: automation.user_id, database })
+  const evaluation = evaluateToolResult(tool, result)
+  if (!evaluation.accepted) throw new Error(`Automation step ${step.toolId} did not return verified proof: ${evaluation.reason || 'unverified result'}`)
+  return result
 }
 
 export function nextScheduledRun(schedule, timezone, now = new Date()) {

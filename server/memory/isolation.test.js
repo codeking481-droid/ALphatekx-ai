@@ -126,7 +126,11 @@ test('user B cannot list or search user A memories', async () => {
   const contextA = await retrieveContext({
     userId: 'user-a', projectId: 'project-a', message: 'Alpha Widgets concise', database,
   })
-  assert.equal(contextA.memories.length, 2)
+  // Only the approved preference enters context: the auto-saved
+  // project memory is still pending, and pending memories are never
+  // ranked into context (matches the SQL status='approved' filter).
+  assert.equal(contextA.memories.length, 1)
+  assert.equal(contextA.memories[0].content, 'Prefers concise answers')
   await assert.rejects(
     retrieveContext({ userId: 'user-b', projectId: 'project-a', message: 'Alpha Widgets', database }),
     /Project not found/,

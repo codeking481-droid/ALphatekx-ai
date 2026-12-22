@@ -88,7 +88,7 @@ function parseSkillMarkdownContent(markdown) {
     creates: normalizeCreationTypes(frontmatter.creates, `${name} ${description} ${body}`),
     body,
     markdown,
-    dangerous: tools.some((id) => DANGEROUS_TOOLS.has(id)),
+    dangerous: permissions.includes('tool:approved') || tools.some((id) => DANGEROUS_TOOLS.has(id) || !DEFAULT_SKILL_TOOL_IDS.has(id)),
   }
 }
 

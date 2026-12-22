@@ -552,6 +552,7 @@ export function normalizeToolTask(task, {
       }
     } catch { /* inference must never break planning */ }
   }
+  toolInput = clampToolInputToSchema(tool.inputSchema, toolInput)
   const schemaErrors = validateJsonSchema(tool.inputSchema, toolInput)
   const validSchema = schemaErrors.length === 0
   let validCustomInput = outputReferences.length > 0 ||
@@ -1040,4 +1041,25 @@ function assertStringList(value, label, maximum, maxLength, allowEmpty) {
   if (value.some((item) => typeof item !== 'string' || !item.trim() || item.length > maxLength)) {
     throw new Error(`${label} contains an invalid item.`)
   }
+}
+
+export function clampToolInputToSchema(schema, value) {
+  if (!schema || typeof schema !== 'object') return value
+  if (typeof value === 'string' && Number.isInteger(schema.maxLength) && value.length > schema.maxLength) {
+    const cut = value.slice(0, schema.maxLength)
+    const boundary = cut.lastIndexOf(' ')
+    return (boundary > schema.maxLength * 0.7 ? cut.slice(0, boundary) : cut).trimEnd()
+  }
+  if (Array.isArray(value)) {
+    const items = Number.isInteger(schema.maxItems) ? value.slice(0, schema.maxItems) : value
+    return items.map((item) => clampToolInputToSchema(schema.items, item))
+  }
+  if (value && typeof value === 'object') {
+    const out = { ...value }
+    for (const [key, child] of Object.entries(out)) {
+      if (schema.properties?.[key]) out[key] = clampToolInputToSchema(schema.properties[key], child)
+    }
+    return out
+  }
+  return value
 }

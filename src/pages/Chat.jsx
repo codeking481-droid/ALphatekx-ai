@@ -97,7 +97,6 @@ export default function Chat() {
   }, []);
   const [, setBuddyJobStage] = useState("");
   const [, setBuddyDone] = useState(false);
-  const [showAds, setShowAds] = useState(false);
   const [showJump, setShowJump] = useState(false);
   const [projects, setProjects] = useState([]);
   const [selectedProjectId, setSelectedProjectId] = useState("");
@@ -108,6 +107,10 @@ export default function Chat() {
   }, []);
 
   const bizWorking = Boolean(activeJobId || sending);
+  // Sponsored eligibility truth is the signed-in account status alone:
+  // unknown (still loading / failed) suppresses ads and the age prompt;
+  // only a known free plan may show the card, premium never does.
+  const showAds = !isUiPreview() && accountStatus?.plan === "free";
   const confirmAge18 = useCallback(async () => {
     await api.auth.confirmAge18();
     await checkUserAuth();
@@ -296,19 +299,6 @@ export default function Chat() {
       },
     ]);
   }, [computerAgent.status, conversationId, loading]);
-
-  useEffect(() => {
-    if (isUiPreview()) return undefined;
-    let active = true;
-    api.settings.plan()
-      .then((currentPlan) => {
-        if (active) setShowAds(currentPlan.plan === "free");
-      })
-      .catch((requestError) => {
-        if (active) setError(requestError.message || "Your plan settings couldn't be loaded.");
-      });
-    return () => { active = false; };
-  }, []);
 
   useEffect(() => {
     if (!conversationId) {
@@ -1120,7 +1110,7 @@ export default function Chat() {
                   messages={messages}
                   thinking={false}
                   showAds={showAds && !bizWorking}
-                  ageConfirmed18={Boolean(accountStatus?.ageConfirmed18)}
+                  ageConfirmed18={accountStatus ? Boolean(accountStatus.ageConfirmed18) : null}
                   onConfirmAge={confirmAge18}
                   hiddenMessageId={clarificationQuestions.length ? latestAssistant.id : null}
                   onApprovalDecision={handleApprovalDecision}

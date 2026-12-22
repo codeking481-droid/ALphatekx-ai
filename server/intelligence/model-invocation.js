@@ -7,6 +7,10 @@ export async function invokeModel(provider, messages, {
   database = pool,
   capability = 'text_generation',
   onPartial = null,
+  // Hedged-lane loser: aborted because a sibling lane won, not
+  // because this provider failed. Recording it as a failure would
+  // poison provider health truth with a fake degradation.
+  usageAbortSuppressed = false,
   ...options
 } = {}) {
   const startedAt = Date.now()
@@ -30,11 +34,13 @@ export async function invokeModel(provider, messages, {
       result = await provider.generate({ messages, ...options })
     }
   } catch (error) {
-    await recordUsageSafely({
-      userId, requestId, providerId: provider.id, modelId: provider.model, capability,
-      usage: null, latencyMs: Date.now() - startedAt, success: false,
-      errorClass: error.code || error.name || 'Error', database,
-    })
+    if (!(usageAbortSuppressed && options.signal?.aborted)) {
+      await recordUsageSafely({
+        userId, requestId, providerId: provider.id, modelId: provider.model, capability,
+        usage: null, latencyMs: Date.now() - startedAt, success: false,
+        errorClass: error.code || error.name || 'Error', database,
+      })
+    }
     throw error
   }
   await recordUsageSafely({

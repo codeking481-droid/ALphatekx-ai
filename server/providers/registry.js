@@ -7,6 +7,7 @@ import { createOpenAICompatibleProvider } from './openai-compatible.js'
 import { createCloudflareWorkerProvider } from './cloudflare-worker.js'
 import { createCloudflareWorkersAiProvider } from './cloudflare-workers-ai.js'
 import { createProviderKeyPool, parseProviderApiKeys } from './key-pool.js'
+import { modelPresetSlots } from './presets.js'
 
 // Approved Biz brain stack (2026-12-15): Gemma 4 primary on Google
 // AI Studio, Groq for tiny speed routing, Muse Ember free on
@@ -29,9 +30,9 @@ const WORKERS_AI_FREE_MODELS = [
 ]
 
 const compatibleProviders = [
-  { id: 'openai', name: 'OpenAI', baseUrl: 'https://api.openai.com/v1', key: 'OPENAI_API_KEY' },
-  { id: 'deepseek', name: 'DeepSeek', baseUrl: 'https://api.deepseek.com/v1', key: 'DEEPSEEK_API_KEY' },
-  { id: 'mistral', name: 'Mistral', baseUrl: 'https://api.mistral.ai/v1', key: 'MISTRAL_API_KEY' },
+  { id: 'openai', name: 'OpenAI', baseUrl: 'https://api.openai.com/v1', key: 'OPENAI_API_KEY', keys: 'OPENAI_API_KEYS', capabilityOverrides: { supports_prompt_cache_key: true, supports_reasoning_effort: true, supports_temperature: true } },
+  { id: 'deepseek', name: 'DeepSeek', baseUrl: 'https://api.deepseek.com/v1', key: 'DEEPSEEK_API_KEY', keys: 'DEEPSEEK_API_KEYS', capabilityOverrides: { supports_prompt_cache_key: false, supports_reasoning_effort: false, supports_temperature: true } },
+  { id: 'mistral', name: 'Mistral', baseUrl: 'https://api.mistral.ai/v1', key: 'MISTRAL_API_KEY', keys: 'MISTRAL_API_KEYS', capabilityOverrides: { supports_prompt_cache_key: false, supports_reasoning_effort: false, supports_temperature: true } },
   {
     id: 'groq',
     name: 'Groq',
@@ -41,8 +42,9 @@ const compatibleProviders = [
     defaultModel: GROQ_FREE_MODEL,
     fallbackModels: [GROQ_FALLBACK_MODEL],
     supports: { textGeneration: true, streaming: true, toolCalling: true, imageUnderstanding: true },
+    capabilityOverrides: { supports_prompt_cache_key: false, supports_reasoning_effort: true, supports_temperature: true },
   },
-  { id: 'xai', name: 'xAI', baseUrl: 'https://api.x.ai/v1', key: 'XAI_API_KEY' },
+  { id: 'xai', name: 'xAI', baseUrl: 'https://api.x.ai/v1', key: 'XAI_API_KEY', keys: 'XAI_API_KEYS', capabilityOverrides: { supports_prompt_cache_key: false, supports_reasoning_effort: false, supports_temperature: true } },
   {
     id: 'requesty',
     name: 'Requesty (Gemma 4 free)',
@@ -51,6 +53,7 @@ const compatibleProviders = [
     keys: 'REQUESTY_API_KEYS',
     defaultModel: REQUESTY_GEMMA_MODEL,
     supports: { textGeneration: true, streaming: true, toolCalling: true, structuredOutput: true, imageUnderstanding: true },
+    capabilityOverrides: { supports_prompt_cache_key: false, supports_reasoning_effort: true, supports_temperature: false },
   },
   {
     id: 'openrouter',
@@ -62,6 +65,7 @@ const compatibleProviders = [
     fallbackModels: OPENROUTER_FREE_MODELS.slice(1),
     headers: { 'HTTP-Referer': process.env.WEB_ORIGIN || 'http://localhost:5173', 'X-Title': 'Biz' },
     supports: { textGeneration: true, streaming: true, toolCalling: true, structuredOutput: true, imageUnderstanding: true },
+    capabilityOverrides: { supports_prompt_cache_key: false, supports_reasoning_effort: true, supports_temperature: true },
   },
 ]
 
@@ -90,6 +94,7 @@ export function createProviderRegistry(env = process.env) {
       timeoutMs,
       extraHeaders: definition.headers,
       supports: definition.supports,
+      capabilityOverrides: definition.capabilityOverrides,
       visionModel: definition.id === 'groq' ? GROQ_VISION_MODEL : null,
       lane: PROVIDER_LANES[definition.id] || null,
     })
@@ -149,6 +154,7 @@ export function createProviderRegistry(env = process.env) {
     model: env.AI_MODEL_POLLINATIONS || 'openai/gpt-5.4-nano',
     timeoutMs,
     supports: { textGeneration: true, streaming: false, toolCalling: false, imageUnderstanding: true },
+    capabilityOverrides: { supports_prompt_cache_key: false, supports_reasoning_effort: false, supports_temperature: false },
     visionModel: env.AI_MODEL_POLLINATIONS || 'openai/gpt-5.4-nano',
   }))
   for (const definition of [
@@ -182,6 +188,7 @@ export function createProviderRegistry(env = process.env) {
     model: env.AI_MODEL_OLLAMA || 'qwen3:4b',
     timeoutMs,
     supports: { textGeneration: true, streaming: true, toolCalling: true },
+    capabilityOverrides: { supports_prompt_cache_key: false, supports_reasoning_effort: false, supports_temperature: true },
     lane: PROVIDER_LANES.ollama,
   }))
   metrics.set('ollama', providerMetrics('ollama', env))
@@ -225,6 +232,7 @@ export function createProviderRegistry(env = process.env) {
           models: provider.models || (provider.model ? [provider.model] : []),
           lane: provider.lane || PROVIDER_LANES[provider.id] || null,
           capabilities: provider.capabilities,
+          capabilityOverrides: provider.capabilityOverrides || null,
           configured,
           available: provider.isAvailable,
           keysCount: isPooled ? provider.keysCount : (configured ? 1 : 0),
@@ -237,6 +245,9 @@ export function createProviderRegistry(env = process.env) {
           ...metrics.get(provider.id),
         }
       })
+    },
+    preset() {
+      return modelPresetSlots(this.list())
     },
     get(id) {
       return providers.get(id)

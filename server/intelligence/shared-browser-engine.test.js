@@ -97,3 +97,34 @@ test('price verdict only from verified same-currency prices', async () => {
     { topic:'konga', answer:'konga: AirPods Pro — visible price ₦380,000' },
   ]), /no cheaper-site verdict — jumia/)
 })
+
+test('combined reply always renders every requested step, partial if one unverified', async () => {
+  const reply = renderSharedBrowserReply({
+    partial: false,
+    agent: { answer: 'Guardian headline only, with a very long explanation that must not bury the MrBeast part at all.' },
+    step_results: [
+      { topic: 'guardian', title: 'Guardian', url: 'https://www.theguardian.com/', verified: true, answer: 'Headline + https://www.theguardian.com/story' },
+      { topic: 'youtube', title: 'MrBeast - YouTube', url: 'https://www.youtube.com/@MrBeast/videos', verified: false, answer: '531M subscribers; latest titles could not be verified after retry.' },
+    ],
+  })
+  assert.match(reply, /^Partial/)
+  assert.match(reply, /1\. guardian/)
+  assert.match(reply, /2\. youtube/)
+  assert.match(reply, /latest titles could not be verified after retry/)
+})
+
+test('shared engine exact URL input preserves path/query and entity gate', () => {
+  const wiki = sharedBrowserIntent(
+    'open https://en.wikipedia.org/wiki/Quantum_computing and quote the first sentence of the article',
+  )
+  assert.equal(wiki.input.url, 'https://en.wikipedia.org/wiki/Quantum_computing')
+  assert.equal(wiki.input.exactUrl, true)
+  assert.equal(wiki.input.steps[0].url, wiki.input.url)
+  assert.equal(wiki.input.steps[0].exactUrl, true)
+
+  const yt = sharedBrowserIntent(
+    'open https://www.youtube.com/results?search_query=mr+beast and tell me the channel and video titles you can see',
+  )
+  assert.equal(yt.input.url, 'https://www.youtube.com/results?search_query=mr+beast')
+  assert.equal(yt.input.steps[0].query, 'mr beast')
+})

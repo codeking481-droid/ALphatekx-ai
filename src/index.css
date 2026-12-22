@@ -502,3 +502,30 @@ button, a, summary { -webkit-tap-highlight-color: transparent; }
 @media (prefers-reduced-motion: reduce) {
   .biz-browser-caret, .biz-browser-cursor { animation:none; }
 }
+
+/* ---- Agents control room: one screen, deep green rationed ---- */
+/* Live dot: the one moving green signal; still under reduced motion. */
+.biz-live-dot { animation: biz-live-pulse 1.8s ease-in-out infinite; }
+@keyframes biz-live-pulse {
+  0%, 100% { box-shadow: 0 0 0 0 rgb(30 122 79 / 0.35); }
+  50% { box-shadow: 0 0 0 4px rgb(30 122 79 / 0); }
+}
+/* Filter chips scroll sideways without a visible bar or page overflow. */
+.biz-chip-row { scrollbar-width: none; -webkit-overflow-scrolling: touch; }
+.biz-chip-row::-webkit-scrollbar { display: none; }
+/* Phone detail sheet rises once, then stays put (no shaking). */
+.biz-agent-sheet { animation: biz-sheet-rise 260ms cubic-bezier(0.2, 0.8, 0.25, 1) both; }
+@keyframes biz-sheet-rise {
+  from { transform: translateY(24px); opacity: 0.6; }
+  to { transform: translateY(0); opacity: 1; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .biz-live-dot, .biz-agent-sheet { animation: none; }
+}
+/* Eleven sidebar items (Agents added) still fit one short phone screen:
+   tighten the short-height rhythm so nav + account never cut mid-item. */
+@media (max-height: 680px) {
+  .biz-sidebar-item { min-height: 34px !important; }
+  .biz-sidebar-head { padding-top: 0.5rem; padding-bottom: 0.45rem; }
+  .biz-sidebar-account { padding-top: 0.45rem; padding-bottom: 0.45rem; }
+}

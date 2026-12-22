@@ -29,6 +29,7 @@ import Skills from '@/pages/Skills';
 import Memory from '@/pages/Memory';
 import Projects from '@/pages/Projects';
 import Automations from '@/pages/Automations';
+import Agents from '@/pages/Agents';
 import PairComputer from '@/pages/PairComputer';
 import GuestChat from '@/pages/GuestChat';
 import VerifyEmail from '@/pages/VerifyEmail';
@@ -158,6 +159,7 @@ const AuthenticatedApp = () => {
           <Route path="/memory" element={<Memory />} />
           <Route path="/projects" element={<Projects />} />
           <Route path="/automations" element={<Automations />} />
+          <Route path="/agents" element={<Agents />} />
           <Route path="/advertise" element={<Advertise />} />
           <Route path="/exam-pack" element={<ExamPack />} />
         </Route>

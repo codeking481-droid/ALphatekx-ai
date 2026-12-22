@@ -17,7 +17,7 @@ export const VIEWPORTS = [
   { width: 360, height: 740 },
   { width: 320, height: 568 },
 ]
-const SIDEBAR_ITEMS = ['New chat', 'Search', 'Projects', 'Automations', 'History',
+const SIDEBAR_ITEMS = ['New chat', 'Search', 'Agents', 'Projects', 'Automations', 'History',
   'Connections', 'Approvals', 'Skills', 'Memory', 'Settings']
 
 export function resolveChromiumExecutable(chromium) {
@@ -125,6 +125,29 @@ async function checkViewport(browser, baseUrl, viewport) {
     const afterDrawer = await page.evaluate(() => document.documentElement.scrollWidth)
     if (afterDrawer > viewport.width) {
       failures.push(`overflow after drawer open: scrollWidth ${afterDrawer} > ${viewport.width}`)
+    }
+    // Agents control room: one screen, no horizontal overflow, roster
+    // and takeover entry reachable at this exact phone shape.
+    await page.goto(`${baseUrl}/agents?preview=1`, { waitUntil: 'domcontentloaded', timeout: 20_000 })
+    await page.locator('h1:text-is("Agents")').first()
+      .waitFor({ state: 'visible', timeout: 15_000 })
+    await page.locator('[aria-label="Agent roster"]').first()
+      .waitFor({ state: 'visible', timeout: 15_000 })
+    const agentsMetrics = await page.evaluate(() => ({
+      scrollWidth: document.documentElement.scrollWidth,
+      innerWidth: window.innerWidth,
+      innerHeight: window.innerHeight,
+      bodyScrollHeight: document.body.scrollHeight,
+    }))
+    if (agentsMetrics.scrollWidth > agentsMetrics.innerWidth) {
+      failures.push(`agents overflow: scrollWidth ${agentsMetrics.scrollWidth} > ${agentsMetrics.innerWidth}`)
+    }
+    if (agentsMetrics.bodyScrollHeight > agentsMetrics.innerHeight + 1) {
+      failures.push(`agents page scrolls past one screen: body ${agentsMetrics.bodyScrollHeight} > ${agentsMetrics.innerHeight}`)
+    }
+    const rosterBox = await page.locator('[aria-label="Agent roster"]').first().boundingBox()
+    if (!rosterBox || rosterBox.y + rosterBox.height > viewport.height + 1) {
+      failures.push(`agents roster below fold: ${JSON.stringify(rosterBox)} viewport=${viewport.height}`)
     }
   } finally {
     await page.close().catch(() => {})

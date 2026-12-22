@@ -47,10 +47,18 @@ export function normalizeContextHint(value) {
   return AD_CONTEXT_CATEGORIES.has(value) ? value : 'general'
 }
 
-export function adEligibility({ plan = 'free', ageConfirmed18 = false, sensitive = false, guest = false } = {}) {
-  if (plan === 'pro') return { eligible: false, reason: 'premium_no_ads' }
+export function adEligibility({ plan, ageConfirmed18 = false, sensitive = false, guest = false } = {}) {
+  // Allowlist, never denylist: ads are free/guest only. A premium variant
+  // or an unknown/missing plan must suppress, never fall through to
+  // eligible because it is not literally 'pro'.
+  if (plan !== 'free') {
+    return {
+      eligible: false,
+      reason: /^(?:pro|premium|paid)$/i.test(String(plan || '')) ? 'premium_no_ads' : 'plan_unknown_no_ads',
+    }
+  }
   if (sensitive) return { eligible: false, reason: 'sensitive_topic_no_ads' }
-  if (!ageConfirmed18) return { eligible: false, reason: 'age_confirmation_required' }
+  if (ageConfirmed18 !== true) return { eligible: false, reason: 'age_confirmation_required' }
   return { eligible: true, reason: guest ? 'guest_free' : 'free_plan' }
 }
 
@@ -126,7 +134,7 @@ export async function serveSponsoredAd({
   answerKey,
   contextHint = 'general',
   sensitive = false,
-  plan = 'free',
+  plan,
   ageConfirmed18 = false,
   guest = false,
 } = {}) {

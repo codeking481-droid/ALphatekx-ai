@@ -299,6 +299,7 @@ export async function invokeFallbackChain(registry, preferredProvider, messages,
     sensitivity: _sensitivity,
     privacy: _privacy,
     private: _private,
+    providerHedgeMs: _providerHedgeMs,
     ...providerOptions
   } = options
   const routeClass = classifyProviderRoute(messages || [], options)
@@ -315,8 +316,42 @@ export async function invokeFallbackChain(registry, preferredProvider, messages,
   }
 
   const anyClosedCircuit = ordered.some((provider) => !health.isOpen(provider.id))
+
+  // Hedged conversation lanes: normal chat must feel alive, and the
+  // sequential chain's worst case is lane-1 burning its whole slice
+  // before lane-2 starts. When lane-1 has not answered within the
+  // hedge delay, lane-2 starts alongside it; first valid answer
+  // wins and the loser is aborted. Safe fences: conversation route
+  // only (never private/heavy/vision/JSON/tool calls), both lanes
+  // configured with closed circuits, global+lane gates still apply,
+  // the loser records no circuit failure and no usage failure, and
+  // streamed partials have a single owner lane so text never
+  // interleaves. providerHedgeMs: 0 disables.
+  const hedgeDelayMs = Number.isFinite(options.providerHedgeMs)
+    ? options.providerHedgeMs : 2_500
+  const hedgeEligible = routeClass === 'conversation' && hedgeDelayMs > 0 &&
+    !options.jsonSchema && !expectsJson(messages || []) &&
+    !(options.tools?.length) &&
+    (!options.capability || ['textGeneration', 'text_generation'].includes(options.capability))
+  const hedgedAttempted = new Set()
+  if (hedgeEligible) {
+    const lanes = ordered.filter((provider) =>
+      !(provider.isAvailable === false && provider.isConfigured !== true) &&
+      !health.isOpen(provider.id)).slice(0, 2)
+    if (lanes.length === 2 && remainingMs() > hedgeDelayMs + 2_500) {
+      const hedged = await runHedgedLanes({
+        lanes, messages, options, providerOptions, health, trace,
+        hedgeDelayMs, remainingMs, routeClass,
+      })
+      if (hedged?.winner) return hedged.winner
+      for (const id of hedged?.attempted || []) hedgedAttempted.add(id)
+      if (options.signal?.aborted) throw options.signal.reason || new Error('Model request was cancelled.')
+    }
+  }
+
   providerLoop: for (let providerIndex = 0; providerIndex < ordered.length; providerIndex += 1) {
     const provider = ordered[providerIndex]
+    if (hedgedAttempted.has(provider.id)) continue
     if (anyClosedCircuit && health.isOpen(provider.id)) {
       trace.push({ name: provider.name, provider: provider.id, status: 'skipped', reason: 'circuit_open' })
       log('warn', 'ai.provider.circuit_open', { provider: provider.id, providerName: provider.name })
@@ -543,6 +578,174 @@ export async function invokeFallbackChain(registry, preferredProvider, messages,
     fallbackTrace: trace,
     routeClass,
   }
+}
+
+function combineSignals(signals) {
+  const present = signals.filter(Boolean)
+  if (!present.length) return null
+  if (present.length === 1) return present[0]
+  if (typeof AbortSignal.any === 'function') return AbortSignal.any(present)
+  const controller = new AbortController()
+  for (const source of present) {
+    if (source.aborted) { controller.abort(source.reason); break }
+    source.addEventListener('abort', () => controller.abort(source.reason), { once: true })
+  }
+  return controller.signal
+}
+
+async function runHedgedLanes({ lanes, messages, options, providerOptions, health, trace, hedgeDelayMs, remainingMs, routeClass }) {
+  const [first, second] = lanes
+  let partialOwner = null
+  const controllers = new Map(lanes.map((lane) => [lane.id, new AbortController()]))
+
+  async function runLane(provider) {
+    const startedAt = Date.now()
+    const laneSignal = combineSignals([options.signal, controllers.get(provider.id).signal])
+    const releaseGlobal = await acquireGlobalBudget(Math.max(0, remainingMs() - 2_500), laneSignal)
+    if (!releaseGlobal) return { kind: 'skipped', provider, reason: 'global_budget_deadline' }
+    const laneRelease = await acquireLane(provider.id, Math.max(0, remainingMs() - 2_500), laneSignal)
+    if (!laneRelease) {
+      releaseGlobal()
+      return { kind: 'skipped', provider, reason: 'lane_queue_deadline' }
+    }
+    try {
+      const laneCap = CONVERSATION_ATTEMPT_TIMEOUT_MS[provider.id] ?? 8_000
+      const attemptTimeoutMs = Math.min(laneCap, Math.max(1, remainingMs()))
+      const signal = shorterRequestSignal(laneSignal, attemptTimeoutMs)
+      const result = await invokeWithTimeout(provider, budgetToCap(messages || [], contextCapFor(provider, options)), {
+        ...providerOptions,
+        signal,
+        capability: options.capability || 'textGeneration',
+        usageAbortSuppressed: true,
+        ...(options.onPartial ? {
+          onPartial: async (text) => {
+            if (!partialOwner) partialOwner = provider.id
+            if (partialOwner === provider.id) await options.onPartial(text)
+          },
+        } : {}),
+      }, attemptTimeoutMs)
+      const resultText = typeof result?.text === 'string' ? result.text : ''
+      const hasToolCalls = Array.isArray(result?.toolCalls) && result.toolCalls.length > 0
+      if (!resultText.trim() && !hasToolCalls) {
+        throw new ProviderError(`${provider.name || provider.id} returned an empty response.`, {
+          provider: provider.id, status: 503, retryable: true,
+          code: 'empty_response', upstreamStatus: 503,
+        })
+      }
+      return { kind: 'used', provider, result, latencyMs: Date.now() - startedAt }
+    } catch (error) {
+      return { kind: 'failed', provider, error, latencyMs: Date.now() - startedAt }
+    } finally {
+      laneRelease()
+      releaseGlobal()
+    }
+  }
+
+  const attempted = new Set()
+  const recordFailure = (outcome) => {
+    // A parent cancellation is not a provider failure; never let it
+    // open a circuit or enter the trace as a lane fault.
+    if (options.signal?.aborted) return
+    attempted.add(outcome.provider.id)
+    const error = outcome.error
+    const upstreamStatus = error.upstreamStatus || (error.status >= 400 ? error.status : null)
+    health.recordFailure(outcome.provider.id, {
+      code: error.code,
+      upstreamStatus,
+      retryAfterMs: parseRetryAfter(error.retryAfter) ?? parseRetryAfterMessage(error.message),
+    })
+    trace.push({
+      name: outcome.provider.name, provider: outcome.provider.id, status: 'failed',
+      upstreamStatus, code: error.code || null, attempt: 1,
+      latencyMs: outcome.latencyMs, hedged: true,
+    })
+    log('warn', 'ai.provider.hedged_lane_failed', {
+      provider: outcome.provider.id, upstreamStatus, code: error.code || null,
+      latencyMs: outcome.latencyMs,
+    })
+  }
+  const finish = async (outcome, { loser = null, loserStarted = false, fallbackUsed = false } = {}) => {
+    if (loserStarted && loser) {
+      controllers.get(loser.id).abort(Object.assign(
+        new Error('A hedged sibling lane answered first.'), { name: 'AbortError', code: 'HEDGE_LOSER' }))
+      trace.push({ name: loser.name, provider: loser.id, status: 'hedged_loser', hedged: true })
+    }
+    health.recordSuccess(outcome.provider.id)
+    trace.push({
+      name: outcome.provider.name, provider: outcome.provider.id,
+      model: outcome.result?.model || outcome.provider.model || null,
+      routeClass, status: 'used', latencyMs: outcome.latencyMs, hedged: loserStarted,
+    })
+    log('info', 'ai.provider.used', {
+      provider: outcome.provider.id, attempt: 1,
+      latencyMs: outcome.latencyMs, hedged: loserStarted,
+    })
+    if (options.onPartial && partialOwner !== outcome.provider.id && outcome.result?.text) {
+      try { await options.onPartial(outcome.result.text) } catch { /* partials are best-effort */ }
+    }
+    return {
+      winner: {
+        provider: outcome.provider,
+        result: outcome.result,
+        fallbackUsed,
+        fallbackTrace: trace,
+        routeClass,
+      },
+      attempted,
+    }
+  }
+
+  let firstOutcome = null
+  const firstPromise = runLane(first).then((outcome) => { firstOutcome = outcome; return outcome })
+  await Promise.race([
+    firstPromise,
+    waitForRetry(hedgeDelayMs, options.signal).catch(() => {}),
+  ])
+  if (options.signal?.aborted) {
+    controllers.get(first.id).abort(options.signal.reason)
+    return { winner: null, attempted }
+  }
+  if (firstOutcome?.kind === 'used') return finish(firstOutcome)
+  if (firstOutcome?.kind === 'skipped') {
+    // Lane-1 never got a gate slot; the sequential loop owns ordering.
+    trace.push({ name: first.name, provider: first.id, status: 'skipped', reason: firstOutcome.reason, hedged: true })
+    return { winner: null, attempted }
+  }
+
+  let secondOutcome = null
+  const secondPromise = runLane(second).then((outcome) => { secondOutcome = outcome; return outcome })
+  if (firstOutcome?.kind === 'failed') {
+    recordFailure(firstOutcome)
+    const outcome = await secondPromise
+    if (outcome.kind === 'used') return finish(outcome, { fallbackUsed: true })
+    if (outcome.kind === 'failed') recordFailure(outcome)
+    else trace.push({ name: second.name, provider: second.id, status: 'skipped', reason: outcome.reason, hedged: true })
+    return { winner: null, attempted }
+  }
+
+  // Both lanes in flight: first valid answer wins.
+  const outcomes = new Map()
+  await Promise.race([
+    firstPromise.then((outcome) => outcomes.set(first.id, outcome)),
+    secondPromise.then((outcome) => outcomes.set(second.id, outcome)),
+  ])
+  const settled = [...outcomes.values()][0]
+  if (settled.kind === 'used') {
+    const loser = settled.provider.id === first.id ? second : first
+    return finish(settled, {
+      loser, loserStarted: true,
+      fallbackUsed: settled.provider.id === second.id,
+    })
+  }
+  if (settled.kind === 'failed') recordFailure(settled)
+  else trace.push({ name: settled.provider.name, provider: settled.provider.id, status: 'skipped', reason: settled.reason, hedged: true })
+  const other = settled.provider.id === first.id ? await secondPromise : await firstPromise
+  if (other.kind === 'used') {
+    return finish(other, { fallbackUsed: other.provider.id === second.id || settled.kind === 'failed' })
+  }
+  if (other.kind === 'failed') recordFailure(other)
+  else trace.push({ name: other.provider.name, provider: other.provider.id, status: 'skipped', reason: other.reason, hedged: true })
+  return { winner: null, attempted }
 }
 
 function localFailureResponse(messages, trace) {

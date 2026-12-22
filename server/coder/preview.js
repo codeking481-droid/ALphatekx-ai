@@ -47,13 +47,14 @@ export async function captureProjectPreview({
   let browser
   let context
   try {
-    browser = await launchBrowser()
-    context = await browser.newContext({
+    const previewContextOptions = {
       viewport: { width: 800, height: 600 },
       javaScriptEnabled: false,
       acceptDownloads: false,
       serviceWorkers: 'block',
-    })
+    }
+    browser = await launchBrowser({ contextOptions: previewContextOptions })
+    context = await browser.newContext(previewContextOptions)
     const page = await context.newPage()
     await page.route('**/*', async (route) => {
       const requestUrl = new URL(route.request().url())

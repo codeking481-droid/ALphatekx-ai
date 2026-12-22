@@ -15,6 +15,7 @@ import Brand from '@/components/Brand'
 import { TypingIndicator } from '@/components/chat/JobProgress'
 import BizAnimatedAvatar from '@/components/chat/BizAnimatedAvatar'
 import SponsoredCard from '@/components/chat/SponsoredCard'
+import { wantsExactOnlyReply } from '@/lib/exact-only'
 import { isScrollUpGesture, nextPinnedState, shouldShowJump } from '@/lib/chat-scroll'
 import { BizBrowserPreview, mergeBizBrowserProgress } from '@/components/chat/LiveVideo.js'
 
@@ -509,6 +510,7 @@ export default function GuestChat() {
                     answerKey={String(latest.id)}
                     contextText={`${priorUser?.content || ''}\n${latest.content || ''}`}
                     guest
+                    suppressed={wantsExactOnlyReply(priorUser?.content || '')}
                     ageConfirmed18={ageConfirmed18}
                     onConfirmAge={async () => {
                       try { localStorage.setItem('biz-age-18', 'yes') } catch {}

@@ -82,7 +82,8 @@ test('guest general chat uses the shared Biz response core with guest-only limit
 
   assert.equal(result.reply, 'A helpful answer.')
   assert.match(requests[0].messages[0].content, /normal conversation\/question\/lesson/)
-  assert.match(requests[0].messages[0].content, /Guest runtime limitations/)
+  assert.match(requests[0].messages[0].content, /Guest mode: no account data/)
+  assert.match(requests[0].messages[0].content, /built by AlphaTekx/)
 })
 
 test('guest composite request creates a temporary animation, seven draft-only posts, and opens the exact URL', async () => {
@@ -302,4 +303,59 @@ test('guest multi-intent plan + 3 LinkedIn posts produces both', async () => {
   assert.match(result.reply, /Your plan/)
   assert.match(result.reply, /LinkedIn drafts \(3\)/)
   assert.match(result.reply, /Draft 3/)
+})
+
+test('guest own-brand questions answer deterministically, no provider/context request', async () => {
+  const guest = createGuestService({ registry: { list: () => [], get: () => null } })
+  for (const message of ['What is AlphaTekx?', 'Who built you?', 'alphatekx']) {
+    const result = await guest.processMessage({ message })
+    assert.match(result.reply, /maker and owner brand/, message)
+    assert.doesNotMatch(result.reply, /more context|tell me more/i, message)
+  }
+})
+
+test('guest exact URL runs shared engine on the supplied address, not homepage', async () => {
+  const seen = []
+  const guest = createGuestService({
+    registry: createTestRegistry(),
+    browseTask: async (input) => {
+      seen.push(input)
+      const isWiki = input.url.includes('wikipedia')
+      return {
+        title: isWiki ? 'Quantum computing - Wikipedia' : 'mr beast - YouTube',
+        url: input.url,
+        screenshot: 'data:image/jpeg;base64,dGVzdA==',
+        text: isWiki ? 'Quantum computing is a type of computation.' : 'MrBeast I Built a House',
+        partial: false,
+        verified_page: true,
+        agent: {
+          answer: isWiki
+            ? 'First sentence: Quantum computing is a type of computation whose operations can harness quantum mechanics.'
+            : 'Channel: MrBeast\nVideo titles:\n1. I Built a House',
+        },
+        step_results: input.steps.map((step) => ({
+          topic: step.topic, title: isWiki ? 'Quantum computing - Wikipedia' : 'mr beast - YouTube',
+          url: step.url, verified: true, answer: 'ok',
+        })),
+      }
+    },
+  })
+  const wiki = await guest.processMessage({
+    jobId: 'job-exact-wiki',
+    message: 'open https://en.wikipedia.org/wiki/Quantum_computing and quote the first sentence of the article',
+  })
+  assert.equal(seen[0].url, 'https://en.wikipedia.org/wiki/Quantum_computing')
+  assert.equal(seen[0].steps[0].exactUrl, true)
+  assert.equal(wiki.results.browser.status, 'ready')
+  assert.equal(wiki.results.browser.url, 'https://en.wikipedia.org/wiki/Quantum_computing')
+  assert.match(wiki.reply, /Quantum computing is a type of computation/)
+
+  const yt = await guest.processMessage({
+    jobId: 'job-exact-yt',
+    message: 'open https://www.youtube.com/results?search_query=mr+beast and tell me the channel and video titles you can see',
+  })
+  assert.equal(seen[1].url, 'https://www.youtube.com/results?search_query=mr+beast')
+  assert.equal(seen[1].steps[0].query, 'mr beast')
+  assert.equal(yt.results.browser.url, 'https://www.youtube.com/results?search_query=mr+beast')
+  assert.match(yt.reply, /MrBeast/)
 })

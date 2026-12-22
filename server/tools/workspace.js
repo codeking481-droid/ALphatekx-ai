@@ -7,7 +7,7 @@ export const MAX_WORKSPACE_LIST_ENTRIES = 200
 
 const secretName = /(?:^|[._-])(?:secret|secrets|credential|credentials|token|password|private[_-]?key|api[_-]?keys?)(?:$|[._-])/i
 const secretExtension = /\.(?:pem|key|p12|pfx|jks|keystore)$/i
-const blockedNames = new Set(['.git', '.aws', '.ssh', '.npmrc', '.pypirc', '.docker', '.kube', '.gnupg', '.coder-sessions', 'auth.json', 'id_rsa', 'id_ecdsa', 'id_ed25519'])
+const blockedNames = new Set(['.git', '.aws', '.ssh', '.npmrc', '.pypirc', '.docker', '.kube', '.gnupg', '.coder-sessions', 'auth.json', 'id_rsa', 'id_ecdsa', 'id_ed25519', '.envrc', '.netrc', '.git-credentials', 'kubeconfig', 'id_rsa.pub', 'id_ecdsa.pub', 'id_ed25519.pub'])
 
 export function getWorkspaceApprovalScope(workspaceDir) {
   const resolved = path.resolve(workspaceDir)
@@ -163,4 +163,42 @@ function assertWithin(root, candidate) {
 
 function workspaceError(message, status = 400) {
   return Object.assign(new Error(message), { status })
+}
+
+/**
+ * Verify an existing or to-be-created path stays under an already-safe
+ * root. Every existing component is lstat-checked; symlinks and
+ * sensitive/ignored segments are rejected before any mutation.
+ */
+export async function verifySafeRootPath(root, relativePath, {
+  allowMissing = false,
+  ignoredSegments = new Set(),
+} = {}) {
+  const segments = normalizeWorkspacePath(relativePath)
+  if (segments.some((segment) => ignoredSegments.has(segment))) {
+    throw workspaceError('Path contains an ignored or protected segment.', 403)
+  }
+  const safeRoot = await realpath(root)
+  let current = safeRoot
+  for (let index = 0; index < segments.length; index += 1) {
+    current = path.join(current, segments[index])
+    assertWithin(safeRoot, current)
+    let details
+    try {
+      details = await lstat(current)
+    } catch (error) {
+      if (error.code === 'ENOENT' && allowMissing) {
+        return { root: safeRoot, path: current, relativePath: segments.join('/'), exists: false }
+      }
+      throw error
+    }
+    if (details.isSymbolicLink()) throw workspaceError('Symbolic links are not available in the workspace.', 403)
+    const resolved = await realpath(current)
+    assertWithin(safeRoot, resolved)
+    current = resolved
+    if (index < segments.length - 1 && !details.isDirectory()) {
+      throw workspaceError('A parent workspace path is not a directory.')
+    }
+  }
+  return { root: safeRoot, path: current, relativePath: segments.join('/'), exists: true }
 }

@@ -327,3 +327,64 @@ test('gmail_read without a connection returns a clear error and no fabricated em
     database: null,
   }), /Connect Gmail in Connections first\. Gmail read is not configured\. No email data was returned\./)
 })
+
+test('explicit email draft parses complete for approval routing (no LinkedIn)', () => {
+  const parsed = parseGmailSendRequest('Draft an email to test@example.com with subject Hello and body This is a test. Stop at approval, do not send.')
+  assert.deepEqual(
+    { to: parsed.to, subject: parsed.subject, body: parsed.body },
+    { to: 'test@example.com', subject: 'Hello', body: 'This is a test.' },
+  )
+  assert.equal(parsed.explicitSubject, true)
+  assert.equal(parsed.explicitBody, true)
+})
+
+test('email draft slots stay exact across phrasings and control tails', () => {
+  const cases = [
+    ['Draft an email to test@example.com, subject: Hello, body: This is a test. Stop at approval.',
+      { to: 'test@example.com', subject: 'Hello', body: 'This is a test.' }],
+    ['Email test@example.com subject Hello body This is a test',
+      { to: 'test@example.com', subject: 'Hello', body: 'This is a test' }],
+    ['Draft an email to test@example.com. Subject: Hello. Body: This is a test.',
+      { to: 'test@example.com', subject: 'Hello', body: 'This is a test.' }],
+    ['Draft an email for test@example.com with the subject "Hello World" and body "This is a test."',
+      { to: 'test@example.com', subject: 'Hello World', body: 'This is a test.' }],
+    ['Please draft an email to test@example.com - subject Hello - body This is a test - do not send',
+      { to: 'test@example.com', subject: 'Hello', body: 'This is a test' }],
+    ['Send an email to John <john@example.com> saying hello there',
+      { to: 'john@example.com', subject: 'Message from Biz', body: 'hello there' }],
+    ['Draft email to jane.doe+test@example.co.uk: Subject: Meeting tomorrow Body: See you at 9.',
+      { to: 'jane.doe+test@example.co.uk', subject: 'Meeting tomorrow', body: 'See you at 9.' }],
+    ['Send an email to daniel@example.com, subject: Biz launch, body: Biz is launching: an AI that never sleeps.',
+      { to: 'daniel@example.com', subject: 'Biz launch', body: 'Biz is launching: an AI that never sleeps.' }],
+  ]
+  for (const [message, expected] of cases) {
+    const parsed = parseGmailSendRequest(message)
+    assert.deepEqual(
+      { to: parsed.to, subject: parsed.subject, body: parsed.body },
+      expected,
+      message,
+    )
+    assert.equal(parsed.explicitBody, true, message)
+  }
+})
+
+test('email parser never takes the recipient or body from control copy', () => {
+  // Address inside body copy is not the recipient.
+  const bodyAddress = parseGmailSendRequest('Draft an email subject Hi body contact me at me@example.com please')
+  assert.equal(bodyAddress.to, null)
+  assert.equal(bodyAddress.body, 'contact me at me@example.com please')
+  // Control-only remainder is not a body.
+  const controlOnly = parseGmailSendRequest('Draft an email to test@example.com, do not send')
+  assert.equal(controlOnly.to, 'test@example.com')
+  assert.equal(controlOnly.body, null)
+  // A dictated body starting with control words stays intact.
+  const dictated = parseGmailSendRequest('Draft an email to test@example.com: Do not send the report until Friday.')
+  assert.equal(dictated.body, 'Do not send the report until Friday.')
+  // Freeform topic is a candidate, not exact dictated copy.
+  const topic = parseGmailSendRequest('Write an email to test@example.com about the meeting tomorrow')
+  assert.equal(topic.body, 'about the meeting tomorrow')
+  assert.equal(topic.explicitBody, false)
+  // Pure reads are not send intent.
+  assert.equal(parseGmailSendRequest('Read my last email'), null)
+  assert.equal(parseGmailSendRequest('Check my inbox'), null)
+})

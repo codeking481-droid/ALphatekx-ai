@@ -5,6 +5,7 @@ import path from 'node:path'
 import { fromNodeHeaders } from 'better-auth/node'
 import { auth } from '../auth/auth.js'
 import { requireAdmin, requireSession, requireUser, requireVerifiedUser } from '../auth/session.js'
+import { createApiToken, createRequireApiToken, listApiTokens, revokeApiToken } from '../auth/api-tokens.js'
 import { createAuthGuard } from '../auth/auth-guard.js'
 import { publicAccountStatus } from '../auth/account.js'
 import { claimFirstAdmin } from '../auth/admin-bootstrap.js'
@@ -18,7 +19,7 @@ import { providerRegistry } from '../providers/registry.js'
 import { deleteConversation, deleteConversations, getConversation, getMessages, listConversations } from '../conversations/repository.js'
 import { getOwnedFile, MAX_FILE_BYTES, saveUpload } from '../files/service.js'
 import { cancelOwnedJob, getActiveJobs, getOwnedJob, getRecentJobNotifications, submitChatJob } from '../jobs/service.js'
-import { createMemory, deleteAllMemories, deleteMemory, listMemories, updateMemory } from '../memory/service.js'
+import { createMemory, decideMemoryWrite, deleteAllMemories, deleteMemory, listMemories, updateMemory } from '../memory/service.js'
 import {
   createProject,
   createProjectTask,
@@ -108,7 +109,9 @@ import {
   installSkill,
   listSkillApprovals,
   listSkills,
+  listSkillVersions,
   removeSkill,
+  rollbackSkill,
   setSkillEnabled,
 } from '../skills/service.js'
 import {
@@ -165,9 +168,16 @@ import {
   testTavilyConnection,
 } from '../settings/tavily.js'
 import { freeQuotaFailureMessage, healthForRegistry } from '../providers/fallback-chain.js'
+import { enrichProvidersWithHealthTruth, loadProviderObservedHealth } from '../providers/health-truth.js'
 import { listCoderCredentialStatus, removeCoderCredential, saveCoderCredential } from '../coder/credentials.js'
 import { requiresDurableChatJob } from '../intelligence/chat-routing.js'
 import { getPortfolio } from '../portfolio/manager.js'
+import {
+  assignAgentToProjectGoal, cancelAssignment, claimAssignment, completeAssignment,
+  createAgent, createDispatch, decideAssignmentApproval, failAssignment, getDispatch,
+  heartbeatAgent, heartbeatAssignment, listAgents, listAssignments, listDispatches,
+  updateAgent, updateProjectAssignment,
+} from '../agents/roster.js'
 import {
   createAutomationFromRequest,
   createScheduledAutomation,
@@ -331,7 +341,9 @@ app.post('/api/ads/serve', requireUser, adsServeRateLimit, requireObjectBody, as
       answerKey: String(req.body.answerKey || ''),
       contextHint: req.body.contextHint,
       sensitive: req.body.sensitive === true,
-      plan: req.accountAccess?.plan || req.user.plan || 'free',
+      // Signed-in eligibility truth comes from account state only; a
+      // missing plan suppresses ads instead of defaulting to free.
+      plan: req.accountAccess?.plan,
       ageConfirmed18: Boolean(req.accountAccess?.ageConfirmed18),
     }))
   } catch (error) { next(error) }
@@ -1008,11 +1020,13 @@ app.get('/api/time', (_req, res) => {
 app.get('/api/health', async (_req, res, next) => {
   try {
     await pool.query('SELECT 1')
-    const providers = providerRegistry.list()
     const circuits = healthForRegistry(providerRegistry).snapshot()
-    const openCircuits = new Set(circuits.filter((item) => item.circuitOpen).map((item) => item.provider))
-    const availableCount = providers.filter(
-      (provider) => provider.available && !openCircuits.has(provider.id)).length
+    // Observed truth from ai_usage_events (shared API+worker), not
+    // configured-key optimism: a lane whose quota is exhausted or
+    // access denied in the worker must not read available here.
+    const observed = await loadProviderObservedHealth(pool)
+    const providers = enrichProvidersWithHealthTruth(providerRegistry.list(), observed, circuits)
+    const availableCount = providers.filter((provider) => provider.available).length
     res.json({
       status: availableCount > 0 ? 'ok' : 'degraded',
       database: 'ok',
@@ -1021,6 +1035,10 @@ app.get('/api/health', async (_req, res, next) => {
       providers: {
         configured: providers.filter((provider) => provider.configured).length,
         available: availableCount,
+        observedWorking: providers.filter((provider) => provider.health.state === 'observed_working').length,
+        configuredUnverified: providers.filter((provider) => provider.health.state === 'configured_unverified').length,
+        blocked: providers.filter((provider) => ['quota_exhausted', 'access_denied', 'cooling_down'].includes(provider.health.state)).map((provider) => provider.id),
+        quotaRemaining: 'unknown',
         circuitOpen: circuits.filter((item) => item.circuitOpen).map((item) => item.provider),
         lanes: ['gemini', 'requesty', 'openrouter_gemma', 'groq', 'openrouter', 'ollama'].map((id) => {
           const provider = providers.find((item) => item.id === id)
@@ -1031,8 +1049,9 @@ app.get('/api/health', async (_req, res, next) => {
             model: provider?.model || null,
             role: provider?.lane?.role || null,
             configured: Boolean(provider?.configured),
-            available: Boolean(provider?.available) && !circuit?.circuitOpen,
+            available: Boolean(provider?.available),
             circuitOpen: Boolean(circuit?.circuitOpen),
+            health: provider?.health || null,
           }
         }),
       },
@@ -1363,24 +1382,31 @@ app.get('/api/providers/health', requireUser, async (req, res, next) => {
       userId: req.user.id,
       database: pool,
       registry: providerRegistry,
-    }, async (registry) => res.json({
-      providers: registry.list().map((provider) => ({
-        provider: provider.id,
-        name: provider.name,
-        model: provider.model || null,
-        lane: provider.lane || null,
-        configured: provider.configured,
-        available: provider.available,
-        keysCount: provider.keysCount,
-        healthyKeysCount: provider.healthyKeysCount,
-        coolingDownKeysCount: provider.coolingDownKeysCount,
-        lastError: provider.lastError ? {
-          code: provider.lastError.code,
-          upstreamStatus: provider.lastError.upstreamStatus,
-          occurredAt: provider.lastError.occurredAt,
-        } : null,
-      })),
-    }))
+    }, async (registry) => {
+      const observed = await loadProviderObservedHealth(pool)
+      const circuits = healthForRegistry(registry).snapshot()
+      const providers = enrichProvidersWithHealthTruth(registry.list(), observed, circuits)
+      return res.json({
+        quotaRemaining: 'unknown',
+        providers: providers.map((provider) => ({
+          provider: provider.id,
+          name: provider.name,
+          model: provider.model || null,
+          lane: provider.lane || null,
+          configured: provider.configured,
+          available: provider.available,
+          health: provider.health,
+          keysCount: provider.keysCount,
+          healthyKeysCount: provider.healthyKeysCount,
+          coolingDownKeysCount: provider.coolingDownKeysCount,
+          lastError: provider.lastError ? {
+            code: provider.lastError.code,
+            upstreamStatus: provider.lastError.upstreamStatus,
+            occurredAt: provider.lastError.occurredAt,
+          } : null,
+        })),
+      })
+    })
   } catch (error) {
     next(error)
   }
@@ -1392,7 +1418,14 @@ app.get('/api/providers', requireUser, async (req, res, next) => {
       userId: req.user.id,
       database: pool,
       registry: providerRegistry,
-    }, async (registry) => res.json({ providers: registry.list() }))
+    }, async (registry) => {
+      const observed = await loadProviderObservedHealth(pool)
+      const circuits = healthForRegistry(registry).snapshot()
+      return res.json({
+        providers: enrichProvidersWithHealthTruth(registry.list(), observed, circuits),
+        preset: registry.preset ? registry.preset() : null,
+      })
+    })
   } catch (error) {
     next(error)
   }
@@ -1806,6 +1839,122 @@ app.post('/api/chat', requireUser, requireObjectBody, requireChatContent, chatSu
   }
 })
 
+
+// External agent API (AgentZero context_id pattern): scoped revocable
+// tokens only; messages reuse the exact durable chat-job, quota and
+// approval roads. context_id is the conversation id (ownership-checked
+// identically); a brand-new context returns context_id null + job_id,
+// and polling the job supplies the real context_id. Nothing here can
+// approve, send, post, or buy beyond normal Biz approvals.
+const requireAgentToken = createRequireApiToken('agent:message')
+app.post('/api/settings/api-tokens', requireUser, requireObjectBody, async (req, res, next) => {
+  try {
+    const created = await createApiToken({
+      userId: req.user.id,
+      name: req.body.name,
+      scopes: req.body.scopes,
+      expiresAt: req.body.expires_at ?? null,
+      database: pool,
+    })
+    res.status(201).json(created)
+  } catch (error) { next(error) }
+})
+app.get('/api/settings/api-tokens', requireUser, async (req, res, next) => {
+  try {
+    res.json({ tokens: await listApiTokens({ userId: req.user.id, database: pool }) })
+  } catch (error) { next(error) }
+})
+app.delete('/api/settings/api-tokens/:tokenId', requireUser, async (req, res, next) => {
+  try {
+    if (!isUuid(req.params.tokenId)) return res.status(400).json({ error: 'The token ID is invalid.' })
+    const revoked = await revokeApiToken({ userId: req.user.id, tokenId: req.params.tokenId, database: pool })
+    if (!revoked) return res.status(404).json({ error: 'API token not found.' })
+    res.json(revoked)
+  } catch (error) { next(error) }
+})
+app.post('/api/agent/message', requireAgentToken, requireObjectBody, chatSubmissionRateLimit, async (req, res, next) => {
+  try {
+    const message = typeof req.body.message === 'string' ? req.body.message.trim().slice(0, 8000) : ''
+    if (!message) return res.status(400).json({ error: 'A message is required.' })
+    const contextId = req.body.context_id ?? req.body.conversation_id ?? null
+    if (contextId !== null && !isUuid(contextId)) {
+      return res.status(400).json({ error: 'The context ID is invalid.' })
+    }
+    let projectId = null
+    if (contextId) {
+      const { rows } = await pool.query(
+        'SELECT project_id FROM conversations WHERE id = $1 AND user_id = $2',
+        [contextId, req.user.id],
+      )
+      if (!rows[0]) return res.status(404).json({ error: 'Conversation not found.' })
+      projectId = rows[0].project_id
+    }
+    const timezone = req.body.timezone ?? null
+    if (timezone !== null) {
+      if (typeof timezone !== 'string' || !timezone.trim() || timezone.length > 100) {
+        return res.status(400).json({ error: 'The timezone is invalid.' })
+      }
+      try { new Intl.DateTimeFormat('en', { timeZone: timezone }) } catch {
+        return res.status(400).json({ error: 'The timezone is invalid.' })
+      }
+    }
+    const clientMessageId = req.body.client_message_id ?? null
+    if (clientMessageId !== null &&
+      (typeof clientMessageId !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9_-]{7,127}$/.test(clientMessageId))) {
+      return res.status(400).json({ error: 'The client message ID is invalid.' })
+    }
+    const quota = await getQuotaDecision({ userId: req.user.id, database: pool })
+    const job = await submitChatJob({
+      userId: req.user.id,
+      conversationId: contextId,
+      projectId,
+      message,
+      attachments: [],
+      clarificationAnswers: [],
+      requestId: req.requestId,
+      timezone,
+      computerMode: 'biz',
+      idempotencyKey: clientMessageId,
+      directMode: true,
+      notBefore: quota.decision === 'queue' ? quota.startAt : null,
+      initialProgress: quota.decision === 'queue'
+        ? { stage: 'queued', message: quota.message, quota: { cappedBy: quota.cappedBy, retryAfterMs: quota.retryAfterMs, startAt: quota.startAt } }
+        : null,
+    })
+    await audit({
+      userId: req.user.id,
+      event: 'agent_api.message.submitted',
+      resourceType: 'job',
+      resourceId: job.id,
+      details: { token_id: req.apiToken.tokenId, context_id: contextId },
+    }).catch(() => {})
+    return res.status(202).json({
+      job_id: job.id,
+      status: job.status,
+      context_id: contextId,
+      deduplicated: job.deduplicated === true,
+      poll: `/api/agent/jobs/${job.id}`,
+    })
+  } catch (error) { next(error) }
+})
+app.get('/api/agent/jobs/:jobId', requireAgentToken, async (req, res, next) => {
+  try {
+    if (!isUuid(req.params.jobId)) return res.status(400).json({ error: 'The job ID is invalid.' })
+    const job = await getOwnedJob({ userId: req.user.id, jobId: req.params.jobId })
+    if (!job) return res.status(404).json({ error: 'Job not found.' })
+    const result = job.result && typeof job.result === 'object' ? job.result : {}
+    res.json({
+      job_id: job.id,
+      status: job.status,
+      context_id: result.conversation_id || job.conversation_id || null,
+      reply: typeof result.reply === 'string' ? result.reply : null,
+      pending_approval_id: result.pending_approval_id || job.approval_id || null,
+      progress: job.progress || null,
+      error: job.error || null,
+    })
+  } catch (error) { next(error) }
+})
+
 app.get('/api/jobs/recent-notifications', requireUser, async (req, res, next) => {
   try {
     res.json({
@@ -2116,6 +2265,15 @@ app.post('/api/memories', requireUser, requireObjectBody, async (req, res, next)
   } catch (error) {
     next(error)
   }
+})
+
+app.post('/api/memories/:memoryId/decision', requireUser, requireObjectBody, async (req, res, next) => {
+  try {
+    if (!isUuid(req.params.memoryId)) return res.status(400).json({ error: 'The memory ID is invalid.' })
+    const memory = await decideMemoryWrite({ userId: req.user.id, memoryId: req.params.memoryId, decision: req.body.decision })
+    if (!memory) return res.status(404).json({ error: 'Pending memory not found.' })
+    res.json(memory)
+  } catch (error) { next(error) }
 })
 
 app.delete('/api/memories/:memoryId', requireUser, async (req, res, next) => {
@@ -2441,6 +2599,153 @@ app.get('/api/automations/control-room', requireUser, async (req, res, next) => 
   } catch (error) {
     next(error)
   }
+})
+
+
+// Durable multi-agent roster: named specialist/project agents, their
+// project/goal responsibilities, manager dispatch plans, heartbeat and
+// last proof. Signed-in only (guest flow untouched). Creating a dispatch
+// never sends/posts/buys: consequential items wait for owner approval on
+// the exact assignment, and completion requires recorded proof.
+app.get('/api/agents', requireUser, async (req, res, next) => {
+  try {
+    const [agents, pendingApprovals] = await Promise.all([
+      listAgents({ userId: req.user.id }),
+      listAssignments({ userId: req.user.id, status: 'waiting_approval' }),
+    ])
+    res.json({ items: agents, pending_approvals: pendingApprovals })
+  } catch (error) { next(error) }
+})
+
+app.post('/api/agents', requireUser, requireObjectBody, async (req, res, next) => {
+  try {
+    res.status(201).json(await createAgent({ userId: req.user.id, input: req.body }))
+  } catch (error) { next(error) }
+})
+
+app.patch('/api/agents/:agentId', requireUser, requireObjectBody, async (req, res, next) => {
+  try {
+    if (!isUuid(req.params.agentId)) return res.status(400).json({ error: 'Agent ID is invalid.' })
+    res.json(await updateAgent({ userId: req.user.id, agentId: req.params.agentId, input: req.body }))
+  } catch (error) { next(error) }
+})
+
+app.post('/api/agents/:agentId/heartbeat', requireUser, async (req, res, next) => {
+  try {
+    if (!isUuid(req.params.agentId)) return res.status(400).json({ error: 'Agent ID is invalid.' })
+    res.json(await heartbeatAgent({ userId: req.user.id, agentId: req.params.agentId }))
+  } catch (error) { next(error) }
+})
+
+app.post('/api/agents/:agentId/project-assignments', requireUser, requireObjectBody, async (req, res, next) => {
+  try {
+    if (!isUuid(req.params.agentId)) return res.status(400).json({ error: 'Agent ID is invalid.' })
+    const projectId = req.body.project_id ?? req.body.projectId ?? null
+    if (projectId !== null && !isUuid(projectId)) return res.status(400).json({ error: 'Project ID is invalid.' })
+    res.status(201).json(await assignAgentToProjectGoal({
+      userId: req.user.id, agentId: req.params.agentId, input: req.body,
+    }))
+  } catch (error) { next(error) }
+})
+
+app.patch('/api/agent-project-assignments/:assignmentId', requireUser, requireObjectBody, async (req, res, next) => {
+  try {
+    if (!isUuid(req.params.assignmentId)) return res.status(400).json({ error: 'Project assignment ID is invalid.' })
+    res.json(await updateProjectAssignment({
+      userId: req.user.id, assignmentId: req.params.assignmentId, status: req.body.status,
+    }))
+  } catch (error) { next(error) }
+})
+
+app.post('/api/agent-dispatches', requireUser, requireObjectBody, async (req, res, next) => {
+  try {
+    const projectId = req.body.project_id ?? req.body.projectId ?? null
+    if (projectId !== null && !isUuid(projectId)) return res.status(400).json({ error: 'Project ID is invalid.' })
+    if (Array.isArray(req.body.items)) {
+      for (const item of req.body.items) {
+        const preferred = item?.preferred_agent_id ?? item?.preferredAgentId ?? null
+        const taskId = item?.task_id ?? item?.taskId ?? null
+        if (preferred !== null && !isUuid(preferred)) return res.status(400).json({ error: 'Preferred agent ID is invalid.' })
+        if (taskId !== null && !isUuid(taskId)) return res.status(400).json({ error: 'Task ID is invalid.' })
+      }
+    }
+    const dispatch = await createDispatch({ userId: req.user.id, input: req.body })
+    res.status(dispatch.duplicate ? 200 : 201).json(dispatch)
+  } catch (error) { next(error) }
+})
+
+app.get('/api/agent-dispatches', requireUser, async (req, res, next) => {
+  try {
+    res.json({ items: await listDispatches({ userId: req.user.id, limit: req.query.limit }) })
+  } catch (error) { next(error) }
+})
+
+app.get('/api/agent-dispatches/:dispatchId', requireUser, async (req, res, next) => {
+  try {
+    if (!isUuid(req.params.dispatchId)) return res.status(400).json({ error: 'Dispatch ID is invalid.' })
+    res.json(await getDispatch({ userId: req.user.id, dispatchId: req.params.dispatchId }))
+  } catch (error) { next(error) }
+})
+
+app.get('/api/agent-assignments', requireUser, async (req, res, next) => {
+  try {
+    for (const [key, label] of [['agent_id', 'Agent'], ['project_id', 'Project'], ['dispatch_id', 'Dispatch']]) {
+      if (req.query[key] !== undefined && !isUuid(req.query[key])) {
+        return res.status(400).json({ error: `${label} ID is invalid.` })
+      }
+    }
+    const status = typeof req.query.status === 'string' ? req.query.status : null
+    if (status !== null && !['ready', 'waiting_approval', 'blocked', 'running', 'completed', 'failed', 'cancelled'].includes(status)) {
+      return res.status(400).json({ error: 'Assignment status is invalid.' })
+    }
+    res.json({ items: await listAssignments({
+      userId: req.user.id, status,
+      agentId: req.query.agent_id || null,
+      projectId: req.query.project_id || null,
+      dispatchId: req.query.dispatch_id || null,
+      limit: req.query.limit,
+    }) })
+  } catch (error) { next(error) }
+})
+
+app.post('/api/agent-assignments/:assignmentId/approval', requireUser, requireObjectBody, async (req, res, next) => {
+  try {
+    if (!isUuid(req.params.assignmentId)) return res.status(400).json({ error: 'Assignment ID is invalid.' })
+    res.json(await decideAssignmentApproval({
+      userId: req.user.id, assignmentId: req.params.assignmentId, decision: req.body.decision,
+    }))
+  } catch (error) { next(error) }
+})
+
+for (const [action, handler] of [
+  ['claim', ({ userId, assignmentId }) => claimAssignment({ userId, assignmentId })],
+  ['heartbeat', ({ userId, assignmentId }) => heartbeatAssignment({ userId, assignmentId })],
+  ['cancel', ({ userId, assignmentId }) => cancelAssignment({ userId, assignmentId })],
+]) {
+  app.post(`/api/agent-assignments/:assignmentId/${action}`, requireUser, async (req, res, next) => {
+    try {
+      if (!isUuid(req.params.assignmentId)) return res.status(400).json({ error: 'Assignment ID is invalid.' })
+      res.json(await handler({ userId: req.user.id, assignmentId: req.params.assignmentId }))
+    } catch (error) { next(error) }
+  })
+}
+
+app.post('/api/agent-assignments/:assignmentId/complete', requireUser, requireObjectBody, async (req, res, next) => {
+  try {
+    if (!isUuid(req.params.assignmentId)) return res.status(400).json({ error: 'Assignment ID is invalid.' })
+    res.json(await completeAssignment({
+      userId: req.user.id, assignmentId: req.params.assignmentId, proof: req.body.proof,
+    }))
+  } catch (error) { next(error) }
+})
+
+app.post('/api/agent-assignments/:assignmentId/fail', requireUser, requireObjectBody, async (req, res, next) => {
+  try {
+    if (!isUuid(req.params.assignmentId)) return res.status(400).json({ error: 'Assignment ID is invalid.' })
+    res.json(await failAssignment({
+      userId: req.user.id, assignmentId: req.params.assignmentId, error: req.body.error,
+    }))
+  } catch (error) { next(error) }
 })
 
 // Create from plain chat language, e.g. "Every day 9am draft a LinkedIn
@@ -2870,7 +3175,28 @@ app.get('/api/approvals', requireUser, async (req, res, next) => {
          LIMIT 200`,
         [req.user.id],
       )
+      // Full totals with the same definition Automations uses, so the
+      // header/badge never disagree with the control room when the
+      // item list above is capped.
+      const { rows: countRows } = await pool.query(
+        `SELECT
+           count(*) FILTER (WHERE a.status='pending'
+             AND (a.expires_at IS NULL OR a.expires_at > now())
+             AND e.status = 'pending_approval'
+             AND r.status IN ('running','waiting_approval','blocked'))::integer AS pending,
+           count(*) FILTER (WHERE a.status='expired'
+             OR (a.status='pending' AND a.expires_at <= now()))::integer AS expired
+         FROM approval_requests a
+         JOIN tool_executions e ON e.id = a.tool_execution_id
+         JOIN agent_runs r ON r.id = e.agent_run_id AND r.user_id = a.user_id
+         WHERE a.user_id = $1`,
+        [req.user.id],
+      )
       res.json({
+        counts: {
+          pending: countRows[0]?.pending ?? 0,
+          expired: countRows[0]?.expired ?? 0,
+        },
         items: rows.map(({ tool_input, has_active_job, ...row }) => {
           const lifecycle = approvalLifecycle(row)
           return {
@@ -2983,6 +3309,20 @@ app.patch('/api/skills/:name', requireUser, requireObjectBody, async (req, res, 
   } catch (error) {
     next(error)
   }
+})
+
+app.get('/api/skills/:name/versions', requireUser, async (req, res, next) => {
+  try { res.json({ items: await listSkillVersions({ userId: req.user.id, name: req.params.name, database: pool }) }) }
+  catch (error) { next(error) }
+})
+
+app.post('/api/skills/:name/rollback', requireUser, requireObjectBody, async (req, res, next) => {
+  try {
+    const versionId = req.body.version_id ?? null
+    if (versionId !== null && !isUuid(versionId)) return res.status(400).json({ error: 'The skill version ID is invalid.' })
+    const result = await rollbackSkill({ userId: req.user.id, name: req.params.name, versionId, sha256: typeof req.body.sha256 === 'string' ? req.body.sha256 : null, database: pool })
+    res.status(result.status === 'pending_approval' ? 202 : 200).json(result)
+  } catch (error) { next(error) }
 })
 
 app.delete('/api/skills/:name', requireUser, async (req, res, next) => {

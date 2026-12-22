@@ -123,3 +123,21 @@ test('exact generic repeat answers from cache', async () => {
   assert.equal(second.cached, true)
   assert.equal(second.reply, first.reply)
 })
+
+test('docs explain stays direct, verify-live docs browses', () => {
+  assert.equal(classifyConversation('Explain MDN Map vs Array.prototype.map').route, 'direct')
+  assert.notEqual(classifyConversation('Explain MDN Map, verify live on MDN').route, 'direct')
+  assert.notEqual(classifyConversation('Explain MDN Map with official source').route, 'direct')
+})
+
+test('lesson quiz never spoils its own answer', async () => {
+  const { stripQuizAnswerSpoiler } = await import('./conversation-intent.js')
+  const classification = classifyConversation('Teach me Hooke law for JAMB and quiz me')
+  const reply = 'Picture: pull a spring.\nCheck question: k=200 N/m, x=0.05 m, what is F?\nA) 5 N\nB) 10 N\nC) 20 N\nAnswer: B) 10 N because F=kx.'
+  const clean = stripQuizAnswerSpoiler(reply, classification)
+  assert.match(clean, /C\) 20 N$/)
+  assert.doesNotMatch(clean, /Answer:|because/)
+  assert.match(conversationSystemPrompt({ classification }), /never give, hint at, or explain the quiz answer/)
+  // Marking a learner answer still gives the correct answer.
+  assert.equal(stripQuizAnswerSpoiler('Correct. Answer: B.', { kind: 'quiz_answer', lesson: true }), 'Correct. Answer: B.')
+})

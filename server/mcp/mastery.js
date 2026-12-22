@@ -7,7 +7,7 @@
 // approval classification can never be weakened by this layer.
 
 import { searchTools } from './tool-search.js'
-import { canonicalMcpToolName } from './tool-name.js'
+import { canonicalMcpToolName, mcpQualifiedName } from './tool-name.js'
 import { parseNaturalBrowserRequest } from '../intelligence/browser-intent.js'
 
 const ACCOUNT_DATA = /\b(?:my|our)\s+(?:gmail|inbox|e-?mails?|calendar|events?|meetings?|drive|files?|sheets?|spreadsheet|linkedin|slack|notion|trello|whatsapp|telegram|discord|github|repo(?:sitory)?)\b|\b(?:gmail|inbox|calendar|google\s+(?:drive|sheets|calendar))\b/i
@@ -39,6 +39,7 @@ export function capabilityCard(tool, health = null) {
     id: tool.id,
     name: tool.name || tool.id,
     server: tool.mcpServerName || tool.connector || 'builtin',
+    qualifiedName: tool.qualifiedName || (tool.mcpServerName && tool.mcpToolName ? mcpQualifiedName(tool.mcpServerName, tool.mcpToolName) : null),
     connector: tool.connector || 'builtin',
     description: String(tool.description || '').slice(0, 300),
     readOnly: tool.readOnly === true || tool.annotations?.readOnlyHint === true,
@@ -321,13 +322,13 @@ export function verifyArtifact(result, tool = {}) {
   const evidence = []
   if (result?.isError) return { verified:false, evidence, fakeSuccess:false, next:'Tool reported an error; repair/alternate/browser, never claim done.' }
   if (result?.structuredContent && typeof result.structuredContent==='object' && Object.keys(result.structuredContent).length) evidence.push('structuredContent')
-  for (const item of (Array.isArray(result?.content)?result.content:[])) { if(['image','audio','resource','resource_link'].includes(item?.type)) evidence.push(item.type); if(item?.type==='text' && String(item.text||'').trim().length>20) evidence.push('content') }
+  for (const item of (Array.isArray(result?.content)?result.content:[])) { if(['image','audio','resource','resource_link'].includes(item?.type)) evidence.push(item.type); if(item?.type==='text' && String(item.text||'').trim().length>0) evidence.push('content') }
   const text = JSON.stringify(result ?? '').slice(0, 4000)
   if (result?.id || result?.artifactId || result?.messageId || result?.eventId) evidence.push('id')
   if (/https?:\/\//.test(text)) evidence.push('url')
   if (result?.file || result?.filename || result?.downloadUrl || result?.previewUrl) evidence.push('file')
   if (result?.screenshot || result?.verified_page) evidence.push('screenshot/verified page')
-  if (typeof result?.text === 'string' && result.text.trim().length > 20) evidence.push('content')
+  if (typeof result?.text === 'string' && result.text.trim().length > 0) evidence.push('content')
   if (Array.isArray(result?.items) && result.items.length) evidence.push('items')
   if (result?.status && /ready|completed|success|sent|created/i.test(String(result.status))) evidence.push('status')
   const fake = /\b(done|sent|posted|created|completed)\b/i.test(String(result?.reply || result?.summary || '')) && !evidence.length
@@ -364,7 +365,7 @@ export function capabilityContext(tools = [], healthByServer = {}, limit = 16) {
   const { usable, blocked } = preflightTools(tools, healthByServer)
   const duplicateNotes = tools.filter(t=>t.duplicateAlternates?.length).map(t=>`Duplicate MCP choice: ${t.id} primary; alternates kept connected for repair: ${t.duplicateAlternates.map(a=>a.id).join(', ')}.`)
   const lines = [...duplicateNotes, ...usable.slice(0, limit).map((card) =>
-    `- ${card.id} (${card.server}${card.readOnly ? ', read-only' : ''}${card.requiresApproval ? ', approval' : ''}): ${card.description} Required: ${card.requiredArgs.map((a) => `${a}:${card.argTypes[a] || 'string'}`).join(', ') || 'none'}. Optional: ${card.optionalArgs.join(', ') || 'none'}. Health: ${card.health}${card.credit !== null ? `, credit: ${card.credit}` : ', credit: unknown'}${card.limits ? `, limits: ${JSON.stringify(card.limits).slice(0, 120)}` : ''}.`)]
+    `- ${card.id}${card.qualifiedName ? ` [${card.qualifiedName}]` : ''} (${card.server}${card.readOnly ? ', read-only' : ''}${card.requiresApproval ? ', approval' : ''}): ${card.description} Required: ${card.requiredArgs.map((a) => `${a}:${card.argTypes[a] || 'string'}`).join(', ') || 'none'}. Optional: ${card.optionalArgs.join(', ') || 'none'}. Health: ${card.health}${card.credit !== null ? `, credit: ${card.credit}` : ', credit: unknown'}${card.limits ? `, limits: ${JSON.stringify(card.limits).slice(0, 120)}` : ''}.`)]
   if (blocked.length) lines.push(`Blocked now (use alternatives/browser): ${blocked.map((b) => `${b.id} (${b.blockedReasons.join(', ')})`).join('; ')}`)
   lines.push('Choose tools from the plain outcome; the user need not name MCP. Account data -> connector; public web/browser-only -> browser. Verify artifact evidence before claiming done; repair or fall back instead of failing.')
   return lines.join('\n')

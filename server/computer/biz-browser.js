@@ -11,10 +11,13 @@ import {
   bizBrowserContextOptions,
   bizBrowserLaunchArgs,
   coherentUserAgent,
+  clearStaleBizBrowserProfileLock,
   createBrowserTaskQueue,
   ensureBizBrowserProfileDir,
   getBizBrowserLimits,
+  removeEphemeralBizBrowserProfileDir,
   resolveBizBrowserProfileDir,
+  resolveEphemeralBizBrowserProfileDir,
 } from './browser-runtime.js'
 import {
   assertPublicHttpsUrl,
@@ -33,7 +36,7 @@ import {
   interstitialFailureMessage,
   resolveInterstitialFallback,
 } from './site-fallbacks.js'
-import { mergeWebSearchResults, filterWebSearchResults } from './web-search-recovery.js'
+import { mergeWebSearchResults, filterWebSearchResults, normalizeWebSearchQuery } from './web-search-recovery.js'
 import { gateTakeover, raceCancellation, registerTakeoverPage, runWithTakeoverFreeze, takeoverHappenedSince, takeoverSnapshot, throwIfStopped } from './cancellation.js'
 
 export { assertPublicHttpsUrl, guardWebSockets } from './egress-guard.js'
@@ -215,19 +218,115 @@ export function verifiedLiveEvidence({ snapshot, screenshotBytes = 0, expectedHo
 // derived from the actual Chromium: browser.version() for ephemeral,
 // the executable's --version for persistent profiles (context options
 // must be known before launchPersistentContext).
-async function openBizBrowserContext({ userId, profileRoot, launchBrowser, launchPersistentContext }) {
-  const profileDir = resolveBizBrowserProfileDir(userId, { profileRoot })
+export function plainBrowserLaunchError(error) {
+  const raw = String(error?.message || error || '')
+  if (/launchPersistentContext|SingletonLock|profile.*(?:lock|in use)|user data directory/i.test(raw)) {
+    return 'Biz Computer could not open its saved browser profile. Biz retried and tried a fresh browser session; please retry the task.'
+  }
+  if (/launch|chromium|executable|spawn|ENOENT|EACCES/i.test(raw)) {
+    return 'Biz Computer could not start its browser. Biz retried automatically; please retry the task.'
+  }
+  return raw.replace(/browserType\.\w+/g, 'browser').slice(0, 300)
+}
+
+// Wrap close so an ephemeral profile dir is removed once its
+// browser/context is closed (never while Chromium still owns it).
+function withEphemeralCleanup(browser, context, profileDir) {
+  if (!profileDir) return { browser, context }
+  let cleaned = false
+  const cleanup = async () => {
+    if (cleaned) return
+    cleaned = true
+    await removeEphemeralBizBrowserProfileDir(profileDir).catch((error) => {
+      log('warn', 'biz_browser.ephemeral_profile_cleanup_failed', {
+        error: String(error?.message || error).slice(0, 300),
+      })
+    })
+  }
+  const originalContextClose = context.close?.bind(context)
+  if (originalContextClose) {
+    context.close = async (...args) => {
+      try { return await originalContextClose(...args) } finally { await cleanup() }
+    }
+  }
+  const originalBrowserClose = browser?.close?.bind(browser)
+  if (browser && originalBrowserClose) {
+    browser.close = async (...args) => {
+      try { return await originalBrowserClose(...args) } finally { await cleanup() }
+    }
+  }
+  return { browser, context }
+}
+
+async function openBizBrowserContext({ userId, profileRoot, launchBrowser, launchPersistentContext, ephemeral = false }) {
+  // Ephemeral lanes (every read-only task, guest or signed-in) get a
+  // UNIQUE profile under the bizbrowser root when one is configured:
+  // plain launch() puts its temp profile in the app user's /tmp,
+  // where Chromium-as-bizbrowser cannot create SingletonLock (the
+  // 2026-12-18 signed-in Guardian failure). Injected launchBrowser
+  // (tests) without a persistent launcher stays plain ephemeral.
+  const ephemeralDir = ephemeral && (launchPersistentContext || !launchBrowser)
+    ? resolveEphemeralBizBrowserProfileDir({
+        profileRoot: profileRoot ||
+          (launchPersistentContext ? 'workspace/biz-browser-profiles' : undefined),
+      })
+    : null
+  const profileDir = ephemeral
+    ? ephemeralDir
+    : resolveBizBrowserProfileDir(userId, { profileRoot })
   if (profileDir && (launchPersistentContext || !launchBrowser)) {
     const chromiumVersion = launchPersistentContext ? null : await chromiumVersionForUa().catch(() => null)
-    const context = await (launchPersistentContext || launchBizPersistentContext)(
-      profileDir, bizBrowserContextOptions({ chromiumVersion }))
-    return { browser: context.browser?.() || { close: async () => {} }, context }
+    const launchPersistent = launchPersistentContext || launchBizPersistentContext
+    let lastError = null
+    // A stale profile lock / half-closed Chromium must not kill the
+    // task: clear Singleton locks only when no Chromium owns the
+    // profile, retry once, then fall back to a fresh ephemeral
+    // session (guest-parity road) so browsing still happens live.
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      try {
+        const context = await launchPersistent(
+          profileDir, bizBrowserContextOptions({ chromiumVersion }))
+        const browser = context.browser?.() || { close: async () => {} }
+        return withEphemeralCleanup(browser, context, ephemeral ? profileDir : null)
+      } catch (error) {
+        lastError = error
+        log('warn', 'biz_browser.persistent_launch_failed', {
+          attempt: attempt + 1, ephemeral: Boolean(ephemeral),
+          error: String(error?.message || error).slice(0, 500),
+        })
+        if (attempt === 0) {
+          await clearStaleBizBrowserProfileLock(profileDir).catch(() => {})
+          await sleepMs(750)
+        }
+      }
+    }
+    if (ephemeral) {
+      await removeEphemeralBizBrowserProfileDir(profileDir).catch(() => {})
+      throw new Error(plainBrowserLaunchError(lastError), { cause: lastError })
+    }
+    try {
+      // Omit the persistent launcher: with an injected launchBrowser
+      // (tests) the fallback is plain ephemeral; in production both
+      // are undefined and the ephemeral road is a unique profile
+      // under the bizbrowser root.
+      const fallback = await openBizBrowserContext({
+        userId, profileRoot, launchBrowser, ephemeral: true,
+      })
+      log('warn', 'biz_browser.persistent_fallback_ephemeral', {})
+      return { ...fallback, profileFallback: true }
+    } catch {
+      throw new Error(plainBrowserLaunchError(lastError), { cause: lastError })
+    }
   }
-  const browser = await (launchBrowser || launchBizChromium)()
-  let chromiumVersion = null
-  try { chromiumVersion = typeof browser.version === 'function' ? browser.version() : null } catch { /* omit UA */ }
-  const context = await browser.newContext(bizBrowserContextOptions({ chromiumVersion }))
-  return { browser, context }
+  try {
+    const browser = await (launchBrowser || launchBizChromium)()
+    let chromiumVersion = null
+    try { chromiumVersion = typeof browser.version === 'function' ? browser.version() : null } catch { /* omit UA */ }
+    const context = await browser.newContext(bizBrowserContextOptions({ chromiumVersion }))
+    return { browser, context }
+  } catch (error) {
+    throw new Error(plainBrowserLaunchError(error), { cause: error })
+  }
 }
 
 let cachedChromiumVersion = null
@@ -273,6 +372,7 @@ async function browsePublicPageInternal({
   contentWaitMs = BIZ_BROWSER_CONTENT_WAIT_MS,
   onLiveSessionRetained = () => {},
   control = null,
+  ephemeral = true,
 } = {}) {
   if (action !== 'open') {
     return performBizBrowserActionInternal({
@@ -476,7 +576,7 @@ async function browsePublicPageInternal({
     // coherent UA (see browser-runtime.js). Signed-in users get a
     // persistent per-user profile; guests ephemeral.
     ;({ browser, context } = await openBizBrowserContext({
-      userId, profileRoot, launchBrowser, launchPersistentContext,
+      userId, profileRoot, launchBrowser, launchPersistentContext, ephemeral,
     }))
     // Cap pages per context so popups/extra tabs cannot grow memory.
     context.on?.('page', (extraPage) => {
@@ -1067,13 +1167,27 @@ export async function openBizBrowserAgentSession({
   resolveHost = lookup,
   control = null,
   onProgress = async () => {},
+  ephemeral = true,
+  startContentWaitMs = BIZ_BROWSER_CONTENT_WAIT_MS,
 } = {}) {
   if (!startUrl) throw new Error('Biz Computer agent session needs a start URL.')
   await assertPublicHttpsUrl(startUrl, resolveHost)
   if (userId) await closeBizBrowserSession(userId).catch(() => {})
-  const { browser, context } = await openBizBrowserContext({
-    userId, profileRoot, launchBrowser, launchPersistentContext,
-  })
+  // Resource limit: agent sessions hold the same one-Chromium queue
+  // lease as plain browse for their whole life (released on close),
+  // so parallel jobs cannot launch two Chromiums on the small VM.
+  browserTaskQueue.setMaxConcurrent(getBizBrowserLimits().maxConcurrent)
+  const releaseQueueLease = await browserTaskQueue.acquire(signal)
+  let browser
+  let context
+  try {
+    ;({ browser, context } = await openBizBrowserContext({
+      userId, profileRoot, launchBrowser, launchPersistentContext, ephemeral,
+    }))
+  } catch (error) {
+    releaseQueueLease()
+    throw error
+  }
   const page = await context.newPage()
   registerTakeoverPage(control, page)
   // One Chrome, one tab (owner direction): a link that opens a new tab
@@ -1152,11 +1266,12 @@ export async function openBizBrowserAgentSession({
     return waitForPageContent(page, { timeoutMs: contentWaitMs, signal, control, onProgress })
   }
   try {
-    await navigate(startUrl)
+    await navigate(startUrl, { contentWaitMs: startContentWaitMs })
   } catch (error) {
     await screencast?.stop().catch(() => {})
     await context.close().catch(() => {})
     await browser?.close().catch(() => {})
+    releaseQueueLease()
     throw error
   }
   let closed = false
@@ -1179,6 +1294,7 @@ export async function openBizBrowserAgentSession({
       await screencast?.stop().catch(() => {})
       await context.close().catch(() => {})
       await browser?.close().catch(() => {})
+      releaseQueueLease()
     },
   }
 }
@@ -1434,6 +1550,7 @@ export async function searchDuckDuckGo(topic, {
   resolveHost = lookup,
   fetchImpl = globalThis.fetch,
 } = {}) {
+  topic = normalizeWebSearchQuery(topic)
   if (typeof fetchImpl !== 'function') throw new Error('DuckDuckGo search is unavailable in this runtime.')
   const searchUrl = new URL('https://html.duckduckgo.com/html/')
   searchUrl.searchParams.set('q', topic)
@@ -1576,6 +1693,7 @@ export async function searchAlternateWeb(topic, {
   minResults = 1,
   existingResults = [],
 } = {}) {
+  topic = normalizeWebSearchQuery(topic)
   const roads = []
   // Count recovery: Bing alone returning some-but-too-few organic
   // titles does not end the search — DuckDuckGo Lite results merge
@@ -1704,7 +1822,7 @@ export function normalizeBizBrowserUrl(value) {
   candidate = candidate.replace(/[),.!?;]+$/g, '')
   try {
     if (/^https:\/\//i.test(candidate)) return new URL(candidate).href
-    if (/^(?:www\.)?[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+(?:\/[^\s]*)?$/i.test(candidate)) {
+    if (/^(?:www\.)?[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+(?:\/[^\s]*)?(?:\?[^\s#]*)?(?:#[^\s]*)?$/i.test(candidate)) {
       return new URL(`https://${candidate}`).href
     }
     return null
@@ -1908,6 +2026,7 @@ export async function launchBizChromium({
   inspectExecutable = inspectChromiumExecutable,
   findSystemExecutable = findInstalledChromiumExecutable,
   ensureProxy = ensureEgressProxy,
+  contextOptions = {},
 } = {}) {
   const launchOutput = []
   let executablePath = null
@@ -1942,10 +2061,48 @@ export async function launchBizChromium({
     // BIZ_BROWSER_EGRESS_PROXY=off). Chromium must never resolve or
     // dial targets itself — see egress-guard.js.
     const proxyAddress = await ensureProxy({ env })
+    const launchArgs = [...bizBrowserLaunchArgs(env), ...egressProxyLaunchArgs(proxyAddress)]
+    // Wrapper road (Chromium as bizbrowser): plain launch() temp
+    // profile is in the app user's /tmp and SingletonLock fails.
+    // Use a unique ephemeral profile under the browser root and
+    // remove it on close; facade keeps the browser-shaped API.
+    const ephemeralDir = resolveEphemeralBizBrowserProfileDir({ env })
+    if (ephemeralDir && typeof chromium.launchPersistentContext === 'function') {
+      await ensureBizBrowserProfileDir(ephemeralDir, { env })
+      let context
+      try {
+        context = await chromium.launchPersistentContext(ephemeralDir, {
+          ...(useExplicitExecutable ? { executablePath } : {}),
+          headless: true,
+          args: launchArgs,
+          logger,
+          ...contextOptions,
+        })
+      } catch (error) {
+        await removeEphemeralBizBrowserProfileDir(ephemeralDir, { env }).catch(() => {})
+        throw error
+      }
+      const realBrowser = context.browser?.() || null
+      let closed = false
+      const facade = {
+        version: () => realBrowser?.version?.() || null,
+        newContext: async () => context,
+        newPage: (...args) => context.newPage(...args),
+        contexts: () => [context],
+        close: async () => {
+          if (closed) return
+          closed = true
+          try { await context.close() } catch { /* already closed */ }
+          try { await realBrowser?.close() } catch { /* already closed */ }
+          await removeEphemeralBizBrowserProfileDir(ephemeralDir, { env }).catch(() => {})
+        },
+      }
+      return facade
+    }
     return await chromium.launch({
       ...(useExplicitExecutable ? { executablePath } : {}),
       headless: true,
-      args: [...bizBrowserLaunchArgs(env), ...egressProxyLaunchArgs(proxyAddress)],
+      args: launchArgs,
       logger,
     })
   } catch (error) {
@@ -1960,11 +2117,7 @@ export async function launchBizChromium({
       error: error instanceof Error ? error.stack || message : message,
       chromiumOutput: chromiumOutput || undefined,
     })
-    throw new Error(
-      `Failed to launch Chromium${executablePath ? ` at ${executablePath}` : ''}: ${message}` +
-        (chromiumOutput ? `\nChromium output:\n${chromiumOutput}` : ''),
-      { cause: error },
-    )
+    throw new Error(plainBrowserLaunchError(error), { cause: error })
   }
 }
 
@@ -1976,12 +2129,19 @@ export async function launchBizPersistentContext(profileDir, contextOptions = {}
   const overridePath = env.PLAYWRIGHT_CHROMIUM_PATH?.trim()
   await ensureBizBrowserProfileDir(profileDir)
   const proxyAddress = await ensureProxy({ env })
-  return chromium.launchPersistentContext(profileDir, {
+  try {
+    return await chromium.launchPersistentContext(profileDir, {
     ...(overridePath ? { executablePath: overridePath } : {}),
     headless: true,
-    args: [...bizBrowserLaunchArgs(env), ...egressProxyLaunchArgs(proxyAddress)],
-    ...contextOptions,
-  })
+      args: [...bizBrowserLaunchArgs(env), ...egressProxyLaunchArgs(proxyAddress)],
+      ...contextOptions,
+    })
+  } catch (error) {
+    log('error', 'biz_browser.persistent_launch_failed', {
+      error: String(error?.stack || error?.message || error).slice(0, 1000),
+    })
+    throw new Error(plainBrowserLaunchError(error), { cause: error })
+  }
 }
 
 async function findInstalledChromiumExecutable() {

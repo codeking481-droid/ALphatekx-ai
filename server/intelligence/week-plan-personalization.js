@@ -164,7 +164,7 @@ export async function buildWeekPlanPersonalization({
     ),
     database.query(
       `SELECT user_id, project_id, kind, content, updated_at FROM memory_records
-       WHERE user_id = $1 AND (expires_at IS NULL OR expires_at > now())
+       WHERE user_id = $1 AND status = 'approved' AND (expires_at IS NULL OR expires_at > now())
        ORDER BY updated_at DESC LIMIT 100`,
       [userId],
     ),

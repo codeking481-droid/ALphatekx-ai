@@ -102,7 +102,6 @@ export default function Automations() {
   const automations = room?.automations || [];
   const selected = automations.find((item) => item.id === selectedId) || null;
   const summary = room?.summary || {};
-  const approvals = room?.approvalsQueue || [];
   const background = room?.background || [];
 
   const act = async (fn, done) => {
@@ -160,7 +159,10 @@ export default function Automations() {
     { label: "Paused", value: (summary.pausedAutomations || 0) + (summary.pausedWorkflows || 0) },
     { label: "Background now", value: summary.backgroundJobs || 0 },
     { label: "Needs approval", value: summary.pendingApprovals || 0, accent: true },
-    { label: "Blocked · expired", value: summary.blockedBackgroundJobs || 0 },
+    // Blocked jobs and expired approvals are different counts (one
+    // expired approval may block no job, or several); label each for
+    // what it is so the two numbers never look contradictory.
+    { label: "Blocked jobs", value: summary.blockedBackgroundJobs || 0 },
     { label: "Next run", value: summary.nextRunAt ? fmt(summary.nextRunAt) : "—", small: true },
   ], [summary]);
 
@@ -193,6 +195,11 @@ export default function Automations() {
             <p className="flex items-center gap-2 text-sm">
               <Clock3 className="h-4 w-4 shrink-0" />
               {summary.expiredApprovals} expired approval{summary.expiredApprovals === 1 ? "" : "s"} — nothing ran.
+              {(summary.blockedBackgroundJobs || 0) > 0 && (
+                <span className="text-muted-foreground">
+                  {summary.blockedBackgroundJobs} background job{summary.blockedBackgroundJobs === 1 ? " is" : "s are"} blocked on {summary.blockedBackgroundJobs === 1 ? "one" : "them"}.
+                </span>
+              )}
               <span className="text-muted-foreground">Reissue the exact action or dismiss it in Approvals.</span>
             </p>
             <Link to="/approvals" className="rounded-lg border border-foreground/70 px-3 py-1.5 text-xs font-semibold">
@@ -201,11 +208,11 @@ export default function Automations() {
           </section>
         )}
 
-        {approvals.length > 0 && (
+        {(summary.pendingApprovals || 0) > 0 && (
           <section className={`${card} flex flex-wrap items-center justify-between gap-3 px-4 py-3`}>
             <p className="flex items-center gap-2 text-sm">
               <ShieldCheck className="h-4 w-4 shrink-0" />
-              {approvals.length} action{approvals.length === 1 ? "" : "s"} waiting for your approval.
+              {summary.pendingApprovals} action{summary.pendingApprovals === 1 ? "" : "s"} waiting for your approval.
               <span className="text-muted-foreground">Paused work resumes from its checkpoint once you decide.</span>
             </p>
             <Link to="/approvals" className="rounded-lg border border-foreground/70 px-3 py-1.5 text-xs font-semibold">

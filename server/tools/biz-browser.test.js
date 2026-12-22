@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import Jimp from 'jimp'
 import { getTool, registerTool } from './registry.js'
-import { bizBrowserRequiresApproval, extractiveStepAnswer, registerBizBrowserTool } from './biz-browser.js'
+import { bindClaimedScreenshot, captureBoundScreenshot, bizBrowserRequiresApproval, extractiveStepAnswer, registerBizBrowserTool } from './biz-browser.js'
 
 const screenshot = await new Jimp(32, 32, 0x28594aff).getBufferAsync(Jimp.MIME_JPEG)
 
@@ -54,6 +54,8 @@ test('Biz Browser tool includes stream metadata in progress and retains the fina
     const tool = getTool('biz_browser_browse')
     assert.equal(tool.requiresApproval, false)
     assert.equal(await tool.requiresApprovalForInput({ input: { action: 'task', goal: 'search for mr beast, open the most relevant result, and report what you find' } }), false)
+    assert.equal(await tool.requiresApprovalForInput({ input: { action: 'task', goal: 'Guardian international, dismiss cookie/support/subscribe banners, open World top story, report headline standfirst byline date summary URL edition usability' } }), false)
+    assert.equal(await tool.requiresApprovalForInput({ input: { action: 'task', goal: 'subscribe to Guardian and pay' } }), true)
     // Open/task has no real page yet: no blank preview clutter.
     assert.equal(await tool.prepareApproval({}), null)
     assert.equal(await tool.prepareApproval({
@@ -279,4 +281,186 @@ test('extractive rescue never uses whole-page YouTube text', () => {
     { title: 'MrBeast - YouTube', url:'https://www.youtube.com/@MrBeast', text: '80.4K subscribers\n531M subscribers', headings: ['MrBeast'], links: [{text:'Chapter One'}] },
   )
   assert.equal(answer, null)
+})
+
+test('screenshot binding uses opened top-story headline, not section headline', async () => {
+  let boundHeadline = ''
+  const page = { evaluate: async (_fn, arg) => { boundHeadline = arg.headline; return { bound: true, headlineVisible: true, bannerPresent: false } } }
+  const answer = [
+    'Headlines:',
+    '1. Section headline that is not on the article page at all — https://example.test/section',
+    'Top story: Ukraine attacks Kerch rail bridge linking annexed Crimea to Russia',
+    'Banner/popup: none blocked the page; no dismissal was needed.',
+  ].join('\n')
+  const result = await bindClaimedScreenshot(page, answer)
+  assert.equal(result.bound, true)
+  assert.equal(boundHeadline, 'Ukraine attacks Kerch rail bridge linking annexed Crimea to Russia')
+})
+
+test('screenshot binding settles until two consecutive clean binds after late banner', async () => {
+  const seq = [
+    { bound: true, headlineVisible: true, bannerPresent: false, dismissed: false },
+    { bound: true, headlineVisible: true, bannerPresent: false, dismissed: true },
+    { bound: true, headlineVisible: true, bannerPresent: false, dismissed: false },
+    { bound: true, headlineVisible: true, bannerPresent: false, dismissed: false },
+  ]
+  let calls = 0
+  const page = { waitForTimeout: async () => {}, evaluate: async () => seq[Math.min(calls++, seq.length - 1)] }
+  const answer = 'Top story: Ukraine attacks Kerch rail bridge linking annexed Crimea to Russia\nBanner/popup: none blocked the page; no dismissal was needed.'
+  const result = await bindClaimedScreenshot(page, answer)
+  assert.equal(result.bound, true)
+  assert.ok(calls >= 4, `expected settle loop, got ${calls}`)
+})
+
+
+test('bound capture retakes after late Maybe later dismissal and amends banner claim', async () => {
+  const seq = [
+    { bound: true, headlineVisible: true, bannerPresent: false, dismissed: false },
+    { bound: true, headlineVisible: true, bannerPresent: false, dismissed: false },
+    { bound: true, headlineVisible: true, bannerPresent: false, dismissed: true },
+    { bound: true, headlineVisible: true, bannerPresent: false, dismissed: false },
+    { bound: true, headlineVisible: true, bannerPresent: false, dismissed: false },
+    { bound: true, headlineVisible: true, bannerPresent: false, dismissed: false },
+    { bound: true, headlineVisible: true, bannerPresent: false, dismissed: false },
+  ]
+  let calls = 0; let shots = 0
+  const page = { waitForTimeout: async () => {}, evaluate: async () => seq[Math.min(calls++, seq.length - 1)] }
+  const answer = 'Headline: Ukraine attacks Kerch rail bridge linking annexed Crimea to Russia\nBanner/popup: none blocked the page; no dismissal was needed.'
+  const result = await captureBoundScreenshot(page, answer, async () => Buffer.from(`shot-${++shots}`), { settleMs: 1 })
+  assert.equal(result.binding.bound, true)
+  assert.equal(shots, 2)
+  assert.match(result.answer, /appeared and Biz dismissed it/)
+})
+
+test('screenshot binding accepts Headline-only article answer', async () => {
+  let boundHeadline = ''
+  const page = { waitForTimeout: async () => {}, evaluate: async (_fn, arg) => { boundHeadline = arg.headline; return { bound: true, headlineVisible: true, bannerPresent: false, dismissed: false } } }
+  const result = await bindClaimedScreenshot(page, 'Headline: Ukraine attacks Kerch rail bridge linking annexed Crimea to Russia\nBanner/popup: appeared and Biz dismissed it by clicking "Collapse banner"; no banner blocked the final page.')
+  assert.equal(result.bound, true)
+  assert.equal(boundHeadline, 'Ukraine attacks Kerch rail bridge linking annexed Crimea to Russia')
+})
+
+test('screenshot binding parses edition and latest-video claims', async () => {
+  let arg = null
+  const page = { waitForTimeout: async () => {}, evaluate: async (_fn, a) => { arg = a; return { bound: true, headlineVisible: true, bannerPresent: false, editionVisible: true, editionShown: 'international', dismissed: false } } }
+  const guardian = await bindClaimedScreenshot(page, 'Edition shown: international\nTop story: Ukraine attacks Kerch rail bridge linking annexed Crimea to Russia\nBanner/popup: none blocked the page; no dismissal was needed.')
+  assert.equal(guardian.bound, true)
+  assert.equal(arg.editionClaim, 'international')
+  assert.equal(arg.headline, 'Ukraine attacks Kerch rail bridge linking annexed Crimea to Russia')
+  const yt = await bindClaimedScreenshot(page, 'Channel: MrBeast (https://www.youtube.com/@MrBeast).\nSubscriber count: 531M subscribers.\nLatest videos (Videos tab, Latest order):\n1. Newest Upload Alpha\n2. Second Newest Bravo')
+  assert.equal(yt.bound, true)
+  assert.equal(arg.latestVideoClaim, 'Newest Upload Alpha')
+  assert.equal(arg.subscriberClaim, '531M subscribers')
+})
+
+test('bound capture retakes when post-bind scroll changes the frame headline', async () => {
+  const seq = [
+    { bound: true, headlineVisible: true, bannerPresent: false, dismissed: false, url: 'https://www.theguardian.com/world', title: 'World', scrollY: 0, matchedHeadline: 'Claimed headline here' },
+    { bound: true, headlineVisible: true, bannerPresent: false, dismissed: false, url: 'https://www.theguardian.com/world', title: 'World', scrollY: 0, matchedHeadline: 'Claimed headline here' },
+    { bound: true, headlineVisible: true, bannerPresent: false, dismissed: false, url: 'https://www.theguardian.com/world', title: 'World', scrollY: 900, matchedHeadline: 'Claimed headline here' },
+    { bound: true, headlineVisible: true, bannerPresent: false, dismissed: false, url: 'https://www.theguardian.com/world', title: 'World', scrollY: 900, matchedHeadline: 'Claimed headline here' },
+    { bound: true, headlineVisible: true, bannerPresent: false, dismissed: false, url: 'https://www.theguardian.com/world', title: 'World', scrollY: 900, matchedHeadline: 'Claimed headline here' },
+    { bound: true, headlineVisible: true, bannerPresent: false, dismissed: false, url: 'https://www.theguardian.com/world', title: 'World', scrollY: 900, matchedHeadline: 'Claimed headline here' },
+  ]
+  let calls = 0; let shots = 0
+  const page = { waitForTimeout: async () => {}, evaluate: async () => seq[Math.min(calls++, seq.length - 1)] }
+  const result = await captureBoundScreenshot(page, 'Top story: Claimed headline here\nBanner/popup: none blocked the page; no dismissal was needed.', async () => Buffer.from(`shot-${++shots}`), { settleMs: 1 })
+  assert.equal(result.binding.bound, true)
+  assert.equal(result.binding.scrollY, 900)
+  assert.ok(shots >= 2, `expected retake after frame change, got ${shots}`)
+})
+
+test('screenshot binding parses Top headline guest summary', async () => {
+  let arg = null
+  const page = { waitForTimeout: async () => {}, evaluate: async (_fn, a) => { arg = a; return { bound: true, headlineVisible: true, bannerPresent: false, dismissed: false } } }
+  const result = await bindClaimedScreenshot(page, 'Page summary: Top headline: Arsenal 3-2 Manchester United\nLink: https://www.theguardian.com/football/live/x')
+  assert.equal(result.bound, true)
+  assert.equal(arg.headline, 'Arsenal 3-2 Manchester United')
+  assert.equal(arg.bannerClaimedGone, true)
+})
+
+test('screenshot binding strips trailing story URL from claimed headline', async () => {
+  let arg = null
+  const page = { waitForTimeout: async () => {}, evaluate: async (_fn, a) => { arg = a; return { bound: true, headlineVisible: true, bannerPresent: false, dismissed: false } } }
+  await bindClaimedScreenshot(page, 'Top story: Leaders agree a major climate deal — https://www.theguardian.com/world/x\nStory URL: https://www.theguardian.com/world/x')
+  assert.equal(arg.headline, 'Leaders agree a major climate deal')
+  await bindClaimedScreenshot(page, 'Page summary: Channel: MrBeast (https://www.youtube.com/@MrBeast).\nSubscriber count: 531M subscribers.\nMost viewed video (Videos tab, Popular order): Biggest Video Ever (800M views).')
+  assert.equal(arg.channelClaim, 'MrBeast')
+  assert.equal(arg.latestVideoClaim, 'Biggest Video Ever')
+})
+
+test('Biz Browser task starts on exact first-step URL, not top-level homepage', async () => {
+  const exactUrl = 'https://en.wikipedia.org/wiki/Quantum_computing'
+  let startUrl = null
+  const visited = []
+  let currentUrl = 'https://en.wikipedia.org/'
+  let currentTitle = 'Wikipedia'
+  const page = {
+    url: () => currentUrl,
+    title: async () => currentTitle,
+    evaluate: async (_fn, arg) => {
+      if (arg?.kind === 'wikiLead') {
+        return {
+          title: 'Quantum computing - Wikipedia', url: exactUrl,
+          lead: 'Quantum computing is a type of computation whose operations can harness quantum mechanics. More follows.',
+          sentence: 'Quantum computing is a type of computation whose operations can harness quantum mechanics.',
+        }
+      }
+      if (arg?.kind) return {}
+      if (typeof arg === 'number') {
+        return {
+          elements: [], headings: ['Quantum computing'], links: [],
+          text: 'Quantum computing is a type of computation whose operations can harness quantum mechanics.',
+        }
+      }
+      return { bound: true, headlineVisible: true, bannerPresent: false }
+    },
+  }
+  const unregisterBrowser = registerBizBrowserTool({
+    createFramePublisher: async () => ({ close: () => {}, sendFrame: () => false }),
+    minLiveVisibleMs: 0,
+    openAgentSession: async (options) => {
+      startUrl = options.startUrl
+      return {
+        page,
+        navigate: async (url) => {
+          visited.push(url)
+          currentUrl = url
+          currentTitle = url === exactUrl ? 'Quantum computing - Wikipedia' : 'Wikipedia'
+          return { title: currentTitle, url: currentUrl, text: 'Quantum computing' }
+        },
+        screenshot: async () => screenshot,
+        close: async () => {},
+      }
+    },
+  })
+  try {
+    const tool = getTool('biz_browser_browse')
+    const result = await tool.execute({
+      input: {
+        action: 'task',
+        topic: 'wikipedia',
+        // Stale/homepage top-level URL must not win over the exact step.
+        url: 'https://en.wikipedia.org/',
+        exactUrl: true,
+        goal: 'open the exact URL and quote the first sentence',
+        steps: [{
+          topic: 'wikipedia', url: exactUrl, exactUrl: true, kind: 'open',
+          query: 'Quantum computing', entity: 'Quantum computing',
+          goal: `open the exact URL ${exactUrl} and stay on that page; quote the first sentence of the article`,
+        }],
+      },
+      userId: 'biz-browser-exact-test',
+      jobId: '123e4567-e89b-42d3-a456-426614174002',
+      onProgress: async () => {},
+    })
+    assert.equal(startUrl, exactUrl)
+    assert.ok(visited.includes(exactUrl), visited.join(','))
+    assert.equal(result.url, exactUrl)
+    assert.equal(result.title, 'Quantum computing - Wikipedia')
+    assert.match(result.agent.answer, /Quantum computing is a type of computation/)
+    assert.equal(result.partial, false)
+  } finally {
+    unregisterBrowser()
+  }
 })

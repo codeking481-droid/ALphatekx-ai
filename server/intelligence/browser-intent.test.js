@@ -8,7 +8,7 @@ const cases = [
   ['Open YouTube and search for MrBeast', 'task', 'youtube', /search for MrBeast/],
   ['abeg open youtube make you search mr beast', 'task', 'youtube', /mr beast/],
   ['search mr beast on youtube', 'task', 'youtube', /search for mr beast/],
-  ['find mr beast channel for youtube', 'task', 'youtube', /mr beast channel/],
+  ['find mr beast channel for youtube', 'task', 'youtube', /search for mr beast, open the exact matching channel/],
   ['youtube mr beast', 'task', 'youtube', /search for mr beast/],
   ['I wan see mr beast for youtube', 'task', 'youtube', /mr beast/],
   ['help me open youtube search lofi beats', 'task', 'youtube', /lofi/],
@@ -16,7 +16,7 @@ const cases = [
   ['open wikipedia search python', 'task', 'wikipedia', /search for python/],
   ['check mdn for array map', 'task', 'mdn', /Array.prototype.map/],
   ['find the cheapest phone on jumia', 'task', 'jumia', /phone/],
-  ['compare iphone 15 on amazon', 'task', 'amazon', /compare/],
+  ['compare iphone 15 on amazon', 'task', 'amazon', /Compare the price of iphone 15/],
   ['open youtube', 'open', 'youtube', null],
   ['go to github abeg', 'open', 'github', null],
   ['open jumia and click the phones category', 'task', 'jumia', /click the phones/],
@@ -73,7 +73,7 @@ test('generalisation: any query/action on a known site routes, no keyword depend
     assert.equal(intent?.action, 'task', message)
     assert.ok(intent.goal.length > 10, message)
   }
-  assert.match(parseNaturalBrowserRequest('show me alphatekx videos on youtube').goal, /search for alphatekx videos/)
+  assert.match(parseNaturalBrowserRequest('show me alphatekx videos on youtube').goal, /search for alphatekx and report the channel and video titles visible/)
   // Same-chat follow-up inherits the site from history.
   const follow = parseNaturalBrowserRequest('now search alphatekx', {
     history: [{ role: 'user', content: 'open youtube search mr beast' }],
@@ -121,7 +121,7 @@ test('exam pass1 faults: search-only scope, MDN dotted term, price compare decom
   const mdn = parseNaturalBrowserRequest('open MDN, search for Array.prototype.map, and quote the correct syntax')
   assert.equal(mdn.topic, 'mdn')
   assert.match(mdn.goal, /Array\.prototype\.map/)
-  assert.match(mdn.goal, /syntax exactly/)
+  assert.match(mdn.goal, /syntax, parameter meanings, return value, example, URL exactly as shown/)
   const price = parseNaturalBrowserRequest('Compare the price of the same 65W USB-C charger on two different shopping sites. Do not buy anything and do not add anything to a cart. If a site shows a bot check, stop and ask me to take over — never guess a price.')
   assert.deepEqual(price.steps.map((s) => s.topic), ['jumia', 'konga'])
   for (const step of price.steps) {
@@ -223,6 +223,20 @@ test('explicit Biz Computer/browser is a deterministic routing contract, evidenc
     assert.equal(intent?.topic, 'youtube', form)
     assert.match(intent.goal, /^search for (?:MrBeast|alphatekx), open/, form)
   }
+  // Owner prompt 2026-12-20: browser preamble is routing, never the
+  // search entity; exact channel + subs + latest presentation.
+  for (const form of [
+    'Open your browser enter YouTube search Mr beast',
+    'Open your browser, enter YouTube, search Mr beast',
+    'Open your browser and enter YouTube and search Mr beast',
+  ]) {
+    const intent = parseNaturalBrowserRequest(form)
+    assert.equal(intent?.topic, 'youtube', form)
+    assert.equal(intent.explicitComputer, true, form)
+    assert.match(intent.goal, /^search for Mr beast, open the exact matching channel/, form)
+    assert.match(intent.goal, /subscriber count and the first five latest video titles from the channel Videos tab in Latest order/, form)
+    assert.doesNotMatch(intent.goal, /search for your browser|search for .*enter/, form)
+  }
   const domain = parseNaturalBrowserRequest('Open muse.ai in your browser and tell me its pricing.')
   assert.equal(domain.topic, 'muse.ai'); assert.equal(domain.url, 'https://muse.ai')
   assert.equal(parseNaturalBrowserRequest('Using Biz Computer create an animation'), null)
@@ -252,7 +266,7 @@ test('actual signed-in failed chats canonicalise to shared deterministic road', 
   const gh = parseNaturalBrowserRequest('Use Biz Computer to browse GitHub live. Find the main "ente" repository. Report exactly: (1) its description, (2) its star count as shown, (3) its most recent commit (message and date/time as shown), and (4) the repository URL. Do not guess; if any item is not visible, say so explicitly.')
   assert.equal(gh.topic, 'github')
   assert.match(gh.goal, /^search for ente, open the exact matching repository result/)
-  assert.match(gh.goal, /description, star count, last commit, url/)
+  assert.match(gh.goal, /description, star count, last commit, date shown, url/)
   const price = parseNaturalBrowserRequest('Use Biz Computer to browse Jumia Nigeria and Konga live. Compare Apple AirPods listings on the two sites. For each site report: the exact product/listing title, price as shown, and listing URL, choosing the closest like-for-like genuine Apple AirPods listing you can find and stating the model/generation. Then state which is cheaper and by how much. Do NOT buy anything, do NOT add anything to a cart, and do not check out.')
   assert.equal(price.product, 'Apple AirPods')
   assert.deepEqual(price.steps.map((s) => s.topic), ['jumia', 'konga'])
@@ -322,17 +336,31 @@ test('shorthand current facts browse sourced; MDN explain stays direct; exact se
     assert.match(intent.goal, /^search for MrBeast, open the exact matching channel/, form)
     assert.doesNotMatch(intent.goal, /search for MrBeast (?:subs|subscribers|channel|subscriber count)/, form)
     assert.match(intent.goal, /subscriber count/, form)
-    assert.match(intent.goal, /first five (?:latest )?visible video titles/, form)
+    assert.match(intent.goal, /first five (?:latest video titles from the channel Videos tab in Latest order|visible video titles)/, form)
   }
   assert.equal(parseNaturalBrowserRequest('MDN map explain'), null)
   assert.equal(parseNaturalBrowserRequest('explain MDN map'), null)
   assert.match(parseNaturalBrowserRequest('open MDN map syntax').goal, /search for Array\.prototype\.map/)
-  for (const form of ['search exact alphatekx', 'search alphatekx', 'alphatekx search']) {
+  for (const form of ['search exact alphatekx', 'search alphatekx', 'alphatekx search',
+    'Search the web for the exact word alphatekx and list the first five result titles and URLs',
+    'search for the exact word alphatekx, first five titles only',
+    'Search the web for the exact word alphatekx only, list the first five result titles and URLs',
+    'Search the web for the exact word alphatekx only and list the first five result titles and URLs',
+    'search for the exact word alphatekx only, first five titles only',
+    'search the exact term alphatekx']) {
     const intent = parseNaturalBrowserRequest(form)
     assert.equal(intent?.topic, 'web', form)
     assert.match(intent.url, /q=%22alphatekx%22/)
+    assert.doesNotMatch(intent.url, /exact%20word|exact%20term/)
+    assert.match(intent.goal, /search the web for "alphatekx"/)
+    assert.doesNotMatch(intent.goal, /for the exact (?:word|term)/)
     assert.match(intent.goal, /exact term inclusion only/)
   }
+  assert.match(parseNaturalBrowserRequest(
+    'Search the web for the exact word alphatekx and list the first five result titles and URLs').goal,
+    /first five/)
+  assert.match(parseNaturalBrowserRequest('Search the web for members only jackets and list titles').url,
+    /q=members%20only%20jackets/)
 })
 
 
@@ -346,4 +374,82 @@ test('exact entity, instruction stripping, Map disambiguation', () => {
   assert.match(parseNaturalBrowserRequest('Open MDN JavaScript Map syntax').goal, /search for Map,/)
   assert.match(parseNaturalBrowserRequest('Open MDN array map syntax').goal, /search for Array\.prototype\.map,/)
   assert.match(parseNaturalBrowserRequest('MDN map syntax').goal, /search for Array\.prototype\.map,/)
+})
+
+test('latest channel titles route to the Videos tab Latest order', () => {
+  for (const form of ['MrBeast subs latest titles', 'Open YouTube and tell me MrBeast subscriber count and latest video titles', 'youtube MrBeast channel subs latest videos']) {
+    const intent = parseNaturalBrowserRequest(form)
+    assert.match(intent.goal, /Videos tab in Latest order/, form)
+    assert.match(intent.goal, /^search for MrBeast, open the exact matching channel/, form)
+  }
+})
+
+test('bare channel latest routes direct to Videos tab, never YouTube Help', () => {
+  for (const form of ['MrBeast latest', 'MrBeast latest videos', 'What is MrBeast latest video?',
+    'MrBeast latest video titles', 'Open MrBeast latest videos', 'Check YouTube for MrBeast latest',
+    'YouTube MrBeast latest', 'MrBeast subs latest']) {
+    const intent = parseNaturalBrowserRequest(form)
+    assert.equal(intent?.topic, 'youtube', form)
+    assert.match(intent.goal, /^search for MrBeast, open the exact matching channel/, form)
+    assert.match(intent.goal, /directly to the channel Videos tab in Latest order|Videos tab in Latest order/, form)
+    assert.doesNotMatch(intent.goal, /official .*help|support\.google/i, form)
+  }
+  assert.equal(parseNaturalBrowserRequest('What are YouTube latest channel options?')?.topic, 'YouTube official help')
+})
+
+test('combined Guardian+MrBeast shorthand never omits a requested part', () => {
+  for (const [prompt, topics] of [
+    ['Guardian top headline + link and MrBeast subs latest titles', ['guardian', 'youtube']],
+    ['guardian top headline rn + link, then MrBeast subs titles', ['guardian', 'youtube']],
+    ['Check Guardian World top story and MrBeast subscriber count and latest titles', ['guardian', 'youtube']],
+    ['MrBeast subs titles and Guardian top headline + link', ['youtube', 'guardian']],
+  ]) {
+    const intent = parseNaturalBrowserRequest(prompt)
+    assert.deepEqual(intent.steps.map((s) => s.topic), topics, prompt)
+    assert.match(intent.steps.find((s) => s.topic === 'youtube').goal, /search for MrBeast.*subscriber count.*first five latest video titles from the channel Videos tab in Latest order/)
+    assert.match(intent.steps.find((s) => s.topic.startsWith('guardian')).goal, /top story.*headline.*story URL/)
+    assert.match(intent.goal, /never omit a part/)
+  }
+})
+
+test('exact URL intent preserves path/query, never homepage or fresh search', () => {
+  const wiki = parseNaturalBrowserRequest(
+    'open https://en.wikipedia.org/wiki/Quantum_computing and quote the first sentence of the article',
+  )
+  assert.equal(wiki.topic, 'wikipedia')
+  assert.equal(wiki.url, 'https://en.wikipedia.org/wiki/Quantum_computing')
+  assert.equal(wiki.exactUrl, true)
+  assert.equal(wiki.steps[0].url, wiki.url)
+  assert.equal(wiki.steps[0].exactUrl, true)
+  assert.equal(wiki.steps[0].query, 'Quantum computing')
+  assert.match(wiki.steps[0].goal, /first sentence/)
+  assert.doesNotMatch(wiki.steps[0].goal, /search for/)
+
+  const yt = parseNaturalBrowserRequest(
+    'open https://www.youtube.com/results?search_query=mr+beast and tell me the channel and video titles you can see',
+  )
+  assert.equal(yt.topic, 'youtube')
+  assert.equal(yt.url, 'https://www.youtube.com/results?search_query=mr+beast')
+  assert.equal(yt.steps[0].query, 'mr beast')
+  assert.match(yt.steps[0].goal, /channel and video titles/)
+
+  const gh = parseNaturalBrowserRequest(
+    'Using Biz Computer, open https://github.com/facebook/react and report the star count and last commit',
+  )
+  assert.equal(gh.url, 'https://github.com/facebook/react')
+  assert.equal(gh.steps[0].query, 'facebook/react')
+
+  const generic = parseNaturalBrowserRequest(
+    'what does https://example.com/pricing?plan=pro say about price',
+  )
+  assert.equal(generic.topic, 'example.com')
+  assert.equal(generic.url, 'https://example.com/pricing?plan=pro')
+
+  // Drafting about a link is not browsing it; a second site leg is
+  // multi-step work for combined/semantic decomposition.
+  assert.equal(parseNaturalBrowserRequest('draft a LinkedIn post about https://example.com/page'), null)
+  assert.equal(
+    parseNaturalBrowserRequest('open https://en.wikipedia.org/wiki/Nigeria and then search YouTube for mr beast'),
+    null,
+  )
 })

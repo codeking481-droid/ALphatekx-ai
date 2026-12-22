@@ -299,7 +299,7 @@ async function upsertStepRun(database, { runId, userId, record }) {
 // Default tool dispatch reuses the tool executor + approvals ledger: every
 // tool step gets its own agent run, state-changing/forced-approval steps
 // create a normal approval_request with the exact resolved input.
-export function createToolDispatcher({ userId, database = pool }) {
+export function createToolDispatcher({ userId, database = pool, executionContext = { source: 'background', attended: false, mode: 'unattended-deny' } }) {
   return async ({ step, input, attempt }) => {
     const agentRunId = await assignAgentTask({
       agentId: 'execution', userId,
@@ -309,7 +309,7 @@ export function createToolDispatcher({ userId, database = pool }) {
     try {
       const execution = await executeTool({
         toolId: step.toolId, userId, input, agentRunId, database,
-        taskId: step.id, attempt, forceApproval: step.approval === 'required',
+        taskId: step.id, attempt, forceApproval: step.approval === 'required', executionContext,
       })
       if (execution.status === 'pending_approval') {
         await waitAgentTaskForApproval(agentRunId, database)

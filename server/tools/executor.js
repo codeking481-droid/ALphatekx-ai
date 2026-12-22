@@ -7,6 +7,8 @@ import { audit } from '../observability/audit.js'
 import { pool } from '../db/pool.js'
 import { hasToolPermissionGrant, insertToolPermissionGrant } from './permissions.js'
 import { syncToolDefinition } from './sync.js'
+import { decideExecution, normalizeExecutionContext } from '../governance/policy.js'
+import { actionProof, actionSurface, createActionLedger } from '../observability/action-ledger.js'
 
 export function approvalWindowMinutes(toolId) {
   if (toolId?.startsWith('computer_')) return 30
@@ -45,6 +47,42 @@ export function approvalLifecycle(row = {}, now = new Date()) {
   }
 }
 
+/**
+ * AgentZero exact-relay evidence: qualified MCP name plus a bounded
+ * verbatim excerpt of the tool's own text output, so proof shows what
+ * the tool returned (e.g. BENCH:1000), not a model paraphrase.
+ * Structured payloads are not dumped; secrets stay out by bounding to
+ * text content only.
+ */
+export function toolExecutionEvidence({ tool = {}, result = null, executionId = null, status = 'completed', verified = null, verificationFailure = null, actionLedger = null } = {}) {
+  const texts = (Array.isArray(result?.content) ? result.content : [])
+    .filter((item) => typeof item?.text === 'string').map((item) => item.text.trim()).filter(Boolean)
+  const exact = texts.length ? texts.join('\n') : (typeof result?.text === 'string' ? result.text.trim() : '')
+  // Unified browser/computer/terminal proof: surface + structural,
+  // redacted outcome proof + ledger head, whether the ledger came
+  // from this run or is re-derived from a stored result.
+  const ledger = actionLedger || {
+    surface: actionSurface(tool.id),
+    proof: result ? actionProof(tool.id, result) : null,
+    durationMs: null,
+    headHash: null,
+  }
+  return {
+    kind: 'tool_execution',
+    toolId: tool.id,
+    surface: ledger.surface,
+    ...(tool.qualifiedName ? { qualifiedName: tool.qualifiedName } : {}),
+    executionId,
+    status,
+    ...(verified !== null ? { verified } : {}),
+    ...(ledger.proof ? { proof: ledger.proof } : {}),
+    ...(Number.isFinite(ledger.durationMs) ? { durationMs: ledger.durationMs } : {}),
+    ...(ledger.headHash ? { ledgerHead: ledger.headHash } : {}),
+    ...(exact ? { exactOutput: exact.slice(0, 500) } : {}),
+    ...(verificationFailure ? { verificationFailure } : {}),
+  }
+}
+
 export async function executeTool({
   toolId,
   userId,
@@ -60,6 +98,7 @@ export async function executeTool({
   providerId = null,
   jobId = null,
   forceApproval = false,
+  executionContext = null,
   onProgress = async () => {},
 }) {
   const tool = getTool(toolId)
@@ -96,6 +135,7 @@ export async function executeTool({
   const client = await database.connect()
   let execution
   let approvalId
+  let policy = null
   try {
     await client.query('BEGIN')
     const agent = await client.query(
@@ -114,11 +154,16 @@ export async function executeTool({
       throw Object.assign(new Error('Agent is not authorized to execute this tool.'), { status: 403 })
     }
     if (tool.connector === 'mcp') await syncToolDefinition(tool, client)
+    let rememberedGrant = false
     if (!forceApproval && approvalRequired && tool.connector !== 'mcp' && tool.id !== 'linkedin_post' &&
-      !tool.id.startsWith('computer_') && !tool.id.startsWith('biz_browser_') &&
-      await hasToolPermissionGrant({ userId, tool, database: client })) {
-      approvalRequired = false
+      !tool.id.startsWith('computer_') && !tool.id.startsWith('biz_browser_')) {
+      rememberedGrant = await hasToolPermissionGrant({ userId, tool, database: client })
     }
+    policy = decideExecution({
+      tool, approvalRequired, rememberedGrant,
+      executionContext: normalizeExecutionContext(executionContext || {}),
+    })
+    if (policy.decision === 'allow' && !forceApproval) approvalRequired = false
     const duplicate = await client.query(
       `SELECT id, status FROM tool_executions
        WHERE agent_run_id = $1 AND tool_id = $2 AND input = $3::jsonb
@@ -148,6 +193,7 @@ export async function executeTool({
         tool_id: tool.id,
         agent_run_id: agentRunId,
         approval_required: approvalRequired,
+        approval_policy: policy,
         input: toolAuditDetails(tool, executionInput),
       },
     }, client)
@@ -171,7 +217,7 @@ export async function executeTool({
       requestId, objectiveId, planId, taskId, attempt, providerId,
       userId, toolId, agentRunId, executionId: execution.id, approvalId,
     })
-    return { status: 'pending_approval', executionId: execution.id, approvalId }
+    return { status: 'pending_approval', executionId: execution.id, approvalId, approvalPolicy: policy }
   }
   return runTool(tool, {
     userId, input: executionInput, executionId: execution.id, database, signal,
@@ -599,14 +645,7 @@ export async function decideApproval({
     const priorTool = getTool(alreadyDecided.tool_id)
     const result = parseJsonValue(alreadyDecided.tool_result)
     const evaluation = evaluateToolResult(priorTool, result)
-    const evidence = {
-      kind: 'tool_execution',
-      toolId: priorTool.id,
-      executionId: alreadyDecided.tool_execution_id,
-      status: 'completed',
-      verified: evaluation.accepted,
-      ...(!evaluation.accepted ? { verificationFailure: evaluation.reason } : {}),
-    }
+    const evidence = toolExecutionEvidence({ tool: priorTool, result: result, executionId: alreadyDecided.tool_execution_id, verified: evaluation.accepted, verificationFailure: evaluation.accepted ? null : evaluation.reason })
     return {
       status: 'completed',
       executionId: alreadyDecided.tool_execution_id,
@@ -709,14 +748,7 @@ export async function decideApproval({
       onProgress,
     })
     const evaluation = evaluateToolResult(tool, execution.result)
-    const evidence = {
-      kind: 'tool_execution',
-      toolId: tool.id,
-      executionId: execution.executionId,
-      status: 'completed',
-      verified: evaluation.accepted,
-      ...(!evaluation.accepted ? { verificationFailure: evaluation.reason } : {}),
-    }
+    const evidence = toolExecutionEvidence({ tool: tool, result: execution.result, executionId: execution.executionId, verified: evaluation.accepted, verificationFailure: evaluation.accepted ? null : evaluation.reason, actionLedger: execution.actionLedger || null })
     await completeAgentTask(approval.agent_run_id, {
       status: 'completed',
       result: {
@@ -1053,14 +1085,7 @@ export async function executeApprovedTool({
       onProgress,
     })
     const evaluation = evaluateToolResult(tool, execution.result)
-    const evidence = {
-      kind: 'tool_execution',
-      toolId: tool.id,
-      executionId: execution.executionId,
-      status: 'completed',
-      verified: evaluation.accepted,
-      ...(!evaluation.accepted ? { verificationFailure: evaluation.reason } : {}),
-    }
+    const evidence = toolExecutionEvidence({ tool: tool, result: execution.result, executionId: execution.executionId, verified: evaluation.accepted, verificationFailure: evaluation.accepted ? null : evaluation.reason, actionLedger: execution.actionLedger || null })
     await completeAgentTask(approval.agent_run_id, {
       status: 'completed',
       result: {
@@ -1115,6 +1140,9 @@ async function runTool(tool, {
     [executionId, 'running'],
   )
   if (!started.rowCount) throw Object.assign(new Error('Tool execution is no longer queued.'), { status: 409 })
+  const ledger = createActionLedger({ toolId: tool.id, executionId, jobId })
+  const ledgerStartedAt = Date.now()
+  ledger.record('started', { attempt: 1 })
   const controller = new AbortController()
   log('info', 'tool.execution.started', {
     requestId, objectiveId, planId, taskId, attempt, providerId,
@@ -1147,6 +1175,11 @@ async function runTool(tool, {
           const transient = error?.retryable !== false && error?.uncertain !== true &&
             (error?.status === undefined || error.status >= 500 || error.status === 429 || error.status === 408)
           if (attemptNumber >= maxAttempts || !transient || controller.signal.aborted) throw error
+          ledger.record('retrying', {
+            attempt: attemptNumber + 1,
+            durationMs: Date.now() - ledgerStartedAt,
+            code: error?.code || error?.name || null,
+          })
           log('warn', 'tool.execution.readonly_retry', {
             toolId: tool.id, executionId, attempt: attemptNumber,
           })
@@ -1200,29 +1233,56 @@ async function runTool(tool, {
       'UPDATE tool_executions SET status = $2, result = $3::jsonb, completed_at = now() WHERE id = $1',
       [executionId, 'completed', serializedResult],
     )
+    ledger.record('completed', {
+      durationMs: Date.now() - ledgerStartedAt,
+      proof: actionProof(tool.id, result),
+    })
+    const actionLedger = ledger.snapshot()
+    await auditSafely({
+      userId,
+      event: 'tool.execution.completed',
+      resourceType: 'tool_execution',
+      resourceId: executionId,
+      details: { tool_id: tool.id, action_ledger: actionLedger },
+    }, database)
     log('info', 'tool.execution.response_recorded', {
       requestId, objectiveId, planId, taskId, attempt, providerId,
       userId, toolId: tool.id, executionId,
+      surface: actionLedger.surface, durationMs: actionLedger.durationMs,
     })
-    return { status: 'completed', executionId, result }
+    return { status: 'completed', executionId, result, actionLedger }
   } catch (error) {
     const readOnlySafe = tool.readOnly && tool.retrySafe && !resultReceived
     const uncertain = !readOnlySafe && (error.uncertain === true || resultReceived ||
       ['TOOL_TIMEOUT', 'TOOL_INTERRUPTED'].includes(error.code))
+    ledger.record(uncertain ? 'uncertain' : 'failed', {
+      durationMs: Date.now() - ledgerStartedAt,
+      uncertain,
+      code: error.code || error.name || null,
+    })
+    const actionLedger = ledger.snapshot()
     await database.query(
       'UPDATE tool_executions SET status = $2, error = $3::jsonb, completed_at = now() WHERE id = $1',
-      [executionId, 'failed', JSON.stringify({ message: error.message, uncertain })],
+      [executionId, 'failed', JSON.stringify({ message: error.message, uncertain, actionLedger })],
     )
+    await auditSafely({
+      userId,
+      event: uncertain ? 'tool.execution.uncertain' : 'tool.execution.failed',
+      resourceType: 'tool_execution',
+      resourceId: executionId,
+      details: { tool_id: tool.id, action_ledger: actionLedger },
+    }, database)
     log('error', 'tool.execution.failed', {
       requestId, objectiveId, planId, taskId, attempt, providerId,
       userId, toolId: tool.id, executionId, uncertain,
+      surface: actionLedger.surface, durationMs: actionLedger.durationMs,
       error: { name: error.name || 'Error', code: error.code || null },
     })
     if (['TOOL_TIMEOUT', 'TOOL_INTERRUPTED'].includes(error.code) && operation) {
-      reconcileLateToolResult(operation, { executionId, database })
+      reconcileLateToolResult(operation, { executionId, database, ledger, ledgerStartedAt, toolId: tool.id, userId })
     }
     const failure = new Error(error.message || 'Tool execution failed.', { cause: error })
-    failure.toolExecution = { id: executionId, status: 'failed', uncertain }
+    failure.toolExecution = { id: executionId, status: 'failed', uncertain, actionLedger }
     failure.retryable = (tool.retrySafe || readOnlySafe) && !uncertain
     throw failure
   } finally {
@@ -1231,7 +1291,7 @@ async function runTool(tool, {
   }
 }
 
-function reconcileLateToolResult(operation, { executionId, database }) {
+function reconcileLateToolResult(operation, { executionId, database, ledger = null, ledgerStartedAt = null, toolId = null, userId = null }) {
   operation.then(
     async (result) => {
       const serialized = JSON.stringify(result)
@@ -1243,13 +1303,42 @@ function reconcileLateToolResult(operation, { executionId, database }) {
       )
       if (!updated.rowCount) {
         log('warn', 'tool.execution.late_result_unreconciled', { executionId })
+      } else if (ledger) {
+        // The uncertain entry stays in the chain; reconciliation is
+        // appended, never rewritten — the ledger shows both truths.
+        ledger.record('reconciled_completed', {
+          durationMs: ledgerStartedAt ? Date.now() - ledgerStartedAt : null,
+          uncertain: false,
+          proof: actionProof(toolId, result),
+        })
+        await auditSafely({
+          userId,
+          event: 'tool.execution.reconciled',
+          resourceType: 'tool_execution',
+          resourceId: executionId,
+          details: { tool_id: toolId, action_ledger: ledger.snapshot() },
+        }, database)
       }
     },
     async (error) => {
+      if (ledger) {
+        ledger.record('reconciled_failed', {
+          durationMs: ledgerStartedAt ? Date.now() - ledgerStartedAt : null,
+          uncertain: false,
+          code: error.code || error.name || null,
+        })
+        await auditSafely({
+          userId,
+          event: 'tool.execution.reconciled',
+          resourceType: 'tool_execution',
+          resourceId: executionId,
+          details: { tool_id: toolId, action_ledger: ledger.snapshot() },
+        }, database)
+      }
       await database.query(
         `UPDATE tool_executions SET error = $2::jsonb
          WHERE id = $1 AND status = 'failed'`,
-        [executionId, JSON.stringify({ message: error.message || 'Late tool execution failed.' })],
+        [executionId, JSON.stringify({ message: error.message || 'Late tool execution failed.', ...(ledger ? { actionLedger: ledger.snapshot() } : {}) })],
       )
     },
   ).catch((error) => {

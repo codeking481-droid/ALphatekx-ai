@@ -301,3 +301,30 @@ test('quota/admin migration is additive: not_before queueing and admin grants, n
   assert.doesNotMatch(migration, /INSERT INTO admin_grants/i)
   assert.doesNotMatch(migration, /\bDROP\s+(?:TABLE|COLUMN)|\bDELETE\s+FROM|\bTRUNCATE\b/i)
 })
+
+test('memory code-word cleanup denies fragments and normalizes legacy rows without deleting data', async () => {
+  const migration = await readFile(new URL('./040_memory_code_word_cleanup.sql', import.meta.url), 'utf8')
+  assert.match(migration, /denied_malformed_meta_fragment/)
+  assert.match(migration, /denied_duplicate_legacy_code_word/)
+  assert.match(migration, /normalized_legacy_code_word/)
+  assert.match(migration, /'original_content', (?:memory\.)?content/)
+  assert.match(migration, /'Code word: ' \|\| parsed\.code_value/)
+  assert.doesNotMatch(migration, /\bDROP\s+(?:TABLE|COLUMN)|\bDELETE\s+FROM|\bTRUNCATE\b/i)
+})
+
+test('agent roster migration is additive, user-scoped and approval-gated', async () => {
+  const migration = await readFile(new URL('./042_agent_roster.sql', import.meta.url), 'utf8')
+  for (const table of [
+    'agent_roster', 'agent_project_assignments', 'agent_dispatches',
+    'agent_assignments', 'agent_assignment_events',
+  ]) {
+    assert.match(migration, new RegExp(`CREATE TABLE IF NOT EXISTS ${table}`))
+  }
+  assert.match(migration, /UNIQUE \(user_id, slug\)/)
+  assert.match(migration, /heartbeat_at TIMESTAMPTZ/)
+  assert.match(migration, /last_proof JSONB/)
+  assert.match(migration, /'waiting_approval'/)
+  assert.match(migration, /approval_status TEXT NOT NULL DEFAULT 'not_required'/)
+  assert.match(migration, /REFERENCES "user"\("id"\) ON DELETE CASCADE/)
+  assert.doesNotMatch(migration, /\bDROP\s+(?:TABLE|COLUMN)|\bDELETE\s+FROM|\bTRUNCATE\b/i)
+})

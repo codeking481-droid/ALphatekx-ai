@@ -13,28 +13,161 @@ export function isValidEmail(value) {
   return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)
 }
 
+// Trailing control instructions ("stop at approval", "do not send", ...)
+// direct Biz; they are never part of the email subject/body the owner
+// approves. Only a trailing clause after a boundary is stripped, so a
+// body that itself starts with such words stays intact.
+const CONTROL_TAIL_RE = /(?:^|[\s]*[.,;!?—–-]\s*)(?:please\s+)?(?:stop at approval|wait for (?:my )?approval|do not send(?: it| yet)?|don't send(?: it| yet)?|never send(?: it)?|draft only|for approval only|put it in approvals?|show me (?:it )?first|ask me first)\b[\s\S]*$/i
+
+function stripControlTail(value) {
+  let out = String(value || '').trim()
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    const match = CONTROL_TAIL_RE.exec(out)
+    if (!match || match.index === 0) break
+    let kept = out.slice(0, match.index).trim()
+    if (!kept) break
+    // Keep the sentence punctuation that separated copy from control tail.
+    const boundary = match[0].trimStart().charAt(0)
+    if (['.', '!', '?'].includes(boundary) && !/[.!?]$/.test(kept)) kept += boundary
+    out = kept
+  }
+  return out
+}
+
+function unquote(value) {
+  const text = String(value || '').trim()
+  const quoted = /^["“'‘]([\s\S]*)["”'’]$/.exec(text)
+  return (quoted ? quoted[1] : text).trim()
+}
+
+function cleanSlot(value) {
+  return unquote(unquote(stripControlTail(value))
+    .replace(/\s+and$/i, '')
+    .replace(/[\s,;—–-]+$/, '')
+    .trim())
+}
+
+const EMAIL_ADDRESS_RE = /[A-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Z0-9](?:[A-Z0-9-]*[A-Z0-9])?(?:\.[A-Z0-9](?:[A-Z0-9-]*[A-Z0-9])?)+/i
+// A body label needs a separator, "body is", or a preceding subject label;
+// "the body of the report" inside message copy is not a label.
+const BODY_LABEL_RE = /(?:\band\s+|\bwith\s+|[,;.\n]\s*|\s)body\s*(?:is\s+|[:=]\s*|[-—–]\s+)([\s\S]+)$/i
+const BODY_AFTER_SUBJECT_RE = /\bbody\s+([\s\S]+)$/i
+const SUBJECT_LABEL_RE = /\bsubject\b\s*(is\s+|[:=]\s*|[-—–]\s+)?/i
+
 export function parseGmailSendRequest(message) {
   if (typeof message !== 'string') return null
-  if (/\b(?:read|search|list|check|find|show)\b[\s\S]*\b(?:gmail|emails?|inbox)\b/i.test(message) && !/\bsend\b/i.test(message)) return null
-  if (!/\b(?:send|email|mail)\b/i.test(message) && /\bgmail\b/i.test(message)) return null
-  if (!/\b(?:email|mail|gmail)\b/i.test(message)) return null
-  const addressMatch = /([A-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Z0-9.-]+\.[A-Z]{2,})(?=[:,\s]|$)/i.exec(message)
-  const colonMatch = /(?:email|mail|gmail)[^:]*:\s*([\s\S]+)$/i.exec(message)
-  const body = colonMatch?.[1]?.trim() || ''
-  const subjectMatch = /\bsubject\s*[:=-]\s*(.+?)(?:\bbody\b|$)/i.exec(message)
-  const bodyMatch = /\bbody\s*[:=-]\s*([\s\S]+)$/i.exec(message)
-  let explicitBody = bodyMatch?.[1]?.trim() || ''
-  if (!explicitBody && addressMatch) {
-    const afterAddress = message.slice((addressMatch.index || 0) + addressMatch[0].length)
-      .replace(/^\s*(?:at|:|\-|–|—)\s*/, '')
-      .trim()
-    explicitBody = afterAddress
+  const hasEmailWord = /\b(?:email|mail|gmail)\b/i.test(message)
+  const addressAnywhere = EMAIL_ADDRESS_RE.exec(message)
+  // "send/draft/write to <address>: ..." is email work even without the
+  // word email; a bare address in some other task is not.
+  const addressedDraft = Boolean(addressAnywhere) &&
+    /\b(?:send|draft|compose|write)\b[^@]{0,60}\bto\b/i.test(message)
+  if (!hasEmailWord && !addressedDraft) return null
+  if (/\b(?:read|search|list|check|find|show)\b[\s\S]*\b(?:gmail|emails?|inbox)\b/i.test(message) &&
+    !/\b(?:send|draft|compose|write)\b/i.test(message)) return null
+
+  const subjectLabel = SUBJECT_LABEL_RE.exec(message)
+  // Body label: explicit separator form anywhere, or bare "body <text>"
+  // when a subject label precedes it ("subject Hello and body This...").
+  let bodyLabel = BODY_LABEL_RE.exec(message)
+  if (!bodyLabel && subjectLabel) {
+    const afterSubject = message.slice(subjectLabel.index)
+    const bare = BODY_AFTER_SUBJECT_RE.exec(afterSubject)
+    if (bare && !/^\s*of\b/i.test(bare[1])) {
+      bodyLabel = { 1: bare[1], index: subjectLabel.index + bare.index }
+    }
   }
-  if (!explicitBody && body) explicitBody = body
+  if (!bodyLabel) {
+    const messageLabel = /\bmessage\s*[:=]\s*([\s\S]+)$/i.exec(message)
+    if (messageLabel && subjectLabel && messageLabel.index > subjectLabel.index) {
+      bodyLabel = messageLabel
+    }
+  }
+
+  // Recipient: first address before the body copy starts, so an address
+  // mentioned inside the body is never mistaken for the recipient.
+  // Trailing sentence punctuation / angle brackets are not part of it.
+  const recipientRegion = bodyLabel ? message.slice(0, bodyLabel.index) : message
+  const addressMatch = EMAIL_ADDRESS_RE.exec(recipientRegion)
+  const to = addressMatch && isValidEmail(addressMatch[0]) ? addressMatch[0] : null
+
+  let subject = null
+  let explicitSubject = false
+  if (subjectLabel) {
+    const rest = message.slice(subjectLabel.index + subjectLabel[0].length)
+    const bodyInRest = bodyLabel && bodyLabel.index > subjectLabel.index
+      ? rest.slice(0, Math.max(0, bodyLabel.index - (subjectLabel.index + subjectLabel[0].length)))
+      : null
+    let candidate
+    if (bodyInRest !== null) {
+      candidate = bodyInRest
+    } else if (/^["“'‘]/.test(rest.trim())) {
+      candidate = /^["“'‘]([^"”'’]*)["”'’]/.exec(rest.trim())?.[1] || ''
+    } else if (subjectLabel[1]) {
+      // "subject: Hello. <more copy>" — first line/sentence is the subject.
+      candidate = rest.split(/\n|(?<=[.!?])\s+/)[0]
+    } else {
+      candidate = rest.split(/\n|\s+and\s+(?:say|tell|write|send)\b/i)[0]
+    }
+    candidate = cleanSlot(candidate).replace(/\.$/, '').trim()
+    if (candidate) {
+      subject = candidate.slice(0, 998)
+      explicitSubject = true
+    }
+  }
+
+  let body = null
+  let explicitBody = false
+  if (bodyLabel) {
+    body = cleanSlot(bodyLabel[1]) || null
+    explicitBody = Boolean(body)
+  }
+  if (!body) {
+    const saying = /\b(?:saying|that says|which says)\s*:?\s*([\s\S]+)$/i.exec(message)
+    if (saying) {
+      body = cleanSlot(saying[1]) || null
+      explicitBody = Boolean(body)
+    }
+  }
+  if (!body && addressMatch) {
+    const afterAddress = message
+      .slice((addressMatch.index || 0) + addressMatch[0].length)
+      .replace(/^\s*(?:>|\)|\])\s*/, '')
+    const colonBody = /^\s*[:—–-]\s*([\s\S]+)$/.exec(afterAddress)
+    if (colonBody && !SUBJECT_LABEL_RE.test(colonBody[1].slice(0, 40))) {
+      body = cleanSlot(colonBody[1]) || null
+      explicitBody = Boolean(body)
+    } else {
+      // Freeform remainder ("about the meeting", "that the launch is
+      // ready") is a body candidate for the planner/clarification, but
+      // it is not exact copy the owner dictated.
+      const remainder = cleanSlot(afterAddress.replace(/^\s*(?:at|,|;|\.)\s*/, ''))
+      if (remainder && !SUBJECT_LABEL_RE.test(remainder.slice(0, 40))) {
+        body = remainder
+      }
+    }
+  }
+  if (!body && !addressMatch) {
+    const colonMatch = /(?:email|mail|gmail)[^:\n]*:\s*([\s\S]+)$/i.exec(message)
+    const candidate = colonMatch ? cleanSlot(colonMatch[1]) : ''
+    if (candidate && !EMAIL_ADDRESS_RE.test(candidate.slice(0, 80))) {
+      body = candidate
+      explicitBody = true
+    }
+  }
+  // A remainder that is only a control instruction is not a body.
+  if (body && (/^(?:please\s+)?(?:stop at approval|wait for (?:my )?approval|do not send(?: it| yet)?|don't send(?: it| yet)?|draft only|for approval only)[.!]?$/i.test(body) ||
+    !stripControlTail(body))) {
+    body = null
+    explicitBody = false
+  }
+
   return {
-    to: addressMatch?.[1] || null,
-    subject: subjectMatch?.[1]?.trim() || (explicitBody ? 'Message from Biz' : null),
-    body: explicitBody || null,
+    to,
+    subject: subject || (body ? 'Message from Biz' : null),
+    body: body || null,
+    explicitSubject,
+    explicitBody,
   }
 }
 

@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict'
-import { mkdtemp, mkdir, readFile, writeFile } from 'node:fs/promises'
+import { mkdtemp, mkdir, readFile, symlink, writeFile } from 'node:fs/promises'
 import os from 'node:os'; import path from 'node:path'; import test from 'node:test'
 import { exploreProject, readProjectFile, searchProject } from './repo.js'
 import { applyPatch, preparePatch } from './patch.js'
 import { runCoderLoop } from '../intelligence/coder-loop.js'
-import { getUserWorkspaceRoot } from '../tools/workspace.js'
+import { getUserWorkspaceRoot, verifySafeRootPath } from '../tools/workspace.js'
 
 async function fixture(){
   const workspaceDir=await mkdtemp(path.join(os.tmpdir(),'biz-coder-')); const userId='owner-1'
@@ -47,4 +47,12 @@ test('coder loop repairs failing checks before done',async()=>{
   const actions=[{action:'search',query:'add'},{action:'patch',ops:[]},{action:'done'},{action:'patch',ops:[]},{action:'done',summary:'fixed'}]
   const out=await runCoderLoop({instruction:'fix add',tools,modelAction:async()=>actions.shift()})
   assert.equal(out.status,'done'); assert.equal(patches,2)
+})
+
+test('safe-root verifier rejects symlink parents and rename to sensitive paths', async()=>{
+  const f=await fixture()
+  await symlink(os.tmpdir(), path.join(f.proj,'escape'))
+  await assert.rejects(()=>verifySafeRootPath(f.proj,'escape/file.txt',{allowMissing:true}),/Symbolic links/)
+  await assert.rejects(()=>preparePatch({userId:f.userId,projectName:'demo-app',workspaceDir:f.workspaceDir,ops:[{op:'rename',path:'src/math.js',to:'.env'}]}),/secrets/)
+  await assert.rejects(()=>preparePatch({userId:f.userId,projectName:'demo-app',workspaceDir:f.workspaceDir,ops:[{op:'rename',path:'src/math.js',to:'node_modules/math.js'}]}),/not allowed/)
 })

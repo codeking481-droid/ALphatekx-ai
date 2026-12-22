@@ -15,7 +15,9 @@ import {
   installSkill,
   listSkillApprovals,
   listSkills,
+  listSkillVersions,
   removeSkill,
+  rollbackSkill,
   setSkillEnabled,
   writeSkillFromAgent,
 } from './service.js'
@@ -281,6 +283,7 @@ Use the provided instructions to research customers.
 function createDatabase() {
   const enabled = new Map()
   const requests = new Map()
+  const versions = []
   const events = []
   let nextApprovalId = 0
 
@@ -328,6 +331,22 @@ function createDatabase() {
         .filter((request) => request.userId === values[0] && request.status === 'pending')
         .map((request) => ({ ...request, expires_at: new Date(Date.now() + 60_000), created_at: new Date() })) }
     }
+    if (sql.includes('UPDATE skill_versions')) {
+      for (const item of versions) {
+        if (item.userId === values[0] && item.name === values[1]) item.status = sql.includes("'removed'") ? 'removed' : 'superseded'
+      }
+      return { rowCount: 1, rows: [] }
+    }
+    if (sql.includes('INSERT INTO skill_versions')) {
+      const existing = versions.find((item) => item.userId === values[0] && item.name === values[1] && item.sha256 === values[3])
+      const row = existing || { id: `version-${versions.length + 1}` }
+      Object.assign(row, { userId: values[0], name: values[1], version: values[2], sha256: values[3], markdown: values[4], supporting_files: JSON.parse(values[5]), source: values[6], status: 'active', created_at: new Date() })
+      if (!existing) versions.push(row)
+      return { rowCount: 1, rows: [] }
+    }
+    if (sql.includes('FROM skill_versions')) {
+      return { rows: versions.filter((item) => item.userId === values[0] && item.name === values[1] && (!values[2] || item.id === values[2]) && (!values[3] || item.sha256 === values[3])).slice().reverse() }
+    }
     if (sql.includes('INSERT INTO audit_logs')) {
       events.push([values[0], values[1]])
       return { rowCount: 1, rows: [] }
@@ -337,6 +356,7 @@ function createDatabase() {
 
   return {
     events,
+    versions,
     query,
     async connect() {
       return {
@@ -360,3 +380,26 @@ function createDatabase() {
     },
   }
 }
+
+
+test('agent skill update is approval-gated, versioned, and rollback restores prior content', async () => {
+  const skillsDir = await mkdtemp(path.join(os.tmpdir(), 'alphatekx-skills-governance-'))
+  const database = createDatabase()
+  try {
+    await installSkill({ userId: 'owner-a', markdown: readerSkill, database, skillsDir })
+    const updated = readerSkill.replace('version: 1.0.0', 'version: 1.1.0').replace('Search for current public information.', 'Search twice and compare sources.')
+    const proposal = await writeSkillFromAgent({ userId: 'owner-a', markdown: updated, database, skillsDir })
+    assert.equal(proposal.status, 'pending_approval')
+    assert.match((await listSkills({ userId: 'owner-a', database, skillsDir }))[0].markdownPreview, /version: 1\.0\.0/)
+    const decision = await decideSkillApproval({ userId: 'owner-a', approvalId: proposal.approval.id, decision: 'approved', database, skillsDir })
+    assert.equal(decision.skill.version, '1.1.0')
+    const history = await listSkillVersions({ userId: 'owner-a', name: 'reader-helper', database })
+    assert.deepEqual(history.map(({ version, status }) => [version, status]), [['1.1.0', 'active'], ['1.0.0', 'superseded']])
+    const rollbackProposal = await rollbackSkill({ userId: 'owner-a', name: 'reader-helper', versionId: history[1].id, database, skillsDir })
+    assert.equal(rollbackProposal.status, 'pending_approval')
+    await decideSkillApproval({ userId: 'owner-a', approvalId: rollbackProposal.approval.id, decision: 'approved', database, skillsDir })
+    assert.match((await listSkills({ userId: 'owner-a', database, skillsDir }))[0].markdownPreview, /version: 1\.0\.0/)
+  } finally {
+    await rm(skillsDir, { recursive: true, force: true })
+  }
+})

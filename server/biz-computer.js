@@ -311,6 +311,11 @@ export class BizComputerController {
       await access(this.chromiumPath).catch(() => {
         throw new Error(`Chromium executable not found at ${this.chromiumPath}.`)
       })
+      // No Chromium process exists (checked above): stale Singleton
+      // locks in the daemon profile are safe to clear.
+      for (const name of ['SingletonLock', 'SingletonCookie', 'SingletonSocket']) {
+        await rm(path.join('/tmp/biz-computer-chromium', name), { force: true }).catch(() => {})
+      }
       this.browserProcess = spawn(this.chromiumPath, [
         '--no-sandbox',
         '--disable-gpu',

@@ -29,6 +29,7 @@ import { log } from '../observability/logger.js'
 import { bizComputer } from '../biz-computer.js'
 import { getFreeEvidence } from '../computer/biz-browser.js'
 import { resolveKnownSiteUrl } from '../computer/site-resolution.js'
+import { acquireSharedControl, retainSharedCloser } from '../computer/shared-control.js'
 import { combineCancellation, gateTakeover, isCancellationError, raceCancellation, registerTakeoverPage, runWithTakeoverFreeze, takeoverHappenedSince, takeoverSnapshot, throwIfStopped, waitWhileTakeover } from '../computer/cancellation.js'
 
 const desktopToolMode = (options) => options.useDesktopDaemon ??
@@ -41,12 +42,15 @@ export const SEARCH_FALLBACK_NOTICE =
 
 
 const CONSEQUENTIAL_GOAL = /\b(?:submit|send|post|publish|delete|remove|pay|buy|purchase|checkout|log\s*in|sign\s*in|sign\s*up|upload|book|order|subscribe|unsubscribe|like|follow|comment|message|email|apply|register|confirm|approve|accept)\b/i
-const READ_ONLY_GOAL = /\b(?:search|open|find|read|report|check|view|look|browse|visit|inspect|show|tell|list|compare|scroll|watch|get|fetch|see)\b/i
+const READ_ONLY_GOAL = /\b(?:search|open|find|read|report|check|view|look|browse|visit|inspect|show|tell|list|compare|scroll|watch|get|fetch|see|identify|dismiss|close|collapse|reject|decline)\b/i
 
 function stripNegatedConsequential(goal) {
   // "do not log in, do not buy anything, do not submit any form" is a
   // read-only constraint, not a consequential instruction.
   return String(goal || '')
+    // Official UI-fact verification is read-only even when the quoted
+    // user question names a consequential feature (delete/post/etc).
+    .replace(/Open the official [^"]+help result and verify this current UI fact: "[^"]*"\./gi, 'Open official help and verify current UI fact read only.')
     // Idioms are not actions: "steps in order" must not read as
     // ordering a product (this alone forced approval on the exact
     // multi-site hard prompt and broke guest/signed-in parity).
@@ -59,6 +63,8 @@ function stripNegatedConsequential(goal) {
     .replace(/\b(?:commit|latest|recent|top|blog|news|product|listing)\s+(?:message|post|comment|order)\b/gi, ' ')
     .replace(/\b(?:message|post|comment|email|order)\s+(?:and\s+date|date|title|headline|status|url|count|text)\b/gi, ' ')
     .replace(/\([^)]*\b(?:message|post|comment|email|order)\b[^)]*\)/gi, ' ')
+    .replace(/\b(?:dismiss|close|collapse|reject|decline|hide)\b[^.;]*?\b(?:banner|popup|cookie|consent|support|subscribe|fundrais\w*)\b[^.;]*/gi, ' dismiss banner ')
+    .replace(/\b(?:support|subscribe|fundrais\w*)\s+(?:banner|popup|appeal|prompt)\b/gi, ' banner ')
     .replace(/\b(?:do\s+not|don't|never|no)\s+(?:log\s*in|sign\s*in|sign\s*up|buy|purchase|pay|checkout|check\s+out|add[^.;]*?to\s+(?:a\s+)?cart|submit|send|post|publish|delete|remove|upload|book|order|subscribe|unsubscribe|like|follow|comment|message|email|apply|register|confirm|approve|accept)\b[^.;]*/gi, ' ')
 }
 
@@ -113,71 +119,289 @@ export function extractiveStepAnswer(step, observation) {
 // (Guardian support banner over claimed World headlines).
 export async function bindClaimedScreenshot(page, answer) {
   const text = String(answer || '')
-  const headline = /^\s*1\.\s+(.+?)(?:\s+—\s+https?:\/\/|$)/m.exec(
-    text.split(/headlines?:/i)[1] || '')?.[1]?.trim() ||
-    /^top story:\s*(.+)$/im.exec(text)?.[1]?.trim() || ''
-  const bannerClaimedGone = /banner\/popup:\s*(?:appeared and Biz dismissed|none blocked)/i.test(text) &&
-    !/still blocked the final page/i.test(text)
+  // Opened-article answers bind to the article's own top-story
+  // headline. Binding to the first SECTION headline instead failed
+  // on the article page (that headline is not there) and demoted a
+  // visibly opened, screenshot-proven story to Partial.
+  const headline = (/^top story:\s*(.+)$/im.exec(text)?.[1]?.trim() ||
+    /^(?:page summary:\s*)?top headline:\s*(.+)$/im.exec(text)?.[1]?.trim() ||
+    /^headline:\s*(.+)$/im.exec(text)?.[1]?.trim() ||
+    /^\s*1\.\s+(.+?)(?:\s+—\s+https?:\/\/|$)/m.exec(
+      text.split(/headlines?:/i)[1] || '')?.[1]?.trim() || '')
+    .replace(/\s+[—-]\s+https?:\/\/\S+$/i, '').replace(/^["“]|["”]$/g, '').trim()
+  const bannerClaimedGone = (/banner\/popup:\s*(?:appeared and Biz dismissed|none blocked)/i.test(text) &&
+    !/still blocked the final page/i.test(text)) ||
+    // A claimed headline must be visible, not covered by fundraiser.
+    Boolean(headline)
   const subscriberClaim = /subscriber count:\s*(\d[\d.,]*\s*[KMB]?\s+subscribers)/i.exec(text)?.[1] || ''
-  const channelClaim = /^Channel:\s*([^\n(]+)/im.exec(text)?.[1]?.trim() || ''
-  if (!headline && !bannerClaimedGone && !subscriberClaim) return { bound: true, headlineVisible: null, bannerPresent: null }
+  const channelClaim = /^(?:page summary:\s*)?Channel:\s*([^\n(]+)/im.exec(text)?.[1]?.trim() || ''
+  const editionClaim = /^edition(?: shown)?:\s*(international|uk|us|australia|europe)\b/im.exec(text)?.[1]?.toLowerCase() || ''
+  // First claimed latest title: bound in-frame only while the
+  // Videos tab itself is the final page (when the flow returns to
+  // the channel header, the labelled Videos-tab evidence frame is
+  // the proof and the header is the final-frame claim).
+  const latestVideoClaim = /^latest videos[^\n:]*:\s*\n\s*1\.\s+(.+)$/im.exec(text)?.[1]?.trim() ||
+    /^most viewed video[^:\n]*:\s*(.+?)(?:\s+\([\d.,]+\s*[KMB]?\s+views\))?\.?$/im.exec(text)?.[1]?.trim() || ''
+  if (!headline && !bannerClaimedGone && !subscriberClaim && !editionClaim && !latestVideoClaim) return { bound: true, headlineVisible: null, bannerPresent: null }
   try {
-    return await page.evaluate(({ headline: wanted, bannerClaimedGone: gone, subscriberClaim: subsWanted, channelClaim: channelWanted }) => {
+    // Collapse can animate / fundraiser can surface on the binding
+    // scroll: re-run the whole bind after a settle until the frame
+    // the caller is about to screenshot matches the claimed state.
+    let binding = null
+    let cleanStreak = 0
+    let dismissedAny = false
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      binding = await page.evaluate(({ headline: wanted, bannerClaimedGone: gone, subscriberClaim: subsWanted, channelClaim: channelWanted, editionClaim: editionWanted, latestVideoClaim: videoWanted }) => {
       const clean = (v) => String(v || '').replace(/\s+/g, ' ').trim()
       const visible = (el) => { const r=el.getBoundingClientRect(); const st=getComputedStyle(el); return r.width>0 && r.height>0 && st.visibility!=='hidden' && st.display!=='none' }
+      let dismissed = false
       if (gone) {
         const safe = /^(?:reject(?:\s+(?:all|cookies?))?|decline(?:\s+all)?|only\s+necessary|necessary\s+only|essential\s+only|(?:close|dismiss|hide|collapse)(?:\s+(?:the|this|that))?(?:\s+[\w-]+){0,3}?\s*(?:banner|popup|dialog|overlay|message|appeal|fundrais\w*|support|cookie)?|close|dismiss|no\s+thanks|not\s+now|maybe\s+later|continue\s+reading|×|✕)$/i
         const unsafe = /accept|agree|allow\s+all|read more|subscribe|sign\s*in/i
         for (let i = 0; i < 4; i += 1) {
           // Scoped to banner containers first: never click a bare
           // Close / Read more elsewhere on the article.
-          const containers = [...document.querySelectorAll('[role="dialog"], [aria-modal="true"], [class*="cookie" i], [id*="cookie" i], [class*="consent" i], [class*="popup" i], [class*="banner" i], [class*="fundrais" i], [id*="fundrais" i]')]
-            .filter((el) => visible(el) && !el.closest('header,nav,[role="navigation"],[role="banner"]'))
+          const appealOf = (el) => /fundrais|support.*appeal|appeal|epic/i.test(`${el.className} ${el.id} ${el.getAttribute?.('data-testid') || ''}`) || /fundrais|year-end|support us|support the guardian|not for sale|maybe later|reader[- ]funded|independent journalism/i.test((el.innerText || '').slice(0, 500))
+          const containers = [...document.querySelectorAll('[role="dialog"], [aria-modal="true"], [class*="cookie" i], [id*="cookie" i], [class*="consent" i], [class*="popup" i], [class*="banner" i], [class*="fundrais" i], [id*="fundrais" i], [class*="support" i][class*="banner" i], [data-testid*="banner" i], [data-testid*="fundrais" i], [data-testid*="support" i], [class*="epic" i], [id*="epic" i], [data-testid*="epic" i], [class*="appeal" i], [id*="appeal" i], [data-testid*="appeal" i]')]
+            .filter((el) => visible(el) && (!el.closest('header,nav,[role="navigation"],[role="banner"]') || appealOf(el)))
           let pick = containers
             .flatMap((root) => [...root.querySelectorAll('button, a[href], [role="button"]')])
             .filter(visible)
             .find((el) => { const label = clean(el.innerText || el.getAttribute('aria-label') || '')
               return safe.test(label) && !unsafe.test(label) })
           if (!pick) {
-            const strong = /^(?:reject(?:\s+(?:all|cookies?))?|decline(?:\s+all)?|only\s+necessary|necessary\s+only|(?:close|dismiss)\s+(?:the\s+)?(?:banner|popup|dialog|cookie\w*|consent\w*|fundrais\w*|support\w*|appeal)|no\s+thanks|not\s+now)$/i
+            pick = containers.flatMap((root) => [...root.querySelectorAll('button, [role="button"]')])
+              .filter(visible)
+              .find((el) => !clean(el.innerText) && el.querySelector('svg') && !/support|continue|contribute/i.test(el.getAttribute('aria-label') || ''))
+          }
+          if (!pick) {
+            const strong = /^(?:reject(?:\s+(?:all|cookies?))?|decline(?:\s+all)?|only\s+necessary|necessary\s+only|(?:close|dismiss|collapse|hide)\s+(?:the\s+)?(?:banner|popup|dialog|cookie\w*|consent\w*|fundrais\w*|support\w*|appeal)|no\s+thanks|not\s+now|maybe\s+later)$/i
             pick = [...document.querySelectorAll('button, a[href], [role="button"]')]
-              .filter((el) => visible(el) && !el.closest('header, nav, footer, [role="navigation"]'))
+              .filter((el) => visible(el) && !el.closest('header, nav, [role="navigation"]'))
               .find((el) => { const label = clean(el.innerText || el.getAttribute('aria-label') || '')
-                return strong.test(label) && !unsafe.test(label) })
+                return strong.test(label) && !unsafe.test(label) && (!el.closest('footer') || /^(?:maybe later|no thanks|not now)$/i.test(label)) })
+          }
+          if (!pick) {
+            // Epic/appeal overlay with generated classes: a visible
+            // Maybe later/No thanks in a fixed/sticky bottom overlay
+            // is a safe dismiss, never consent.
+            pick = [...document.querySelectorAll('button, a[href], [role="button"]')]
+              .filter(visible)
+              .find((el) => {
+                if (!/^(?:maybe later|no thanks|not now)$/i.test(clean(el.innerText || el.getAttribute('aria-label') || ''))) return false
+                let node = el
+                for (let i = 0; node && i < 10; i += 1, node = node.parentElement) {
+                  const st = getComputedStyle(node); const r = node.getBoundingClientRect()
+                  const appealText = /not for sale|support us|support the guardian|fundrais|reader[- ]funded|independent journalism|maybe later/i.test((node.innerText || '').slice(0, 600))
+                  if (r.width >= window.innerWidth * 0.3 && r.height >= 32 && r.bottom > 0 && r.top < window.innerHeight &&
+                      (appealText || ((st.position === 'fixed' || st.position === 'sticky' || node.getAttribute?.('role') === 'dialog') && r.bottom > window.innerHeight * 0.5))) return true
+                }
+                return false
+              })
           }
           if (!pick) break
+          dismissed = true
           pick.click()
         }
       }
       let headlineVisible = null
+      let headlineEl = null
       if (wanted) {
-        const el = [...document.querySelectorAll('a[href], h1, h2, h3')]
-          .find((node) => clean(node.innerText).toLowerCase().includes(wanted.toLowerCase().slice(0, 60)))
+        const normText = (v) => clean(v).toLowerCase().replace(/[‘’]/g, "'").replace(/[“”]/g, '"').replace(/[^a-z0-9]+/g, ' ').trim()
+        const wantedNorm = normText(wanted)
+        const wantedTokens = new Set(wantedNorm.split(' ').filter((t) => t.length > 3))
+        const el = [...document.querySelectorAll('h1, h2, h3, a[href]')]
+          .filter((node) => visible(node) && clean(node.innerText).length >= 12 &&
+            !node.closest('header, nav, footer, aside, [role="navigation"], [class*="most-viewed" i], [class*="related" i], [class*="more-on" i], [class*="popular" i], [class*="trending" i]'))
+          .map((node) => {
+            const nodeNorm = normText(node.innerText)
+            const nodeTokens = new Set(nodeNorm.split(' '))
+            const hits = wantedTokens.size ? [...wantedTokens].filter((t) => nodeTokens.has(t)).length / wantedTokens.size : 0
+            // Exact/containment only: token-overlap neighbours are a
+            // different headline in the screenshot, however similar.
+            const exact = nodeNorm === wantedNorm ? 3
+              : nodeNorm.includes(wantedNorm) || (wantedNorm.includes(nodeNorm) && nodeNorm.length >= wantedNorm.length * 0.85) ? 2 : 0
+            const tagRank = node.tagName === 'H1' ? 3 : node.tagName === 'H2' ? 2 : node.tagName === 'H3' ? 1 : 0
+            return { node, score: exact + hits + tagRank / 10, exact }
+          })
+          .filter(({ exact }) => exact > 0)
+          .sort((a, b) => b.score - a.score)[0]?.node
+        headlineEl = el || null
+        if (el) {
+          el.scrollIntoView({ block: 'start' }); window.scrollBy(0, -90)
+          const r = el.getBoundingClientRect()
+          headlineVisible = r.top >= -4 && r.top < window.innerHeight * 0.65 && r.bottom > 0
+        } else headlineVisible = false
+      }
+      const appeal = (el) => /fundrais|support.*appeal|appeal|epic/i.test(`${el.className} ${el.id} ${el.getAttribute?.('data-testid') || ''}`) || /fundrais|year-end|support us|support the guardian|not for sale|maybe later|reader[- ]funded|independent journalism/i.test((el.innerText || '').slice(0, 500))
+      const blocking = (el) => { const r=el.getBoundingClientRect(); const st=getComputedStyle(el); const isAppeal=appeal(el); const txt=(el.innerText||'').slice(0,800); const epic=/maybe later|not for sale/i.test(txt); const fundraiser=/fundrais|year-end|continue/i.test(txt) && /support|contribute|goal/i.test(txt); const collapsed=isAppeal && !epic && !fundraiser && r.height<80; const headerStrip=Boolean(el.closest('header,nav,[role="navigation"],[role="banner"]')) && st.position!=='fixed' && st.position!=='sticky' && r.height<110; return visible(el) && !collapsed && !headerStrip && !/ad-slot|banner-ad|top-banner-ad|dfp-ad/i.test(`${el.className} ${el.id}`) && (st.position==='fixed'||st.position==='sticky'||el.getAttribute('role')==='dialog'||el.getAttribute('aria-modal')==='true'||epic||fundraiser) && r.width>=window.innerWidth*0.35 && r.height>=(epic||fundraiser?48:80) && r.bottom>0 && r.top<window.innerHeight }
+      const bannerPresent = Boolean([...document.querySelectorAll('[role="dialog"], [aria-modal="true"], [class*="cookie" i], [id*="cookie" i], [class*="consent" i], [class*="popup" i], [class*="banner" i], [class*="fundrais" i], [id*="fundrais" i], [class*="support" i][class*="banner" i], [data-testid*="banner" i], [data-testid*="fundrais" i], [data-testid*="support" i], [class*="epic" i], [id*="epic" i], [data-testid*="epic" i], [class*="appeal" i], [id*="appeal" i], [data-testid*="appeal" i]')].some(blocking))
+      // Edition claim must match a visible indicator in the same
+      // frame as the headline. Hidden picker-menu items and
+      // preference links are choices, never the current edition.
+      let editionVisible = null
+      let editionShown = ''
+      if (editionWanted) {
+        const editionOf = (value) => {
+          const m = /^(?:edition[:\s]+)?(international|int|uk|us|australia|europe)(\s+edition)?$/i.exec(clean(value))
+          if (!m) return ''
+          const v = m[1].toLowerCase(); return v === 'int' ? 'international' : v
+        }
+        // Picker control ("US"/"Int" dropdown button) is the current
+        // edition; bare Europe/Australia section links in the same
+        // header are navigation, never edition evidence (live DOM).
+        const candidates = [...document.querySelectorAll('header *, [role="banner"] *, [data-testid*="masthead" i] *, [class*="masthead" i] *, [data-component*="header" i] *')]
+          .filter((el) => visible(el) &&
+            !el.closest('[role="menu"], [role="listbox"], [role="dialog"], [aria-modal="true"]') &&
+            !/\/preference\/edition\//i.test(el.href || ''))
+          .map((el) => {
+            const edition = editionOf(el.innerText) ||
+              editionOf((el.getAttribute('aria-label') || '').replace(/^edition[:\s]+/i, ''))
+            if (!edition) return null
+            const control = el.closest('button, label, select, [role="button"], [role="combobox"], [aria-haspopup]') ||
+              (el.querySelector?.('button, label, select, [role="button"]') ? el : null)
+            const marked = Boolean(el.getAttribute('aria-current') ||
+              el.getAttribute('aria-selected') === 'true' || el.getAttribute('aria-pressed') === 'true')
+            const strong = /\bedition\b/i.test(`${el.innerText || ''} ${el.getAttribute('aria-label') || ''}`) ||
+              Boolean(control) || (marked && el.tagName !== 'A')
+            const navLink = el.tagName === 'A' || Boolean(el.querySelector?.('a[href]'))
+            return { el, edition, strong, marked, navLink }
+          })
+          .filter(Boolean)
+        const marked = candidates.find((c) => c.marked && c.strong)
+        const strongDistinct = [...new Set(candidates.filter((c) => c.strong).map((c) => c.edition))]
+        const weakDistinct = [...new Set(candidates.filter((c) => !c.navLink).map((c) => c.edition))]
+        editionShown = marked?.edition ||
+          (strongDistinct.length === 1 ? strongDistinct[0]
+            : strongDistinct.length > 1 ? ''
+            : weakDistinct.length === 1 ? weakDistinct[0] : '')
+        const editionEl = editionShown
+          ? (marked?.el || candidates.find((c) => c.edition === editionShown && c.strong)?.el ||
+            candidates.find((c) => c.edition === editionShown)?.el || null) : null
+        const inFrame = (el) => { if (!el) return false; const r = el.getBoundingClientRect()
+          return r.bottom > 0 && r.top < window.innerHeight && r.right > 0 && r.left < window.innerWidth }
+        if (editionEl) {
+          const docTop = (el) => el.getBoundingClientRect().top + window.scrollY
+          const positions = [window.scrollY, 0]
+          if (headlineEl) positions.push(Math.max(0, docTop(headlineEl) - 90),
+            Math.max(0, docTop(headlineEl) - window.innerHeight * 0.45))
+          positions.push(Math.max(0, docTop(editionEl) - 10))
+          let best = null
+          for (const y of positions) {
+            window.scrollTo(0, y)
+            const score = (inFrame(headlineEl) ? 2 : 0) + (inFrame(editionEl) ? 1 : 0)
+            if (!best || score > best.score) best = { y, score }
+            if (score === 3) break
+          }
+          if (best) window.scrollTo(0, best.y)
+          if (headlineEl) {
+            const r = headlineEl.getBoundingClientRect()
+            headlineVisible = r.top >= -4 && r.top < window.innerHeight * 0.85 && r.bottom > 0
+          }
+        }
+        editionVisible = Boolean(editionEl && editionShown === editionWanted && inFrame(editionEl))
+      }
+      // Latest-video claim binds in-frame on the Videos tab itself.
+      let videoVisible = null
+      const onVideosTab = /\/videos\/?$/.test(location.pathname)
+      if (videoWanted && !onVideosTab) videoVisible = false
+      if (videoWanted && onVideosTab) {
+        const wantedNorm = clean(videoWanted).toLowerCase()
+        const el = [...document.querySelectorAll('#video-title, a#video-title-link, h3 a[href*="/watch"], .yt-lockup-metadata-view-model__title, a[href*="/watch?v="]')]
+          .filter((node) => visible(node) && clean(node.innerText).length >= 4)
+          .find((node) => clean(node.innerText).toLowerCase() === wantedNorm ||
+            clean(node.innerText).toLowerCase().includes(wantedNorm.slice(0, 80)))
         if (el) {
           el.scrollIntoView({ block: 'center' })
           const r = el.getBoundingClientRect()
-          headlineVisible = r.bottom > 0 && r.top < window.innerHeight
-        } else headlineVisible = false
+          videoVisible = r.bottom > 0 && r.top < window.innerHeight
+        } else videoVisible = false
       }
-      const blocking = (el) => { const r=el.getBoundingClientRect(); const st=getComputedStyle(el); return visible(el) && !/ad-slot|banner-ad|top-banner-ad|dfp-ad/i.test(`${el.className} ${el.id}`) && !el.closest('header,nav,[role="navigation"],[role="banner"]') && (st.position==='fixed'||st.position==='sticky'||el.getAttribute('role')==='dialog'||el.getAttribute('aria-modal')==='true') && r.width>=window.innerWidth*0.5 && r.height>=40 && r.bottom>0 && r.top<window.innerHeight }
-      const bannerPresent = Boolean([...document.querySelectorAll('[role="dialog"], [aria-modal="true"], [class*="cookie" i], [id*="cookie" i], [class*="consent" i], [class*="popup" i], [class*="banner" i], [class*="fundrais" i], [id*="fundrais" i]')].some(blocking))
       let subscriberBound = null
       if (subsWanted) {
-        const root = document.querySelector('yt-page-header-renderer, ytd-c4-tabbed-header-renderer, #channel-header, ytd-channel-header-renderer')
+        const root = document.querySelector('yt-page-header-renderer, yt-page-header-view-model, ytd-c4-tabbed-header-renderer, #channel-header, ytd-channel-header-renderer')
         if (root) {
-          root.scrollIntoView({ block: 'start' })
+          // On the Videos tab the video frame is the proof; do not
+          // scroll the header over it. Identity is still checked.
+          if (!onVideosTab || !videoWanted) root.scrollIntoView({ block: 'start' })
           const r = root.getBoundingClientRect()
           const rootText = clean(root.innerText || root.textContent)
-          subscriberBound = r.bottom > 0 && r.top < window.innerHeight &&
-            rootText.toLowerCase().includes(subsWanted.toLowerCase()) &&
+          // Live header shapes: "@MrBeast 531M 1K" visible text and
+          // aria "531 million subscribers" — neither contains the
+          // claimed "531M subscribers" string. Parse, then compare.
+          const ariaText = [...root.querySelectorAll('[aria-label]')]
+            .map((el) => el.getAttribute('aria-label') || '').join(' ')
+          const subsFrom = (value) => {
+            const v = String(value || '')
+            const explicit = /\d[\d.,]*\s*[KMB]?\s+subscribers/i.exec(v)?.[0]
+            if (explicit) return explicit.replace(/\s+/g, ' ')
+            const longForm = /(\d[\d.,]*)\s*(thousand|million|billion)\s+subscribers/i.exec(v)
+            if (longForm) return `${longForm[1]}${{ thousand: 'K', million: 'M', billion: 'B' }[longForm[2].toLowerCase()]} subscribers`
+            const metadata = /@[\w.-]+\s*[•·]?\s*(\d[\d.,]*\s*[KMB])\s*[•·]?\s*[\d.,]+\s*[KMB]?\s*(?:videos)?\b/i.exec(v)
+              || /@[\w.-]+\s*[•·]\s*(\d[\d.,]*\s*[KMB]?)\s*[•·]/i.exec(v)
+            return metadata ? `${metadata[1].replace(/\s+/g, '')} subscribers` : ''
+          }
+          const headerSubs = subsFrom(rootText) || subsFrom(ariaText)
+          subscriberBound = ((onVideosTab && videoWanted) || (r.bottom > 0 && r.top < window.innerHeight)) &&
+            (rootText.toLowerCase().includes(subsWanted.toLowerCase()) ||
+              headerSubs.toLowerCase() === subsWanted.toLowerCase()) &&
             (!channelWanted || rootText.toLowerCase().includes(channelWanted.toLowerCase()))
         } else subscriberBound = false
       }
-      return { bound: headlineVisible !== false && !(gone && bannerPresent) && subscriberBound !== false, headlineVisible, bannerPresent, subscriberBound }
-    }, { headline, bannerClaimedGone, subscriberClaim, channelClaim })
+        return { bound: headlineVisible !== false && !(gone && bannerPresent) && subscriberBound !== false && editionVisible !== false && videoVisible !== false, headlineVisible, bannerPresent, subscriberBound, editionVisible, editionShown, videoVisible, dismissed, matchedHeadline: headlineEl ? clean(headlineEl.innerText) : '', matchedTitle: videoWanted && videoVisible ? videoWanted : '', url: location.href, title: document.title, scrollY: Math.round(window.scrollY) }
+      }, { headline, bannerClaimedGone, subscriberClaim, channelClaim, editionClaim, latestVideoClaim })
+      // Late banners surface seconds after load/scroll: only two
+      // consecutive clean binds after a settle prove the retained
+      // frame will be clean. One clean read is not proof.
+      dismissedAny ||= Boolean(binding.dismissed)
+      cleanStreak = binding.bound && !binding.dismissed ? cleanStreak + 1 : 0
+      if (binding.bound && !bannerClaimedGone) break
+      if (cleanStreak >= 2) break
+      if (page.waitForTimeout) await page.waitForTimeout(900).catch(() => {})
+    }
+    return { ...binding, dismissed: dismissedAny }
   } catch {
     return { bound: false, headlineVisible: false, bannerPresent: null }
   }
+}
+
+// Capture the retained frame only after a post-shot rebind. A late
+// epic ("Maybe later") can surface between binding and the shutter;
+// dismissing it after the shot and retaking keeps step and final
+// screenshots consistent instead of one clean / one banner frame.
+export async function captureBoundScreenshot(page, answer, takeScreenshot, { settleMs = 800 } = {}) {
+  let binding = null
+  let screenshot = null
+  let dismissedLate = false
+  // Frame identity: the post-shot bind may scroll/dismiss/layout-shift
+  // the page to the claimed headline. Keeping the pre-bind shot then
+  // shows a DIFFERENT headline than the text (Guardian mismatch).
+  // Retake until pre/post bind describe the same frame.
+  const frameKey = (b) => b ? [b.url || '', b.title || '', b.scrollY ?? '', b.matchedHeadline || '', b.matchedTitle || '', b.editionShown || '', b.headlineVisible, b.videoVisible, b.bannerPresent].join('|') : ''
+  for (let attempt = 0; attempt < 4; attempt += 1) {
+    binding = await bindClaimedScreenshot(page, answer)
+    dismissedLate ||= Boolean(binding?.dismissed)
+    screenshot = await takeScreenshot()
+    if (page?.waitForTimeout) await page.waitForTimeout(settleMs).catch(() => {})
+    const post = await bindClaimedScreenshot(page, answer).catch(() => null)
+    if (!post) break
+    dismissedLate ||= Boolean(post.dismissed)
+    const sameFrame = frameKey(binding) === frameKey(post)
+    binding = post
+    if (post.bound && !post.dismissed && sameFrame) break
+    if (attempt === 3) {
+      // Last frame is taken AFTER the final bind, never before it.
+      binding = await bindClaimedScreenshot(page, answer).catch(() => binding)
+      dismissedLate ||= Boolean(binding?.dismissed)
+      screenshot = await takeScreenshot().catch(() => screenshot)
+    }
+  }
+  let amended = String(answer || '')
+  if (dismissedLate && /banner\/popup:\s*none blocked/i.test(amended)) {
+    amended = amended.replace(/banner\/popup:[^\n]*/i,
+      'Banner/popup: appeared and Biz dismissed it; no banner blocked the final page.')
+  }
+  return { screenshot, binding, answer: amended, dismissedLate }
 }
 
 export function registerBizBrowserTool(options = {}) {
@@ -190,6 +414,7 @@ export function registerBizBrowserTool(options = {}) {
       properties: {
         topic: { type: 'string', minLength: 1, maxLength: 400 },
         url: { type: 'string', minLength: 1, maxLength: 2_000 },
+        exactUrl: { type: 'boolean' },
         goal: { type: 'string', minLength: 1, maxLength: 500 },
         action: { type: 'string', enum: ['open', 'click', 'type', 'scroll', 'screenshot', 'task'], default: 'open' },
         target: { type: 'string', minLength: 1, maxLength: 200 },
@@ -203,6 +428,7 @@ export function registerBizBrowserTool(options = {}) {
             properties: {
               topic: { type: 'string', minLength: 1, maxLength: 400 },
               url: { type: 'string', minLength: 1, maxLength: 2_000 },
+              exactUrl: { type: 'boolean' },
               goal: { type: 'string', minLength: 1, maxLength: 900 },
               kind: { type: 'string', enum: ['search', 'navigate', 'open'] },
               query: { type: 'string', maxLength: 200 },
@@ -252,6 +478,8 @@ export function registerBizBrowserTool(options = {}) {
         const stepsValid = input.steps === undefined || (Array.isArray(input.steps) &&
           input.steps.length >= 1 && input.steps.length <= 6 && input.steps.every((step) =>
             step && typeof step.goal === 'string' && step.goal.trim().length > 0 && step.goal.length <= 900 &&
+            (step.exactUrl === undefined || typeof step.exactUrl === 'boolean') &&
+            (!step.exactUrl || (typeof step.url === 'string' && normalizeBizBrowserUrl(step.url))) &&
             ((typeof step.topic === 'string' && step.topic.trim().length > 0 && step.topic.length <= 400) ||
               (typeof step.url === 'string' && normalizeBizBrowserUrl(step.url) && step.url.length <= 2_000))))
         return stepsValid && typeof input.goal === 'string' && input.goal.trim().length > 0 && input.goal.length <= 500 &&
@@ -345,7 +573,8 @@ export function registerBizBrowserTool(options = {}) {
       const streamUrl = `/api/computer/live/${encodeURIComponent(streamId)}`
       const liveFrameUrl = getBizBrowserLiveFrameUrl(streamId, jobId)
       let framePublisher
-      const openControl = createAgentControl()
+      const openLease = acquireSharedControl(jobId)
+      const openControl = openLease.control
       const openSignal = combineCancellation(signal, openControl)
       let streamUnavailable = false
       let streamUnavailableReason = null
@@ -477,7 +706,12 @@ export function registerBizBrowserTool(options = {}) {
           steps: [notice, `Searched the web for ${query}`],
         }
       } finally {
-        if (!liveSessionRetained) framePublisher?.close()
+        // Retain panel/session closers until job finalisation gates
+        // on shared takeover state; closing here yanked the panel
+        // while the owner still held control (chat 82bfc811 race).
+        const closeOpen = async () => { if (!liveSessionRetained) framePublisher?.close() }
+        if (!retainSharedCloser(jobId, closeOpen)) await closeOpen()
+        openLease.release()
       }
     },
     verifyResult: (result) => Boolean(result && (
@@ -512,7 +746,8 @@ async function executeAgentTask({ input, userId, database, signal, onProgress, j
   // Control + live channel exist BEFORE site resolution, so a
   // takeover during the resolution web-search/planner roads freezes
   // them too — not only after the page opens.
-  const control = createAgentControl()
+  const lease = acquireSharedControl(jobId)
+  const control = lease.control
   const combinedSignal = combineCancellation(signal, control)
   throwIfStopped(combinedSignal, control)
   const gateSession = async (session) => {
@@ -550,7 +785,14 @@ async function executeAgentTask({ input, userId, database, signal, onProgress, j
       ...streamMeta,
     })
   }
-  const startUrl = await resolveTargetUrl(input, userId, database, combinedSignal, {
+  // First step is the authoritative start: an exact-URL first step
+  // must start on that address even if a caller also passed a
+  // site-homepage top-level url.
+  const startUrl = await resolveTargetUrl(
+    Array.isArray(input.steps) && input.steps[0]?.url
+      ? { ...input, url: input.steps[0].url }
+      : input,
+    userId, database, combinedSignal, {
     ...options,
     gateTakeover: () => gateSession(null),
   })
@@ -565,7 +807,7 @@ async function executeAgentTask({ input, userId, database, signal, onProgress, j
     steps: [`Opening ${new URL(startUrl).hostname}`, `Goal: ${input.goal}`],
   })
   const multiStep = Array.isArray(input.steps) && input.steps.length > 1
-  const deterministicSteps = (Array.isArray(input.steps)&&input.steps.length?input.steps:[{topic:input.topic,goal:input.goal}]).some((step)=>parseDeterministicStep(step))
+  const deterministicSteps = (Array.isArray(input.steps)&&input.steps.length?input.steps:[{topic:input.topic,url:input.url,exactUrl:input.exactUrl,goal:input.goal}]).some((step)=>parseDeterministicStep(step))
   const session = await (options.openAgentSession || openBizBrowserAgentSession)({
     // Parity: guest gets a fresh per-job profile; signed-in multi-site
     // read-only work must not inherit a stale profile either. Account
@@ -582,6 +824,11 @@ async function executeAgentTask({ input, userId, database, signal, onProgress, j
     onProgress: (progress) => sendProgress({ stage: 'biz_browser', lane: 'browser', ...streamMeta, ...progress }),
     launchBrowser: options.launchBrowser,
     resolveHost: options.resolveHost,
+    ephemeral: !bizBrowserRequiresApproval(input),
+    // Deterministic steps navigate to their search road next and
+    // verify content there; waiting for the full homepage render
+    // first was ~9s of pure latency on the live guest proof.
+    ...(deterministicSteps ? { startContentWaitMs: 3500 } : {}),
   })
   registerTakeoverPage(control, session.page)
   await gateSession(session)
@@ -610,7 +857,7 @@ async function executeAgentTask({ input, userId, database, signal, onProgress, j
     // shown as it happens, answers collected with page titles.
     const taskSteps = Array.isArray(input.steps) && input.steps.length
       ? input.steps
-      : [{ topic: input.topic, url: startUrl, goal: input.goal }]
+      : [{ topic: input.topic, url: startUrl, ...(input.exactUrl ? { exactUrl: true } : {}), goal: input.goal }]
     const stepResults = []
     let result = null
     for (let index = 0; index < taskSteps.length; index += 1) {
@@ -618,7 +865,16 @@ async function executeAgentTask({ input, userId, database, signal, onProgress, j
       throwIfStopped(combinedSignal, control)
       const step = taskSteps[index]
       const stepUrl = step.url ? normalizeBizBrowserUrl(step.url) || step.url : startUrl
-      if (index > 0 && session.navigate) {
+      // Step entry navigation: every later step, a first step whose
+      // address differs from the session start, and any exact-URL
+      // step the session is not already on (e.g. it redirected to
+      // the homepage) must navigate to the step address first —
+      // assuming step 0 equals the start page was how exact
+      // path/query destinations were silently abandoned.
+      const currentStepUrl = (() => { try { return session.page?.url?.() || '' } catch { return '' } })()
+      const needsStepNavigation = index > 0 || stepUrl !== startUrl ||
+        (step.exactUrl && currentStepUrl !== stepUrl)
+      if (needsStepNavigation && session.navigate) {
         await sendProgress({
           stage: 'biz_browser', lane: 'browser', ...streamMeta,
           agent_state: 'agent',
@@ -633,7 +889,7 @@ async function executeAgentTask({ input, userId, database, signal, onProgress, j
         await gateSession(session)
         await raceCancellation(() => session.navigate(stepUrl), combinedSignal, control).catch(async (error) => {
           if (isCancellationError(error, combinedSignal) || control.stopped) throw error
-          await sendProgress({ stage:'biz_browser', lane:'browser', ...streamMeta, agent_state:'agent', current_url:stepUrl, current_action:`${step.topic || 'Site'} home page did not load (${error.message}); trying its search road directly`, message:`${step.topic || 'Site'} home page did not load; trying search directly.`, steps:[`Home page failed, search road next`] })
+          await sendProgress({ stage:'biz_browser', lane:'browser', ...streamMeta, agent_state:'agent', current_url:stepUrl, current_action:`${step.topic || 'Site'} page did not load (${error.message}); trying its next road directly`, message:`${step.topic || 'Site'} page did not load; trying the next road directly.`, steps:[`Step page failed, next road next`] })
         })
       }
       await gateSession(session)
@@ -641,12 +897,16 @@ async function executeAgentTask({ input, userId, database, signal, onProgress, j
       // Multi-site shared engine: deterministic search-first road for
       // guest AND signed-in. No signed-in-only recipe replay and no
       // model planner guessing URLs (the regression fountain).
-      let stepResult = parseDeterministicStep(step)
+      const runStepOnce = async () => {
+      let result = parseDeterministicStep(step)
         ? await runDeterministicStep({
             step,
             session,
             signal: combinedSignal,
             control,
+            fetchImpl: options.fetchImpl,
+            resolveHost: options.resolveHost,
+            allowExactFallback: true,
             onProgress: async (progress) => {
               if (progress?.message) stepEvidence.push(String(progress.message))
               throwIfStopped(combinedSignal, control)
@@ -665,7 +925,7 @@ async function executeAgentTask({ input, userId, database, signal, onProgress, j
             },
           })
         : null
-      if (!stepResult) stepResult = await runBrowserTaskWithRecipes({
+      if (!result) result = await runBrowserTaskWithRecipes({
         page: session.page,
         maxSteps: 24,
         goal: step.goal,
@@ -687,6 +947,36 @@ async function executeAgentTask({ input, userId, database, signal, onProgress, j
           return sendProgress({ ...streamMeta, ...progress })
         },
       })
+        return result
+      }
+      let stepResult = await runStepOnce()
+      // Combined-prompt completeness: an unverified requested part is
+      // retried once from its start URL before it may be reported
+      // partial. This is the MrBeast-latest recovery road — a first
+      // attempt that lands on home shelves / sibling channel / empty
+      // Videos tab must not silently omit the latest titles while
+      // the Guardian part completes. Takeover/bot-check and Stop are
+      // never retried.
+      if (taskSteps.length > 1 && stepResult.state !== 'done' && !stepResult.takeover &&
+          !control.stopped && !combinedSignal?.aborted) {
+        await sendProgress({
+          stage: 'biz_browser', lane: 'browser', ...streamMeta, agent_state: 'agent',
+          current_url: stepUrl,
+          current_action: `Retrying ${step.topic || 'step'} to complete every requested part`,
+          message: `That part was not verified yet — retrying ${step.topic || 'the step'} live before reporting.`,
+          steps: [`Retry ${step.topic || 'step'}`],
+        }).catch(() => {})
+        if (session.navigate) {
+          await gateSession(session)
+          await raceCancellation(() => session.navigate(stepUrl), combinedSignal, control).catch((error) => {
+            if (isCancellationError(error, combinedSignal) || control.stopped) throw error
+          })
+        }
+        const retryResult = await runStepOnce()
+        const better = retryResult.state === 'done' || retryResult.verified === true ||
+          String(retryResult.answer || '').length > String(stepResult.answer || '').length
+        if (better) stepResult = { ...retryResult, retried: true }
+      }
       await gateSession(session)
       throwIfStopped(combinedSignal, control)
       if (stepResult.state === 'stopped') throwIfStopped(combinedSignal, control)
@@ -710,17 +1000,20 @@ async function executeAgentTask({ input, userId, database, signal, onProgress, j
       }) }
       await gateSession(session)
       throwIfStopped(combinedSignal, control)
-      const binding = await raceCancellation(() => bindClaimedScreenshot(session.page, stepResult.answer), combinedSignal, control)
-      if (!binding.bound && stepResult.state === 'done') {
+      const captured = await raceCancellation(() => captureBoundScreenshot(session.page, stepResult.answer, () => session.screenshot()), combinedSignal, control)
+        .catch(async (error) => { if (isCancellationError(error, combinedSignal)) throw error; return { screenshot: await session.screenshot().catch(() => null), binding: null, answer: stepResult.answer } })
+      const binding = captured.binding
+      stepResult = { ...stepResult, answer: captured.answer }
+      if (binding && !binding.bound && (binding.headlineVisible === false || binding.bannerPresent === true || binding.editionVisible === false || binding.videoVisible === false || binding.subscriberBound === false) && stepResult.state === 'done') {
         stepResult = { ...stepResult, state: 'partial', verified: false,
-          answer: `${stepResult.answer}\nScreenshot binding: the retained frame could not be bound to the claimed headlines/banner/subscriber state, so this is partial.` }
+          answer: `${stepResult.answer}\nScreenshot check: the final screenshot could not be checked against the claimed headline, edition, banner or channel state, so this is partial.` }
       }
-      const stepScreenshot = await session.screenshot().catch(() => null)
+      const stepScreenshot = captured.screenshot
       stepResults.push({
         topic: step.topic || new URL(stepUrl).hostname,
         goal: step.goal,
         state: stepResult.state,
-        verified: stepResult.verified === true && stepResult.state === 'done',
+        verified: stepResult.verified === true && stepResult.state === 'done' && !/Screenshot check:[^\n]*so this is partial/i.test(stepResult.answer || ''),
         ...(stepResult.takeover ? { takeover: true, reason: stepResult.reason || 'bot_check' } : {}),
         answer: stepResult.answer || '',
         title: stepObservation.title || '',
@@ -800,8 +1093,16 @@ async function executeAgentTask({ input, userId, database, signal, onProgress, j
       await gateSession(session)
       throwIfStopped(combinedSignal, control)
       const captureSnapshot = takeoverSnapshot(control)
+      const captured = await raceCancellation(() => captureBoundScreenshot(session.page, result.answer, () => session.screenshot()), combinedSignal, control)
+      result = { ...result, answer: captured.answer }
+      screenshot = captured.screenshot
       observation = await raceCancellation(() => extractObservation(session.page), combinedSignal, control)
-      screenshot = await session.screenshot()
+      if (captured.binding && !captured.binding.bound &&
+          (captured.binding.headlineVisible === false || captured.binding.bannerPresent === true || captured.binding.editionVisible === false || captured.binding.videoVisible === false || captured.binding.subscriberBound === false) &&
+          result.state === 'done' && !/Screenshot (?:binding|check):/i.test(result.answer)) {
+        result = { ...result, state: 'partial', verified: false,
+          answer: `${result.answer}\nScreenshot check: the final screenshot could not be checked against the claimed headline, edition, banner or channel state, so this is partial.` }
+      }
       throwIfStopped(combinedSignal, control)
       const afterShot = await extractObservation(session.page).catch(() => null)
       if (afterShot && (afterShot.url !== observation.url || afterShot.title !== observation.title)) {
@@ -858,7 +1159,7 @@ async function executeAgentTask({ input, userId, database, signal, onProgress, j
       url: observation.url || openedFallbackUrl,
       screenshot: `data:image/jpeg;base64,${screenshot.toString('base64')}`,
       screenshot_meaningful: screenshotMeaningful,
-      text: [result.answer, '', observation.text].join('\n').slice(0, 12_000),
+      text: String(result.answer || '').slice(0, 12_000),
       links: observation.links || [],
       headings: observation.headings || [],
       evidence: verifiedLiveEvidence({
@@ -889,8 +1190,12 @@ async function executeAgentTask({ input, userId, database, signal, onProgress, j
       },
     }
   } finally {
-    await session.close().catch(() => {})
-    framePublisher?.close()
+    const closeTask = async () => {
+      await session.close().catch(() => {})
+      framePublisher?.close()
+    }
+    if (!retainSharedCloser(jobId, closeTask)) await closeTask()
+    lease.release()
   }
 }
 

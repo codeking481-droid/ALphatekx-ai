@@ -310,10 +310,15 @@ export async function extractObservation(page) {
         seenLinks.add(`${title}|${href}`)
         links.push({ title, url: href })
       }
+      const textOf=(sel)=>{const n=document.querySelector(sel);return n?String(n.innerText||n.textContent||'').replace(/\s+/g,' ').trim().slice(0,300):''}
       return {
         elements,
         links,
         headings,
+        h1: textOf('h1'),
+        standfirst: textOf('[class*="standfirst" i],[data-testid*="standfirst" i],[data-gu-name*="standfirst" i],[class*="dek" i]'),
+        byline: textOf('[rel="author"],[class*="byline" i] a,[data-testid*="byline" i] a,[class*="byline" i],[data-testid*="byline" i],address a,address').replace(/^by\s+/i,'').slice(0,120),
+        dateText: (() => { const meta=document.querySelector('meta[property="article:published_time"],meta[name="article:published_time"],meta[itemprop="datePublished"]')?.content||''; const iso=(meta.match(/^\d{4}-\d{2}-\d{2}/)||[''])[0]; if(iso) return iso; const h1=document.querySelector('h1'); const scope=h1?.closest('article,main,[role="main"]')||document; const t=[...scope.querySelectorAll('time[datetime]')].find((el)=>!el.closest('aside,footer,[class*="related" i],[class*="most-viewed" i]')); return textOf('article time,[class*="dateline" i],[data-testid*="date" i]') && t ? (String(t.innerText||'').replace(/\s+/g,' ').trim() || (t.getAttribute('datetime')||'').slice(0,10)) : '' })(),
         scrollY: Math.round(window.scrollY || 0),
         pageHeight: Math.round(document.documentElement?.scrollHeight || 0),
         text: (visible.join('\n') || String(document.body?.innerText || '')).replace(/\n{3,}/g, '\n\n').slice(0, 4000),
@@ -329,6 +334,7 @@ export async function extractObservation(page) {
     // polling only applies to those (unit fakes are single-frame).
     domSnapshot: Array.isArray(snapshot.links) && Array.isArray(snapshot.headings),
     headings: Array.isArray(snapshot.headings) ? snapshot.headings.slice(0, 40) : [],
+    h1: snapshot.h1 || '', standfirst: snapshot.standfirst || '', byline: snapshot.byline || '', dateText: snapshot.dateText || '',
     scrollY: Number.isFinite(snapshot.scrollY) ? snapshot.scrollY : null,
     pageHeight: Number.isFinite(snapshot.pageHeight) ? snapshot.pageHeight : null,
     text: redactObservationText(snapshot.text || '').slice(0, MAX_TEXT_EXCERPT),

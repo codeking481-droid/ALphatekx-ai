@@ -34,7 +34,8 @@
     "exam:guest-proof": "node scripts/guest-browser-proof.mjs",
     "benchmark:coder": "node scripts/coder-benchmark.mjs",
     "canary": "node scripts/canary-self-test.mjs && node scripts/checkpoint-guard.mjs",
-    "mcp-benchmark": "node scripts/mcp-mastery-benchmark.mjs"
+    "mcp-benchmark": "node scripts/mcp-mastery-benchmark.mjs",
+    "benchmark:realtime": "node scripts/realtime-benchmark.mjs"
   },
   "dependencies": {
     "@hello-pangea/dnd": "^17.0.0",

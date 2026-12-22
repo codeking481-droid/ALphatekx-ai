@@ -73,6 +73,8 @@ test('artifact verification blocks fake done, accepts evidence', () => {
   assert.equal(verifyArtifact({ reply: 'Done, sent it' }).fakeSuccess, true)
   assert.equal(verifyArtifact({ messageId: 'm1', reply: 'Sent' }).verified, true)
   assert.equal(verifyArtifact({ url: 'https://example.com/x' }).verified, true)
+  assert.equal(verifyArtifact({ content: [{ type: 'text', text: 'BENCH:1000' }] }).verified, true)
+  assert.equal(verifyArtifact({ content: [{ type: 'text', text: 'BENCH:oreztnega' }] }).verified, true)
 })
 
 test('repair plans never dead-end', () => {

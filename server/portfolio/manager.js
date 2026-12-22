@@ -21,6 +21,7 @@ import {
 } from '../intelligence/goal-ledger.js'
 import { parseScheduleIntent } from '../intelligence/scheduling.js'
 import { reconcileExpiredApprovals } from '../jobs/expired-approvals.js'
+import { plannedTaskFromRuns } from '../automations/planned-task.js'
 
 function text(value, max = 500) {
   return String(value ?? '').trim().slice(0, max)
@@ -58,6 +59,7 @@ function lastRunSummary(run) {
     error: run.error ? text(run.error, 500) : null,
     approvalId: run.approval_id || null,
     scheduledFor: iso(run.scheduled_for),
+    diagnostics: run.diagnostics && typeof run.diagnostics === 'object' ? run.diagnostics : {},
     summary: text(
       typeof first?.result === 'string' ? first.result
         : first?.result?.reply || first?.description || '', 500) || null,
@@ -129,6 +131,7 @@ export function automationCard(automation, runs = [], { projectName = null, now 
     overdue: Boolean(overdue),
     runsDone,
     maxRuns,
+    ...plannedTaskFromRuns({ steps: automation.steps, runs: sorted }),
     lastResult: last,
     progress: {
       percent: maxRuns ? Math.min(100, Math.round((runsDone / maxRuns) * 100)) : null,
@@ -327,7 +330,16 @@ export function buildPortfolio({
       ? 'Expired — nothing ran. Reissue the exact action or dismiss it in Approvals.'
       : 'Approve or decline in Approvals; the paused work resumes from its checkpoint.',
   })
-  const approvalsQueue = approvals.filter((item) => effectiveApproval(item) === 'pending').map(approvalCard)
+  // One pending definition everywhere (Automations, Approvals, badge):
+  // live, undecided, and still decidable — a pending row whose task has
+  // ended is stale, not "needs approval". Rows without lifecycle fields
+  // (pure fixtures) count as decidable.
+  const decidable = (item) =>
+    (!item.execution_status || item.execution_status === 'pending_approval') &&
+    (!item.agent_status || ['running', 'waiting_approval', 'blocked'].includes(item.agent_status))
+  const approvalsQueue = approvals
+    .filter((item) => effectiveApproval(item) === 'pending' && decidable(item))
+    .map(approvalCard)
   const expiredApprovalsQueue = approvals.filter((item) => effectiveApproval(item) === 'expired').map(approvalCard)
 
   const allLedgers = [
@@ -360,8 +372,11 @@ export function buildPortfolio({
       backgroundTotal: background.length,
       blockedBackgroundJobs: background.filter((j) => j.status === 'blocked').length,
       waitingApprovalJobs: background.filter((j) => j.status === 'waiting_approval').length,
-      pendingApprovals: approvalCounts?.pending ?? approvalsQueue.length,
-      expiredApprovals: approvalCounts?.expired ?? expiredApprovalsQueue.length,
+      // Totals come from the full count query (queues are capped
+      // previews), but a summary must never read lower than the queue
+      // shown beside it if the two reads race.
+      pendingApprovals: Math.max(approvalCounts?.pending ?? 0, approvalsQueue.length),
+      expiredApprovals: Math.max(approvalCounts?.expired ?? 0, expiredApprovalsQueue.length),
       blockers: blockers.length,
       nextRunAt: nextRuns[0]?.nextRunAt || null,
       nextRunName: nextRuns[0]?.name || null,
@@ -555,16 +570,25 @@ export async function getPortfolio({ userId, database = pool, now = new Date() }
       read('workflow_runs', `SELECT id, workflow_id, status, error, started_at, completed_at, created_at
         FROM workflow_runs WHERE user_id = $1 ORDER BY created_at DESC LIMIT 300`),
       read('approvals', `SELECT a.id, a.description, a.status, a.created_at, a.expires_at,
-          e.agent_run_id
+          e.agent_run_id, e.status AS execution_status, r.status AS agent_status
         FROM approval_requests a
         LEFT JOIN tool_executions e ON e.id = a.tool_execution_id
+        LEFT JOIN agent_runs r ON r.id = e.agent_run_id AND r.user_id = a.user_id
         WHERE a.user_id = $1 AND (a.status = 'expired' OR a.status = 'pending')
         ORDER BY CASE WHEN a.status='pending' AND (a.expires_at IS NULL OR a.expires_at > now()) THEN 0 ELSE 1 END,
           a.created_at DESC LIMIT 50`),
+      // Same pending definition as Approvals/badge: live and decidable.
       read('approval_counts', `SELECT
-          count(*) FILTER (WHERE status='pending' AND (expires_at IS NULL OR expires_at > now()))::integer AS pending,
-          count(*) FILTER (WHERE status='expired' OR (status='pending' AND expires_at <= now()))::integer AS expired
-        FROM approval_requests WHERE user_id = $1`),
+          count(*) FILTER (WHERE a.status='pending'
+            AND (a.expires_at IS NULL OR a.expires_at > now())
+            AND e.status = 'pending_approval'
+            AND (r.status IS NULL OR r.status IN ('running','waiting_approval','blocked')))::integer AS pending,
+          count(*) FILTER (WHERE a.status='expired'
+            OR (a.status='pending' AND a.expires_at <= now()))::integer AS expired
+        FROM approval_requests a
+        LEFT JOIN tool_executions e ON e.id = a.tool_execution_id
+        LEFT JOIN agent_runs r ON r.id = e.agent_run_id AND r.user_id = a.user_id
+        WHERE a.user_id = $1`),
     ])
   const portfolio = buildPortfolio({
     projects, tasks, jobs, automations, automationRuns, workflows, workflowRuns, approvals,

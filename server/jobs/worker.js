@@ -21,6 +21,8 @@ import {
 import { createGuestService } from '../guest/service.js'
 import { guardClaimedCompletion } from '../intelligence/semantic-verification.js'
 import { shouldAutoRetry } from '../observability/never-dead-end.js'
+import { finalizeSharedControl } from '../computer/shared-control.js'
+import { createProgressCoalescer } from './progress-coalescer.js'
 
 const LEASE_MS = 30_000
 const HEARTBEAT_MS = 5_000
@@ -54,6 +56,12 @@ export function createJobWorker({
   cancelGuest = markGuestJobCancelled,
   processGuest = null,
   maxGuestDurationMs = 10 * 60_000,
+  // Read-only cancel checks for the 250ms poll; production wires
+  // checkJobLease/checkGuestLease so polling stops writing heartbeat
+  // rows. Null keeps the heartbeat fallback (tests, old callers).
+  checkLease = null,
+  checkGuestLease = null,
+  progressIntervalMs = 120,
 }) {
   let stopped = false
 
@@ -72,8 +80,17 @@ export function createJobWorker({
         { name: 'AbortError', code: 'GUEST_TIMEOUT', retryable: true }))
     }, maxGuestDurationMs)
     guestDeadline.unref?.()
-    const guestHeartbeat = async () => {
-      const lease = await heartbeatGuest({ jobId: job.id, workerId: laneId, leaseMs, database }).catch(() => null)
+    const guestProgress = createProgressCoalescer({
+      intervalMs: progressIntervalMs,
+      write: (progress) => heartbeatGuest({ jobId: job.id, workerId: laneId, leaseMs, progress, database }).catch(() => {}),
+    })
+    const guestHeartbeat = async (readOnly = false) => {
+      const check = readOnly && checkGuestLease ? checkGuestLease : heartbeatGuest
+      // A failed read-only poll proves nothing about the lease; the
+      // 5s heartbeat owns lease-loss detection.
+      const lease = await check({ jobId: job.id, workerId: laneId, leaseMs, database })
+        .catch(() => (readOnly && checkGuestLease ? 'poll_failed' : null))
+      if (lease === 'poll_failed') return
       if (!lease) { leaseLost = true; return }
       // Back-compat: injected heartbeats may return boolean.
       if (lease === true) return
@@ -88,7 +105,7 @@ export function createJobWorker({
     timer.unref?.()
     // Fast cancel discovery, separate from the lease heartbeat and
     // never skipped because a heartbeat is in flight.
-    const guestCancelTimer = setInterval(guestHeartbeat, cancelPollMs)
+    const guestCancelTimer = setInterval(() => void guestHeartbeat(true), cancelPollMs)
     guestCancelTimer.unref?.()
     try {
       const run = processGuest || (({ message, timezone, requestId, onProgress, signal, jobId }) =>
@@ -108,7 +125,7 @@ export function createJobWorker({
         signal: guestController.signal,
         onProgress: (progress) => {
           lastGuestProgress = progress
-          void heartbeatGuest({ jobId: job.id, workerId: laneId, leaseMs, progress, database }).catch(() => {})
+          void guestProgress.push(progress).catch(() => {})
         },
         }),
         new Promise((_, reject) => {
@@ -119,7 +136,7 @@ export function createJobWorker({
        } catch (error) {
         if (leaseLost || guestCancelRequested || guestController.signal.aborted || !shouldAutoRetry(error, { attempt, maxAttempts: 3 })) throw error
         lastGuestProgress = { stage: 'recovering', message: `That road hit a snag (${String(error.message || 'error').slice(0, 120)}). Biz is trying another road automatically — attempt ${attempt + 1} of 3.` }
-        void heartbeatGuest({ jobId: job.id, workerId: laneId, leaseMs, progress: lastGuestProgress, database }).catch(() => {})
+        void guestProgress.push(lastGuestProgress).catch(() => {})
        }
       }
       // Semantic gate: guest mode cannot send/post, so any completion
@@ -137,8 +154,12 @@ export function createJobWorker({
       const guardedResult = guestGuard.blocked
         ? { ...result, reply: `${result.reply}\n\n${guestGuard.plain}`, semanticVerification: guestGuard.verification }
         : result
+      await guestProgress.flush().catch(() => {})
+      await finalizeSharedControl(job.id, { signal: guestController.signal })
       if (!leaseLost) await completeGuest({ jobId: job.id, workerId: laneId, result: guardedResult, database })
     } catch (error) {
+      await guestProgress.flush().catch(() => {})
+      await finalizeSharedControl(job.id, { signal: guestController.signal }).catch(() => {})
       if (guestCancelRequested && !leaseLost) {
         await cancelGuest({ jobId: job.id, workerId: laneId, database }).catch(() => {})
       } else if (!leaseLost) {
@@ -182,6 +203,20 @@ export function createJobWorker({
       }
     }
     let lastProgress = null
+    // Coalesced progress writes: streaming partials/browser steps can
+    // fire many times a second; latest-wins at ~8 writes/sec with
+    // immediate flush for browser/approval/recovery stages. The
+    // in-memory lastProgress (checkpoint for fail records) is exact.
+    const progressWriter = createProgressCoalescer({
+      intervalMs: progressIntervalMs,
+      write: (progress) => Promise.resolve(updateProgress({ jobId: job.id, workerId: laneId, progress, database }))
+        .catch((error) => {
+          log('warn', 'job.progress_update.failed', {
+            jobId: job.id, workerId: laneId,
+            error: { name: error.name || 'Error', message: error.message || 'Progress update failed.' },
+          })
+        }),
+    })
     const update = (progress) => {
       if (progress && typeof progress === 'object') lastProgress = progress
       if (progress?.stage === 'biz_browser') {
@@ -198,13 +233,7 @@ export function createJobWorker({
       }
       // Progress reporting is non-critical: a DB hiccup here must not
       // kill the job (or the worker) — log it and keep executing.
-      return Promise.resolve(updateProgress({ jobId: job.id, workerId: laneId, progress, database }))
-        .catch((error) => {
-          log('warn', 'job.progress_update.failed', {
-            jobId: job.id, workerId: laneId,
-            error: { name: error.name || 'Error', message: error.message || 'Progress update failed.' },
-          })
-        })
+      return progressWriter.push(progress).catch(() => {})
     }
     const heartbeatTimer = setInterval(async () => {
       if (heartbeatBusy) return
@@ -233,7 +262,9 @@ export function createJobWorker({
       if (cancelPollBusy || controller.signal.aborted) return
       cancelPollBusy = true
       try {
-        const lease = await heartbeat({ jobId: job.id, workerId: laneId, leaseMs, database })
+        // Read-only when wired: no heartbeat write 4x/sec, no
+        // updated_at churn for SSE watchers to mistake for progress.
+        const lease = await (checkLease || heartbeat)({ jobId: job.id, workerId: laneId, leaseMs, database })
         if (!lease) {
           leaseLost = true
           controller.abort(new Error('The worker lease was lost.'))
@@ -333,8 +364,11 @@ export function createJobWorker({
         await update({ stage: 'recovering', message: `That road hit a snag (${String(error.message || 'error').slice(0, 120)}). Biz is trying another road automatically — attempt ${attempt + 1} of 3.`, checkpoint: lastProgress })
        }
       }
+      await progressWriter.flush().catch(() => {})
       await notifyTerminalState()
     } catch (error) {
+      await progressWriter.flush().catch(() => {})
+      await finalizeSharedControl(job.id, { signal: controller.signal }).catch(() => {})
       if (!cancelRequested && !leaseLost) {
         try {
           const currentLease = await heartbeat({ jobId: job.id, workerId: laneId, leaseMs, database })

@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { link, lstat, mkdir, readFile, rm, unlink, writeFile } from 'node:fs/promises'
+import { link, lstat, mkdir, readFile, rename, rm, unlink, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { pool } from '../db/pool.js'
 import { audit } from '../observability/audit.js'
@@ -64,6 +64,7 @@ export async function installSkill({
        ON CONFLICT (user_id, name) DO UPDATE SET enabled = TRUE, source = EXCLUDED.source, updated_at = now()`,
       [userId, skill.name, persistedSource(source)],
     )
+    await recordSkillVersion({ userId, skill, markdown, supportingFiles: safeSupportingFiles, source, database })
     await audit({
       userId,
       event: 'skill.installed',
@@ -147,6 +148,7 @@ export async function removeSkill({ userId, name, database = pool, skillsDir = c
 
   await rm(skillDirectory, { recursive: true })
   await database.query('DELETE FROM user_skills WHERE user_id = $1 AND name = $2', [userId, name])
+  await database.query("UPDATE skill_versions SET status = 'removed' WHERE user_id = $1 AND name = $2", [userId, name])
   await audit({
     userId,
     event: 'skill.removed',
@@ -216,7 +218,18 @@ export async function decideSkillApproval({ userId, approvalId, decision, databa
     }
     let skill = null
     if (decision === 'approved') {
-      if (request.action === 'install') {
+      if (request.action === 'update' || request.action === 'rollback') {
+        const updated = await updateSkill({
+          userId,
+          markdown: request.markdown,
+          database: client,
+          skillsDir,
+          approved: true,
+          source: request.action === 'rollback' ? 'rollback' : request.source,
+          supportingFiles: decodeSupportingFiles(request.supporting_files),
+        })
+        skill = updated.skill
+      } else if (request.action === 'install') {
         const installed = await installSkill({
           userId,
           markdown: request.markdown,
@@ -303,6 +316,13 @@ export async function deleteSkillApproval({ userId, approvalId, database = pool 
 }
 
 export async function writeSkillFromAgent({ userId, markdown, database = pool, skillsDir = config.skillsDir }) {
+  const parsed = parseSkillMarkdown(markdown)
+  const existing = (await getAvailableSkills({ userId, database, skillsDir }))
+    .find((item) => item.name === parsed.name && !item.bundled)
+  if (existing) {
+    const proposed = await updateSkill({ userId, markdown, database, skillsDir, source: 'biz' })
+    return { name: parsed.name, status: 'pending_approval', approval: proposed.approval }
+  }
   const result = await installSkill({
     userId,
     markdown,
@@ -322,6 +342,129 @@ export async function writeSkillFromAgent({ userId, markdown, database = pool, s
   const loaded = skills.find((item) => item.name === result.skill.name)
   if (!loaded || !loaded.enabled) throw new Error('The installed skill did not pass the runtime loader check.')
   return { name: loaded.name, version: loaded.version, status: 'installed', tools: loaded.tools }
+}
+
+
+export async function listSkillVersions({ userId, name, database = pool }) {
+  if (!isSkillName(name)) throw httpError(400, 'Skill name is invalid.')
+  const { rows } = await database.query(
+    `SELECT id, name, version, sha256, source, status, created_at
+     FROM skill_versions WHERE user_id = $1 AND name = $2
+     ORDER BY created_at DESC LIMIT 100`,
+    [userId, name],
+  )
+  return rows
+}
+
+export async function updateSkill({
+  userId, markdown, database = pool, skillsDir = config.skillsDir,
+  approved = false, source = 'biz', supportingFiles = [],
+}) {
+  const skill = parseSkillMarkdown(markdown)
+  const safeSupportingFiles = normalizeSupportingFiles(supportingFiles)
+  const available = await getAvailableSkills({ userId, database, skillsDir })
+  const existing = available.find((item) => item.name === skill.name)
+  if (!existing || existing.bundled) throw httpError(404, 'Personal skill not found.')
+  if (contentHash(existing.markdown) === contentHash(markdown)) {
+    return { status: 'unchanged', skill: publicSkill(existing, { enabled: existing.enabled, source: existing.source }) }
+  }
+  if (!approved) {
+    const approval = await createSkillApproval({
+      userId, skill: { ...skill, markdown }, action: 'update', database, source,
+      supportingFiles: safeSupportingFiles,
+    })
+    return { status: 'pending_approval', approval }
+  }
+  await replacePersonalSkill({ userId, name: skill.name, markdown, supportingFiles: safeSupportingFiles, skillsDir })
+  await database.query(
+    `INSERT INTO user_skills (user_id, name, enabled, source) VALUES ($1, $2, TRUE, $3)
+     ON CONFLICT (user_id, name) DO UPDATE SET enabled = TRUE, source = EXCLUDED.source, updated_at = now()`,
+    [userId, skill.name, persistedSource(source)],
+  )
+  await recordSkillVersion({ userId, skill, markdown, supportingFiles: safeSupportingFiles, source, database })
+  await audit({
+    userId, event: source === 'rollback' ? 'skill.rolled_back' : 'skill.updated',
+    resourceType: 'skill', resourceId: skill.name,
+    details: { name: skill.name, version: skill.version, sha256: contentHash(markdown), source },
+  }, database)
+  return { status: source === 'rollback' ? 'rolled_back' : 'updated', skill: publicSkill(skill, { enabled: true, source: displaySource(source) }) }
+}
+
+export async function rollbackSkill({
+  userId, name, versionId = null, sha256 = null, database = pool,
+  skillsDir = config.skillsDir, approved = false,
+}) {
+  if (!isSkillName(name)) throw httpError(400, 'Skill name is invalid.')
+  const { rows } = await database.query(
+    `SELECT id, name, version, sha256, markdown, supporting_files
+     FROM skill_versions
+     WHERE user_id = $1 AND name = $2 AND ($3::uuid IS NULL OR id = $3)
+       AND ($4::text IS NULL OR sha256 = $4)
+     ORDER BY created_at DESC LIMIT 1`,
+    [userId, name, versionId, sha256],
+  )
+  const target = rows[0]
+  if (!target) throw httpError(404, 'Skill version not found.')
+  if (!approved) {
+    const skill = parseSkillMarkdown(target.markdown)
+    const approval = await createSkillApproval({
+      userId, skill: { ...skill, markdown: target.markdown }, action: 'rollback',
+      database, source: 'biz', supportingFiles: decodeSupportingFiles(target.supporting_files),
+    })
+    return { status: 'pending_approval', approval, version: target.version, sha256: target.sha256 }
+  }
+  return updateSkill({
+    userId, markdown: target.markdown, database, skillsDir, approved: true,
+    source: 'rollback', supportingFiles: decodeSupportingFiles(target.supporting_files),
+  })
+}
+
+async function recordSkillVersion({ userId, skill, markdown, supportingFiles, source, database }) {
+  await database.query(
+    "UPDATE skill_versions SET status = 'superseded' WHERE user_id = $1 AND name = $2 AND status = 'active'",
+    [userId, skill.name],
+  )
+  await database.query(
+    `INSERT INTO skill_versions (user_id, name, version, sha256, markdown, supporting_files, source, status)
+     VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, 'active')
+     ON CONFLICT (user_id, name, sha256) DO UPDATE
+       SET version = EXCLUDED.version, markdown = EXCLUDED.markdown,
+           supporting_files = EXCLUDED.supporting_files, source = EXCLUDED.source,
+           status = 'active', created_at = now()`,
+    [userId, skill.name, skill.version, contentHash(markdown), markdown,
+      JSON.stringify(encodeSupportingFiles(supportingFiles)),
+      source === 'rollback' ? 'rollback' : persistedSource(source)],
+  )
+}
+
+async function replacePersonalSkill({ userId, name, markdown, supportingFiles, skillsDir }) {
+  const userDirectory = getUserSkillsDirectory(userId, skillsDir)
+  if (!await existingSafeDirectory(userDirectory)) throw httpError(404, 'Personal skill not found.')
+  const current = path.join(userDirectory, name)
+  const stat = await lstat(current).catch(() => null)
+  if (!stat?.isDirectory() || stat.isSymbolicLink()) throw httpError(404, 'Personal skill not found.')
+  const staging = path.join(userDirectory, `.${name}-staging-${randomUUID()}`)
+  const backup = path.join(userDirectory, `.${name}-backup-${randomUUID()}`)
+  await mkdir(staging)
+  try {
+    await writeFile(path.join(staging, 'SKILL.md'), markdown, { encoding: 'utf8', flag: 'wx', mode: 0o600 })
+    for (const file of supportingFiles) {
+      const target = path.join(staging, ...file.path.split('/'))
+      await mkdir(path.dirname(target), { recursive: true })
+      await writeFile(target, file.content, { flag: 'wx', mode: 0o600 })
+    }
+    await rename(current, backup)
+    try {
+      await rename(staging, current)
+    } catch (error) {
+      await rename(backup, current).catch(() => {})
+      throw error
+    }
+    await rm(backup, { recursive: true, force: true })
+  } catch (error) {
+    await rm(staging, { recursive: true, force: true })
+    throw error
+  }
 }
 
 export async function initializeSkills(options = {}) {

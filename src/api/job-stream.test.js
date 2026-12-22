@@ -96,3 +96,22 @@ test('non-retryable HTTP status surfaces immediately', async () => {
     /HTTP 404/,
   )
 })
+
+test('replayed identical event ids are applied once; parser buffer is bounded', async () => {
+  const updates = []
+  const job = await watchJobStream({
+    jobId: 'job-1',
+    onUpdate: (update) => updates.push(update),
+    fetchImpl: async () => sseResponse([
+      { eventId: 'e1', type: 'snapshot', jobId: 'job-1', status: 'running', progress: { stage: 'writing' } },
+      { eventId: 'e1', type: 'progress', jobId: 'job-1', status: 'running', progress: { stage: 'writing' } },
+      { eventId: 'e2', type: 'done', jobId: 'job-1', status: 'completed', progress: { stage: 'done' }, result: { reply: 'hi' } },
+    ]),
+    sleep: async () => {},
+  })
+  assert.equal(job.status, 'completed')
+  assert.equal(updates.length, 2)
+
+  const parser = createSseParser(() => {}, { maxBufferChars: 16 })
+  assert.throws(() => parser.push('data: ' + 'x'.repeat(64)), /size limit/)
+})

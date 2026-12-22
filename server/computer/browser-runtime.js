@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
-import { chmod, lstat, mkdir } from 'node:fs/promises'
+import { chmod, lstat, mkdir, rm } from 'node:fs/promises'
 import path from 'node:path'
 import { promisify } from 'node:util'
 
@@ -110,6 +110,58 @@ export function resolveBizBrowserProfileDir(userId, { env = process.env, profile
   const dir = path.join(resolvedRoot, dirName)
   if (!dir.startsWith(resolvedRoot + path.sep)) return null
   return dir
+}
+
+// Ephemeral (read-only) profile: Playwright's launch() temp profile
+// lives in the APP user's /tmp, but Chromium runs as bizbrowser via
+// the wrapper and cannot create its SingletonLock there (live failure
+// 2026-12-18: every signed-in read-only task died "could not open its
+// saved browser profile"). So ephemeral lanes get a UNIQUE profile
+// dir under the bizbrowser-owned root, removed on close. No root
+// configured (local dev/tests) -> null, caller uses plain launch().
+export function resolveEphemeralBizBrowserProfileDir({ env = process.env, profileRoot } = {}) {
+  const root = profileRoot || env.BIZ_BROWSER_PROFILE_ROOT?.trim()
+  if (!root) return null
+  const resolvedRoot = path.resolve(root)
+  const dir = path.join(resolvedRoot, `eph-${randomUUID().replaceAll('-', '')}`)
+  return dir.startsWith(resolvedRoot + path.sep) ? dir : null
+}
+
+const PROFILE_DIR_NAME = /^(?:[a-f0-9]{64}|eph-[a-f0-9]{32})$/
+
+async function runProfileHelper(env, args) {
+  const helper = env.BIZ_BROWSER_PROFILE_HELPER?.trim()
+  if (!helper) return false
+  await execFileAsync('sudo', ['-n', helper, ...args], { timeout: 30_000 })
+  return true
+}
+
+// Remove an ephemeral profile dir after its browser closed. Only
+// eph-* dirs are removable here; per-user profiles never are.
+export async function removeEphemeralBizBrowserProfileDir(profileDir, { env = process.env } = {}) {
+  if (!profileDir || !/^eph-[a-f0-9]{32}$/.test(path.basename(profileDir))) return false
+  try {
+    await rm(profileDir, { recursive: true, force: true })
+    return true
+  } catch (error) {
+    if (error?.code !== 'EACCES' && error?.code !== 'EPERM') throw error
+    return runProfileHelper(env, ['--remove', path.basename(profileDir)])
+  }
+}
+
+// Clear Singleton* locks ONLY when no Chromium process owns the
+// profile (helper re-checks as root; local fallback checks nothing
+// and is only reached when the app user owns the dir).
+export async function clearStaleBizBrowserProfileLock(profileDir, { env = process.env } = {}) {
+  if (!profileDir || !PROFILE_DIR_NAME.test(path.basename(profileDir))) return false
+  try {
+    return await runProfileHelper(env, ['--clear-lock', path.basename(profileDir)])
+  } catch {
+    for (const name of ['SingletonLock', 'SingletonCookie', 'SingletonSocket']) {
+      await rm(path.join(profileDir, name), { force: true }).catch(() => {})
+    }
+    return true
+  }
 }
 
 // Create (or tighten) a per-user profile dir: owner-only 0700, and a

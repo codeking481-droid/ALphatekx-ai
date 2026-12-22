@@ -1,6 +1,7 @@
 import React from "react";
 import { Link, NavLink, useLocation } from "react-router-dom";
 import {
+  Bot,
   Brain,
   CheckCircle2,
   Clock,
@@ -17,11 +18,13 @@ import Brand, { accountInitials } from "@/components/Brand";
 import { useAuth } from "@/lib/AuthContext";
 import { cn } from "@/lib/utils";
 
-// Exact order and labels from the approved sidebar mockup. Every item is
+// Approved sidebar order, with Agents as the control-room entry.
+// Every item is
 // wired to an existing route; Search deep-links to History's search field.
 const ITEMS = [
   { label: "New chat", to: "/", icon: PlusCircle },
   { label: "Search", to: "/history#search", icon: Search },
+  { label: "Agents", to: "/agents", icon: Bot },
   { label: "Projects", to: "/projects", icon: Folder },
   { label: "Automations", to: "/automations", icon: Zap },
   { label: "History", to: "/history", icon: Clock },

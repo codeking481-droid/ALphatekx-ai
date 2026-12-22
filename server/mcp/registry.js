@@ -16,7 +16,7 @@ import { syncToolDefinition } from '../tools/sync.js'
 import { persistMcpMediaArtifact } from './media-artifacts.js'
 import { verifyStoredArtifact } from '../files/artifact-verification.js'
 import { rememberMcpToolOutcome } from './tool-learning.js'
-import { canonicalMcpToolName, deduplicateMcpTools, friendlyMcpToolName } from './tool-name.js'
+import { canonicalMcpToolName, deduplicateMcpTools, friendlyMcpToolName, mcpQualifiedName } from './tool-name.js'
 import { extractHealthProbe } from './mastery.js'
 
 const MAX_VERIFIED_IMAGE_BYTES = 8 * 1024 * 1024
@@ -238,11 +238,36 @@ export async function listMcpServers({ userId, database }) {
   return servers.map((server) => publicServer(server, runnerStatus))
 }
 
-export async function refreshMcpServer({ userId, serverId, database }) {
+
+/**
+ * Deterministic MCP test result (OpenHands/AgentZero transplant):
+ * every test/refresh answer carries the same shape whether discovery
+ * succeeded or failed, alongside the existing public-server fields.
+ *   test: { ok, tools: [names], toolCount, latencyMs, error }
+ */
+export function buildMcpTestResult({ ok, tools = [], latencyMs = null, error = null, serverName = null } = {}) {
+  const names = (Array.isArray(tools) ? tools : [])
+    .map((tool) => (typeof tool === 'string' ? tool : tool?.name))
+    .filter((name) => typeof name === 'string' && name)
+  return {
+    ok: ok === true,
+    tools: ok === true ? names : [],
+    qualifiedTools: ok === true && serverName
+      ? names.map((name) => mcpQualifiedName(serverName, name)) : [],
+    toolCount: ok === true ? names.length : 0,
+    latencyMs: Number.isFinite(latencyMs) ? Math.max(0, Math.round(latencyMs)) : null,
+    error: ok === true ? null : (typeof error === 'string' && error ? error : 'MCP server test failed.'),
+  }
+}
+
+export async function refreshMcpServer({ userId, serverId, database, discoverImpl = null }) {
   const server = await getMcpServer({ userId, serverId, database })
+  const startedAt = Date.now()
   let discovery
   try {
-    discovery = await discoverServerTools({ userId, server })
+    discovery = discoverImpl
+      ? await discoverImpl({ userId, server })
+      : await discoverServerTools({ userId, server })
   } catch (error) {
     const reason = safeMcpErrorMessage(error, server.apiKey, server.headers, Object.values(server.env || {}))
     const updated = {
@@ -258,7 +283,10 @@ export async function refreshMcpServer({ userId, serverId, database }) {
       status: error.status || null,
       message: reason,
     })
-    return publicServer(updated, getMcpRunnerStatus(userId))
+    return {
+      ...publicServer(updated, getMcpRunnerStatus(userId)),
+      test: buildMcpTestResult({ ok: false, latencyMs: Date.now() - startedAt, error: reason }),
+    }
   }
   const previousTools = new Map((server.tools || []).map((tool) => [tool.name, tool.enabled !== false]))
   const tools = deduplicateMcpTools(discovery.tools).map((tool) => ({ ...tool, enabled: previousTools.get(tool.name) ?? true }))
@@ -283,7 +311,10 @@ export async function refreshMcpServer({ userId, serverId, database }) {
     promptsCount: updated.prompts.length,
     protocolVersion: updated.protocolVersion,
   })
-  return publicServer(updated, getMcpRunnerStatus(userId))
+  return {
+    ...publicServer(updated, getMcpRunnerStatus(userId)),
+    test: buildMcpTestResult({ ok: true, tools, latencyMs: Date.now() - startedAt, serverName: server.name }),
+  }
 }
 
 export async function getMcpServerTools({ userId, serverId, database }) {
@@ -561,6 +592,7 @@ function createMcpTool(
     connector: 'mcp',
     mcpServerName: server.name,
     mcpToolName: tool.name,
+    qualifiedName: mcpQualifiedName(server.name, tool.name),
     description: `${tool.description} (MCP server: ${server.name})`.slice(0, 2000),
     inputSchema: tool.inputSchema,
     permissions: [requiredPermission],
@@ -985,6 +1017,10 @@ function publicServer(server, runnerStatus = { connected: false }) {
     prompts: Array.isArray(server.prompts) ? server.prompts : [],
     toolNames: Array.isArray(server.tools)
       ? server.tools.filter((tool) => tool.enabled !== false).map((tool) => tool.name)
+      : [],
+    qualifiedToolNames: Array.isArray(server.tools)
+      ? server.tools.filter((tool) => tool.enabled !== false)
+        .map((tool) => mcpQualifiedName(server.name, tool.name))
       : [],
     status: runnerOffline ? 'failed' : server.connectionStatus || 'connected',
     ...((runnerOffline

@@ -13,7 +13,10 @@ export const TERMINAL_JOB_STATES = new Set(['completed', 'failed', 'cancelled', 
 
 // Incremental SSE parser: feed text chunks, get complete events.
 // Handles split lines/chunks, comments (': ping'), multi-line data.
-export function createSseParser(onEvent) {
+// A runaway/misbehaving stream cannot grow the buffer without bound:
+// past maxBufferChars the parser throws and the watcher falls back
+// to bounded polling instead of eating phone memory.
+export function createSseParser(onEvent, { maxBufferChars = 1_000_000 } = {}) {
   let buffer = ''
   let dataLines = []
   let eventType = null
@@ -32,6 +35,10 @@ export function createSseParser(onEvent) {
   return {
     push(chunk) {
       buffer += chunk
+      if (buffer.length > maxBufferChars) {
+        buffer = ''
+        throw Object.assign(new Error('Job stream event exceeded the size limit.'), { code: 'stream_too_large' })
+      }
       let index
       while ((index = buffer.indexOf('\n')) >= 0) {
         const line = buffer.slice(0, index).replace(/\r$/, '')
@@ -99,8 +106,12 @@ export async function watchJobStream({
       const decoder = new TextDecoder()
       let terminalJob = null
       const parser = createSseParser((event) => {
-        if (event.id) lastEventId = event.id
-        if (event.data?.eventId) lastEventId = event.data.eventId
+        const eventId = event.data?.eventId || event.id || null
+        // Reconnect replay of the exact state already applied: the
+        // server suppresses it, but a proxy retry can still deliver
+        // it — never re-apply identical progress to the UI.
+        if (eventId && eventId === lastEventId && event.type !== 'done') return
+        if (eventId) lastEventId = eventId
         const job = jobFromStreamEvent(event)
         onUpdate(job)
         if (event.type === 'done' || TERMINAL_JOB_STATES.has(job.status)) terminalJob = job

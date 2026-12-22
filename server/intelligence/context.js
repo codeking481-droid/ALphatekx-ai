@@ -1,5 +1,7 @@
 import { pool } from '../db/pool.js'
 import { containsSensitiveMemoryData, normalizeMemoryKind } from '../memory/service.js'
+import { isMemoryMetaFragment, isMemoryRecallQuestion } from '../memory/auto-save.js'
+import { rankMemoriesByRelevance } from '../memory/local-embedding.js'
 import {
   buildWeekPlanPersonalization,
   isWeekOrDayPlanRequest,
@@ -101,8 +103,8 @@ export async function retrieveContext({ userId, conversationId, projectId = null
         )
       : { rows: [] },
     database.query(
-      `SELECT project_id, kind, content, source FROM memory_records
-       WHERE user_id = $1 AND (project_id IS NULL OR project_id = $2)
+      `SELECT project_id, kind, content, source, status, created_at, updated_at, decided_at FROM memory_records
+       WHERE user_id = $1 AND status = 'approved' AND (project_id IS NULL OR project_id = $2)
          AND (expires_at IS NULL OR expires_at > now())
        ORDER BY CASE WHEN project_id = $2 THEN 0 WHEN kind = 'preference' THEN 1 ELSE 2 END,
          updated_at DESC LIMIT 100`,
@@ -127,7 +129,7 @@ export async function retrieveContext({ userId, conversationId, projectId = null
   const activeTask = persistedTask.found
     ? persistedTask.task
     : activeTaskFromApproval(pendingApprovalResult.rows[0], messages)
-  const recallingMemories = isMemoryRecallRequest(message)
+  const recallingMemories = isMemoryRecallQuestion(message)
   // Planning/writing/direct-synthesis requests are personalized from the
   // account's real projects and commitments, which rarely share keywords
   // with "plan my week". For those, recall broadly (still scoped: global
@@ -140,6 +142,7 @@ export async function retrieveContext({ userId, conversationId, projectId = null
     broadRecall ? '' : message,
     broadRecall ? '' : projectName,
     limit,
+    recallingMemories,
   )
   const profileName = normalizeProfileName(profileResult.rows?.[0]?.name)
   const preferences = settingsResult.rows?.[0]?.preferences || {}
@@ -185,11 +188,6 @@ export async function retrieveContext({ userId, conversationId, projectId = null
 function isPersonalizationRequest(message) {
   return typeof message === 'string' &&
     /\b(?:plan|planning|roadmap|strategy|organize|organise|prioritize|prioritise|work week|weekly plan|help me|what should i|focus on)\b/i.test(message)
-}
-
-function isMemoryRecallRequest(message) {
-  return typeof message === 'string' &&
-    /\b(?:what do you remember about me|what do you know about me|what have you remembered)\b/i.test(message)
 }
 
 const GENERIC_PROFILE_WORDS = new Set(['good','great','hello','hi','hey','user','guest','admin','test','biz','google','unknown'])
@@ -274,27 +272,44 @@ function activeTaskFromApproval(row, messages) {
   }
 }
 
-function selectRelevantMemories(memories, message, projectName, limit) {
-  const queryTokens = tokenize(`${message} ${projectName}`)
+function selectRelevantMemories(memories, message, projectName, limit, recallingMemories = false) {
+  const query = `${message} ${projectName}`
+  const queryTokens = tokenize(query)
+  // Local hashing-embedding cosine + lexical blend (no external
+  // quota); pending memories are excluded inside the ranker as well
+  // as by the SQL status filter. Lexical hits keep exact keyword /
+  // code-word recall on top; cosine adds fuzzy stem matches.
+  const relevanceByMemory = new Map(
+    rankMemoriesByRelevance(memories, query).map((entry) => [entry.memory, entry]),
+  )
   const ranked = memories
     .filter((memory) =>
+      relevanceByMemory.has(memory) &&
       !containsSensitiveMemoryData(memory.content) &&
+      !isMemoryMetaFragment(memory.content) &&
       !isIdentityMemory(memory.content))
     .map((memory, index) => {
       const kind = normalizeMemoryKind(memory.kind)
-      const tokens = tokenize(memory.content)
-      let score = 0
-      for (const token of queryTokens) {
-        if (tokens.has(token)) score += token.length > 6 ? 2 : 1
-      }
+      const relevance = relevanceByMemory.get(memory)
+      const score = relevance.score
       const isPreference = kind === 'preference' && memory.project_id === null
       const isSelectedProjectMemory = memory.project_id !== null
-      const relevant = !queryTokens.size || isPreference || isSelectedProjectMemory || score > 0
-      return { memory: { ...memory, kind }, index, score, isPreference, relevant }
+      const isExplicit = memory.source === 'chat:explicit'
+      const isCodeWord = /^(?:(?:my|the)\s+)?code\s*word\b|^(?:this\s+|the\s+)?code\s+for\s+later\b|^this\s+code\s*(?:is|:|=|-)/i.test(memory.content.trim())
+      const relevant = recallingMemories || !queryTokens.size || isPreference ||
+        isSelectedProjectMemory || relevance.lexical > 0 || relevance.cosine >= 0.18
+      return { memory: { ...memory, kind }, index, score, isPreference, isExplicit, isCodeWord, relevant }
     })
     .filter(({ relevant }) => relevant)
-    .sort((left, right) => Number(right.isPreference) - Number(left.isPreference) ||
-      right.score - left.score || left.index - right.index)
+    .sort((left, right) => {
+      if (recallingMemories) {
+        return Number(right.isCodeWord) - Number(left.isCodeWord) ||
+          Number(right.isExplicit) - Number(left.isExplicit) ||
+          left.index - right.index
+      }
+      return Number(right.isPreference) - Number(left.isPreference) ||
+        right.score - left.score || left.index - right.index
+    })
   return ranked.slice(0, Math.min(Math.max(limit, 1), 24)).map(({ memory }) => memory)
 }
 

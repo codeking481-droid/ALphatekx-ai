@@ -440,6 +440,7 @@ async function runToolTask({
       taskId: task.id,
       attempt,
       providerId: workflowContext?.providerId,
+      executionContext: workflowContext?.executionContext || (workflowContext?.automationRunId ? { source: 'automation', attended: false } : { source: 'chat', attended: true, mode: 'smart' }),
       onProgress,
     })
   } catch (error) {
@@ -545,7 +546,7 @@ async function tryAlternateTool({ error, tool, task, request, userId, database, 
         toolId: alternate.id, userId, input: inferred.args, agentRunId, database, signal,
         jobId: workflowContext?.jobId, requestId: workflowContext?.requestId,
         objectiveId: workflowContext?.objectiveId, planId: workflowContext?.planId,
-        taskId: task.id, attempt, providerId: workflowContext?.providerId, onProgress,
+        taskId: task.id, attempt, providerId: workflowContext?.providerId, executionContext: workflowContext?.executionContext || (workflowContext?.automationRunId ? { source: 'automation', attended: false } : { source: 'chat', attended: true, mode: 'smart' }), onProgress,
       })
       if (execution.status === 'pending_approval') continue
       log('info','mcp.tool.repair_alternate_succeeded',{taskId:task.id,fromToolId:tool.id,alternateToolId:alternate.id,action:plan.action})

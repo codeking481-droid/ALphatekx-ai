@@ -145,6 +145,20 @@ export async function heartbeatJob({ jobId, workerId, leaseMs = 30_000, progress
   return rows[0] ? { cancelRequested: Boolean(rows[0].cancel_requested_at) } : null
 }
 
+// Read-only lease/cancel check for the fast cancel poll. The poll
+// runs every 250ms; using the heartbeat UPDATE for it wrote to
+// Postgres 4x/sec/job and bumped updated_at, which also made SSE
+// watchers see phantom progress. Lease extension stays with the
+// 5s heartbeat; this only reads.
+export async function checkJobLease({ jobId, workerId, database = pool }) {
+  const { rows } = await database.query(
+    `SELECT cancel_requested_at FROM jobs
+     WHERE id = $1 AND lease_owner = $2 AND status = 'running'`,
+    [jobId, workerId],
+  )
+  return rows[0] ? { cancelRequested: Boolean(rows[0].cancel_requested_at) } : null
+}
+
 export async function setJobProgress({ jobId, workerId, progress, database = pool }) {
   await database.query(
     `UPDATE jobs SET progress = $3::jsonb, updated_at = now()

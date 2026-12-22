@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { completeBrowserReport, requestedReportFields } from './browser-report.js'
+import { completeBrowserReport, requestedReportFields, selectEditionFromCandidates } from './browser-report.js'
 
 const goal = 'Open BBC, if a cookie banner appears dismiss it, click World, report the banner, the action you took, the top story, and whether the page is usable'
 const observation = {
@@ -116,4 +116,104 @@ test('Guardian usability/story evidence is never contradicted', () => {
     observation: { title: 'Egypt leaders', url: 'https://www.theguardian.com/world/2026/dec/18/egypt', text: 'x'.repeat(400), headings: ['Egypt leaders agree a new Gaza police force plan'], links: [{ text: 'World' }], bannerPresent: false },
   })
   assert.doesNotMatch(report, /not shown \/ not verified|not fully/)
+})
+
+test('headline/standfirst/byline/date bind structured evidence, no contradiction', () => {
+  const story = 'Ukraine attacks Kerch rail bridge linking annexed Crimea to Russia'
+  const report = completeBrowserReport({
+    goal: 'open top story, report headline, standfirst, byline and date',
+    answer: `Top story: ${story}\nHeadline: not shown / not verified from the final page evidence, so it is not claimed.`,
+    observation: {
+      title: story, url: 'https://www.theguardian.com/world/2026/dec/18/kerch', h1: story,
+      standfirst: 'Train traffic temporarily halted on remaining span of bridge',
+      byline: 'Dan Sabbagh', dateText: '18 December 2026',
+      structuredFields: { headline: story, standfirst: 'Train traffic temporarily halted on remaining span of bridge', byline: 'Dan Sabbagh', date: '18 December 2026' },
+      text: 'x'.repeat(400), headings: [story], links: [{ text: 'World' }],
+    },
+  })
+  assert.doesNotMatch(report, /not shown \/ not verified/)
+  assert.match(report, /Standfirst: Train traffic/)
+  assert.match(report, /Byline: Dan Sabbagh/)
+  assert.match(report, /Date shown: 18 December 2026/)
+})
+
+test('internal contract/binding wording never leaks into a user report', () => {
+  const report = completeBrowserReport({
+    goal: 'search for MrBeast, open channel, report subscriber count and latest video titles; Visible evidence only; never substitute/invent another channel, title, count or fact',
+    answer: [
+      'Channel: MrBeast (https://www.youtube.com/@MrBeast).',
+      'Subscriber count: 531M subscribers.',
+      'Latest videos (Videos tab, Latest order):',
+      '1. Newest Upload Alpha',
+      '2. Second Newest Bravo',
+      'Screenshot binding: the retained frame could not be bound to the channel header subscriber count, so this is partial.',
+      'No structured video-card titles were substituted.',
+    ].join('\n'),
+    observation: { title: 'MrBeast - YouTube', url: 'https://www.youtube.com/@MrBeast', text: 'x'.repeat(400), headings: ['MrBeast'], links: [{ text: 'Videos' }] },
+  })
+  assert.match(report, /Latest videos \(Videos tab, Latest order\):\n1\. Newest Upload Alpha/)
+  assert.doesNotMatch(report, /visible evidence only|never substitute|Screenshot binding|retained frame|structured/i)
+  assert.match(report, /Screenshot check:/)
+})
+
+test('scope constraints are not fields and never contradict ordered latest titles', () => {
+  const goal = 'search for MrBeast, open the exact matching channel, and report subscriber count and first five latest video titles from the Videos tab only, not Shorts, first 5 results; current fact only, never answer from memory'
+  const keys = requestedReportFields(goal).map((f) => f.key)
+  assert.deepEqual(keys, ['subscriber_count', 'video_titles'])
+  const report = completeBrowserReport({ goal,
+    answer: ['Channel: MrBeast (https://www.youtube.com/@MrBeast).',
+      'Subscriber count: 531M subscribers.',
+      'Latest videos (Videos tab, Latest order):',
+      '1. Alpha', '2. Bravo', '3. Charlie', '4. Delta', '5. Echo'].join('\n'),
+    observation: { title: 'MrBeast - YouTube', url: 'https://www.youtube.com/@MrBeast/videos',
+      text: 'x'.repeat(400), headings: ['MrBeast'], links: [{ text: 'Videos' }] } })
+  assert.doesNotMatch(report, /not shown|not verified|Not Shorts:|Current fact/)
+  assert.match(report, /5\. Echo/)
+})
+
+test('edition: picker control beats bare section links (live Guardian DOM)', () => {
+  // Oracle probe 2026-12-20: visible picker button "US"/"Int"
+  // (dropdown-button, no "edition" word) + Europe/Australia section
+  // links in the same header. Old read: ambiguous -> blank.
+  assert.equal(selectEditionFromCandidates([
+    { edition: 'us', strong: true, marked: false, navLink: false },
+    { edition: 'us', strong: true, marked: false, navLink: false },
+    { edition: 'europe', strong: false, marked: false, navLink: true },
+    { edition: 'australia', strong: false, marked: false, navLink: true },
+  ]), 'us')
+  assert.equal(selectEditionFromCandidates([
+    { edition: 'international', strong: true, marked: false, navLink: false },
+    { edition: 'europe', strong: false, marked: false, navLink: true },
+    { edition: 'australia', strong: false, marked: false, navLink: true },
+  ]), 'international')
+  // No picker: section links alone never verify an edition.
+  assert.equal(selectEditionFromCandidates([
+    { edition: 'europe', strong: false, marked: false, navLink: true },
+  ]), '')
+  // Conflicting strong controls stay honestly unverified.
+  assert.equal(selectEditionFromCandidates([
+    { edition: 'us', strong: true, marked: false, navLink: false },
+    { edition: 'uk', strong: true, marked: false, navLink: false },
+  ]), '')
+  // Single weak non-link label still verifies.
+  assert.equal(selectEditionFromCandidates([
+    { edition: 'international', strong: false, marked: false, navLink: false },
+  ]), 'international')
+})
+
+test('stale not-verified lines never contradict headline+link or channel evidence', () => {
+  const guardian = completeBrowserReport({
+    goal: 'guardian top headline rn + link, report headline and story URL',
+    answer: 'Top story: Leaders agree a major climate deal after long talks\nStory URL: https://www.theguardian.com/world/2026/dec/20/climate-deal\nHeadline: not shown / not verified from the final page evidence, so it is not claimed.\nLink: not verified from the final page evidence.',
+    observation: { title: 'Leaders agree a major climate deal | The Guardian', url: 'https://www.theguardian.com/world/2026/dec/20/climate-deal', text: 'x'.repeat(400), headings: ['Leaders agree a major climate deal after long talks'], links: [] },
+  })
+  assert.match(guardian, /Top story: Leaders agree/)
+  assert.match(guardian, /Story URL: https:\/\/www\.theguardian\.com/)
+  assert.doesNotMatch(guardian, /not verified|not shown/)
+  const yt = completeBrowserReport({
+    goal: 'tell me the channel name, subscriber count, and first five latest video titles',
+    answer: 'Channel: MrBeast (https://www.youtube.com/@MrBeast).\nSubscriber count: 531M subscribers.\nLatest videos (Videos tab, Latest order):\n1. Newest Alpha\nAnd tell me the channel name: not shown / not verified from the final page evidence, so it is not claimed.',
+    observation: { title: 'MrBeast - YouTube', url: 'https://www.youtube.com/@MrBeast/videos', text: 'x'.repeat(400), headings: [], links: [], structuredFields: { channel: 'MrBeast', subscriber_count: '531M subscribers' } },
+  })
+  assert.doesNotMatch(yt, /not verified|not shown/)
 })

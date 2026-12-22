@@ -2,8 +2,8 @@ import { getTool, getAllTools, registerTool } from './registry.js'
 import { runIsolatedWebSearch } from './isolated-web-search.js'
 import { getIntegrationCredentials } from '../integrations/service.js'
 import { searchAlternateWeb, searchDuckDuckGo } from '../computer/biz-browser.js'
-import { broadenWebSearchQueries, mergeWebSearchResults, filterWebSearchResults, parseWebSearchOutputRequest } from '../computer/web-search-recovery.js'
-import { stripInstructionClauses } from '../computer/query-clause.js'
+import { broadenWebSearchQueries, mergeWebSearchResults, filterWebSearchResults, parseWebSearchOutputRequest, normalizeWebSearchQuery } from '../computer/web-search-recovery.js'
+import { stripInstructionClauses, hasExactDescriptor } from '../computer/query-clause.js'
 
 const DEFAULT_RESULTS = 5
 const MAX_RESULTS = 10
@@ -67,7 +67,7 @@ export function parseWebSearchRequest(message, { context = {} } = {}) {
       .replace(/^\s*[:,-]+\s*/, '')
       .replace(/\s+\b(?:online|on the web|from the web)\s*$/i, '')
       .trim()
-    return makeWebSearchIntent(stripInstructionClauses(query), message)
+    return makeWebSearchIntent(hasExactDescriptor(query) ? normalizeWebSearchQuery(query) : stripInstructionClauses(query), message)
   }
   if (/^\s*(?:please\s+)?(?:(?:what(?:'s| is)\s+)?(?:the\s+)?(?:latest|current|fresh|recent)\s+(?:news|updates|information|developments)|what happened (?:today|this week))\b/i.test(message)) {
     return makeWebSearchIntent(message.trim())
@@ -100,7 +100,7 @@ function makeWebSearchIntent(value, original = value) {
 function normalizeWebSearchInput(input = {}, context = {}) {
   const intent = context.webSearchIntent
   return {
-    query: intent?.query || input.query || '',
+    query: normalizeWebSearchQuery(intent?.query || input.query || ''),
     max_results: Number.isInteger(intent?.maxResults) ? intent.maxResults
       : Number.isInteger(input.max_results)
         ? Math.min(MAX_RESULTS, Math.max(1, input.max_results))
@@ -118,7 +118,7 @@ export async function executeWebSearch({
   duckDuckGoSearch = searchDuckDuckGo,
   alternateSearch = searchAlternateWeb,
 } = {}) {
-  const query = typeof input?.query === 'string' ? input.query.trim() : ''
+  const query = typeof input?.query === 'string' ? normalizeWebSearchQuery(input.query) : ''
   const requestedCount = Number.isInteger(input?.max_results)
     ? Math.min(MAX_RESULTS, Math.max(1, input.max_results)) : null
   const maxResults = requestedCount || DEFAULT_RESULTS

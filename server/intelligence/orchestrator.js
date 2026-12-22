@@ -30,15 +30,17 @@ import {
   getAvailableSkills,
   matchSkill,
 } from '../skills/loader.js'
-import { saveAutomaticMemories } from '../memory/auto-save.js'
+import { explicitMemoryRequest, isMemoryRecallQuestion, memoryRecallReply, saveAutomaticMemories } from '../memory/auto-save.js'
 import { createScheduleOccurrences, parseScheduleIntent } from './scheduling.js'
 import { extractLinkedInTopic, resolveLinkedInPostIntent } from './linkedin-post-intent.js'
 import { generateLinkedInDrafts } from './linkedin-draft-generation.js'
 import { validatePlanGraph } from './plan-graph.js'
 import { supersedePendingApproval } from '../tools/executor.js'
 import {
+  BIZ_BRAND_REPLY,
   BIZ_IDENTITY_REPLY,
   BIZ_IDENTITY_SYSTEM_PROMPT,
+  isBizBrandQuestion,
   isBizIdentityQuestion,
   isUserNameQuestion,
 } from './identity.js'
@@ -49,6 +51,7 @@ import {
 import { isTimeNowRequest } from '../tools/time-now.js'
 import { isPipedreamTimeRequest } from '../tools/time-now.js'
 import { parseAutomationRequest } from '../automations/service.js'
+import { mergePlannedTaskDiagnostics } from '../automations/planned-task.js'
 import { compileWorkflow } from '../workflows/compiler.js'
 import { createWorkflowProposer } from '../workflows/proposer.js'
 import { parseGmailReadRequest, parseGmailSendRequest, isValidEmail } from '../tools/gmail.js'
@@ -70,6 +73,7 @@ import { log } from '../observability/logger.js'
 import { getMcpToolPreferences } from '../mcp/tool-learning.js'
 import { getActivePluginContext } from '../plugins/service.js'
 import { classifyIntent } from './intent-router.js'
+import { detectCurrentUiFact } from './current-ui-facts.js'
 import { answerDirectConversation, classifyConversation, conversationSystemPrompt, selectConversationHistory } from './conversation-intent.js'
 import { budgetContextMessages } from './context-budget.js'
 import { selectToolSubset } from '../mcp/tool-search.js'
@@ -214,6 +218,42 @@ export async function processChatRequest({
   await onProgress({ stage: 'understanding', message: 'Understanding your request.' })
   throwIfAborted(signal)
   const context = await retrieveContext({ userId, conversationId, projectId, message, database })
+  // Deterministic cross-chat memory lane: explicit "remember ..." saves
+  // account-level (approved by the owner's own instruction) and recall
+  // questions answer from approved memories in ANY chat. This must not
+  // depend on the model or on same-chat history.
+  const explicitMemory = explicitMemoryRequest(message)
+  if (explicitMemory) {
+    await saveAutomaticMemories({ userId, message, projectId: context.projectId || projectId, database })
+    const savedText = explicitMemory.map((m) => m.content).join('; ')
+    return persistRecentHistoryReply({
+      userId, requestId, conversationId,
+      projectId: context.projectId || projectId,
+      message,
+      reply: `Saved. I'll remember: ${savedText}. Ask me in any chat and I'll recall it.`,
+      count: 0, attachments, activeTask: context.activeTask,
+      database, signal, jobId, workerId,
+      auditEvent: 'conversation.memory.explicit_saved',
+      auditDetails: { request_id: requestId, count: explicitMemory.length },
+      progressMessage: 'Memory saved.',
+    })
+  }
+  const memoryReply = isMemoryRecallQuestion(message)
+    ? memoryRecallReply(message, context.memories)
+    : null
+  if (memoryReply) {
+    return persistRecentHistoryReply({
+      userId, requestId, conversationId,
+      projectId: context.projectId || projectId,
+      message,
+      reply: memoryReply,
+      count: 0, attachments, activeTask: context.activeTask,
+      database, signal, jobId, workerId,
+      auditEvent: 'conversation.memory.recalled',
+      auditDetails: { request_id: requestId, memories: context.memories.length },
+      progressMessage: 'Memory recalled.',
+    })
+  }
   if (isBizIdentityQuestion(message)) {
     return persistRecentHistoryReply({
       userId,
@@ -232,6 +272,18 @@ export async function processChatRequest({
       auditEvent: 'conversation.identity.answered',
       auditDetails: { request_id: requestId },
       progressMessage: 'Biz identity answered.',
+    })
+  }
+  if (isBizBrandQuestion(message)) {
+    return persistRecentHistoryReply({
+      userId, requestId, conversationId,
+      projectId: context.projectId || projectId,
+      message, reply: BIZ_BRAND_REPLY, count: 0,
+      attachments, activeTask: context.activeTask,
+      database, signal, jobId, workerId,
+      auditEvent: 'conversation.brand.answered',
+      auditDetails: { request_id: requestId },
+      progressMessage: 'Biz brand answered.',
     })
   }
   if (isUserNameQuestion(message)) {
@@ -354,7 +406,7 @@ export async function processChatRequest({
       progressMessage: 'The enabled tools for this account were listed.',
     })
   }
-  const unavailableMessagingService = findUnavailableMessagingService(intentMessage, registeredTools)
+  const unavailableMessagingService = findUnavailableMessagingService(intentMessage, registeredTools, { history: context.messages || [] })
   if (unavailableMessagingService) {
     const reply = `${unavailableMessagingService} is not connected yet. Connect it in Connections, then I can use it. I can draft your message in the meantime. Nothing has been sent.`
     return persistRecentHistoryReply({
@@ -429,7 +481,7 @@ export async function processChatRequest({
     const historyMessages = selectConversationHistory(intentMessage, context.messages || [], directConversation)
       .map((item) => ({ role: item.role, content: String(item.content).slice(0, 4000) }))
     const directMessages = [
-        { role: 'system', content: `You are Biz, a helpful AI assistant.\n${conversationSystemPrompt({ classification: directConversation, languageStyle: context.languageStyle })}` },
+        { role: 'system', content: `${BIZ_IDENTITY_SYSTEM_PROMPT}\n${conversationSystemPrompt({ classification: directConversation, languageStyle: context.languageStyle })}` },
         ...historyMessages,
         { role: 'user', content: intentMessage },
       ]
@@ -772,16 +824,24 @@ export async function processChatRequest({
   const blockedToolIds = new Set((routeDecision?.blocked || []).map((b) => b.id))
   const routeToolIds = routeDecision?.route === 'connector'
     ? (routeDecision.tools || []).map((t) => t.id) : []
+  // Deterministic email intent pins its Gmail tool into the loaded
+  // subset: with a large catalog the ranked subset could otherwise
+  // defer gmail_send while allowedToolIds later enables it, leaving
+  // the planner prompt saying the tool is both deferred and enabled.
+  const gmailToolIds = earlyBrowserIntent ? []
+    : parseGmailSendRequest(intentMessage) ? ['gmail_send']
+    : parseGmailReadRequest(intentMessage) ? ['gmail_read'] : []
   const candidateTools = dedupeEquivalentTools(registeredTools.filter((tool) =>
     !(tool.connector === 'mcp' && blockedToolIds.has(tool.id) &&
       !explicitToolRequest.tools.some((t) => t.id === tool.id))),
-    { pinnedIds: [...explicitToolRequest.tools.map(t=>t.id), ...selectedMediaTools.map(t=>t.id), ...requestedMcpTools.map(t=>t.id)] })
+    { pinnedIds: [...explicitToolRequest.tools.map(t=>t.id), ...selectedMediaTools.map(t=>t.id), ...requestedMcpTools.map(t=>t.id), ...gmailToolIds] })
   const toolSelection = selectToolSubset(intentMessage, candidateTools, {
     alwaysInclude: [
       ...explicitToolRequest.tools.map((tool) => tool.id),
       ...selectedMediaTools.map((tool) => tool.id),
       ...requestedMcpTools.map((tool) => tool.id),
       ...routeToolIds,
+      ...gmailToolIds,
       ...(imageMcpTool ? [imageMcpTool.id] : []),
     ],
   })
@@ -800,7 +860,8 @@ export async function processChatRequest({
   }
   timezone = resolveTimezone({ browserTimezone: timezone, message, clarificationAnswers })
   const hasMotionLanguage = /\b(?:animation|motion graphics?|video|graphic)\b/i.test(intentMessage)
-  const continuingLinkedInTask = !hasMotionLanguage && isLinkedInTaskFollowUp(message, context.activeTask)
+  const continuingLinkedInTaskRaw = !hasMotionLanguage && isLinkedInTaskFollowUp(message, context.activeTask)
+  const continuingLinkedInTask = continuingLinkedInTaskRaw && !(parseGmailSendRequest(message) && !/\blinkedin\b/i.test(message))
   const profileContext = context.profileName
     ? {
         role: 'system',
@@ -914,18 +975,23 @@ export async function processChatRequest({
     }] : []),
     ...(profileContext ? [profileContext] : []),
   ]
-  let linkedinPostIntent = resolveLinkedInPostIntent(message, {
+  // Explicit current email work wins over LinkedIn: a stale LinkedIn
+  // task/skill must never hijack "draft an email ... stop at approval".
+  const earlyGmailSendIntent = parseGmailSendRequest(intentMessage) || parseGmailSendRequest(message)
+  const explicitLinkedInNow = /\blinkedin\b/i.test(message)
+  const emailOwnsTurn = Boolean(earlyGmailSendIntent) && !explicitLinkedInNow
+  let linkedinPostIntent = emailOwnsTurn ? null : resolveLinkedInPostIntent(message, {
     history: context.messages,
     pendingQuestion: context.pendingQuestion,
     clarificationAnswers,
     activeTask: context.activeTask,
-  }) || resolveLinkedInPostIntent(intentMessage, {
+  }) || (emailOwnsTurn ? null : resolveLinkedInPostIntent(intentMessage, {
     history: context.messages,
     pendingQuestion: context.pendingQuestion,
     clarificationAnswers,
     activeTask: context.activeTask,
-  })
-  if (!linkedinPostIntent && continuingLinkedInTask) {
+  }))
+  if (!linkedinPostIntent && continuingLinkedInTask && !emailOwnsTurn) {
     const priorText = context.activeTask.postText || context.activeTask.toolInput?.text
     if (priorText) linkedinPostIntent = { kind: 'post', text: priorText }
   }
@@ -1078,6 +1144,8 @@ export async function processChatRequest({
     ? null // deterministic image/file artifact road: a fuzzy history skill (motion-graphics) must not hijack it
     : requestedSkillName
     ? requestedSkill?.enabled ? requestedSkill : null
+    : emailOwnsTurn
+    ? null // explicit email draft/send: no LinkedIn/skill hijack
     : bizBrowserIntent
     ? null // deterministic browser task: a fuzzy skill match (history
       // tokens) must never hijack it (owner: create-skill + AI unavailable)
@@ -1631,6 +1699,12 @@ export async function processChatRequest({
     allowedToolIds = [imageMcpTool.id, 'file_write']
   } else if (imageGenerationRequest && imageMcpTool) {
     allowedToolIds = [imageMcpTool.id]
+  } else if (emailOwnsTurn && gmailIntent?.to && gmailIntent.subject && gmailIntent.body) {
+    objective.clarificationRequired = false
+    objective.planningRequired = true
+    objective.requiresExternalAction = true
+    objective.riskClassification = 'high'
+    allowedToolIds = ['gmail_send']
   } else if (linkedinPostIntent?.kind === 'missing_topic' || linkedinPostIntent?.kind === 'awaiting_approval') {
     objective.clarificationRequired = linkedinPostIntent.kind === 'missing_topic'
     objective.clarificationQuestions = objective.clarificationRequired
@@ -1948,6 +2022,16 @@ export async function processChatRequest({
               model: activeProvider.model,
               fallbackUsed: false,
             }
+        : gmailIntent?.to && gmailIntent.subject && gmailIntent.body &&
+            gmailIntent.explicitBody && !compositeChain && gmailToolAcceptsExactSlots()
+          ? {
+              // Exact dictated recipient/subject/body: deterministic plan,
+              // no planner rewrite can drift the approval preview.
+              planGraph: createGmailSendPlan(gmailIntent),
+              provider: activeProvider,
+              model: activeProvider.model,
+              fallbackUsed: false,
+            }
         : gmailReadIntent
           ? {
               planGraph: createGmailReadPlan(gmailReadIntent),
@@ -2019,6 +2103,11 @@ export async function processChatRequest({
     planGraph = planning.planGraph
     activeProvider = planning.provider
     responseModel = planning.model
+    // Exact-slot repair: owner-dictated recipient/subject/body override
+    // any planner drift before the approval preview is built.
+    if (repairGmailPlanSlots(planGraph, gmailIntent)) {
+      log('info', 'gmail.plan_slots_repaired', { requestId })
+    }
     // Ledger coverage repair: if the planner omitted a requested
     // artifact step (e.g. only the image, no caption file), inject the
     // missing deterministic task instead of finishing half the request.
@@ -2113,6 +2202,7 @@ export async function processChatRequest({
       jobId,
       providerId: activeProvider.id,
       automationRunId,
+      executionContext: automationRunId ? { source: 'automation', attended: false, mode: 'unattended-deny' } : { source: 'chat', attended: true, mode: 'smart' },
       skill: skillMetadata,
       allowedToolIds,
     }
@@ -2205,6 +2295,7 @@ export async function processChatRequest({
           planGraph = recovered.planGraph
           activeProvider = recovered.provider
           responseModel = recovered.model
+          repairGmailPlanSlots(planGraph, gmailIntent)
           if (planGraphHasLinkedInTask(planGraph) && linkedinPostIntent?.kind !== 'post' && !scheduleCorrection) {
             await ensureCompleteLinkedInDrafts(
               planGraph,
@@ -2636,25 +2727,19 @@ export async function processChatRequest({
     }, client)
     const pendingApproval = executionReport?.tasks.find((task) => task.status === 'awaiting_approval')
     if (automationRunId && pendingApproval?.approvalId) {
-      await client.query(
-        'UPDATE automation_runs SET approval_id = $2 WHERE id = $1 AND user_id = $3',
-        [automationRunId, pendingApproval.approvalId, userId],
-      )
+      await finalizeAutomationRun(client, {
+        runId: automationRunId, userId, status: 'waiting_approval',
+        approvalId: pendingApproval.approvalId,
+        completionProof: 'approval_queued_unattended_denied',
+      })
     } else if (automationRunId) {
       const automationStatus = executionReport?.complete ? 'success' : 'failed'
-      await client.query(
-        `UPDATE automation_runs
-         SET status=$2,
-             what_was_done=what_was_done || jsonb_build_array(jsonb_build_object('description',$3)),
-             completed_at=now()
-         WHERE id=$1 AND user_id=$4 AND status='running'`,
-        [
-          automationRunId,
-          automationStatus,
-          responseForAutomationRun(reply, automationStatus),
-          userId,
-        ],
-      )
+      await finalizeAutomationRun(client, {
+        runId: automationRunId, userId, status: automationStatus,
+        summary: responseForAutomationRun(reply, automationStatus),
+        completionProof: automationStatus === 'success'
+          ? 'chat_job_completed_with_reply' : 'chat_job_incomplete',
+      })
     }
     if (!pendingApproval) {
       await saveAutomaticMemories({ userId, message, projectId, database: client })
@@ -2830,6 +2915,9 @@ async function persistRecentHistoryReply({
       )
       if (!updated.rowCount) throw Object.assign(new Error('The durable job lease was lost before completion.'), { status: 409 })
     }
+    // Direct/local replies must save memories too — explicit
+    // "remember ..." previously vanished on this road.
+    await saveAutomaticMemories({ userId, message, projectId, database: client })
     throwIfAborted(signal)
     await client.query('COMMIT')
   } catch (error) {
@@ -3141,13 +3229,11 @@ export async function resumeExecutionAfterApproval({
         : executionReport.complete
           ? `${seriesDay ? `${seriesDay} ` : ''}The user approved and completed the scheduled action.`
           : 'The approved scheduled action did not complete successfully.'
-      await client.query(
-        `UPDATE automation_runs
-         SET status=$2, what_was_done=what_was_done || jsonb_build_array(jsonb_build_object('description',$3)),
-             completed_at=now()
-         WHERE id=$1 AND user_id=$4`,
-        [continuation.automationRunId, runStatus, summary, userId],
-      )
+      await finalizeAutomationRun(client, {
+        runId: continuation.automationRunId, userId, status: runStatus, summary,
+        completionProof: runStatus === 'success'
+          ? 'approved_action_completed' : 'approved_action_incomplete',
+      })
     }
     if (!pendingTask) {
       await saveAutomaticMemories({
@@ -3268,8 +3354,19 @@ function isToolInventoryRequest(message) {
     .test(String(message || ''))
 }
 
-function findUnavailableMessagingService(message, tools) {
+export function findUnavailableMessagingService(message, tools, { history = [] } = {}) {
   const text = String(message || '')
+  // Public research about an app is not use of that app's connector.
+  // "Research/search WhatsApp mute durations on Android and iPhone"
+  // belongs on the official-help browser road even when no WhatsApp
+  // account tool is connected. Connector availability only gates
+  // account actions/data (send/read/search my chats, post, notify).
+  if (detectCurrentUiFact(text, { history })) return null
+  const publicResearch = /\b(?:research|search|find|look\s+up|check|verify|compare|investigate)\b/i.test(text) &&
+    /\b(?:official|help|support|faq|options?|durations?|limits?|settings?|features?|privacy|how|what|current|latest|android|iphone|ipad|windows|macos|web)\b/i.test(text) &&
+    !/\b(?:my|our)\b[^.?!]{0,60}\b(?:chats?|messages?|contacts?|groups?|channels?|account|inbox)\b/i.test(text) &&
+    !/\b(?:send|message|dm|post|publish|share|notify|call)\b/i.test(text)
+  if (publicResearch) return null
   if (!/\b(?:send|message|dm|direct message|post|publish|share|notify|connect|use|call|run|search|find|read|create|update|delete)\b/i.test(text)) {
     return null
   }
@@ -3286,7 +3383,6 @@ function findUnavailableMessagingService(message, tools) {
     !tools.some((tool) => tool.connector === 'mcp' &&
       pattern.test(`${tool.id} ${tool.name} ${tool.description}`)))?.name || null
 }
-
 function formatAvailableTools(tools) {
   if (!tools.length) return 'Tools available: none are connected and enabled. Connect a tool first in Connections.'
   return `Tools available:\n${tools.map((tool) => {
@@ -3988,6 +4084,73 @@ function createGmailReadPlan(intent) {
       toolInput: { query: intent.query },
     }],
   }, { allowedToolIds: ['gmail_read'], requiresExternalAction: true })
+}
+
+// The registered gmail_send may be a generic Gmail-shaped tool with a
+// different schema; exact-slot handling only applies to the real
+// to/subject/body shape.
+function gmailToolAcceptsExactSlots() {
+  const properties = getTool('gmail_send')?.inputSchema?.properties || {}
+  return ['to', 'subject', 'body'].every((key) => key in properties)
+}
+
+function createGmailSendPlan(intent) {
+  return validatePlanGraph({
+    tasks: [{
+      id: 'send-gmail',
+      description: `Prepare the exact email to ${intent.to} and stop at approval before sending.`,
+      type: 'tool',
+      requiredInputs: [{
+        kind: 'tool_output',
+        description: 'Gmail send result after explicit owner approval.',
+        toolId: 'gmail_send',
+      }],
+      dependencies: [],
+      expectedOutput: 'An approval preview with the exact recipient, subject and body; nothing sends before approval.',
+      acceptanceCriteria: [
+        `Recipient is exactly ${intent.to}.`,
+        'Subject and body match the owner-dictated text exactly.',
+        'The send waits for explicit approval.',
+      ],
+      riskClassification: 'high',
+      requiredCapability: 'tool_execution',
+      specialistRole: 'execution',
+      maxAttempts: 1,
+      completionConditions: ['The exact email is queued for approval or sent after approval.'],
+      toolInput: { to: intent.to, subject: intent.subject, body: intent.body },
+    }],
+  }, { allowedToolIds: ['gmail_send'], requiresExternalAction: true })
+}
+
+/**
+ * Force owner-dictated email slots onto any planner/recovery gmail_send
+ * task. Recipient always wins; subject/body win when explicitly
+ * dictated; a missing body is filled from the parsed candidate. A
+ * planner-composed body for a freeform topic is left alone.
+ * Returns true when something changed.
+ */
+export function repairGmailPlanSlots(planGraph, gmailIntent) {
+  if (!planGraph?.tasks || !gmailIntent?.to || !gmailToolAcceptsExactSlots()) return false
+  let changed = false
+  for (const task of planGraph.tasks) {
+    const isGmailSend = task.type === 'tool' &&
+      task.requiredInputs?.some((input) =>
+        input.kind === 'tool_output' && input.toolId === 'gmail_send')
+    if (!isGmailSend) continue
+    task.toolInput = task.toolInput && typeof task.toolInput === 'object' ? task.toolInput : {}
+    const set = (key, value) => {
+      if (value && task.toolInput[key] !== value) {
+        task.toolInput[key] = value
+        changed = true
+      }
+    }
+    set('to', gmailIntent.to)
+    if (gmailIntent.explicitSubject) set('subject', gmailIntent.subject)
+    else if (!task.toolInput.subject) set('subject', gmailIntent.subject)
+    if (gmailIntent.explicitBody) set('body', gmailIntent.body)
+    else if (!task.toolInput.body) set('body', gmailIntent.body)
+  }
+  return changed
 }
 
 function resolveTimezone({ browserTimezone, message, clarificationAnswers = [] }) {
@@ -4696,6 +4859,60 @@ function applySemanticReplyGuard(reply, { planGraph, executionReport, contextTex
     status: 'completed', text: reply, evidence, corpus, downgradeStatus: 'partial',
   })
   return guard.blocked ? `${reply}\n\n${guard.plain}` : reply
+}
+
+/**
+ * Finalize an automation run from a queued chat task, recomputing
+ * planned-task diagnostics (plan/last_run/last_result/proof) in JS so
+ * stored diagnostics never stay stale at "running" after completion.
+ */
+async function finalizeAutomationRun(client, { runId, userId, status, summary = null, approvalId = null, completionProof = null }) {
+  const found = await client.query(
+    `SELECT r.diagnostics, r.what_was_done, r.started_at, a.steps
+     FROM automation_runs r JOIN automations a ON a.id = r.automation_id
+     WHERE r.id = $1 AND r.user_id = $2 FOR UPDATE OF r`,
+    [runId, userId],
+  )
+  const row = found.rows[0]
+  if (!row) return
+  const diagnostics = mergePlannedTaskDiagnostics({
+    diagnostics: {
+      ...(row.diagnostics || {}),
+      started_at: row.diagnostics?.started_at || row.started_at || null,
+      proof: Array.isArray(row.diagnostics?.proof) ? row.diagnostics.proof
+        : (Array.isArray(row.what_was_done) ? row.what_was_done : []),
+    },
+    steps: Array.isArray(row.steps) ? row.steps : [],
+    status,
+    summary,
+    completedAt: status === 'waiting_approval' ? null : new Date(),
+  })
+  diagnostics.status = status
+  if (completionProof) diagnostics.completion_proof = completionProof
+  diagnostics.delivery = {
+    channel: 'in_app',
+    status: status === 'waiting_approval' ? 'approval_recorded'
+      : status === 'success' ? 'recorded' : 'failure_recorded',
+  }
+  diagnostics.failure_class = status === 'success' || status === 'waiting_approval'
+    ? null : 'execution_failed'
+  if (status === 'waiting_approval') {
+    await client.query(
+      `UPDATE automation_runs SET approval_id = $2, diagnostics = $3::jsonb
+       WHERE id = $1 AND user_id = $4`,
+      [runId, approvalId, JSON.stringify(diagnostics), userId],
+    )
+    return
+  }
+  await client.query(
+    `UPDATE automation_runs
+     SET status = $2,
+         what_was_done = $3::jsonb,
+         diagnostics = $4::jsonb,
+         completed_at = now()
+     WHERE id = $1 AND user_id = $5`,
+    [runId, status, JSON.stringify(diagnostics.proof), JSON.stringify(diagnostics), userId],
+  )
 }
 
 function responseForAutomationRun(reply, status) {

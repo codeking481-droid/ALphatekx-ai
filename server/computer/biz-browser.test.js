@@ -800,6 +800,7 @@ test('signed-in users get a persistent per-user profile; guests stay ephemeral',
     launchPersistentContext,
     profileRoot: '/tmp/biz-profiles-test',
     liveSessionDurationMs: 0,
+    ephemeral: false,
   })
   await browse('user-a')
   await browse('user-a')
@@ -825,8 +826,12 @@ test('signed-in users get a persistent per-user profile; guests stay ephemeral',
     profileRoot: '/tmp/biz-profiles-test',
     liveSessionDurationMs: 0,
   })
-  assert.equal(ephemeralLaunches, 1, 'guest uses an ephemeral browser, never a profile')
-  assert.equal(profileDirs.length, 3)
+  // Guest/read-only ephemeral road under a configured profile root:
+  // unique eph-* profile (wrapper-safe), never a per-user profile,
+  // never plain launch() temp profile.
+  assert.equal(ephemeralLaunches, 0)
+  assert.equal(profileDirs.length, 4)
+  assert.match(profileDirs[3], /\/eph-[a-f0-9]{32}$/)
 })
 
 test('concurrent browse requests serialize: one Chromium task at a time', async () => {
@@ -1104,4 +1109,48 @@ test('screencast heartbeat publishes frames when the page is static', async () =
   assert.ok(countAtStop >= 2, `heartbeat frames published: ${countAtStop}`)
   await new Promise((resolve) => setTimeout(resolve, 160))
   assert.equal(frames.length, countAtStop, 'heartbeat stops with the stream')
+})
+
+test('persistent launch failure retries then falls back ephemeral, no raw error', async () => {
+  let persistentAttempts = 0; let ephemeral = 0
+  const page = fakeBrowsePage()
+  const result = await browsePublicPage({
+    topic: 'https://example.test/pricing', userId: 'lock-user',
+    resolveHost: publicDns, profileRoot: '/tmp/biz-profiles-test', liveSessionDurationMs: 0, ephemeral: false,
+    launchPersistentContext: async () => { persistentAttempts += 1; throw new Error('browserType.launchPersistentContext: SingletonLock held') },
+    launchBrowser: async () => { ephemeral += 1; return { newContext: async () => ({ newPage: async () => page, pages: () => [page], on: () => {}, close: async () => {} }), close: async () => {} } },
+  })
+  assert.equal(persistentAttempts, 2)
+  assert.equal(ephemeral, 1)
+  assert.ok(result.url.includes('example.test'))
+})
+
+test('launchBizChromium under profile root uses unique ephemeral profile, never launch() temp', async () => {
+  const dirs = []
+  let plainLaunches = 0
+  const browser = await launchBizChromium({
+    chromium: {
+      executablePath: () => '/custom/chromium',
+      launch: async () => { plainLaunches += 1; return { close: async () => {} } },
+      launchPersistentContext: async (dir) => {
+        dirs.push(dir)
+        return {
+          newPage: async () => ({}),
+          browser: () => ({ version: () => '131.0.0.0', close: async () => {} }),
+          close: async () => {},
+        }
+      },
+    },
+    env: {
+      PLAYWRIGHT_CHROMIUM_PATH: '/custom/chromium',
+      BIZ_BROWSER_PROFILE_ROOT: '/tmp/biz-profiles-test',
+    },
+    inspectExecutable: async () => ({ stdout: 'Chromium 131.0.0.0', stderr: '' }),
+    ensureProxy: async () => null,
+    reportError: () => {},
+  })
+  assert.equal(plainLaunches, 0)
+  assert.match(dirs[0], /\/eph-[a-f0-9]{32}$/)
+  assert.equal(browser.version(), '131.0.0.0')
+  await browser.close()
 })

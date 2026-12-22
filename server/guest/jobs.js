@@ -93,6 +93,17 @@ export async function heartbeatGuestJob({ jobId, workerId, leaseMs = 30_000, pro
   return rows[0] ? { cancelRequested: Boolean(rows[0].cancel_requested_at) } : null
 }
 
+// Read-only lease/cancel check for the guest fast cancel poll (see
+// checkJobLease): no heartbeat write, no updated_at churn.
+export async function checkGuestLease({ jobId, workerId, database = pool }) {
+  const { rows } = await database.query(
+    `SELECT cancel_requested_at FROM guest_jobs
+     WHERE id = $1 AND lease_owner = $2 AND status = 'running'`,
+    [jobId, workerId],
+  )
+  return rows[0] ? { cancelRequested: Boolean(rows[0].cancel_requested_at) } : null
+}
+
 export async function cancelGuestJob({ token, jobId, database = pool }) {
   const tokenHash = hashGuestToken(token)
   const { rows } = await database.query(

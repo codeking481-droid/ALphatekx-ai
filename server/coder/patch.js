@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { cp, lstat, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { config } from '../config.js'
-import { getUserWorkspaceRoot, isSensitiveWorkspacePath, normalizeWorkspacePath } from '../tools/workspace.js'
+import { getUserWorkspaceRoot, isSensitiveWorkspacePath, normalizeWorkspacePath, verifySafeRootPath } from '../tools/workspace.js'
 import { getWorkspaceProjectPath } from './projects.js'
 import { CODER_IGNORED, listProjectFiles, sha256 } from './repo.js'
 import { runProjectChecks } from './checks.js'
@@ -51,7 +51,16 @@ export async function applyPatch({userId,sessionId,patchSha256,workspaceDir=conf
   const journal=[]
   try{
     for(const f of meta.files){
-      const dest=path.join(project.path,f.path); await mkdir(path.dirname(dest),{recursive:true})
+      const rel=normalizeWorkspacePath(f.path).join('/')
+      if(rel.split('/').some(s=>CODER_IGNORED.has(s))||isSensitiveWorkspacePath(rel)) throw new Error(`Patch path not allowed: ${rel}`)
+      const verified=await verifySafeRootPath(project.path,rel,{allowMissing:true,ignoredSegments:CODER_IGNORED})
+      const dest=verified.path
+      const parentRel=rel.split('/').slice(0,-1).join('/')
+      if(parentRel){
+        await verifySafeRootPath(project.path,parentRel,{allowMissing:true,ignoredSegments:CODER_IGNORED})
+        await mkdir(path.dirname(dest),{recursive:true})
+        await verifySafeRootPath(project.path,parentRel,{ignoredSegments:CODER_IGNORED})
+      }
       const backup=path.join(sessionDir,'rollback',f.path); await mkdir(path.dirname(backup),{recursive:true})
       const existed=await lstat(dest).then(()=>true).catch(()=>false); if(existed) await cp(dest,backup)
       journal.push({path:f.path,existed,backup})
@@ -80,17 +89,39 @@ function validateOps(ops){
     const rel=normalizeWorkspacePath(op.path).join('/'); if(rel.split('/').some(s=>CODER_IGNORED.has(s))||isSensitiveWorkspacePath(rel)) throw new Error(`Patch path not allowed: ${rel}`)
     if(op.op==='replace'&&(typeof op.old_text!=='string'||!op.old_text||typeof op.new_text!=='string')) throw new Error('Replace op needs old_text and new_text.')
     if(op.op==='create'&&typeof op.content!=='string') throw new Error('Create op needs content.')
-    if(op.op==='rename') normalizeWorkspacePath(op.to)
+    if(op.op==='rename'){
+      const to=normalizeWorkspacePath(op.to).join('/')
+      if(to.split('/').some(s=>CODER_IGNORED.has(s))||isSensitiveWorkspacePath(to)) throw new Error(`Patch path not allowed: ${to}`)
+    }
     if(JSON.stringify(op).length>300000) throw new Error('Patch operation too large.')
     if(/-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----|gh[pousr]_[A-Za-z0-9]{30,}/.test(JSON.stringify(op))) throw new Error('Patch appears to contain a credential and was blocked.')
   }
 }
 async function applyOp(staged,op){
-  const rel=normalizeWorkspacePath(op.path).join('/'); const full=path.join(staged,rel)
-  if(op.op==='create'){ await mkdir(path.dirname(full),{recursive:true}); await writeFile(full,op.content,{flag:'wx'}); return }
+  const rel=normalizeWorkspacePath(op.path).join('/')
+  const source=await verifySafeRootPath(staged,rel,{allowMissing:op.op==='create',ignoredSegments:CODER_IGNORED})
+  const full=source.path
+  if(op.op==='create'){
+    const parentRel=rel.split('/').slice(0,-1).join('/')
+    if(parentRel) await verifySafeRootPath(staged,parentRel,{allowMissing:true,ignoredSegments:CODER_IGNORED})
+    await mkdir(path.dirname(full),{recursive:true})
+    if(parentRel) await verifySafeRootPath(staged,parentRel,{ignoredSegments:CODER_IGNORED})
+    await writeFile(full,op.content,{flag:'wx'}); return
+  }
   const cur=await readFile(full,'utf8').catch(()=>{throw new Error(`Patch target does not exist: ${rel}`)})
   if(op.op==='delete'){ await rm(full); return }
-  if(op.op==='rename'){ const to=path.join(staged,normalizeWorkspacePath(op.to).join('/')); await mkdir(path.dirname(to),{recursive:true}); await rename(full,to); return }
+  if(op.op==='rename'){
+    const toRel=normalizeWorkspacePath(op.to).join('/')
+    const destination=await verifySafeRootPath(staged,toRel,{allowMissing:true,ignoredSegments:CODER_IGNORED})
+    if(destination.exists) throw new Error(`Patch rename destination already exists: ${toRel}`)
+    const parentRel=toRel.split('/').slice(0,-1).join('/')
+    if(parentRel){
+      await verifySafeRootPath(staged,parentRel,{allowMissing:true,ignoredSegments:CODER_IGNORED})
+      await mkdir(path.dirname(destination.path),{recursive:true})
+      await verifySafeRootPath(staged,parentRel,{ignoredSegments:CODER_IGNORED})
+    }
+    await rename(full,destination.path); return
+  }
   const count=cur.split(op.old_text).length-1
   if(count!==1) throw new Error(`Replace old_text must match exactly once in ${rel} (found ${count}).`)
   await writeFile(full,cur.replace(op.old_text,op.new_text))

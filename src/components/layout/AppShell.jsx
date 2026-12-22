@@ -24,9 +24,10 @@ export default function AppShell() {
     let active = true;
     const load = () => {
       api.approvals.list()
-        .then(({ items = [] }) => {
+        .then(({ items = [], counts }) => {
           if (!active) return;
-          setPendingApprovals(items.filter((item) => approvalState(item).pending).length);
+          setPendingApprovals(counts?.pending ??
+            items.filter((item) => approvalState(item).pending).length);
         })
         .catch(() => {
           if (active) setPendingApprovals(0);

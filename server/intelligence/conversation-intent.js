@@ -8,6 +8,8 @@
 // so normal chat, advice and lessons go straight to the model with
 // conversation context instead of a generic site clarification.
 
+import { detectCurrentUiFact } from './current-ui-facts.js'
+
 const EXPLICIT_BROWSE = /\b(?:use\s+(?:your|biz(?:'s)?|the)\s+browser|browser\s+only|in\s+(?:your|biz(?:'s)?|the)\s+browser|browse\s+(?:to|for|the\s+web)|search\s+(?:the\s+web|online|google|youtube|wikipedia|github|mdn|duckduckgo|bing)|google\s+(?:it|this|for)|look\s+(?:it\s+)?up\s+online|open\s+(?:the\s+)?(?:website|site|page|link|url|youtube|wikipedia|github|mdn|whatsapp|guardian|jumia|konga)|go\s+to\s+(?:the\s+)?(?:website|site|youtube|wikipedia|github|mdn|whatsapp|guardian|jumia|konga)|visit\s+(?:the\s+)?(?:website|site|youtube|wikipedia|github|mdn|guardian)|check\s+(?:online|the\s+website|the\s+site|youtube|wikipedia|github|mdn|jumia|konga))\b/i
 const URL_PRESENT = /\bhttps?:\/\/[^\s]+/i
 const CURRENT_INFO = /\b(?:latest|current|today|tonight|now|breaking|live\s+score|score\s+now|weather\s+(?:today|now|tomorrow)|news\s+today|price\s+(?:of|for|on)|how\s+much\s+(?:is|does|for)|subscriber\s+count|how\s+many\s+(?:subscribers?|subs)|subs?\b|star\s+count|exchange\s+rate)\b/i
@@ -90,9 +92,15 @@ export function classifyConversation(message, { history = [] } = {}) {
   if (isQuizAnswer(text, history)) return { route: 'direct', kind: 'quiz_answer', reason: 'quiz_answer_marking', lesson: true, pidgin }
   // "MDN map explain" is a lesson request, not an order to open MDN.
   // Explicit open/search/browse/syntax/report wording still browses.
-  if (DIRECT_DOCS_EXPLAIN.test(text) &&
-      !/\b(?:open|search|browse|visit|check|go\s+to|syntax|report|quote|url|link|page)\b/i.test(text)) {
+  if (DIRECT_DOCS_EXPLAIN.test(text)) {
+    if (/\b(?:open|search|browse|visit|check|go\s+to|syntax|report|quote|url|link|page|verify|verified|live|current|latest|official|source)\b/i.test(text)) {
+      return { route: 'browse', kind: 'browser_or_current', reason: 'docs_verify_live', lesson: false, pidgin }
+    }
     return { route: 'direct', kind: 'teach', reason: 'docs_explanation_direct', lesson: true, pidgin }
+  }
+  const currentUiFact = detectCurrentUiFact(text, { history })
+  if (currentUiFact) {
+    return { route: 'browse', kind: 'current_ui_fact', reason: currentUiFact.reason, lesson: false, pidgin, currentUiFact }
   }
   const explicitBrowse = EXPLICIT_BROWSE.test(text) || URL_PRESENT.test(text) ||
     /^(?:search|find|look\s+up)\s+(?:exact(?:ly)?\s+)?["']?[\w.-]+["']?[.!?]*$/i.test(text)
@@ -137,20 +145,39 @@ export function conversationSystemPrompt({ classification, languageStyle = 'prof
   return [
     'This is a normal conversation/question/lesson. Answer ONLY the user\'s latest message directly and helpfully. Conversation history is context only when the latest message clearly refers to it; never repeat, summarise, continue, or mention a previous lesson/topic unless the latest message explicitly asks for that.',
     'Do NOT ask which site or URL to open, do not say you need to browse, and do not give a generic clarification when the user\'s meaning can reasonably be understood. Interpret imperfect/Nigerian English generously.',
-    'If the question is about an app feature, name the feature and give the exact steps. Distinguish close options when useful (for example mute notifications vs archive vs block).',
+    'If the question is about an app feature, name the feature and give general steps only when you are confident they are stable. Distinguish close concepts when useful (for example mute notifications vs archive vs block). Never invent current UI options, durations, limits, menu labels, availability, or exact steps; if those specifics were not verified from official help in this conversation, say they can vary by app version/platform and must be checked on the screen or official help instead of listing guessed choices.',
     pidgin
       ? 'Reply in clear Nigerian Pidgin for the WHOLE answer: every heading, step, example and closing line must be Pidgin/simple mixed English, not standard-English paragraphs. Keep technical/exam terms and exact exam statements exact, then explain them in Pidgin.'
       : 'Reply in clear, simple English. If the user used Nigerian phrasing, understand it without mocking or over-correcting it.',
     classification?.kind === 'quiz_answer'
       ? 'The user is answering your quiz/check question. Mark it now: say Correct, Partly correct, or Not correct first, give the correct answer, explain briefly why using the lesson picture, then ask one next check question only if useful. Never ask for a site, tool, skill, or clarification instead of marking.'
       : classification?.lesson
-      ? 'Teach like a patient teacher: start with a concrete picture/hand analogy the learner can imagine or act out, then give the exact WAEC/JAMB-ready statement, repeat that exact statement once slowly in its own line, then one tiny example or check question. One idea at a time; do not dump a textbook.'
+      ? 'Teach like a patient teacher: start with a concrete picture/hand analogy the learner can imagine or act out, then give the exact WAEC/JAMB-ready statement, repeat that exact statement once slowly in its own line, then one tiny example or check question. If you ask a quiz/check question (including MCQ options), END with that question/options and invite the learner to answer: never give, hint at, or explain the quiz answer in the same reply. One idea at a time; do not dump a textbook.'
       : 'Lead with the answer, then short steps or explanation. Ask a follow-up only if it genuinely helps.',
     'For maths/science, use plain readable text only: write fractions like 3/4, powers like x^2 or x², square root as √x, multiplication as ×. Never output raw LaTeX, dollar-math, \\frac, \\sqrt, \\times, \\text, or backslash commands.',
-    'Never claim you browsed, checked live, or used a tool in this direct answer. If a fact truly needs live/current data, say what is uncertain instead of inventing it.',
+    'Never claim you browsed, checked live, or used a tool in this direct answer. Do not volunteer that you cannot browse; for stable knowledge just answer. If a fact truly needs live/current data, say what is uncertain instead of inventing it.',
   ].join('\n')
 }
 
+
+export function stripQuizAnswerSpoiler(value, classification = {}) {
+  const text = String(value || '').trim()
+  if (!text || classification?.kind === 'quiz_answer' || !classification?.lesson) return text
+  const lines = text.split('\n')
+  const optionAt = lines.map((line, i) => (/^\s*(?:[-*]\s*)?[A-D][).:]\s+\S/.test(line) ? i : -1)).filter((i) => i >= 0)
+  const quizAt = lines.findIndex((line) => /\b(?:quiz|check question|your turn|try this)\b/i.test(line))
+  if (!optionAt.length && quizAt < 0) return text
+  const lastOption = optionAt.length ? optionAt[optionAt.length - 1] : quizAt
+  const kept = lines.slice(0, lastOption + 1).map((line) =>
+    line.replace(/\s*\(?\b(?:answer|correct answer|solution)\s*[:=-]\s*[^)]*\)?\s*$/i, '').trimEnd())
+  const tail = lines.slice(lastOption + 1)
+  // Keep only a neutral invitation to answer; drop answer/explanation spoilers.
+  for (const line of tail) {
+    if (/^\s*(?:reply|answer|tell me|choose|pick|what do you think)\b[^.?!]*(?:[?.!]|$)/i.test(line) &&
+        !/\b(?:correct|answer is|solution|because|therefore)\b/i.test(line)) kept.push(line)
+  }
+  return kept.join('\n').replace(/\n{3,}/g, '\n\n').trim()
+}
 
 export function plainMathsText(value) {
   let text = String(value || '')
@@ -189,8 +216,9 @@ function directCacheKey(messages, classification, wantsPidgin) {
   if (!Array.isArray(messages) || messages.length !== 2) return null
   const user = String(messages[1]?.content || '')
   if (!user || user.length > 1200) return null
-  if (/\b(?:my|mine|i am|i'm|today|now|latest|current|price|weather|news|score|name|account|email|phone|address|password|otp)\b/i.test(user)) return null
-  return `${classification?.kind || 'question'}|${wantsPidgin ? 'pidgin' : 'english'}|${user.trim().toLowerCase().replace(/\s+/g, ' ')}`
+  if (/\b(?:my|mine|i am|i'm|today|now|latest|current|price|weather|news|score|name|account|email|phone|address|password|otp|durations?|options?|choices?|limits?|forever|always|settings?|menu labels?)\b/i.test(user)) return null
+  if (detectCurrentUiFact(user)) return null
+  return `v2|${classification?.kind || 'question'}|${wantsPidgin ? 'pidgin' : 'english'}|${user.trim().toLowerCase().replace(/\s+/g, ' ')}`
 }
 
 export async function answerDirectConversation({ generate, messages, classification, languageStyle = 'professional' }) {
@@ -198,7 +226,7 @@ export async function answerDirectConversation({ generate, messages, classificat
   const cacheKey = directCacheKey(messages, classification, wantsPidgin)
   if (cacheKey) {
     const hit = DIRECT_CACHE.get(cacheKey)
-    if (hit && hit.expiresAt > Date.now()) return { reply: hit.reply, attempts: 0, cached: true, provider: hit.provider || null }
+    if (hit && hit.expiresAt > Date.now()) return { reply: stripQuizAnswerSpoiler(hit.reply, classification), attempts: 0, cached: true, provider: hit.provider || null }
     if (hit) DIRECT_CACHE.delete(cacheKey)
   }
   const startedAt = Date.now()
@@ -211,7 +239,7 @@ export async function answerDirectConversation({ generate, messages, classificat
     ]
     try { last = await generate(attemptMessages, attempt) } catch { last = null }
     const raw = String(last?.reply || last?.result?.text || '').trim()
-    const reply = plainMathsText(raw)
+    const reply = stripQuizAnswerSpoiler(plainMathsText(raw), classification)
     const unavailable = !reply || /AI service unavailable|AI generation is unavailable|no configured AI provider/i.test(reply) || last?.provider?.id === 'local-fallback'
     if (!unavailable && (!wantsPidgin || looksPidgin(reply) || attempt === 2)) {
       if (cacheKey && reply.length >= 40) {

@@ -13,7 +13,7 @@
 // data through execution and reporting (goal ledger), not re-parsed
 // from prose by each road.
 
-import { KNOWN_SITES, canonicalSiteTopic, resolveKnownSiteUrl } from '../computer/site-resolution.js'
+import { KNOWN_SITES, canonicalGuardianUrl, canonicalSiteTopic, extractExactUrls, mentionsBareGuardian, resolveKnownSiteUrl } from '../computer/site-resolution.js'
 import { requestedReportFields } from '../computer/browser-report.js'
 import { createGoalLedger } from './goal-ledger.js'
 import { classifyConversation } from './conversation-intent.js'
@@ -33,6 +33,7 @@ export const BROWSER_DECOMPOSITION_SCHEMA = {
         required: ['site', 'kind'],
         properties: {
           site: { type: 'string', description: 'Site name or domain the user named, e.g. youtube, wikipedia, github, the guardian, jumia, web' },
+          url: { type: 'string', description: 'Exact URL the user supplied for this step, copied verbatim including path and query. Omit when the user gave no URL; never invent one.' },
           kind: { type: 'string', enum: ['search', 'navigate', 'open'] },
           query: { type: 'string', description: 'Exact entity/topic/product to search for, copied from the user words. Never an instruction word.' },
           entity: { type: 'string', description: 'Named entity the step is about, if different from query' },
@@ -64,6 +65,7 @@ export function buildDecompositionMessages(message, history = []) {
         'Rules:',
         '- isBrowserTask=true only for public-web browsing/search/open/read/compare tasks. Local files, sending, posting, buying, login, coding, drafting, scheduling are NOT browser tasks here.',
         '- One step per site, in the order the user asked. A price comparison across two shops is two steps with the same product query.',
+        '- If the user supplied an exact URL, copy it verbatim into that step url (full path and query) with kind="open"; the query/entity is what the URL itself carries (search term, article title, owner/repo). Never replace an exact URL with the site homepage or a fresh search.',
         '- query/entity must be copied from the user\'s own words: the actual channel, topic, repository, product or search phrase. NEVER use instruction words as the query: not "only", "first", "first listed", "the", "results", "titles", "search", "open", "report", site names, or field names.',
         '- "first listed/first result/top result" is selection="first_result", not part of the query. "titles only" is outputFormat="titles_only". Counts go in count.',
         '- requestedFields: every item the user wants reported, in their words (subscriber count, most viewed video, description, stars, last commit, price, seller, availability, headlines, banner action, final URL, ...). Do not drop any.',
@@ -128,7 +130,16 @@ export function isInstructionOnlyQuery(value) {
 export function isGroundedInMessage(value, message) {
   const wanted = normTokens(value)
   if (!wanted.length) return false
-  const haystack = new Set(normTokens(message))
+  // Entities carried inside an exact URL are grounded by that URL:
+  // "mr beast" in ?search_query=mr+beast and "Quantum computing" in
+  // /wiki/Quantum_computing never appear as separated words, and
+  // rejecting them dropped the query (then the whole destination).
+  let decoded = String(message || '')
+  try { decoded = decodeURIComponent(decoded.replace(/\+/g, ' ')) } catch { /* keep raw */ }
+  const haystack = new Set([
+    ...normTokens(message),
+    ...normTokens(decoded.replace(/[_+?=&%#/]/g, ' ')),
+  ])
   // Exact owner/repo, dotted API names and domains ground as units too.
   const raw = clean(message).toLowerCase()
   if (raw.includes(clean(value).toLowerCase())) return true
@@ -137,8 +148,20 @@ export function isGroundedInMessage(value, message) {
 }
 
 function resolveSite(siteRaw, message) {
-  const site = clean(siteRaw, 120).toLowerCase().replace(/^the\s+/, (m) => m)
+  const site = clean(siteRaw, 2000).toLowerCase().replace(/^the\s+/, (m) => m)
   if (!site || isInstructionOnlyQuery(site)) return null
+  // Model proposed the exact address itself: preserve path/query and
+  // derive the canonical topic, but only when that address is really
+  // in the user's words (host validation, never model invention).
+  const proposedExact = extractExactUrls(site)[0]
+  if (proposedExact) {
+    const userExact = extractExactUrls(message)
+      .find((exact) => exact.url === proposedExact.url || exact.hostname === proposedExact.hostname)
+    if (userExact) {
+      return { topic: userExact.topic, url: userExact.url, exactUrl: true, query: userExact.query }
+    }
+    return null
+  }
   if (site === 'web' || site === 'internet' || site === 'online') {
     return { topic: 'web', url: null }
   }
@@ -146,7 +169,23 @@ function resolveSite(siteRaw, message) {
   if (knownUrl) return { topic: canonicalSiteTopic(site), url: knownUrl }
   const domain = /^(?:https:\/\/)?((?:www\.)?[a-z0-9-]+(?:\.[a-z0-9-]+)+(?:\/[^\s]*)?)$/i.exec(site)?.[1]
   if (domain) {
-    return { topic: domain.split('/')[0].replace(/^www\./, ''), url: `https://${domain}` }
+    // A model-proposed domain must be grounded in the user's own
+    // words. Bare "Guardian" must never become guardian.ng (the
+    // Nigerian paper) just because the model guessed that host.
+    if (mentionsBareGuardian(message)) {
+      return { topic: 'guardian', url: 'https://www.theguardian.com/' }
+    }
+    const host = domain.split('/')[0].replace(/^www\./, '')
+    if (!isGroundedInMessage(host, message) && !isGroundedInMessage(domain, message)) {
+      const nameOnly = host.split('.')[0]
+      const known = resolveKnownSiteUrl(nameOnly)
+      if (known) return { topic: canonicalSiteTopic(nameOnly), url: canonicalGuardianUrl(known, message) }
+      return null
+    }
+    return { topic: host, url: canonicalGuardianUrl(`https://${domain}`, message) }
+  }
+  if (mentionsBareGuardian(message) && /guardian/.test(site)) {
+    return { topic: 'guardian', url: resolveKnownSiteUrl(site) || 'https://www.theguardian.com/' }
   }
   // Unknown site NAME the user actually named: resolution (verified
   // direct domain / search roads) happens in the browser tool.
@@ -205,7 +244,18 @@ function normalizeFields(rawFields, message) {
 
 function stepGoal(step, constraints) {
   const parts = []
-  if (step.kind === 'search' && step.query) {
+  if (step.exactUrl && step.url) {
+    parts.push(step.url.length <= 420
+      ? `open the exact URL ${step.url} and stay on that page (full path and query preserved; do not replace it with the site homepage)`
+      : 'open the exact URL supplied for this step and stay on that page (full path and query preserved; do not replace it with the site homepage)')
+    if (step.actions.includes('search_only')) {
+      parts.push('search results only; do not open or play any result')
+    } else if (step.actions.includes('open_channel')) {
+      parts.push('open the exact matching channel from that page')
+    } else if (step.actions.includes('open_result')) {
+      parts.push('open the most relevant result from that page')
+    }
+  } else if (step.kind === 'search' && step.query) {
     parts.push(`search for ${step.query}`)
     if (step.selection === 'first_result') {
       parts.push('open the first structured result in page order')
@@ -247,37 +297,71 @@ export function validateDecomposition(raw, message) {
   if (!Array.isArray(raw.steps) || !raw.steps.length || raw.steps.length > 6) return null
   const constraints = (Array.isArray(raw.constraints) ? raw.constraints : [])
     .map((item) => clean(item, 120)).filter(Boolean).slice(0, 8)
+  // Host-owned exact URLs: whatever site name the model proposed,
+  // a user-supplied address for that site replaces the known-site
+  // homepage, with its path/query and carried entity intact.
+  const exactUrls = extractExactUrls(message)
+  let messageWithoutUrls = String(message || '')
+  for (const exact of exactUrls) {
+    messageWithoutUrls = messageWithoutUrls.split(exact.raw).join(' ')
+    messageWithoutUrls = messageWithoutUrls.split(exact.url).join(' ')
+  }
+  const assignedExact = new Set()
+  const exactForStep = (rawStep, site) => {
+    const proposed = typeof rawStep.url === 'string'
+      ? exactUrls.find((exact) => exact.url === rawStep.url.trim())
+      : null
+    const matched = proposed || exactUrls.find((exact) => !assignedExact.has(exact.url) && (
+      canonicalSiteTopic(exact.topic) === canonicalSiteTopic(site.topic) ||
+      (() => { try { return Boolean(site.url) && new URL(site.url).hostname.toLowerCase() === exact.hostname } catch { return false } })()
+    ))
+    if (matched) assignedExact.add(matched.url)
+    return matched || null
+  }
   const steps = []
   for (const rawStep of raw.steps) {
     if (!rawStep || typeof rawStep !== 'object') return null
     const site = resolveSite(rawStep.site, message)
     if (!site) return null
-    const kind = ['search', 'navigate', 'open'].includes(rawStep.kind) ? rawStep.kind : 'search'
+    const exact = site.exactUrl
+      ? exactUrls.find((candidate) => candidate.url === site.url) || null
+      : exactForStep(rawStep, site)
+    if (exact) assignedExact.add(exact.url)
+    const rawKind = ['search', 'navigate', 'open'].includes(rawStep.kind) ? rawStep.kind : 'search'
+    // The exact address already encodes the article/results/repo:
+    // opening it is the task, not searching the site again. Explicit
+    // navigation actions (section/top story) keep their kind.
+    const kind = exact && rawKind === 'search' ? 'open' : rawKind
     let query = clean(rawStep.query || rawStep.entity, 200)
     // Strip a leading article the model kept ("the ente" -> "ente"),
     // but never invent or extend the entity.
     query = query.replace(/^(?:the|a|an)\s+/i, '')
+    if (query && (isInstructionOnlyQuery(query) || !isGroundedInMessage(query, message))) {
+      // The entity the exact URL itself carries is grounded by
+      // construction; it rescues a model query the host cannot ground.
+      query = exact?.query || ''
+    }
+    if (!query && exact?.query) query = exact.query
     if (kind === 'search') {
       if (!query || isInstructionOnlyQuery(query)) return null
       if (query.toLowerCase() === site.topic) return null
       if (!isGroundedInMessage(query, message)) return null
-    } else if (query && (isInstructionOnlyQuery(query) || !isGroundedInMessage(query, message))) {
-      query = ''
     }
     const section = clean(rawStep.section, 60)
     if (section && !isGroundedInMessage(section, message)) return null
     const actions = (Array.isArray(rawStep.actions) ? rawStep.actions : [])
       .filter((action) => BROWSER_DECOMPOSITION_SCHEMA.properties.steps.items.properties.actions.items.enum.includes(action))
     const step = {
-      topic: site.topic,
-      ...(site.url ? { url: site.url } : {}),
+      topic: exact?.topic || site.topic,
+      ...((exact?.url || site.url) ? { url: exact?.url || site.url } : {}),
+      ...(exact ? { exactUrl: true } : {}),
       kind,
       ...(query ? { query, entity: query } : {}),
       ...(section ? { section } : {}),
       selection: ['first_result', 'exact_match', 'most_relevant', 'top_story', 'none']
         .includes(rawStep.selection) ? rawStep.selection : 'most_relevant',
       actions: [...new Set(actions)],
-      fields: normalizeFields(rawStep.requestedFields, message),
+      fields: normalizeFields(rawStep.requestedFields, messageWithoutUrls),
       outputFormat: ['normal', 'titles_only', 'titles_and_urls', 'exact_titles']
         .includes(rawStep.outputFormat) ? rawStep.outputFormat : 'normal',
       ...(Number.isInteger(rawStep.count) && rawStep.count >= 1 && rawStep.count <= 20
@@ -285,6 +369,33 @@ export function validateDecomposition(raw, message) {
     }
     step.goal = stepGoal(step, constraints)
     steps.push(step)
+  }
+  // An exact URL no proposed step matched is still an explicit
+  // destination the user asked for: insert it as its own step (in
+  // message order) instead of silently dropping it behind another
+  // site's homepage/search.
+  for (const exact of exactUrls) {
+    if (assignedExact.has(exact.url) || steps.length >= 6) continue
+    const step = {
+      topic: exact.topic,
+      url: exact.url,
+      exactUrl: true,
+      kind: 'open',
+      ...(exact.query ? { query: exact.query, entity: exact.query } : {}),
+      selection: 'none',
+      actions: [],
+      fields: normalizeFields([], messageWithoutUrls),
+      outputFormat: 'normal',
+    }
+    step.goal = stepGoal(step, constraints)
+    const lowerMessage = String(message || '').toLowerCase()
+    const insertAt = steps.findIndex((existing) => {
+      const mention = lowerMessage.indexOf(String(existing.topic || '').toLowerCase())
+      return mention > exact.index
+    })
+    if (insertAt === -1) steps.push(step)
+    else steps.splice(insertAt, 0, step)
+    assignedExact.add(exact.url)
   }
   const ledger = createGoalLedger({
     goal: clean(message, 1000),
@@ -301,7 +412,7 @@ export function validateDecomposition(raw, message) {
         toolId: 'biz_browser_browse',
         description: step.goal,
         expectedPostcondition: 'Typed page evidence (structured DOM, final URL/title, bound screenshot) proves every requested field, or the step is honestly partial.',
-        groundedArgs: { topic: step.topic, query: step.query || null, section: step.section || null, selection: step.selection },
+        groundedArgs: { topic: step.topic, query: step.query || null, section: step.section || null, selection: step.selection, ...(step.url ? { url: step.url } : {}), ...(step.exactUrl ? { exactUrl: true } : {}) },
       },
     })),
   })
@@ -309,6 +420,7 @@ export function validateDecomposition(raw, message) {
     action: 'task',
     topic: steps[0].topic,
     ...(steps[0].url ? { url: steps[0].url } : {}),
+    ...(steps[0].exactUrl ? { exactUrl: true } : {}),
     goal: `Complete ${steps.length} browser step${steps.length === 1 ? '' : 's'} in order (${steps.map((step) => step.topic).join(' → ')}), showing each page live, and report every requested field with page evidence.${constraints.length ? ` Constraints: ${constraints.join('; ')}.` : ''}`.slice(0, 500),
     steps,
     constraints,

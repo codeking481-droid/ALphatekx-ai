@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { broadenWebSearchQueries, mergeWebSearchResults, filterWebSearchResults, parseWebSearchOutputRequest } from './web-search-recovery.js'
+import { broadenWebSearchQueries, mergeWebSearchResults, filterWebSearchResults, parseWebSearchOutputRequest, normalizeWebSearchQuery } from './web-search-recovery.js'
 
 test('broadening removes phrase quotes and restrictive operators, keeps apostrophes', () => {
   assert.deepEqual(broadenWebSearchQueries('"deep sea volcanoes"'), ['"deep sea volcanoes"', 'deep sea volcanoes'])
@@ -68,4 +68,21 @@ test('quoted exact term inclusion excludes near-spellings', () => {
     { title: 'Biz', href: 'https://alphatekx-ai.pages.dev/' },
   ]
   assert.deepEqual(filterWebSearchResults(results, '"alphatekx"', 10).map((r) => r.title), ['Alphatekx AI', 'Biz'])
+})
+
+test('exact-word descriptor never pollutes query or relevance filter', () => {
+  assert.equal(normalizeWebSearchQuery('the exact word alphatekx'), '"alphatekx"')
+  assert.equal(normalizeWebSearchQuery('the exact word alphatekx only'), '"alphatekx"')
+  assert.equal(normalizeWebSearchQuery('the exact word alphatekx only, list the first five result titles'), '"alphatekx"')
+  assert.equal(normalizeWebSearchQuery('the exact word alphatekx only, first five titles only'), '"alphatekx"')
+  assert.equal(normalizeWebSearchQuery('members only jackets'), 'members only jackets')
+  assert.deepEqual(broadenWebSearchQueries('the exact word alphatekx'), ['"alphatekx"', 'alphatekx'])
+  const results = [
+    { title: 'AlphaTek Automation', href: 'https://example.com/a', snippet: 'exact word' },
+    { title: 'Alphatekx AI', href: 'https://example.com/b', snippet: 'Biz' },
+    { title: 'Biz', href: 'https://alphatekx-ai.pages.dev/', snippet: 'alphatekx' },
+  ]
+  assert.deepEqual(filterWebSearchResults(results, 'the exact word alphatekx', 10).map((r) => r.title),
+    ['Alphatekx AI', 'Biz'])
+  assert.equal(mergeWebSearchResults([], results, 10, 'the exact word alphatekx').length, 2)
 })

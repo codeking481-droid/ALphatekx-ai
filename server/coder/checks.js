@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process'
 import { readFile, readdir } from 'node:fs/promises'
 import path from 'node:path'
 import { findContainerRuntime, runContainerCommand } from './container-runner.js'
+import { cautiousExecPolicy } from '../governance/policy.js'
 
 export const ALLOWED_CHECKS = ['test','lint','typecheck','build','check']
 export async function readProjectScripts(projectPath){
@@ -66,6 +67,7 @@ export async function safeDependencyFreeTest(projectPath){
 }
 
 export async function runProjectChecks({projectPath,checks=['test'],signal,findRuntime=findContainerRuntime,runCommand=runContainerCommand,allowLocal=false,timeoutMs=240000}={}){
+  if(allowLocal&&process.env.BIZ_ALLOW_LOCAL_CHECKS!=='1') throw new Error('Local host checks are disabled; use the sandbox container.')
   const wanted=[...new Set(checks)]; if(!wanted.length||wanted.some(c=>!ALLOWED_CHECKS.includes(c))) throw new Error(`Checks must be chosen from: ${ALLOWED_CHECKS.join(', ')}.`)
   const scripts=await readProjectScripts(projectPath)
   const safeTest=wanted.length===1&&wanted[0]==='test'?await safeDependencyFreeTest(projectPath):null
@@ -73,7 +75,7 @@ export async function runProjectChecks({projectPath,checks=['test'],signal,findR
   let road=null
   for(const name of wanted){
     if(typeof scripts[name]!=='string'&&!(name==='test'&&safeTest?.kind==='python')){
-      results.push({name,status:'missing',exit_code:null,log:`No npm script named "${name}".`}); continue
+      results.push({name,status:'missing',exit_code:null,exec_policy:cautiousExecPolicy({command:`npm run ${name}`,allowlisted:true}),log:`No npm script named "${name}".`}); continue
     }
     const started=Date.now()
     try{
@@ -94,10 +96,10 @@ export async function runProjectChecks({projectPath,checks=['test'],signal,findR
           output=r.output
         }
       }
-      results.push({name,status:'passed',exit_code:0,duration_ms:Date.now()-started,log:String(output||'').slice(-8000)})
-    }catch(e){ results.push({name,status:e.code==='SANDBOX_UNAVAILABLE'?'unavailable':'failed',exit_code:e.exitCode??null,duration_ms:Date.now()-started,log:String(e.output||e.message||e).slice(-8000)}) }
+      results.push({name,status:'passed',exit_code:0,duration_ms:Date.now()-started,exec_policy:cautiousExecPolicy({command:`npm run ${name}`,allowlisted:true}),log:String(output||'').slice(-8000)})
+    }catch(e){ results.push({name,status:e.code==='SANDBOX_UNAVAILABLE'?'unavailable':'failed',exit_code:e.exitCode??null,duration_ms:Date.now()-started,exec_policy:cautiousExecPolicy({command:`npm run ${name}`,allowlisted:true}),log:String(e.output||e.message||e).slice(-8000)}) }
   }
-  return {checks:results,passed:results.every(r=>r.status==='passed'),ran:results.filter(r=>['passed','failed'].includes(r.status)).length,...(road?{road}:{})}
+  return {checks:results,passed:results.every(r=>r.status==='passed'),ran:results.filter(r=>['passed','failed'].includes(r.status)).length,exec_policy:{mode:'cautious',allowlist:ALLOWED_CHECKS,ask_on_miss:true,fallback:'deny'},...(road?{road}:{})}
 }
 
 function runSafeTest(cwd,safeTest,timeoutMs,signal){

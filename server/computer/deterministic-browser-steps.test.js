@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { deterministicSearchUrl, headlineLinksFromObservation, normalizeYouTubeObservation, ownStorySummary, parseDeterministicStep, selectYouTubeChannel, pickStoryLinks, priceQueryApplied, productIdentityScore, renderDocsReport, renderGitHubRepoReport, renderPriceReport, runDeterministicStep, verifyYouTubeEvidence } from './deterministic-browser-steps.js'
+import { deterministicSearchUrl, headlineLinksFromObservation, normalizeYouTubeObservation, ownStorySummary, parseDeterministicStep, selectYouTubeChannel, pickStoryLinks, priceQueryApplied, productIdentityScore, renderDocsReport, renderGitHubRepoReport, renderPriceReport, runDeterministicStep, subscriberEvidence, verifyYouTubeEvidence } from './deterministic-browser-steps.js'
 
 function fakeSession(pages) {
   const visited = []
@@ -8,6 +8,7 @@ function fakeSession(pages) {
   return {
     visited,
     page: {
+      url: () => current?.page?.url || 'about:blank',
       evaluate: async (_fn, { kind }) => {
         if (kind === 'links') return current.links
         if (kind === 'page') return current.page
@@ -113,6 +114,25 @@ test('youtube search-only ends on results, opens no video/channel', async () => 
   assert.equal(result.verified, true)
   assert.equal(session.visited.length, 1)
   assert.match(result.answer, /no video or channel opened/); assert.match(result.answer,/Inside a Submarine Volcano/); assert.doesNotMatch(result.answer,/Geo Channel|80\.4K/); assert.equal((result.answer.match(/Deep Sea Volcanoes Erupting/g)||[]).length,1)
+})
+
+test('explicit YouTube search with no exact channel falls back to verified results, no sibling substitution', async () => {
+  const session = fakeSession([
+    { match: 'https://www.youtube.com/results', page: { title: 'lofi beats - YouTube', url: 'https://www.youtube.com/results?search_query=lofi+beats', text: '' },
+      youtube: { title: 'lofi beats - YouTube', url: 'https://www.youtube.com/results?search_query=lofi+beats',
+        channels: [{ name: 'lofi beats radio', handle: '@lofibeatsradio', subscribers: '9M subscribers', href: 'https://www.youtube.com/@lofibeatsradio' }],
+        videos: [{ href: 'https://www.youtube.com/watch?v=1', title: 'lofi hip hop radio beats to relax to' }] } },
+    { match: 'https://www.youtube.com/@lofibeats', page: { title: 'YouTube', url: 'https://www.youtube.com/@lofibeats', text: '' },
+      youtube: { title: 'YouTube', url: 'https://www.youtube.com/@lofibeats', channels: [], videos: [] } },
+  ])
+  const result = await runDeterministicStep({
+    step: { topic: 'youtube', goal: 'search for lofi beats, open the exact matching channel/result if an exact channel is shown; if no exact channel is shown, report the verified search-result video titles instead and do not substitute a sibling, and report subscriber count and the first five latest video titles from the channel Videos tab in Latest order' },
+    session,
+  })
+  assert.equal(result.verified, true, result.answer)
+  assert.match(result.answer, /no exact channel was shown, so no channel was substituted/)
+  assert.match(result.answer, /lofi hip hop radio beats to relax to/)
+  assert.doesNotMatch(result.answer, /9M subscribers|Subscriber count/)
 })
 
 test('price step: bot wall asks takeover, never guesses price', async () => {
@@ -551,6 +571,7 @@ test('Guardian story: opens top story, summary + story URL + headlines verified'
   const session = {
     page: { waitForTimeout: async () => {}, evaluate: async (_fn, { kind, arg }) => {
       if (kind === 'dismissBanner') { if (!banner) return { clicked:false, bannerPresent:false }; banner=false; return { clicked:true, label:'Close banner', bannerPresent:true } }
+      if (kind === 'bindScreenshot') return { headlineVisible:true, edition:'international', editionVisible:true, bannerPresent:false }
       if (kind === 'scroll') return { moved:true }
       if (kind === 'clickLink') {
         if (arg.label === 'World') { page='world'; return { clicked:true, label:'World', href:'https://www.theguardian.com/world' } }
@@ -559,14 +580,14 @@ test('Guardian story: opens top story, summary + story URL + headlines verified'
       if (kind === 'reportPage') {
         if (page==='story') return { title:'Egypt to train new police force in Gaza | The Guardian', url:'https://www.theguardian.com/world/2026/dec/18/egypt-police-gaza',
           h1:'Egypt to train new police force in Gaza after deal', summary:'Standfirst must not be copied.', metaDescription:'Meta must not be copied.', standfirst:'Standfirst must not be copied.', paragraphs:['Egypt will train a new police force for Gaza under a deal with the Board of Peace, officials said on Friday.'],
-          text:'story '.repeat(80), headings:['Egypt to train new police force in Gaza after deal'], links:[{text:'World',href:'https://www.theguardian.com/world'}] }
-        if (page==='world') return { title:'World | The Guardian', url:'https://www.theguardian.com/world', text:'world '.repeat(80),
+          edition:'international', bannerPresent:false, text:'story '.repeat(80), headings:['Egypt to train new police force in Gaza after deal'], links:[{text:'World',href:'https://www.theguardian.com/world'}] }
+        if (page==='world') return { title:'World | The Guardian', url:'https://www.theguardian.com/world', edition:'international', text:'world '.repeat(80),
           headings:['World','Egypt to train new police force in Gaza after deal with Trump board','Leaders reach a major climate agreement after long talks','Markets rally as central banks signal rate cuts ahead'],
           links:[
             {text:'Egypt to train new police force in Gaza after deal with Trump board',href:'https://www.theguardian.com/world/2026/dec/18/egypt-police-gaza'},
             {text:'Leaders reach a major climate agreement after long talks',href:'https://www.theguardian.com/world/2026/dec/18/climate'},
             {text:'Markets rally as central banks signal rate cuts ahead',href:'https://www.theguardian.com/business/2026/dec/18/markets'}] }
-        return { title:'Guardian international', url:'https://www.theguardian.com/international', text:'home '.repeat(80), headings:['Guardian'], links:[{text:'World',href:'https://www.theguardian.com/world'}] }
+        return { title:'Guardian international', url:'https://www.theguardian.com/international', edition:'international', text:'home '.repeat(80), headings:['Guardian'], links:[{text:'World',href:'https://www.theguardian.com/world'}] }
       }
       return {}
     } },
@@ -940,4 +961,415 @@ test('exact channel entity: main MrBeast beats Gaming, Gaming request beats main
   assert.equal(selectYouTubeChannel(channels, 'MrBeast Gaming').name, 'MrBeast Gaming')
   assert.equal(parseDeterministicStep({ topic: 'mdn', goal: 'search for Map object, report syntax' }).term, 'Map')
   assert.equal(parseDeterministicStep({ topic: 'mdn', goal: 'search for array map, report syntax' }).term, 'Array.prototype.map')
+})
+
+test('MDN Map verify-live: explanation, iterable parameter, example, URL complete', async () => {
+  const { parseDocsExplanationFromText, parseDocsParametersFromText } = await import('./deterministic-browser-steps.js')
+  const indexText = '{"id":"summary","value":"<p>The Map object holds key-value pairs and remembers the original insertion order of the keys.</p>"} Parameters iterable An Array or other iterable object whose elements are key-value pairs. Return value A new Map object.'
+  assert.match(parseDocsExplanationFromText(indexText, 'Map'), /key-value pairs/)
+  assert.match(parseDocsParametersFromText(indexText, ['iterable'])[0].description, /iterable object/)
+  const goal = 'search for Map, open the matching documentation page, and report explanation, syntax, parameter meanings, return value, example, URL exactly as shown on the opened page; say if any field is not shown'
+  const session = fakeSession([
+    { match: 'https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Map/index.json',
+      page: { title: 'index', url: 'https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Map/index.json', text: indexText } },
+    { match: 'https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Map',
+      page: { title: 'Map - JavaScript | MDN', url: 'https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Map', text: '' },
+      docsSyntax: { title: 'Map - JavaScript | MDN', url: 'https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Map', h1: 'Map',
+        explanation: 'The Map object holds key-value pairs and remembers the original insertion order of the keys.',
+        syntax: 'new Map() new Map(iterable)', returnValue: 'A new Map object.',
+        parameters: [{ name: 'iterable', description: 'An Array or other iterable object whose elements are key-value pairs.' }],
+        example: "const map = new Map(); map.set('a', 1); console.log(map.get('a'));", exampleOutput: '1', text: indexText } },
+  ])
+  session.page.waitForTimeout = async () => {}
+  const result = await runDeterministicStep({ step: { topic: 'mdn', goal }, session })
+  assert.equal(result.verified, true, result.answer)
+  assert.match(result.answer, /Explanation: The Map object holds key-value pairs/)
+  assert.match(result.answer, /Parameter meanings:\niterable: An Array or other iterable/)
+  assert.match(result.answer, /Example: const map = new Map/)
+  assert.match(result.answer, /URL: https:\/\/developer\.mozilla\.org\/en-US\/docs\/Web\/JavaScript\/Reference\/Global_Objects\/Map/)
+  assert.ok(!session.visited.some((u) => u.includes('/search?')), 'canonical page first, no MDN search')
+})
+
+test('exact quoted web search uses light engine first, exact results only', async () => {
+  const goal = 'search the web for "alphatekx"; list result titles with URLs displayed as text; exact term inclusion only'
+  const session = fakeSession([
+    { match: 'https://lite.duckduckgo.com/lite/', page: { title: 'alphatekx', url: 'https://lite.duckduckgo.com/lite/?q=%22alphatekx%22', text: '' },
+      webSearch: { title: 'alphatekx', url: 'https://lite.duckduckgo.com/lite/?q=%22alphatekx%22', results: [
+        { title: 'AlphaTekx AI', href: 'https://alphatekx-ai.pages.dev/', snippet: 'alphatekx' },
+        { title: 'Alphatekx Digital', href: 'https://example.org/alphatekx', snippet: 'alphatekx' },
+      ] } },
+  ])
+  session.page.waitForTimeout = async () => {}
+  const result = await runDeterministicStep({ step: { topic: 'web', goal }, session })
+  assert.equal(result.verified, true, result.answer)
+  assert.match(session.visited[0], /lite\.duckduckgo\.com/)
+  assert.match(result.answer, /alphatekx-ai\.pages\.dev/)
+})
+
+test('docs syntax cleaner rejects Map example variable as syntax', async () => {
+  const { cleanDocsSyntax } = await import('./deterministic-browser-steps.js')
+  assert.equal(cleanDocsSyntax('Map(kvArray)', 'Map'), '')
+  assert.equal(cleanDocsSyntax('new Map() new Map(iterable)', 'Map'), 'new Map() new Map(iterable)')
+})
+
+
+test('MrBeast latest titles come from Videos tab Latest order, not home shelves, no internal wording', async () => {
+  const latest = ['Newest Upload Alpha', 'Second Newest Bravo', 'Third Newest Charlie', 'Fourth Newest Delta', 'Fifth Newest Echo']
+  const session = fakeSession([
+    { match: 'https://www.youtube.com/results', page: { title: 'MrBeast - YouTube', url: 'https://www.youtube.com/results?search_query=MrBeast', text: '' },
+      youtube: { title: 'MrBeast - YouTube', url: 'https://www.youtube.com/results?search_query=MrBeast',
+        channels: [{ name: 'MrBeast Gaming', handle: '@MrBeastGaming', subscribers: '50M subscribers', href: 'https://www.youtube.com/@MrBeastGaming' },
+          { name: 'MrBeast', handle: '@MrBeast', subscribers: '531M subscribers', href: 'https://www.youtube.com/@MrBeast' }], videos: [] } },
+    { match: 'https://www.youtube.com/@MrBeast/videos', page: { title: 'MrBeast - YouTube', url: 'https://www.youtube.com/@MrBeast/videos', text: '' },
+      youtubeSort: { url: 'https://www.youtube.com/@MrBeast/videos', selectedSort: 'latest', latestSelected: true, hasLatestChip: true, hasPopularChip: true, videosTabSelected: true },
+      bindYouTubeVideo: { videoVisible: true, url: 'https://www.youtube.com/@MrBeast/videos' },
+      youtube: { title: 'MrBeast - YouTube', url: 'https://www.youtube.com/@MrBeast/videos',
+        header: { name: 'MrBeast', handle: '@MrBeast', subscribers: '531M subscribers' },
+        videos: [...latest.map((title, i) => ({ title, href: `https://www.youtube.com/watch?v=latest${i}`, age: `${i + 1} days ago` })),
+          { title: 'A Short That Must Not Enter', href: 'https://www.youtube.com/shorts/abc' }] } },
+    { match: 'https://www.youtube.com/@MrBeast', page: { title: 'MrBeast - YouTube', url: 'https://www.youtube.com/@MrBeast', text: 'Other 80.4K subscribers' },
+      bindYouTubeHeader: { bound: true, headerVisible: true, subscribers: '531M subscribers', name: 'MrBeast' },
+      youtube: { title: 'MrBeast - YouTube', url: 'https://www.youtube.com/@MrBeast',
+        header: { name: 'MrBeast', handle: '@MrBeast', subscribers: '531M subscribers' },
+        videos: [{ title: 'Home Shelf Popular Video', href: 'https://www.youtube.com/watch?v=popular' },
+          { title: 'Fifth Newest Echo', href: 'https://www.youtube.com/watch?v=latest4' }] } },
+  ])
+  const result = await runDeterministicStep({
+    step: { topic: 'youtube', goal: 'search for MrBeast, open the exact matching channel, and report subscriber count and the first five latest video titles from the channel Videos tab in Latest order' },
+    session,
+  })
+  assert.equal(result.verified, true, result.answer)
+  assert.ok(session.visited.includes('https://www.youtube.com/@MrBeast/videos'), session.visited.join(','))
+  assert.match(result.answer, /Latest videos \(Videos tab, Latest order\):\n1\. Newest Upload Alpha\n2\. Second Newest Bravo\n3\. Third Newest Charlie\n4\. Fourth Newest Delta\n5\. Fifth Newest Echo/)
+  assert.doesNotMatch(result.answer, /Home Shelf Popular|A Short That Must Not|80\.4K|structured|Screenshot binding|retained frame|visible evidence only/i)
+  assert.ok(result.evidenceScreenshots.some((shot) => /Latest videos \(Videos tab\)/.test(shot.label)))
+})
+
+test('latest titles are withheld when Videos tab stays Popular-sorted', async () => {
+  const session = fakeSession([
+    { match: 'https://www.youtube.com/results', page: { title: 'x', url: 'https://www.youtube.com/results?search_query=MrBeast', text: '' },
+      youtube: { title: 'x', url: 'u', channels: [{ name: 'MrBeast', handle: '@MrBeast', subscribers: '531M subscribers', href: 'https://www.youtube.com/@MrBeast' }], videos: [] } },
+    { match: 'https://www.youtube.com/@MrBeast/videos', page: { title: 'MrBeast - YouTube', url: 'https://www.youtube.com/@MrBeast/videos', text: '' },
+      youtubeSort: { url: 'https://www.youtube.com/@MrBeast/videos', selectedSort: 'popular', latestSelected: false, popularSelected: true, hasLatestChip: true, hasPopularChip: true, videosTabSelected: true },
+      clickLatest: { clicked: false },
+      youtube: { title: 'MrBeast - YouTube', url: 'https://www.youtube.com/@MrBeast/videos',
+        header: { name: 'MrBeast', subscribers: '531M subscribers' },
+        videos: [{ title: 'Most Popular Old Video', href: 'https://www.youtube.com/watch?v=old' }] } },
+    { match: 'https://www.youtube.com/@MrBeast', page: { title: 'MrBeast - YouTube', url: 'https://www.youtube.com/@MrBeast', text: '' },
+      bindYouTubeHeader: { bound: true, headerVisible: true, subscribers: '531M subscribers', name: 'MrBeast' },
+      youtube: { title: 'MrBeast - YouTube', url: 'https://www.youtube.com/@MrBeast',
+        header: { name: 'MrBeast', subscribers: '531M subscribers' }, videos: [] } },
+  ])
+  const result = await runDeterministicStep({
+    step: { topic: 'youtube', goal: 'search for MrBeast, open channel, report subscriber count and latest videos' }, session,
+  })
+  assert.equal(result.verified, false, result.answer)
+  assert.doesNotMatch(result.answer, /1\. Most Popular Old Video/)
+  assert.match(result.answer, /Latest order could not be verified/)
+})
+
+test('Guardian final frame: headline not visible or wrong edition never verifies', async () => {
+  const story = 'World summit leaders agree a new ceasefire monitoring plan today'
+  const build = ({ storyEdition, bind }) => {
+    let page = 'home'
+    return { page: { waitForTimeout: async () => {}, evaluate: async (_f, { kind, arg }) => {
+      if (kind === 'dismissBanner') return { clicked: false, bannerPresent: false, bannerPresentAfter: false }
+      if (kind === 'clickLink') {
+        if (arg.label === 'World') { page = 'world'; return { clicked: true, label: 'World', href: 'https://www.theguardian.com/world' } }
+        page = 'story'; return { clicked: true, label: arg.label, href: 'https://www.theguardian.com/world/2026/dec/18/world-summit' }
+      }
+      if (kind === 'bindScreenshot') return bind
+      if (kind === 'reportPage') {
+        if (page === 'story') return { title: `${story} | The Guardian`, url: 'https://www.theguardian.com/world/2026/dec/18/world-summit',
+          edition: storyEdition, bannerPresent: false, h1: story,
+          paragraphs: ['World summit leaders agreed a new ceasefire monitoring plan on Friday after two days of talks between the rival delegations.'],
+          text: 'story '.repeat(80), headings: [story], links: [] }
+        if (page === 'world') return { title: 'World | The Guardian', url: 'https://www.theguardian.com/world',
+          edition: 'international', bannerPresent: false, text: 'world '.repeat(80), headings: ['World', story],
+          headlineLinks: [{ text: story, href: 'https://www.theguardian.com/world/2026/dec/18/world-summit', inMain: true, top: 100, left: 0, fontSize: 32 }],
+          links: [{ text: story, href: 'https://www.theguardian.com/world/2026/dec/18/world-summit' }] }
+        return { title: 'The Guardian', url: 'https://www.theguardian.com/international', edition: 'international',
+          bannerPresent: false, text: 'home '.repeat(80), headings: ['News'],
+          links: [{ text: 'World', href: 'https://www.theguardian.com/world' }] }
+      }
+      return {}
+    } }, navigate: async () => {}, screenshot: async () => Buffer.from('x') }
+  }
+  const goal = 'Open Guardian international edition, dismiss banners, go World, open top story, headline summary URL edition usability. Strict screenshot.'
+  const wrongEdition = await runDeterministicStep({ step: { topic: 'guardian international', url: 'https://www.theguardian.com/international', goal },
+    session: build({ storyEdition: 'us', bind: { headlineVisible: false, edition: 'us', editionVisible: true, bannerPresent: false } }) })
+  assert.equal(wrongEdition.verified, false, wrongEdition.answer)
+  assert.match(wrongEdition.answer, /Edition shown: us/)
+  assert.match(wrongEdition.answer, /screenshot showing the claimed headline/)
+  assert.match(wrongEdition.answer, /international edition \(page showed us\)/)
+  // Section edition must not mask a final page with no edition.
+  const noFinalEdition = await runDeterministicStep({ step: { topic: 'guardian international', url: 'https://www.theguardian.com/international', goal },
+    session: build({ storyEdition: '', bind: { headlineVisible: true, edition: '', editionVisible: false, bannerPresent: false } }) })
+  assert.equal(noFinalEdition.verified, false, noFinalEdition.answer)
+  assert.doesNotMatch(noFinalEdition.answer, /Edition shown: international/)
+  assert.match(noFinalEdition.answer, /edition shown/)
+})
+
+test('exact word search: descriptor stripped, organic exact titles claimed', async () => {
+  const goal = 'search the web for the exact word alphatekx; list result titles first five with URLs displayed as text'
+  assert.equal(parseDeterministicStep({ topic: 'web', goal }).term, '"alphatekx"')
+  assert.equal(parseDeterministicStep({ topic: 'web', goal: 'search web', query: 'the exact word alphatekx' }).term, '"alphatekx"')
+  const exact = Array.from({ length: 6 }, (_, i) => ({
+    title: `Alphatekx result ${i + 1}`, href: `https://example.org/alphatekx-${i + 1}`, snippet: 'alphatekx',
+  }))
+  const session = fakeSession([
+    { match: 'https://lite.duckduckgo.com/lite/', page: { title: 'alphatekx', url: 'https://lite.duckduckgo.com/lite/?q=%22alphatekx%22', text: '' },
+      webSearch: { title: 'alphatekx', url: 'https://lite.duckduckgo.com/lite/?q=%22alphatekx%22',
+        results: [{ title: 'AlphaTek near spelling', href: 'https://example.org/near', snippet: 'exact word' }, ...exact] } },
+  ])
+  session.page.waitForTimeout = async () => {}
+  const result = await runDeterministicStep({ step: { topic: 'web', goal }, session })
+  assert.equal(result.verified, true, result.answer)
+  assert.ok(!session.visited.some((u) => /exact%20word|exact\+word/.test(u)), session.visited.join(','))
+  assert.match(result.answer, /1\. Alphatekx result 1/)
+  assert.match(result.answer, /5\. Alphatekx result 5/)
+  assert.doesNotMatch(result.answer, /near spelling|no titles are claimed/)
+})
+
+test('MrBeast late header binding retries instead of screenshot caveat', async () => {
+  const latest = ['Newest Alpha', 'Second Bravo', 'Third Charlie', 'Fourth Delta', 'Fifth Echo']
+  let bindCalls = 0
+  let current = null
+  const pages = [
+    { match: 'https://www.youtube.com/results', page: { title: 'MrBeast - YouTube', url: 'https://www.youtube.com/results?search_query=MrBeast', text: '' },
+      youtube: { title: 'MrBeast - YouTube', url: 'https://www.youtube.com/results?search_query=MrBeast',
+        channels: [{ name: 'MrBeast', handle: '@MrBeast', subscribers: '531M subscribers', href: 'https://www.youtube.com/@MrBeast' }], videos: [] } },
+    { match: 'https://www.youtube.com/@MrBeast/videos', page: { title: 'MrBeast - YouTube', url: 'https://www.youtube.com/@MrBeast/videos', text: '' },
+      youtubeSort: { url: 'https://www.youtube.com/@MrBeast/videos', selectedSort: 'latest', latestSelected: true, hasLatestChip: true, hasPopularChip: true, videosTabSelected: true },
+      bindYouTubeVideo: { videoVisible: true, url: 'https://www.youtube.com/@MrBeast/videos' },
+      youtube: { title: 'MrBeast - YouTube', url: 'https://www.youtube.com/@MrBeast/videos',
+        header: { name: 'MrBeast', subscribers: '531M subscribers' },
+        videos: latest.map((title, i) => ({ title, href: `https://www.youtube.com/watch?v=latest${i}` })) } },
+    { match: 'https://www.youtube.com/@MrBeast', page: { title: 'MrBeast - YouTube', url: 'https://www.youtube.com/@MrBeast', text: '' },
+      youtube: { title: 'MrBeast - YouTube', url: 'https://www.youtube.com/@MrBeast',
+        header: { name: 'MrBeast', subscribers: '531M subscribers' }, videos: [] } },
+  ]
+  const session = {
+    visited: [],
+    page: { evaluate: async (_fn, { kind }) => {
+      if (kind === 'bindYouTubeHeader') {
+        bindCalls += 1
+        // Header not yet bound on the first reads, bound after.
+        return bindCalls <= 2
+          ? { bound: false, headerVisible: false, subscribers: '', name: '' }
+          : { bound: true, headerVisible: true, subscribers: '531M subscribers', name: 'MrBeast' }
+      }
+      if (kind === 'page') return current.page
+      return current[kind] || {}
+    } },
+    navigate: async (url) => { session.visited.push(url); current = pages.find((p) => url.startsWith(p.match)); assert.ok(current, url) },
+    screenshot: async () => Buffer.from('x'),
+  }
+  const result = await runDeterministicStep({
+    step: { topic: 'youtube', goal: 'search for MrBeast, open the exact matching channel, and report subscriber count and the first five latest video titles from the channel Videos tab in Latest order, not Shorts' },
+    session,
+  })
+  assert.equal(result.verified, true, result.answer)
+  assert.ok(bindCalls > 2)
+  assert.doesNotMatch(result.answer, /Screenshot check|not verified|not shown/)
+  assert.match(result.answer, /Latest videos \(Videos tab, Latest order\):\n1\. Newest Alpha/)
+})
+
+test('Guardian edition header hydration: blank first reads do not force preference road', async () => {
+  const story = 'World summit leaders agree a new ceasefire monitoring plan today'
+  let page = 'home'
+  let homeReads = 0
+  const visited = []
+  const session = { page: { waitForTimeout: async () => {}, evaluate: async (_f, { kind, arg }) => {
+    if (kind === 'dismissBanner') return { clicked: false, bannerPresent: false, bannerPresentAfter: false }
+    if (kind === 'clickLink') {
+      if (arg.label === 'World') { page = 'world'; return { clicked: true, label: 'World', href: 'https://www.theguardian.com/world' } }
+      page = 'story'; return { clicked: true, label: arg.label, href: 'https://www.theguardian.com/world/2026/dec/18/world-summit' }
+    }
+    if (kind === 'bindScreenshot') return { headlineVisible: true, edition: 'international', editionVisible: true, bannerPresent: false }
+    if (kind === 'reportPage') {
+      if (page === 'story') return { title: `${story} | The Guardian`, url: 'https://www.theguardian.com/world/2026/dec/18/world-summit',
+        edition: 'international', bannerPresent: false, h1: story,
+        paragraphs: ['World summit leaders agreed a new ceasefire monitoring plan on Friday after two days of talks between the rival delegations.'],
+        text: 'story '.repeat(80), headings: [story], links: [] }
+      if (page === 'world') return { title: 'World | The Guardian', url: 'https://www.theguardian.com/world',
+        edition: 'international', bannerPresent: false, text: 'world '.repeat(80), headings: ['World', story],
+        headlineLinks: [{ text: story, href: 'https://www.theguardian.com/world/2026/dec/18/world-summit', inMain: true, top: 100, left: 0, fontSize: 32 }],
+        links: [{ text: story, href: 'https://www.theguardian.com/world/2026/dec/18/world-summit' }] }
+      homeReads += 1
+      return { title: 'The Guardian', url: 'https://www.theguardian.com/international',
+        edition: homeReads <= 2 ? '' : 'international',
+        bannerPresent: false, text: 'home '.repeat(80), headings: ['News'],
+        links: [{ text: 'World', href: 'https://www.theguardian.com/world' }] }
+    }
+    return {}
+  } }, navigate: async (url) => { visited.push(url) }, screenshot: async () => Buffer.from('x') }
+  const goal = 'Open Guardian international edition, dismiss banners, go World, open top story, headline summary URL edition usability'
+  const result = await runDeterministicStep({
+    step: { topic: 'guardian international', url: 'https://www.theguardian.com/international', goal }, session })
+  assert.equal(result.verified, true, result.answer)
+  assert.match(result.answer, /Edition shown: international/)
+  assert.ok(!visited.some((u) => u.includes('/preference/edition/')), visited.join(','))
+})
+
+test('subscriberEvidence: live MrBeast header shapes normalise compact', () => {
+  // Oracle probe 2026-12-20: visible "@MrBeast 531M 1K", aria
+  // "531 million subscribers, 1K videos" — neither contains the
+  // claimed "531M subscribers" string, so header binding failed.
+  assert.equal(subscriberEvidence('@MrBeast 531M 1K'), '531M subscribers')
+  assert.equal(subscriberEvidence('531 million subscribers, 1K videos'), '531M subscribers')
+  assert.equal(subscriberEvidence('MrBeast @MrBeast 531M 1K SUBSCRIBE FOR A COOKIE!'), '531M subscribers')
+  assert.equal(subscriberEvidence('@handle \u2022 531M subscribers \u2022 992 videos'), '531M subscribers')
+  assert.equal(subscriberEvidence('531M subscribers'), '531M subscribers')
+  assert.equal(subscriberEvidence('24.5 thousand subscribers'), '24.5K subscribers')
+  assert.equal(subscriberEvidence('no count here'), null)
+  const obs = normalizeYouTubeObservation({
+    header: { name: 'MrBeast', handle: '@MrBeast', subscribers: '@MrBeast 531M 1K' }, videos: [] })
+  assert.equal(obs.header.subscribers, '531M subscribers')
+})
+
+test('MrBeast first attempt: sibling-only search recovers exact channel, final frame is Videos tab title', async () => {
+  const latest = ['Newest Upload Alpha', 'Second Newest Bravo', 'Third Newest Charlie', 'Fourth Newest Delta', 'Fifth Newest Echo']
+  const session = fakeSession([
+    { match: 'https://www.youtube.com/results', page: { title: 'MrBeast - YouTube', url: 'https://www.youtube.com/results?search_query=MrBeast', text: '' },
+      youtube: { title: 'MrBeast - YouTube', url: 'https://www.youtube.com/results?search_query=MrBeast',
+        channels: [{ name: 'MrBeast Gaming', handle: '@MrBeastGaming', subscribers: '63.8M subscribers', href: 'https://www.youtube.com/@MrBeastGaming' }],
+        videos: [{ title: 'Gaming Video', href: 'https://www.youtube.com/watch?v=gaming' }] } },
+    { match: 'https://www.youtube.com/@MrBeast/videos', page: { title: 'MrBeast - YouTube', url: 'https://www.youtube.com/@MrBeast/videos', text: '' },
+      youtubeSort: { url: 'https://www.youtube.com/@MrBeast/videos', selectedSort: 'latest', latestSelected: true, hasLatestChip: true, hasPopularChip: true, videosTabSelected: true },
+      bindYouTubeVideo: { videoVisible: true, url: 'https://www.youtube.com/@MrBeast/videos' },
+      bindYouTubeHeader: { bound: true, headerVisible: true, subscribers: '531M subscribers', name: 'MrBeast' },
+      youtube: { title: 'MrBeast - YouTube', url: 'https://www.youtube.com/@MrBeast/videos',
+        header: { name: 'MrBeast', handle: '@MrBeast', subscribers: '531M subscribers' },
+        videos: latest.map((title, i) => ({ title, href: `https://www.youtube.com/watch?v=latest${i}` })) } },
+    { match: 'https://www.youtube.com/@MrBeast', page: { title: 'MrBeast - YouTube', url: 'https://www.youtube.com/@MrBeast', text: '' },
+      bindYouTubeHeader: { bound: true, headerVisible: true, subscribers: '531M subscribers', name: 'MrBeast' },
+      youtube: { title: 'MrBeast - YouTube', url: 'https://www.youtube.com/@MrBeast',
+        header: { name: 'MrBeast', handle: '@MrBeast', subscribers: '531M subscribers' },
+        videos: [{ title: 'Home Shelf Popular Video', href: 'https://www.youtube.com/watch?v=popular' }] } },
+  ])
+  const result = await runDeterministicStep({
+    step: { topic: 'youtube', goal: 'search for MrBeast, open the exact matching channel, and report subscriber count and the first five latest video titles from the channel Videos tab in Latest order' },
+    session,
+  })
+  assert.equal(result.verified, true, result.answer)
+  assert.match(result.answer, /Channel: MrBeast \(https:\/\/www\.youtube\.com\/@MrBeast\)/)
+  assert.match(result.answer, /531M subscribers/)
+  assert.doesNotMatch(result.answer, /MrBeast Gaming|63\.8M|Gaming Video|not verified/)
+  assert.equal(session.visited[session.visited.length - 1], 'https://www.youtube.com/@MrBeast/videos')
+  assert.equal(result.observation.screenshotBinding.matchedTitle, 'Newest Upload Alpha')
+  assert.equal(result.observation.screenshotBinding.videoVisible, true)
+})
+
+test('exact URL steps navigate the supplied address literally and read that page', async () => {
+  const { parseNaturalBrowserRequest } = await import('../intelligence/browser-intent.js')
+  const cases = [
+    {
+      message: 'open https://en.wikipedia.org/wiki/Quantum_computing and quote the first sentence of the article',
+      pages: [{ match: 'https://en.wikipedia.org/wiki/Quantum_computing',
+        page: { title: 'Quantum computing - Wikipedia', url: 'https://en.wikipedia.org/wiki/Quantum_computing', text: '' },
+        wikiLead: { title: 'Quantum computing - Wikipedia', url: 'https://en.wikipedia.org/wiki/Quantum_computing',
+          lead: 'Quantum computing is a type of computation whose operations can harness quantum mechanics. More follows.',
+          sentence: 'Quantum computing is a type of computation whose operations can harness quantum mechanics.' } }],
+      visited: ['https://en.wikipedia.org/wiki/Quantum_computing'],
+      answer: /Quantum computing is a type of computation/,
+    },
+    {
+      message: 'open https://www.youtube.com/results?search_query=mr+beast and tell me the channel and video titles you can see',
+      pages: [{ match: 'https://www.youtube.com/results?search_query=mr+beast',
+        page: { title: 'mr beast - YouTube', url: 'https://www.youtube.com/results?search_query=mr+beast', text: '' },
+        youtube: { title: 'mr beast - YouTube', url: 'https://www.youtube.com/results?search_query=mr+beast',
+          channels: [{ name: 'MrBeast', handle: '@MrBeast', subscribers: '300M subscribers', href: 'https://www.youtube.com/@MrBeast' }],
+          videos: [
+            { title: 'I Built a House', href: 'https://www.youtube.com/watch?v=1', channel: 'MrBeast' },
+            { title: 'Last To Leave Circle', href: 'https://www.youtube.com/watch?v=2', channel: 'MrBeast' },
+          ] } }],
+      visited: ['https://www.youtube.com/results?search_query=mr+beast'],
+      answer: /Channel: MrBeast[\s\S]*1\. I Built a House/,
+    },
+    {
+      message: 'open https://github.com/facebook/react and report the star count and last commit',
+      pages: [{ match: 'https://github.com/facebook/react',
+        page: { title: 'facebook/react', url: 'https://github.com/facebook/react', text: '' },
+        githubRepo: { title: 'facebook/react', url: 'https://github.com/facebook/react', fullName: 'facebook/react',
+          stars: '230k', language: 'JavaScript', description: 'React library',
+          lastCommit: { message: 'Fix bug', date: '2026-12-01T00:00:00Z', href: 'https://github.com/facebook/react/commit/abc' },
+          text: '' } }],
+      visited: ['https://github.com/facebook/react'],
+      answer: /Star count: 230k[\s\S]*Last commit: Fix bug/,
+    },
+    {
+      message: 'open https://example.com/pricing?plan=pro and tell me the price',
+      pages: [{ match: 'https://example.com/pricing?plan=pro',
+        page: { title: 'Pricing', url: 'https://example.com/pricing?plan=pro', text: '' },
+        reportPage: { title: 'Pricing', url: 'https://example.com/pricing?plan=pro', h1: 'Pro plan',
+          summary: 'Pro costs $20 monthly.', text: 'Pro plan costs $20 per month with all features included for teams.',
+          headings: ['Pro plan'], links: [], headlineLinks: [] } }],
+      visited: ['https://example.com/pricing?plan=pro'],
+      answer: /Pro costs \$20/,
+    },
+  ]
+  for (const { message, pages, visited, answer } of cases) {
+    const intent = parseNaturalBrowserRequest(message)
+    const session = fakeSession(pages)
+    const result = await runDeterministicStep({ step: intent.steps[0], session })
+    assert.deepEqual(session.visited, visited, message)
+    assert.equal(result.verified, true, result.answer)
+    assert.match(result.answer, answer)
+  }
+})
+
+test('exact URL redirect to homepage is partial, terms never claimed', async () => {
+  const session = fakeSession([
+    { match: 'https://en.wikipedia.org/wiki/Quantum_computing',
+      page: { title: 'Wikipedia', url: 'https://en.wikipedia.org/', text: 'Search Wikipedia' },
+      wikiLead: { title: 'Wikipedia', url: 'https://en.wikipedia.org/', lead: '', sentence: '' } },
+  ])
+  const result = await runDeterministicStep({
+    step: {
+      topic: 'wikipedia', url: 'https://en.wikipedia.org/wiki/Quantum_computing', exactUrl: true,
+      query: 'Quantum computing',
+      goal: 'open the exact URL https://en.wikipedia.org/wiki/Quantum_computing and stay on that page; quote the first sentence',
+    },
+    session,
+  })
+  assert.equal(result.verified, false)
+  assert.match(result.answer, /redirected to the en\.wikipedia\.org homepage/)
+  assert.doesNotMatch(result.answer, /Quantum computing is/)
+})
+
+test('exact URL interaction goal falls to agent loop, never a fresh site search', () => {
+  const plan = parseDeterministicStep({
+    topic: 'youtube', url: 'https://www.youtube.com/results?search_query=mr+beast', exactUrl: true,
+    query: 'mr beast',
+    goal: 'open the exact URL https://www.youtube.com/results?search_query=mr+beast and stay on that page; type hello into the search box and submit',
+  })
+  assert.equal(plan, null)
+})
+
+test('exact YouTube wall uses public results fallback, labelled partial', async () => {
+  const url = 'https://www.youtube.com/results?search_query=mr+beast'
+  const session = fakeSession([
+    { match: url, page: { title: 'Before you continue', url, text: 'consent' },
+      youtube: { title: 'Before you continue', url, channels: [], videos: [] } },
+  ])
+  const html = '{"videoRenderer":{"videoId":"abc123XYZ09","title":{"runs":[{"text":"I Built a House"}]},"ownerText":{"runs":[{"text":"MrBeast"}]}}}'
+  const result = await runDeterministicStep({
+    step: {
+      topic: 'youtube', url, exactUrl: true, query: 'mr beast',
+      goal: `open the exact URL ${url} and stay on that page; tell me the channel and video titles`,
+    },
+    session,
+    allowExactFallback: true,
+    resolveHost: async () => [{ address: '93.184.216.34', family: 4 }],
+    fetchImpl: async () => ({
+      ok: true, status: 200, headers: new Headers(), text: async () => html,
+    }),
+  })
+  assert.deepEqual(session.visited, [url])
+  assert.equal(result.verified, false)
+  assert.equal(result.fallbackRoad, 'youtube-results-fetch')
+  assert.match(result.answer, /consent\/bot wall/)
+  assert.match(result.answer, /Channel: MrBeast/)
+  assert.match(result.answer, /1\. I Built a House/)
 })

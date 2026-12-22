@@ -155,3 +155,24 @@ test('background truth: expired approval blocks stale waiting job, pending 0 exp
   assert.equal(tick.actions.filter((a) => a.type === 'blocked_expired_approval').length, 7)
   assert.ok(!tick.actions.some((a) => a.type === 'wait_approval' || a.type === 'resume_background'))
 })
+
+test('count consistency: stale pending is not needs-approval, summary never below queue', () => {
+  const portfolio = buildPortfolio({
+    now,
+    approvals: [
+      { id: 'live', description: 'Send', status: 'pending', created_at: now,
+        expires_at: '2026-12-19T08:00:00Z', execution_status: 'pending_approval', agent_status: 'waiting_approval' },
+      { id: 'stale', description: 'Old send', status: 'pending', created_at: now,
+        expires_at: '2026-12-19T08:00:00Z', execution_status: 'pending_approval', agent_status: 'completed' },
+      { id: 'gone', description: 'Post', status: 'expired', created_at: now,
+        expires_at: '2026-12-16T08:00:00Z', execution_status: 'pending_approval', agent_status: 'blocked' },
+    ],
+    // A racing/under-counted totals read must not contradict the queues.
+    approvalCounts: { pending: 0, expired: 0 },
+  })
+  assert.deepEqual(portfolio.approvalsQueue.map((a) => a.id), ['live'])
+  assert.equal(portfolio.summary.pendingApprovals, 1)
+  assert.equal(portfolio.summary.expiredApprovals, 1)
+  // Blocked jobs and expired approvals stay separate counts.
+  assert.equal(portfolio.summary.blockedBackgroundJobs, 0)
+})
