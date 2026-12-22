@@ -2613,7 +2613,7 @@ app.get('/api/agents', requireUser, async (req, res, next) => {
       listAgents({ userId: req.user.id }),
       listAssignments({ userId: req.user.id, status: 'waiting_approval' }),
     ])
-    res.json({ items: agents, pending_approvals: pendingApprovals })
+    res.json({ items: agents, pending_approvals: pendingApprovals.filter((item) => item.status === 'waiting_approval' && item.approval_status === 'pending') })
   } catch (error) { next(error) }
 })
 

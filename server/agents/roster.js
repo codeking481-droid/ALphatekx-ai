@@ -234,10 +234,20 @@ export function buildDispatchPlan({ agents = [], items = [] } = {}) {
 export function effectiveAgentStatus(agent, now = new Date()) {
   if (agent.status !== 'active') return agent.status
   const running = Number(agent.running_count) || 0
-  if (!running) return 'idle'
-  const heartbeat = agent.heartbeat_at ? new Date(agent.heartbeat_at).getTime() : NaN
-  if (!Number.isFinite(heartbeat) || now.getTime() - heartbeat > HEARTBEAT_STALE_MS) return 'stale'
-  return 'working'
+  if (running) {
+    const heartbeat = agent.heartbeat_at ? new Date(agent.heartbeat_at).getTime() : NaN
+    if (!Number.isFinite(heartbeat) || now.getTime() - heartbeat > HEARTBEAT_STALE_MS) return 'stale'
+    return 'working'
+  }
+  // One canonical priority everywhere: live approval waits and real
+  // blockers outrank ready/idle, so an agent never reads Ready while
+  // its own assignment is blocked or expired.
+  if ((Number(agent.waiting_approval_count) || 0) > 0) return 'waiting_approval'
+  if ((Number(agent.blocked_count) || 0) > 0 ||
+      (Number(agent.expired_approval_count) || 0) > 0 ||
+      (Number(agent.failed_count) || 0) > 0) return 'blocked'
+  if ((Number(agent.ready_count) || 0) > 0) return 'ready'
+  return 'idle'
 }
 
 export function validateProof(proof) {
@@ -269,14 +279,54 @@ const AGENT_SELECT = `
   SELECT r.*,
     count(a.id) FILTER (WHERE a.status = 'running')::int AS running_count,
     count(a.id) FILTER (WHERE a.status IN ('ready', 'running'))::int AS current_load,
-    count(a.id) FILTER (WHERE a.status = 'waiting_approval')::int AS waiting_approval_count,
+    count(a.id) FILTER (WHERE a.status = 'ready')::int AS ready_count,
+    count(a.id) FILTER (WHERE a.status = 'waiting_approval'
+      AND a.approval_status = 'pending'
+      AND (a.approval_expires_at IS NULL OR a.approval_expires_at > now()))::int AS waiting_approval_count,
+    count(a.id) FILTER (WHERE a.status = 'waiting_approval'
+      AND (a.approval_status = 'expired'
+        OR (a.approval_status = 'pending' AND a.approval_expires_at <= now())))::int AS expired_approval_count,
     count(a.id) FILTER (WHERE a.status = 'blocked')::int AS blocked_count,
-    count(a.id) FILTER (WHERE a.status = 'completed')::int AS completed_count
+    count(a.id) FILTER (WHERE a.status = 'failed')::int AS failed_count,
+    count(a.id) FILTER (WHERE a.status = 'completed')::int AS completed_count,
+    (array_agg(a.blocked_reason ORDER BY a.updated_at DESC)
+      FILTER (WHERE a.status = 'blocked' AND a.blocked_reason IS NOT NULL))[1] AS latest_blocked_reason,
+    (array_agg(a.error ORDER BY a.updated_at DESC)
+      FILTER (WHERE a.status = 'failed' AND a.error IS NOT NULL))[1] AS latest_error,
+    max(a.completed_at) FILTER (WHERE a.status IN ('completed', 'failed')) AS last_run_at,
+    (array_agg(a.status ORDER BY COALESCE(a.completed_at, a.updated_at) DESC)
+      FILTER (WHERE a.status IN ('completed', 'failed')))[1] AS last_run_status
   FROM agent_roster r
   LEFT JOIN agent_assignments a ON a.agent_id = r.id AND a.user_id = r.user_id`
 
 function presentAgent(row, projectAssignments = []) {
-  return { ...row, effective_status: effectiveAgentStatus(row), project_assignments: projectAssignments }
+  const effectiveStatus = effectiveAgentStatus(row)
+  const expired = Number(row.expired_approval_count) || 0
+  const blocker = effectiveStatus === 'waiting_approval'
+    ? { kind: 'approval', message: 'An assignment is waiting for your exact approval.', next: 'Approve or decline it; nothing runs until you decide.' }
+    : effectiveStatus === 'blocked'
+      ? {
+          kind: expired ? 'approval_expired' : 'blocked',
+          message: expired
+            ? 'Blocked — approval expired. Nothing ran.'
+            : row.latest_blocked_reason || row.latest_error || 'An assignment is blocked.',
+          next: expired
+            ? 'Reissue the exact action or dismiss it; expired approvals never count as pending.'
+            : 'Resolve the blocker or dispatch a new assignment.',
+        }
+      : effectiveStatus === 'stale'
+        ? { kind: 'stale', message: 'A running assignment has no fresh heartbeat.', next: 'Biz will recover it without claiming completion.' }
+        : null
+  return {
+    ...row,
+    effective_status: effectiveStatus,
+    pending_approvals: Number(row.waiting_approval_count) || 0,
+    expired_approvals: expired,
+    last_run_at: row.last_run_at || row.last_proof_at || null,
+    last_run_status: row.last_run_status || (row.last_proof ? 'completed' : null),
+    blocker,
+    project_assignments: projectAssignments,
+  }
 }
 
 export async function listAgents({ userId, database = pool, ensureDefaults = true }) {
@@ -505,9 +555,17 @@ export async function listAssignments({ userId, status = null, agentId = null, p
 }
 
 function presentAssignment(row) {
-  const approvalExpired = row.approval_status === 'pending' && row.approval_expires_at &&
-    new Date(row.approval_expires_at).getTime() <= Date.now()
-  return { ...row, approval_status: approvalExpired ? 'expired' : row.approval_status }
+  const approvalExpired = (row.approval_status === 'pending' && row.approval_expires_at &&
+    new Date(row.approval_expires_at).getTime() <= Date.now()) || row.approval_status === 'expired'
+  if (!approvalExpired) return row
+  return {
+    ...row,
+    approval_status: 'expired',
+    status: row.status === 'waiting_approval' ? 'blocked' : row.status,
+    blocked_reason: row.status === 'waiting_approval'
+      ? 'Blocked — approval expired. Nothing ran.'
+      : row.blocked_reason,
+  }
 }
 
 async function recordEvent(database, { userId, assignmentId, agentId = null, event, details = {} }) {

@@ -85,6 +85,11 @@ test('effective status is honest: idle without work, stale without heartbeat, wo
   assert.equal(effectiveAgentStatus({ status: 'active', running_count: 1, heartbeat_at: null }, now), 'stale')
   assert.equal(effectiveAgentStatus({ status: 'active', running_count: 1, heartbeat_at: '2026-12-22T11:59:00Z' }, now), 'working')
   assert.equal(effectiveAgentStatus({ status: 'paused', running_count: 1, heartbeat_at: '2026-12-22T11:59:00Z' }, now), 'paused')
+  // Blocked/expired/waiting outrank ready: never Ready beside a blocker.
+  assert.equal(effectiveAgentStatus({ status: 'active', ready_count: 2, blocked_count: 1 }, now), 'blocked')
+  assert.equal(effectiveAgentStatus({ status: 'active', ready_count: 2, expired_approval_count: 1 }, now), 'blocked')
+  assert.equal(effectiveAgentStatus({ status: 'active', ready_count: 2, waiting_approval_count: 1, blocked_count: 1 }, now), 'waiting_approval')
+  assert.equal(effectiveAgentStatus({ status: 'active', ready_count: 1 }, now), 'ready')
 })
 
 test('completion proof is mandatory and references are required for urls/artifacts', () => {

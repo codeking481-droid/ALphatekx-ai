@@ -89,7 +89,47 @@ function proofFromLedger(ledger) {
 }
 
 function verdictLabel(verdict) {
-  return { done: "Done · proven", partial: "In progress", blocked: "Blocked" }[verdict] || null;
+  // A recurring series can have a done last run while the series is
+  // still in progress; label the series, not the last run, here.
+  return { done: "Done · proven", partial: "Series in progress", blocked: "Blocked" }[verdict] || null;
+}
+
+export function lastRunLabel(status) {
+  return {
+    done: "Done", completed: "Done", success: "Done",
+    running: "In progress", queued: "Queued",
+    waiting_approval: "Waiting for approval", blocked: "Blocked",
+    failed: "Failed", skipped: "Skipped", cancelled: "Cancelled",
+  }[String(status || "").toLowerCase()] || null;
+}
+
+function proofParts(proof) {
+  if (!proof) return {};
+  if (typeof proof === "string") return { summary: proof };
+  if (typeof proof !== "object") return {};
+  const reference = typeof proof.reference === "string" ? proof.reference : "";
+  return {
+    summary: proof.summary || proof.description || null,
+    kind: proof.kind || null,
+    at: proof.completed_at || proof.completedAt || proof.recorded_at || proof.recordedAt || null,
+    referenceLabel: /^https?:\/\//i.test(reference)
+      ? "Source link on record"
+      : reference.startsWith("conversation:")
+        ? "Conversation proof on record"
+        : reference ? "Reference on record" : null,
+  };
+}
+
+function liveApprovalCount(rows, now = new Date()) {
+  return (Array.isArray(rows) ? rows : []).filter((item) => {
+    const status = item.effective_status || item.effectiveStatus || item.status;
+    if (status !== "pending") return false;
+    const expires = item.expires_at || item.expiresAt;
+    if (expires && new Date(expires).getTime() <= now.getTime()) return false;
+    if (item.execution_status && item.execution_status !== "pending_approval") return false;
+    if (item.agent_status && !["running", "waiting_approval", "blocked"].includes(item.agent_status)) return false;
+    return true;
+  }).length;
 }
 
 function baseAgent(fields) {
@@ -103,6 +143,9 @@ function baseAgent(fields) {
     now: cleanText(fields.now, 220) || null,
     next: cleanText(fields.next, 220) || null,
     proof: cleanText(fields.proof, 260) || null,
+    proofKind: cleanText(fields.proofKind, 60) || null,
+    proofAt: isoOrNull(fields.proofAt),
+    proofReferenceLabel: cleanText(fields.proofReferenceLabel, 80) || null,
     verdict: fields.verdict || null,
     progressPercent: Number.isFinite(fields.progressPercent)
       ? Math.max(0, Math.min(100, Math.round(fields.progressPercent))) : null,
@@ -111,8 +154,10 @@ function baseAgent(fields) {
     scheduleLabel: cleanText(fields.scheduleLabel, 90) || null,
     nextRunAt: isoOrNull(fields.nextRunAt),
     lastRunAt: isoOrNull(fields.lastRunAt),
+    lastRunStatus: fields.lastRunStatus ? lastRunLabel(fields.lastRunStatus) : null,
     updatedAt: isoOrNull(fields.updatedAt),
     approvals: Number(fields.approvals) || 0,
+    approvalsKnown: fields.approvalsKnown === true,
     blocker: fields.blocker
       ? { message: cleanText(fields.blocker.message, 220), next: cleanText(fields.blocker.next, 220) || null }
       : null,
@@ -139,26 +184,68 @@ export function normaliseBackendRoster(payload) {
     .filter((row) => row && typeof row === "object")
     .map((row, index) => {
       const kind = row.kind === "manager" ? "lead" : row.kind === "project" ? "project" : ["lead", "specialist", "standing"].includes(row.kind) ? row.kind : "specialist";
-      const status = normaliseStatus(row.effective_status || row.effectiveStatus || row.status || row.state);
+      const counts = {
+        running: Number(row.running_count) || 0,
+        ready: Number(row.ready_count) || 0,
+        waiting: Number(row.waiting_approval_count ?? row.pending_approvals ?? row.pendingApprovals) || 0,
+        expired: Number(row.expired_approval_count ?? row.expired_approvals ?? row.expiredApprovals) || 0,
+        blocked: Number(row.blocked_count) || 0,
+        failed: Number(row.failed_count) || 0,
+      };
+      let status = normaliseStatus(row.effective_status || row.effectiveStatus || row.status || row.state);
+      // Counts are canonical when present: blocked/expired/waiting can
+      // never be flattened to Ready by a stale stored status.
+      if (status !== "paused" && status !== "working") {
+        if (counts.waiting > 0) status = "waiting_approval";
+        else if (counts.blocked > 0 || counts.expired > 0 || counts.failed > 0) status = "blocked";
+        else if (counts.ready > 0 && status === "idle") status = "scheduled";
+      }
+      const proof = proofParts(row.proof || row.last_proof || row.lastProof ||
+        row.last_result || row.lastResult || row.evidence);
+      const explicitApprovals = row.pending_approvals ?? row.pendingApprovals ??
+        row.waiting_approval_count ?? row.approvals?.length;
       return baseAgent({
         key: `backend:${row.id || row.agent_id || row.slug || index}`,
         kind,
         name: displayName(row.name || row.title, kind === "project" ? "Project agent" : "Biz agent"),
         role: row.role || row.description || row.purpose || "Works for you in the background",
         status,
-        now: row.now || row.current_task || row.currentTask || row.activity || row.progress?.message,
-        next: row.next || row.next_action || row.nextAction,
-        proof: row.proof || row.last_proof?.summary || row.lastProof?.summary || row.last_result || row.lastResult?.summary || row.evidence?.summary,
+        now: row.now || row.current_task || row.currentTask || row.activity || row.progress?.message ||
+          (status === "waiting_approval" ? "Paused at an approval checkpoint — nothing runs until you decide"
+            : status === "blocked" ? (counts.expired ? "Blocked — approval expired. Nothing ran." : "Blocked — see the blocker below")
+            : status === "scheduled" && counts.ready ? "Ready assignment queued for the runner"
+            : status === "idle" ? "Ready when you are" : null),
+        next: row.next || row.next_action || row.nextAction ||
+          (status === "waiting_approval" ? "Approve or decline the exact assignment"
+            : status === "blocked" && counts.expired ? "Reissue the exact action or dismiss it"
+            : null),
+        proof: proof.summary,
+        proofKind: proof.kind,
+        proofAt: proof.at || row.last_proof_at || row.lastProofAt,
+        proofReferenceLabel: proof.referenceLabel,
         verdict: verdictLabel(row.verdict || row.ledger?.verdict),
         progressPercent: row.progress?.percent ?? row.progress_percent,
         progressLabel: row.progress?.label,
         projectName: row.project_name || row.projectName || row.project?.name,
         scheduleLabel: row.schedule_label || row.scheduleLabel,
         nextRunAt: row.next_run_at || row.nextRunAt,
-        lastRunAt: row.last_run_at || row.lastRunAt || row.last_proof?.completed_at || row.lastProof?.completedAt || row.last_result?.completedAt,
+        lastRunAt: row.last_run_at || row.lastRunAt || row.last_proof_at || row.lastProofAt || proof.at || row.last_result?.completedAt,
+        lastRunStatus: row.last_run_status || row.lastRunStatus || (proof.summary ? "completed" : null),
         updatedAt: row.heartbeat_at || row.heartbeatAt || row.updated_at || row.updatedAt,
-        approvals: row.pending_approvals ?? row.pendingApprovals ?? row.approvals?.length ?? (Array.isArray(payload?.pending_approvals) ? payload.pending_approvals.filter((a) => a.agent_id === row.id).length : undefined),
-        blocker: row.blocker,
+        approvals: explicitApprovals ?? (Array.isArray(payload?.pending_approvals)
+          ? payload.pending_approvals.filter((a) => a.agent_id === row.id &&
+              a.status === "waiting_approval" && a.approval_status === "pending").length
+          : undefined),
+        approvalsKnown: explicitApprovals !== undefined || Array.isArray(payload?.pending_approvals),
+        blocker: row.blocker || (status === "blocked"
+          ? {
+              message: counts.expired ? "Blocked — approval expired. Nothing ran."
+                : row.latest_blocked_reason || row.latest_error || "An assignment is blocked.",
+              next: counts.expired ? "Reissue the exact action or dismiss it." : "Resolve the blocker or dispatch a new assignment.",
+            }
+          : status === "waiting_approval"
+            ? { message: "An assignment is waiting for your exact approval.", next: "Approve or decline it; nothing runs until you decide." }
+            : null),
         automationId: row.automation_id || row.automationId || null,
         conversationId: row.conversation_id || row.conversationId || null,
         href: typeof row.href === "string" && row.href.startsWith("/") ? row.href : null,
@@ -178,6 +265,7 @@ export function buildAgentRoster({
   portfolio = null,
   activeJobs = [],
   approvals = [],
+  approvalsCounts = null,
   projects = [],
   backendRoster = null,
 } = {}) {
@@ -203,10 +291,13 @@ export function buildAgentRoster({
   const backgroundWorking = background.filter((job) => ["running", "queued"].includes(job.status));
   const backgroundWaiting = background.filter((job) => job.status === "waiting_approval");
   const backgroundBlocked = background.filter((job) => job.status === "blocked");
+  // APPROVE is live/decidable only. Expired stored-pending rows never
+  // inflate it; every source below uses that same definition.
   const pendingApprovals = Math.max(
     Number(summary.pendingApprovals) || 0,
-    approvalsQueue.length,
-    approvalRows.filter((item) => item.status === "pending").length,
+    Number(approvalsCounts?.pending) || 0,
+    approvalsQueue.filter((item) => liveApprovalCount([item]) === 1).length,
+    liveApprovalCount(approvalRows),
   );
 
   const liveJob = runningJobs[0] || queuedJobs[0] || null;
@@ -351,16 +442,20 @@ export function buildAgentRoster({
         (item.status === "active" ? "Next run on schedule" : "Resume it to continue on schedule"),
       proof: last?.summary
         ? cleanText(last.summary, 240)
+        : last?.status === "done" ? "Last run completed; run record on file"
         : proofFromLedger(item.ledger),
+      proofAt: last?.status === "done" ? last.completedAt : null,
       verdict: verdictLabel(item.ledger?.verdict),
       progressPercent: item.progress?.percent,
-      progressLabel: item.progress?.label,
+      progressLabel: last && item.progress?.label?.startsWith("Last run")
+        ? `Last run: ${lastRunLabel(last.status) || last.status}`
+        : item.progress?.label,
       projectName: item.projectName,
       scheduleLabel: item.scheduleLabel,
       nextRunAt: item.status === "active" ? item.nextRunAt : null,
       lastRunAt: last?.completedAt || last?.startedAt,
-      approvals: Array.isArray(item.approvals)
-        ? item.approvals.filter((approval) => approval.status === "pending").length : 0,
+      lastRunStatus: last?.status,
+      approvals: Array.isArray(item.approvals) ? liveApprovalCount(item.approvals) : 0,
       blocker: item.blocker && item.blocker.kind !== "paused" ? item.blocker : null,
       automationId: isAutomation ? item.id : null,
       href: "/automations",
@@ -376,17 +471,26 @@ export function buildAgentRoster({
       agent.name.toLowerCase() === backendAgent.name.toLowerCase() ||
       (backendAgent.automationId && agent.automationId === backendAgent.automationId));
     if (match) {
+      const severity = { working: 0, waiting_approval: 1, blocked: 2, scheduled: 3, paused: 4, idle: 5, done: 6 };
+      const status = severity[backendAgent.status] <= severity[match.status]
+        ? backendAgent.status : match.status;
       Object.assign(match, {
-        status: backendAgent.status,
-        statusText: backendAgent.statusText,
+        status,
+        statusText: statusLabel(status),
         now: backendAgent.now || match.now,
         next: backendAgent.next || match.next,
         proof: backendAgent.proof || match.proof,
+        proofKind: backendAgent.proofKind || match.proofKind,
+        proofAt: backendAgent.proofAt || match.proofAt,
+        proofReferenceLabel: backendAgent.proofReferenceLabel || match.proofReferenceLabel,
         verdict: backendAgent.verdict || match.verdict,
         progressPercent: backendAgent.progressPercent ?? match.progressPercent,
         progressLabel: backendAgent.progressLabel || match.progressLabel,
-        approvals: Math.max(match.approvals, backendAgent.approvals),
-        blocker: backendAgent.blocker || match.blocker,
+        approvals: backendAgent.approvalsKnown ? backendAgent.approvals : match.approvals,
+        lastRunAt: backendAgent.lastRunAt || match.lastRunAt,
+        lastRunStatus: backendAgent.lastRunStatus || match.lastRunStatus,
+        blocker: status === "blocked" || status === "waiting_approval"
+          ? backendAgent.blocker || match.blocker : null,
         conversationId: backendAgent.conversationId || match.conversationId,
         takeoverHref: backendAgent.takeoverHref || match.takeoverHref,
         updatedAt: backendAgent.updatedAt || match.updatedAt,

@@ -142,3 +142,40 @@ test("roster filters and cleanText", () => {
     ["LinkedIn daily", "LinkedIn growth agent"]);
   assert.equal(cleanText(`job ${UUID} done`), "job done");
 });
+
+test("roster: expired approvals never inflate APPROVE; blocked backend never reads Ready", () => {
+  const past = new Date(Date.now() - 60_000).toISOString();
+  const { agents, summary } = buildAgentRoster({
+    portfolio: { summary: { pendingApprovals: 0 }, approvalsQueue: [], automations: [], workflows: [], background: [], projects: [] },
+    approvals: [
+      { id: "old", status: "pending", expires_at: past, execution_status: "pending_approval", agent_status: "waiting_approval" },
+      { id: "stale", status: "pending", expires_at: new Date(Date.now() + 60_000).toISOString(), execution_status: "completed", agent_status: "completed" },
+    ],
+    approvalsCounts: { pending: 0, expired: 8 },
+    backendRoster: { agents: [{
+      id: "a-blocked", name: "Operator", kind: "specialist", status: "active",
+      effective_status: "idle", ready_count: 1, blocked_count: 1,
+      expired_approval_count: 1, pending_approvals: 0,
+      last_proof: { kind: "record", summary: "Squares verified", reference: "conversation:secret-id" },
+      last_proof_at: "2026-12-22T15:00:00.000Z", last_run_status: "completed",
+    }] },
+  });
+  assert.equal(summary.pendingApprovals, 0);
+  const operator = agents.find((agent) => agent.name === "Operator");
+  assert.equal(operator.status, "blocked");
+  assert.equal(operator.statusText, "Blocked");
+  assert.match(operator.blocker.message, /approval expired/);
+  assert.equal(operator.approvals, 0);
+  assert.equal(operator.proof, "Squares verified");
+  assert.equal(operator.proofReferenceLabel, "Conversation proof on record");
+  assert.doesNotMatch(JSON.stringify(operator), /secret-id/);
+  assert.equal(operator.lastRunStatus, "Done");
+});
+
+test("roster: last run done is distinct from series in progress", () => {
+  const { agents } = buildAgentRoster(fixture());
+  const standing = agents.find((agent) => agent.name === "LinkedIn daily");
+  assert.equal(standing.lastRunStatus, "Done");
+  assert.equal(standing.verdict, "Series in progress");
+  assert.equal(standing.proofAt, "2026-12-22T08:00:00.000Z");
+});

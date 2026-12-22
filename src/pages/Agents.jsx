@@ -295,7 +295,11 @@ function AgentDetail({ agent, busy, onAutomationAction, onClose = null }) {
               <BadgeCheck className="mt-0.5 h-4 w-4 shrink-0 text-[#1E7A4F] dark:text-[#7BD8A8]" aria-hidden="true" />
               <span>
                 {agent.proof}
-                {agent.verdict && <span className="text-muted-foreground"> · {agent.verdict}</span>}
+                {agent.proofReferenceLabel && <span className="text-muted-foreground"> · {agent.proofReferenceLabel}</span>}
+                {agent.proofAt && <span className="text-muted-foreground"> · {fmtTime(agent.proofAt)}</span>}
+                {agent.verdict && agent.verdict !== "Series in progress" && (
+                  <span className="text-muted-foreground"> · {agent.verdict}</span>
+                )}
               </span>
             </p>
           ) : (
@@ -322,7 +326,7 @@ function AgentDetail({ agent, busy, onAutomationAction, onClose = null }) {
             <li className="flex gap-2"><Hand className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" /> You can take over, redirect or pause this agent at any time.</li>
           </ul>
         </DetailSection>
-        {(agent.scheduleLabel || agent.nextRunAt || agent.lastRunAt) && (
+        {(agent.scheduleLabel || agent.nextRunAt || agent.lastRunAt || agent.lastRunStatus) && (
           <DetailSection title="Schedule">
             <dl className="grid grid-cols-2 gap-3 text-[13px]">
               {agent.scheduleLabel && (
@@ -337,10 +341,13 @@ function AgentDetail({ agent, busy, onAutomationAction, onClose = null }) {
                   <dd className="mt-0.5 font-medium">{fmtTime(agent.nextRunAt)}</dd>
                 </div>
               )}
-              {agent.lastRunAt && (
+              {(agent.lastRunAt || agent.lastRunStatus) && (
                 <div>
                   <dt className="text-muted-foreground">Last run</dt>
-                  <dd className="mt-0.5 font-medium">{fmtTime(agent.lastRunAt)}</dd>
+                  <dd className="mt-0.5 font-medium">
+                    {agent.lastRunStatus || "Recorded"}
+                    {agent.lastRunAt ? ` · ${fmtTime(agent.lastRunAt)}` : ""}
+                  </dd>
                 </div>
               )}
             </dl>
@@ -386,6 +393,7 @@ export default function Agents() {
       portfolio: portfolio.value,
       activeJobs: jobs.value?.items || [],
       approvals: approvals.value?.items || [],
+      approvalsCounts: approvals.value?.counts || null,
       projects: projects.value?.items || [],
       backendRoster: backend.ok ? backend.value : null,
     }));
