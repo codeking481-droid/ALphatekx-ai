@@ -175,7 +175,7 @@ import { getPortfolio } from '../portfolio/manager.js'
 import {
   assignAgentToProjectGoal, cancelAssignment, claimAssignment, completeAssignment,
   createAgent, createDispatch, decideAssignmentApproval, failAssignment, getDispatch,
-  heartbeatAgent, heartbeatAssignment, listAgents, listAssignments, listDispatches,
+  heartbeatAgent, heartbeatAssignment, listAgents, listAssignments, listDispatches, reissueAssignmentApproval,
   updateAgent, updateProjectAssignment,
 } from '../agents/roster.js'
 import {
@@ -2609,11 +2609,19 @@ app.get('/api/automations/control-room', requireUser, async (req, res, next) => 
 // the exact assignment, and completion requires recorded proof.
 app.get('/api/agents', requireUser, async (req, res, next) => {
   try {
-    const [agents, pendingApprovals] = await Promise.all([
+    const [agents, waiting, blocked] = await Promise.all([
       listAgents({ userId: req.user.id }),
       listAssignments({ userId: req.user.id, status: 'waiting_approval' }),
+      listAssignments({ userId: req.user.id, status: 'blocked' }),
     ])
-    res.json({ items: agents, pending_approvals: pendingApprovals.filter((item) => item.status === 'waiting_approval' && item.approval_status === 'pending') })
+    const assignments = [...waiting, ...blocked]
+    res.json({
+      items: agents,
+      pending_approvals: assignments.filter((item) => item.status === 'waiting_approval' && item.approval_status === 'pending'),
+      // Expired assignments are clearable attention items (reissue or
+      // dismiss), never pending and never a reason the agent is Blocked.
+      expired_assignments: assignments.filter((item) => item.can_reissue),
+    })
   } catch (error) { next(error) }
 })
 
@@ -2718,6 +2726,7 @@ app.post('/api/agent-assignments/:assignmentId/approval', requireUser, requireOb
 })
 
 for (const [action, handler] of [
+  ['reissue', ({ userId, assignmentId }) => reissueAssignmentApproval({ userId, assignmentId })],
   ['claim', ({ userId, assignmentId }) => claimAssignment({ userId, assignmentId })],
   ['heartbeat', ({ userId, assignmentId }) => heartbeatAssignment({ userId, assignmentId })],
   ['cancel', ({ userId, assignmentId }) => cancelAssignment({ userId, assignmentId })],
@@ -3184,8 +3193,10 @@ app.get('/api/approvals', requireUser, async (req, res, next) => {
              AND (a.expires_at IS NULL OR a.expires_at > now())
              AND e.status = 'pending_approval'
              AND r.status IN ('running','waiting_approval','blocked'))::integer AS pending,
-           count(*) FILTER (WHERE a.status='expired'
-             OR (a.status='pending' AND a.expires_at <= now()))::integer AS expired
+           count(*) FILTER (WHERE (a.status='expired'
+               OR (a.status='pending' AND a.expires_at <= now()))
+             AND e.status = 'pending_approval'
+             AND r.status IN ('running','waiting_approval','blocked'))::integer AS expired
          FROM approval_requests a
          JOIN tool_executions e ON e.id = a.tool_execution_id
          JOIN agent_runs r ON r.id = e.agent_run_id AND r.user_id = a.user_id

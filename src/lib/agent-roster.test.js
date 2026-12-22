@@ -143,7 +143,7 @@ test("roster filters and cleanText", () => {
   assert.equal(cleanText(`job ${UUID} done`), "job done");
 });
 
-test("roster: expired approvals never inflate APPROVE; blocked backend never reads Ready", () => {
+test("roster: expired approvals never inflate APPROVE and never pin the agent Blocked", () => {
   const past = new Date(Date.now() - 60_000).toISOString();
   const { agents, summary } = buildAgentRoster({
     portfolio: { summary: { pendingApprovals: 0 }, approvalsQueue: [], automations: [], workflows: [], background: [], projects: [] },
@@ -162,9 +162,14 @@ test("roster: expired approvals never inflate APPROVE; blocked backend never rea
   });
   assert.equal(summary.pendingApprovals, 0);
   const operator = agents.find((agent) => agent.name === "Operator");
-  assert.equal(operator.status, "blocked");
-  assert.equal(operator.statusText, "Blocked");
-  assert.match(operator.blocker.message, /approval expired/);
+  // Ready assignment queued: agent is available; expired work is an
+  // attention blocker with a clear path, not the agent's status.
+  assert.equal(operator.status, "scheduled");
+  assert.notEqual(operator.statusText, "Blocked");
+  assert.match(operator.blocker.message, /expired approval/);
+  assert.match(operator.blocker.next, /Reissue/);
+  assert.equal(operator.expiredApprovals, 1);
+  assert.ok(filterAgents(agents, "needs-you").some((agent) => agent.name === "Operator"));
   assert.equal(operator.approvals, 0);
   assert.equal(operator.proof, "Squares verified");
   assert.equal(operator.proofReferenceLabel, "Conversation proof on record");
@@ -181,7 +186,7 @@ test("roster: last run done is distinct from series in progress", () => {
   assert.equal(standing.proofAt, "2026-12-22T08:00:00.000Z");
 });
 
-test("roster copy: blocked NOW is never Ready; FOR YOU expired differs from APPROVE pending", () => {
+test("roster copy: lead stays Ready with expired attention; FOR YOU differs from APPROVE", () => {
   const { agents, summary } = buildAgentRoster({
     portfolio: {
       summary: { pendingApprovals: 0, expiredApprovals: 1 },
@@ -197,12 +202,43 @@ test("roster copy: blocked NOW is never Ready; FOR YOU expired differs from APPR
     }] },
   });
   const biz = agents.find((agent) => agent.name === "Biz");
-  assert.equal(biz.status, "blocked");
-  assert.equal(biz.now, "Blocked — approval expired. Nothing ran.");
-  assert.doesNotMatch(biz.now, /Ready when you are/);
+  assert.equal(biz.status, "idle");
+  assert.equal(biz.now, "Ready when you are");
   assert.match(biz.next, /expired is not pending/);
+  assert.match(biz.blocker.message, /expired approval/);
   assert.match(biz.blocker.next, /never count under Approve/);
+  assert.equal(biz.expiredApprovals, 1);
   assert.equal(summary.needsYou, 1);
+  assert.equal(summary.blockedAgents, 0);
   assert.equal(summary.pendingApprovals, 0);
   assert.equal(summary.expiredApprovals, 1);
+});
+
+test("roster: 8 expired approvals — actionable need you, ended history does not pin Biz", () => {
+  const past = new Date(Date.now() - 60_000).toISOString();
+  const history = Array.from({ length: 8 }, (_, i) => ({
+    id: `old-${i}`, status: "expired", expires_at: past,
+    execution_status: "cancelled", agent_status: "completed",
+  }));
+  const clear = buildAgentRoster({ approvals: history });
+  assert.equal(clear.summary.expiredApprovals, 0);
+  assert.equal(clear.agents.find((a) => a.name === "Biz").status, "idle");
+  assert.equal(clear.agents.find((a) => a.name === "Biz").blocker, null);
+
+  const actionable = buildAgentRoster({
+    approvalsCounts: { pending: 0, expired: 8 },
+    backendRoster: {
+      agents: [{ id: "researcher-1", name: "Research Specialist", kind: "specialist",
+        status: "active", effective_status: "blocked", ready_count: 1,
+        expired_approval_count: 1, pending_approvals: 0 }],
+      expired_assignments: [{ id: "assignment-9", agent_id: "researcher-1", title: "Search suppliers" }],
+    },
+  });
+  const biz = actionable.agents.find((a) => a.name === "Biz");
+  assert.equal(biz.status, "idle");
+  assert.equal(biz.expiredApprovals, 8);
+  assert.match(biz.blocker.message, /8 expired approvals/);
+  const researcher = actionable.agents.find((a) => a.name === "Research Specialist");
+  assert.equal(researcher.status, "scheduled", "fresh search assignment is not blocked by expired sibling");
+  assert.deepEqual(researcher.expiredAssignments.map((a) => a.title), ["Search suppliers"]);
 });

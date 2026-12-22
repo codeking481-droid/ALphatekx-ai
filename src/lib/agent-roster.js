@@ -177,9 +177,13 @@ function baseAgent(fields) {
     updatedAt: isoOrNull(fields.updatedAt),
     approvals: Number(fields.approvals) || 0,
     approvalsKnown: fields.approvalsKnown === true,
+    expiredApprovals: Number(fields.expiredApprovals) || 0,
     blocker: fields.blocker
-      ? { message: cleanText(fields.blocker.message, 220), next: cleanText(fields.blocker.next, 220) || null }
+      ? { kind: fields.blocker.kind || null, message: cleanText(fields.blocker.message, 220), next: cleanText(fields.blocker.next, 220) || null }
       : null,
+    // Internal routing only — ids are never rendered as text.
+    backendId: fields.backendId || null,
+    expiredAssignments: Array.isArray(fields.expiredAssignments) ? fields.expiredAssignments : [],
     // Internal routing only — never rendered as text.
     automationId: fields.automationId || null,
     conversationId: fields.conversationId || null,
@@ -212,11 +216,14 @@ export function normaliseBackendRoster(payload) {
         failed: Number(row.failed_count) || 0,
       };
       let status = normaliseStatus(row.effective_status || row.effectiveStatus || row.status || row.state);
-      // Counts are canonical when present: blocked/expired/waiting can
-      // never be flattened to Ready by a stale stored status.
+      // Agent status = availability for new work. Expired/blocked/
+      // failed assignments block only that paused work (kept below as
+      // an attention blocker with a reissue/dismiss path); they must
+      // never pin the reusable agent Blocked forever. A stale backend
+      // "blocked" derived only from such counts is downgraded too.
       if (status !== "paused" && status !== "working") {
         if (counts.waiting > 0) status = "waiting_approval";
-        else if (counts.blocked > 0 || counts.expired > 0 || counts.failed > 0) status = "blocked";
+        else if (status === "blocked") status = counts.ready > 0 ? "scheduled" : "idle";
         else if (counts.ready > 0 && status === "idle") status = "scheduled";
       }
       const proof = proofParts(row.proof || row.last_proof || row.lastProof ||
@@ -230,17 +237,20 @@ export function normaliseBackendRoster(payload) {
         role: row.role || row.description || row.purpose || "Works for you in the background",
         status,
         now: canonicalNow(status,
-          row.now || row.current_task || row.currentTask || row.activity || row.progress?.message ||
+          // A stale backend "Blocked — approval expired" now-line must
+          // not survive the availability downgrade above.
+          (status !== "blocked" && /blocked — approval expired/i.test(String(row.now || ""))
+            ? null : row.now) ||
+          row.current_task || row.currentTask || row.activity || row.progress?.message ||
           (status === "waiting_approval" ? "Paused at an approval checkpoint — nothing runs until you decide"
-            : status === "blocked" ? (counts.expired ? "Blocked — approval expired. Nothing ran." : "Blocked — see the blocker below")
             : status === "scheduled" && counts.ready ? "Ready assignment queued for the runner"
             : status === "idle" ? "Ready when you are" : null),
           row.blocker || (counts.expired
-            ? { message: "Blocked — approval expired. Nothing ran." }
-            : { message: row.latest_blocked_reason || row.latest_error || "Blocked — see the blocker below" })),
+            ? { kind: "approval_expired", message: `${counts.expired} expired approval${counts.expired === 1 ? "" : "s"} — that paused work did not run.` }
+            : { message: row.latest_blocked_reason || row.latest_error || "An assignment needs you." })),
         next: row.next || row.next_action || row.nextAction ||
           (status === "waiting_approval" ? "Approve or decline the exact assignment"
-            : status === "blocked" && counts.expired ? "Reissue the exact action or dismiss it — expired is not pending"
+            : counts.expired ? "Reissue the exact assignment or dismiss it — expired is not pending"
             : null),
         proof: proof.summary,
         proofKind: proof.kind,
@@ -260,14 +270,18 @@ export function normaliseBackendRoster(payload) {
               a.status === "waiting_approval" && a.approval_status === "pending").length
           : undefined),
         approvalsKnown: explicitApprovals !== undefined || Array.isArray(payload?.pending_approvals),
-        blocker: row.blocker || (status === "blocked"
+        expiredApprovals: counts.expired,
+        backendId: row.id || row.agent_id || null,
+        blocker: row.blocker || (counts.expired || counts.blocked
           ? {
-              message: counts.expired ? "Blocked — approval expired. Nothing ran."
+              kind: counts.expired ? "approval_expired" : "blocked",
+              message: counts.expired
+                ? `${counts.expired} expired approval${counts.expired === 1 ? "" : "s"} — that paused work did not run. This agent is still available for new work.`
                 : row.latest_blocked_reason || row.latest_error || "An assignment is blocked.",
-              next: counts.expired ? "Reissue the exact action or dismiss it in Approvals. Expired approvals are not pending and never count under Approve." : "Resolve the blocker or dispatch a new assignment.",
+              next: counts.expired ? "Reissue the exact assignment or dismiss it. Expired approvals are not pending and never count under Approve." : "Resolve that assignment or dismiss it; this agent can still take new work.",
             }
           : status === "waiting_approval"
-            ? { message: "An assignment is waiting for your exact approval.", next: "Approve or decline it; nothing runs until you decide." }
+            ? { kind: "approval", message: "An assignment is waiting for your exact approval.", next: "Approve or decline it; nothing runs until you decide." }
             : null),
         automationId: row.automation_id || row.automationId || null,
         conversationId: row.conversation_id || row.conversationId || null,
@@ -330,15 +344,21 @@ export function buildAgentRoster({
     approvalRows.filter((item) => {
       const status = item.effective_status || item.effectiveStatus || item.status;
       const expires = item.expires_at || item.expiresAt;
-      return status === "expired" ||
+      const expired = status === "expired" ||
         (status === "pending" && expires && new Date(expires).getTime() <= Date.now());
+      // Only expired approvals that can still be reissued/dismissed
+      // count; ended-task history must not pin the lead agent.
+      const actionable = (!item.execution_status || item.execution_status === "pending_approval") &&
+        (!item.agent_status || ["running", "waiting_approval", "blocked"].includes(item.agent_status));
+      return expired && actionable;
     }).length,
   );
 
   const liveJob = runningJobs[0] || queuedJobs[0] || null;
+  // Expired/blocked background work needs the owner (blocker below)
+  // but does not make the lead agent unavailable for new work.
   const leadStatus = runningJobs.length || backgroundWorking.length ? "working"
     : pendingApprovals > 0 || waitingJobs.length || backgroundWaiting.length ? "waiting_approval"
-    : backgroundBlocked.length || expiredApprovals > 0 ? "blocked"
     : automations.some((item) => item.status === "active") ? "scheduled"
     : "idle";
   const leadNow = liveJob
@@ -356,15 +376,9 @@ export function buildAgentRoster({
       status: leadStatus,
       now: canonicalNow(leadStatus, leadNow || (leadStatus === "waiting_approval"
         ? "Paused at an approval checkpoint — nothing runs until you decide"
-        : leadStatus === "blocked"
-          ? expiredApprovals > 0
-            ? "Blocked — approval expired. Nothing ran."
-            : backgroundBlocked[0]?.blocker?.message || "Blocked — see the blocker below"
-          : leadStatus === "scheduled"
-            ? "Standing work is on schedule"
-            : "Ready when you are"),
-        backgroundBlocked[0]?.blocker || (expiredApprovals > 0
-          ? { message: "Blocked — approval expired. Nothing ran." } : null)),
+        : leadStatus === "scheduled"
+          ? "Standing work is on schedule"
+          : "Ready when you are")),
       next: pendingApprovals > 0
         ? `Review ${pendingApprovals} live approval${pendingApprovals === 1 ? "" : "s"} to unblock paused work`
         : expiredApprovals > 0
@@ -373,10 +387,12 @@ export function buildAgentRoster({
             ? `Next standing run: ${cleanText(summary.nextRunName, 90)}`
             : "Give Biz a task in chat, or set standing work in Automations",
       approvals: pendingApprovals,
-      blocker: backgroundBlocked[0]?.blocker || (expiredApprovals > 0 ? {
-        message: "Blocked — approval expired. Nothing ran.",
+      expiredApprovals,
+      blocker: expiredApprovals > 0 ? {
+        kind: "approval_expired",
+        message: `${expiredApprovals} expired approval${expiredApprovals === 1 ? "" : "s"} — that paused work did not run. Biz is still available for new work.`,
         next: "Reissue the exact action or dismiss it in Approvals. Expired approvals are not pending and never count under Approve.",
-      } : null),
+      } : backgroundBlocked[0]?.blocker || null,
       conversationId: liveJob?.conversation_id || null,
       href: "/",
       takeoverHref: liveJob?.conversation_id ? `/c/${liveJob.conversation_id}` : "/",
@@ -422,10 +438,7 @@ export function buildAgentRoster({
     const completedCount = Number(project.completed_task_count);
     const status = ownBackground.some((job) => ["running", "queued"].includes(job.status)) ? "working"
       : ownBackground.some((job) => job.status === "waiting_approval") ? "waiting_approval"
-      : ownBackground.some((job) => job.status === "blocked") ||
-          [...ownAutomations, ...ownWorkflows].some((item) => item.blocker && item.status === "active")
-        ? "blocked"
-        : [...ownAutomations, ...ownWorkflows].some((item) => item.status === "active") ? "scheduled"
+      : [...ownAutomations, ...ownWorkflows].some((item) => item.status === "active") ? "scheduled"
         : [...ownAutomations, ...ownWorkflows].length &&
             [...ownAutomations, ...ownWorkflows].every((item) => item.status === "paused") ? "paused"
         : "idle";
@@ -437,8 +450,9 @@ export function buildAgentRoster({
       role: cleanText(project.description, 160) ||
         `Keeps ${name} moving — its tasks, standing work and proof in one place`,
       status,
-      now: ownBackground[0]
-        ? cleanText(ownBackground[0].progressMessage || ownBackground[0].message, 220)
+      now: ownBackground.find((job) => ["running", "queued", "waiting_approval"].includes(job.status))
+        ? cleanText(ownBackground.find((job) => ["running", "queued", "waiting_approval"].includes(job.status)).progressMessage ||
+            ownBackground.find((job) => ["running", "queued", "waiting_approval"].includes(job.status)).message, 220)
         : standing
           ? `${standing} standing job${standing === 1 ? "" : "s"} attached to this project`
           : Number.isFinite(taskCount) && taskCount > 0
@@ -468,7 +482,8 @@ export function buildAgentRoster({
     const last = item.lastResult || null;
     const status = item.progress?.running ? "working"
       : item.blocker?.kind === "approval" ? "waiting_approval"
-      : item.blocker && item.status === "active" && item.blocker.kind !== "overdue" ? "blocked"
+      : item.blocker && item.status === "active" &&
+          !["overdue", "approval_expired"].includes(item.blocker.kind) ? "blocked"
       : item.status === "active" ? "scheduled"
       : item.status === "completed" ? "done"
       : "paused";
@@ -514,6 +529,17 @@ export function buildAgentRoster({
   // Merge a future backend roster over the derived one: same-name
   // agents take the backend's live fields; new backend agents join.
   const backendAgents = normaliseBackendRoster(backendRoster);
+  const expiredAssignmentRows = Array.isArray(backendRoster?.expired_assignments)
+    ? backendRoster.expired_assignments : [];
+  for (const backendAgent of backendAgents) {
+    backendAgent.expiredAssignments = expiredAssignmentRows
+      .filter((item) => item.agent_id && item.agent_id === backendAgent.backendId)
+      .map((item) => ({ id: item.id, title: cleanText(item.title, 120) || "Expired assignment" }));
+    if (backendAgent.expiredAssignments.length) {
+      backendAgent.expiredApprovals = Math.max(
+        backendAgent.expiredApprovals || 0, backendAgent.expiredAssignments.length);
+    }
+  }
   for (const backendAgent of backendAgents) {
     const match = agents.find((agent) =>
       agent.name.toLowerCase() === backendAgent.name.toLowerCase() ||
@@ -537,10 +563,13 @@ export function buildAgentRoster({
         progressPercent: backendAgent.progressPercent ?? match.progressPercent,
         progressLabel: backendAgent.progressLabel || match.progressLabel,
         approvals: backendAgent.approvalsKnown ? backendAgent.approvals : match.approvals,
+        expiredApprovals: Math.max(match.expiredApprovals || 0, backendAgent.expiredApprovals || 0),
+        backendId: backendAgent.backendId || match.backendId,
+        expiredAssignments: backendAgent.expiredAssignments?.length
+          ? backendAgent.expiredAssignments : match.expiredAssignments,
         lastRunAt: backendAgent.lastRunAt || match.lastRunAt,
         lastRunStatus: backendAgent.lastRunStatus || match.lastRunStatus,
-        blocker: status === "blocked" || status === "waiting_approval"
-          ? backendAgent.blocker || match.blocker : null,
+        blocker: backendAgent.blocker || match.blocker,
         conversationId: backendAgent.conversationId || match.conversationId,
         takeoverHref: backendAgent.takeoverHref || match.takeoverHref,
         updatedAt: backendAgent.updatedAt || match.updatedAt,
@@ -562,7 +591,8 @@ export function buildAgentRoster({
       total: agents.length,
       working: agents.filter((agent) => agent.status === "working").length,
       needsYou: agents.filter((agent) =>
-        ["waiting_approval", "blocked"].includes(agent.status)).length,
+        ["waiting_approval", "blocked"].includes(agent.status) ||
+        (agent.blocker && !["paused", "overdue"].includes(agent.blocker.kind))).length,
       pendingApprovals,
       expiredApprovals,
       blockedAgents: agents.filter((agent) => agent.status === "blocked").length,
@@ -591,7 +621,8 @@ export function filterAgents(agents, filter = "all", query = "") {
   return (agents || []).filter((agent) => {
     const matchesFilter = filter === "all" ? true
       : filter === "working" ? agent.status === "working"
-      : filter === "needs-you" ? ["waiting_approval", "blocked"].includes(agent.status)
+      : filter === "needs-you" ? ["waiting_approval", "blocked"].includes(agent.status) ||
+          Boolean(agent.blocker && !["paused", "overdue"].includes(agent.blocker.kind))
       : filter === "projects" ? agent.kind === "project"
       : filter === "standing" ? agent.kind === "standing"
       : filter === "ready" ? ["idle", "scheduled"].includes(agent.status)

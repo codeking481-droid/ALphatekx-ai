@@ -176,3 +176,22 @@ test('count consistency: stale pending is not needs-approval, summary never belo
   // Blocked jobs and expired approvals stay separate counts.
   assert.equal(portfolio.summary.blockedBackgroundJobs, 0)
 })
+
+test('expired history from ended tasks is not counted; non-expired blocked job is not mislabelled', () => {
+  const portfolio = buildPortfolio({
+    now,
+    approvals: [
+      { id: 'history', description: 'Old', status: 'expired', created_at: now,
+        expires_at: '2026-12-16T08:00:00Z', execution_status: 'cancelled', agent_status: 'completed' },
+      { id: 'actionable', description: 'Post', status: 'expired', created_at: now,
+        expires_at: '2026-12-16T08:00:00Z', execution_status: 'pending_approval', agent_status: 'blocked' },
+    ],
+    jobs: [{ id: 'job-x', status: 'blocked', updated_at: now,
+      input: { message: 'Waiting on a dependency' },
+      progress: { stage: 'dependency', message: 'Waiting on a dependency to finish.' } }],
+  })
+  assert.deepEqual(portfolio.expiredApprovalsQueue.map((a) => a.id), ['actionable'])
+  assert.equal(portfolio.summary.expiredApprovals, 1)
+  assert.equal(portfolio.background[0].blocker.kind, 'blocked')
+  assert.doesNotMatch(portfolio.background[0].progressMessage, /approval expired/i)
+})

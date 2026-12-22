@@ -239,13 +239,12 @@ export function effectiveAgentStatus(agent, now = new Date()) {
     if (!Number.isFinite(heartbeat) || now.getTime() - heartbeat > HEARTBEAT_STALE_MS) return 'stale'
     return 'working'
   }
-  // One canonical priority everywhere: live approval waits and real
-  // blockers outrank ready/idle, so an agent never reads Ready while
-  // its own assignment is blocked or expired.
+  // Agent status is availability for NEW work, not the state of old
+  // paused work. An expired/blocked/failed assignment blocks only
+  // that exact assignment (surfaced as an attention blocker with a
+  // reissue/dismiss path); it must never pin the reusable agent as
+  // Blocked forever or stop a fresh research/search assignment.
   if ((Number(agent.waiting_approval_count) || 0) > 0) return 'waiting_approval'
-  if ((Number(agent.blocked_count) || 0) > 0 ||
-      (Number(agent.expired_approval_count) || 0) > 0 ||
-      (Number(agent.failed_count) || 0) > 0) return 'blocked'
   if ((Number(agent.ready_count) || 0) > 0) return 'ready'
   return 'idle'
 }
@@ -302,21 +301,27 @@ const AGENT_SELECT = `
 function presentAgent(row, projectAssignments = []) {
   const effectiveStatus = effectiveAgentStatus(row)
   const expired = Number(row.expired_approval_count) || 0
+  const blocked = Number(row.blocked_count) || 0
+  // Attention blocker, independent of availability above: expired or
+  // blocked assignments still need the owner, but the agent itself
+  // stays ready/idle for other work until they are cleared.
   const blocker = effectiveStatus === 'waiting_approval'
     ? { kind: 'approval', message: 'An assignment is waiting for your exact approval.', next: 'Approve or decline it; nothing runs until you decide.' }
-    : effectiveStatus === 'blocked'
+    : expired
       ? {
-          kind: expired ? 'approval_expired' : 'blocked',
-          message: expired
-            ? 'Blocked — approval expired. Nothing ran.'
-            : row.latest_blocked_reason || row.latest_error || 'An assignment is blocked.',
-          next: expired
-            ? 'Reissue the exact action or dismiss it; expired approvals never count as pending.'
-            : 'Resolve the blocker or dispatch a new assignment.',
+          kind: 'approval_expired',
+          message: `${expired} expired approval${expired === 1 ? '' : 's'} — that paused work did not run. This agent is still available for new work.`,
+          next: 'Reissue the exact assignment for a fresh decision, or dismiss it. Expired approvals never count as pending.',
         }
-      : effectiveStatus === 'stale'
-        ? { kind: 'stale', message: 'A running assignment has no fresh heartbeat.', next: 'Biz will recover it without claiming completion.' }
-        : null
+      : blocked
+        ? {
+            kind: 'blocked',
+            message: row.latest_blocked_reason || 'An assignment is blocked.',
+            next: 'Resolve that assignment or dismiss it; this agent can still take new work.',
+          }
+        : effectiveStatus === 'stale'
+          ? { kind: 'stale', message: 'A running assignment has no fresh heartbeat.', next: 'Biz will recover it without claiming completion.' }
+          : null
   return {
     ...row,
     effective_status: effectiveStatus,
@@ -554,17 +559,26 @@ export async function listAssignments({ userId, status = null, agentId = null, p
   return rows.map(presentAssignment)
 }
 
+export function isAssignmentApprovalExpired(row, now = Date.now()) {
+  return row.approval_status === 'expired' ||
+    (row.approval_status === 'pending' && row.approval_expires_at &&
+      new Date(row.approval_expires_at).getTime() <= now)
+}
+
 function presentAssignment(row) {
-  const approvalExpired = (row.approval_status === 'pending' && row.approval_expires_at &&
-    new Date(row.approval_expires_at).getTime() <= Date.now()) || row.approval_status === 'expired'
-  if (!approvalExpired) return row
+  if (!isAssignmentApprovalExpired(row)) {
+    return { ...row, can_reissue: false, can_dismiss: ['ready', 'waiting_approval', 'blocked'].includes(row.status) }
+  }
+  const clearable = ['waiting_approval', 'blocked'].includes(row.status)
   return {
     ...row,
     approval_status: 'expired',
     status: row.status === 'waiting_approval' ? 'blocked' : row.status,
-    blocked_reason: row.status === 'waiting_approval'
-      ? 'Blocked — approval expired. Nothing ran.'
+    blocked_reason: clearable
+      ? 'Blocked — approval expired. Nothing ran. Reissue for a fresh decision or dismiss this assignment.'
       : row.blocked_reason,
+    can_reissue: clearable,
+    can_dismiss: clearable,
   }
 }
 
@@ -614,8 +628,12 @@ export async function decideAssignmentApproval({ userId, assignmentId, decision,
   if (!['approved', 'denied'].includes(decision)) throw fail('Decision must be approved or denied.')
   return withTransaction(database, async (client) => {
     const assignment = await lockAssignment(client, { userId, assignmentId })
-    const expired = assignment.approval_status === 'pending' && assignment.approval_expires_at &&
-      new Date(assignment.approval_expires_at).getTime() <= Date.now()
+    const expired = isAssignmentApprovalExpired(assignment)
+    if (expired && decision === 'approved') {
+      throw Object.assign(new Error(
+        'This assignment approval expired before a decision, so nothing ran. Reissue it for a fresh decision window, or dismiss it.'),
+        { status: 410, code: 'approval_expired', canReissue: true })
+    }
     if (!['pending', 'expired'].includes(assignment.approval_status) && !expired) {
       throw fail(`Assignment approval is already ${assignment.approval_status}.`, 409)
     }
@@ -649,6 +667,39 @@ export async function decideAssignmentApproval({ userId, assignmentId, decision,
     })
     await refreshDispatchStatus(client, assignment)
     return presentAssignment(rows[0])
+  })
+}
+
+/**
+ * Clear path for an expired assignment approval: reissue the exact
+ * same assignment for a fresh decision window. Nothing executes on
+ * reissue; the owner must still approve. Dismissal is cancelAssignment.
+ */
+export async function reissueAssignmentApproval({ userId, assignmentId, database = pool }) {
+  return withTransaction(database, async (client) => {
+    const assignment = await lockAssignment(client, { userId, assignmentId })
+    if (assignment.approval_status === 'pending' && !isAssignmentApprovalExpired(assignment) &&
+        assignment.status === 'waiting_approval') {
+      return { ...presentAssignment(assignment), reissued: false, alreadyPending: true }
+    }
+    if (!isAssignmentApprovalExpired(assignment) ||
+        !['waiting_approval', 'blocked'].includes(assignment.status)) {
+      throw fail(
+        'This assignment approval cannot be reissued — it was already decided or the assignment ended. Dispatch it again if you still want it.', 409)
+    }
+    const { rows } = await client.query(
+      `UPDATE agent_assignments
+       SET approval_status = 'pending', approval_decided_at = NULL,
+           approval_expires_at = now() + ($3 * interval '1 millisecond'),
+           status = 'waiting_approval', blocked_reason = NULL, updated_at = now()
+       WHERE id = $1 AND user_id = $2 RETURNING *`,
+      [assignmentId, userId, APPROVAL_WINDOW_MS])
+    await recordEvent(client, {
+      userId, assignmentId, agentId: assignment.agent_id,
+      event: 'approval_reissued', details: { status: 'waiting_approval' },
+    })
+    await refreshDispatchStatus(client, assignment)
+    return { ...presentAssignment(rows[0]), reissued: true }
   })
 }
 
@@ -743,10 +794,19 @@ export async function completeAssignment({ userId, assignmentId, proof, database
     await client.query(
       `UPDATE agent_assignments dependent
        SET status = CASE
+             WHEN dependent.approval_status = 'expired'
+               OR (dependent.approval_status = 'pending'
+                 AND dependent.approval_expires_at IS NOT NULL
+                 AND dependent.approval_expires_at <= now()) THEN 'blocked'
              WHEN dependent.approval_status = 'pending' THEN 'waiting_approval'
              WHEN dependent.agent_id IS NULL THEN 'blocked'
              ELSE 'ready' END,
            blocked_reason = CASE
+             WHEN dependent.approval_status = 'expired'
+               OR (dependent.approval_status = 'pending'
+                 AND dependent.approval_expires_at IS NOT NULL
+                 AND dependent.approval_expires_at <= now())
+               THEN 'Blocked — approval expired. Nothing ran. Reissue for a fresh decision or dismiss this assignment.'
              WHEN dependent.agent_id IS NULL THEN dependent.blocked_reason
              ELSE NULL END,
            updated_at = now()
@@ -789,6 +849,7 @@ async function transitionAssignment({ userId, assignmentId, database, from, stat
     const { rows } = await client.query(
       `UPDATE agent_assignments
        SET status = $3, error = COALESCE($4, error),
+           blocked_reason = CASE WHEN $3 = 'cancelled' THEN NULL ELSE blocked_reason END,
            completed_at = CASE WHEN $3 IN ('failed', 'cancelled') THEN now() ELSE completed_at END,
            updated_at = now()
        WHERE id = $1 AND user_id = $2 RETURNING *`,

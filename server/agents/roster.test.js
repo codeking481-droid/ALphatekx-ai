@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import {
   buildDispatchPlan, claimAssignment, completeAssignment, createDispatch,
-  decideAssignmentApproval, effectiveAgentStatus, isConsequential,
+  decideAssignmentApproval, effectiveAgentStatus, isConsequential, reissueAssignmentApproval,
   normalizeAgentInput, normalizeDispatchInput, validateProof, DEFAULT_AGENTS,
 } from './roster.js'
 
@@ -85,9 +85,11 @@ test('effective status is honest: idle without work, stale without heartbeat, wo
   assert.equal(effectiveAgentStatus({ status: 'active', running_count: 1, heartbeat_at: null }, now), 'stale')
   assert.equal(effectiveAgentStatus({ status: 'active', running_count: 1, heartbeat_at: '2026-12-22T11:59:00Z' }, now), 'working')
   assert.equal(effectiveAgentStatus({ status: 'paused', running_count: 1, heartbeat_at: '2026-12-22T11:59:00Z' }, now), 'paused')
-  // Blocked/expired/waiting outrank ready: never Ready beside a blocker.
-  assert.equal(effectiveAgentStatus({ status: 'active', ready_count: 2, blocked_count: 1 }, now), 'blocked')
-  assert.equal(effectiveAgentStatus({ status: 'active', ready_count: 2, expired_approval_count: 1 }, now), 'blocked')
+  // Expired/blocked/failed assignments block only that paused work;
+  // the reusable agent stays available for new assignments.
+  assert.equal(effectiveAgentStatus({ status: 'active', ready_count: 2, blocked_count: 1 }, now), 'ready')
+  assert.equal(effectiveAgentStatus({ status: 'active', ready_count: 2, expired_approval_count: 8 }, now), 'ready')
+  assert.equal(effectiveAgentStatus({ status: 'active', expired_approval_count: 8, failed_count: 3 }, now), 'idle')
   assert.equal(effectiveAgentStatus({ status: 'active', ready_count: 2, waiting_approval_count: 1, blocked_count: 1 }, now), 'waiting_approval')
   assert.equal(effectiveAgentStatus({ status: 'active', ready_count: 1 }, now), 'ready')
 })
@@ -248,6 +250,58 @@ test('roster APIs are signed-in only and guest routes are untouched', async () =
     "app.get('/api/agent-assignments', requireUser",
     "app.post('/api/agent-assignments/:assignmentId/approval', requireUser",
     "app.post('/api/agent-assignments/:assignmentId/complete', requireUser",
+    "'reissue', ({ userId, assignmentId }) => reissueAssignmentApproval",
   ]) assert.ok(app.includes(route), route)
   assert.ok(!app.includes('/api/guest/agents'))
+})
+
+test('expired sibling approvals do not block a fresh research/search assignment', () => {
+  const { items } = normalizeDispatchInput({
+    goal_title: 'Search',
+    items: [{ key: 'search', title: 'Search the web', capability: 'research' }],
+  })
+  const plan = buildDispatchPlan({
+    agents: [{ id: 'researcher', name: 'Research Specialist', status: 'active',
+      capabilities: ['research'], max_concurrency: 2, current_load: 0,
+      expired_approval_count: 8, blocked_count: 2, failed_count: 1 }],
+    items,
+  })
+  assert.equal(plan.items[0].agentId, 'researcher')
+  assert.equal(plan.items[0].status, 'ready')
+  assert.equal(plan.items[0].blockedReason, null)
+})
+
+test('expired assignment: approve requires reissue; reissue and dismiss clear it', async () => {
+  const expiredRow = {
+    id: 'assignment-1', user_id: 'user-1', agent_id: 'operator', status: 'waiting_approval',
+    approval_status: 'pending', approval_expires_at: new Date(Date.now() - 60_000),
+    depends_on: [], blocked_reason: null, dispatch_id: null,
+  }
+  const makeDb = (updates) => fakeDatabase(async (sql, values = []) => {
+    if (sql.includes('FOR UPDATE OF a')) return { rows: [{ ...expiredRow }] }
+    if (sql.includes('UPDATE agent_assignments')) {
+      updates.push({ sql, values })
+      return { rows: [{ ...expiredRow, status: values[3] || 'waiting_approval',
+        approval_status: sql.includes("approval_status = 'pending'") ? 'pending' : values[2],
+        approval_expires_at: new Date(Date.now() + 60_000) }] }
+    }
+    return { rowCount: 1, rows: [] }
+  })
+  await assert.rejects(
+    decideAssignmentApproval({ userId: 'user-1', assignmentId: 'assignment-1', decision: 'approved', database: makeDb([]) }),
+    (error) => error.status === 410 && error.code === 'approval_expired' && error.canReissue === true,
+  )
+  const reissueUpdates = []
+  const reissued = await reissueAssignmentApproval({
+    userId: 'user-1', assignmentId: 'assignment-1', database: makeDb(reissueUpdates),
+  })
+  assert.equal(reissued.reissued, true)
+  assert.equal(reissued.approval_status, 'pending')
+  assert.equal(reissued.status, 'waiting_approval')
+  assert.ok(reissueUpdates.some(({ sql }) => sql.includes("approval_status = 'pending'")))
+  // Deny on an expired assignment is the dismiss/clear path.
+  const denied = await decideAssignmentApproval({
+    userId: 'user-1', assignmentId: 'assignment-1', decision: 'denied', database: makeDb([]),
+  })
+  assert.equal(denied.approval_status, 'denied')
 })

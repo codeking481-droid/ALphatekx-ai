@@ -78,7 +78,9 @@ export function automationCard(automation, runs = [], { projectName = null, now 
   const overdue = automation.status === 'active' && automation.next_run_at &&
     new Date(automation.next_run_at) <= now
   const lastApproval = last?.approvalId ? approvalsById.get(last.approvalId) : null
-  const lastApprovalExpired = lastApproval?.effectiveStatus === 'expired'
+  const lastApprovalExpired = lastApproval?.effectiveStatus === 'expired' &&
+    (!lastApproval.execution_status || lastApproval.execution_status === 'pending_approval') &&
+    (!lastApproval.agent_status || ['running', 'waiting_approval', 'blocked'].includes(lastApproval.agent_status))
   const blocker = overdue
     ? { kind: 'overdue', message: 'Due now — worker will run it or skip a stale slot and recompute the next run.', next: 'No action needed; refresh in a minute.' }
     : lastApprovalExpired
@@ -281,7 +283,9 @@ export function buildPortfolio({
       const expiredApproval = directApproval?.effectiveStatus === 'expired' ? directApproval
         : runApprovals.find((item) => effectiveApprovalStatus(item) === 'expired')
       const hasLiveApproval = runApprovals.some((item) => effectiveApprovalStatus(item) === 'pending')
-      const blockedExpired = job.status === 'blocked' ||
+      const expiredMarker = job.progress?.blocked_reason === 'approval_expired' ||
+        job.progress?.stage === 'approval_expired'
+      const blockedExpired = (job.status === 'blocked' && (expiredApproval || expiredMarker)) ||
         (job.status === 'waiting_approval' && expiredApproval &&
           (directApproval || !hasLiveApproval))
       const status = blockedExpired ? 'blocked' : job.status
@@ -290,6 +294,11 @@ export function buildPortfolio({
         message: 'Blocked — approval expired. Nothing ran.',
         next: 'Reissue the exact action or dismiss it in Approvals.',
         approvalId: expiredApproval?.id || job.approval_id || job.progress?.approval_id || null,
+      } : status === 'blocked' ? {
+        kind: 'blocked',
+        message: text(job.progress?.message || 'This background task is blocked.', 300),
+        next: 'Open the task to resolve or dismiss it; Biz can still take new work.',
+        approvalId: job.approval_id || null,
       } : status === 'waiting_approval' ? {
         kind: 'approval', message: 'Background task waiting for approval.',
         next: 'Approve or decline in Approvals.',
@@ -340,7 +349,11 @@ export function buildPortfolio({
   const approvalsQueue = approvals
     .filter((item) => effectiveApproval(item) === 'pending' && decidable(item))
     .map(approvalCard)
-  const expiredApprovalsQueue = approvals.filter((item) => effectiveApproval(item) === 'expired').map(approvalCard)
+  // Expired counts only what can still be reissued/dismissed. An
+  // expired row whose task already ended is history; counting it
+  // pinned the lead agent Blocked forever with nothing to clear.
+  const expiredApprovalsQueue = approvals
+    .filter((item) => effectiveApproval(item) === 'expired' && decidable(item)).map(approvalCard)
 
   const allLedgers = [
     ...ledgers.map((ledger) => ledgerSummary(ledger)),
@@ -583,8 +596,10 @@ export async function getPortfolio({ userId, database = pool, now = new Date() }
             AND (a.expires_at IS NULL OR a.expires_at > now())
             AND e.status = 'pending_approval'
             AND (r.status IS NULL OR r.status IN ('running','waiting_approval','blocked')))::integer AS pending,
-          count(*) FILTER (WHERE a.status='expired'
-            OR (a.status='pending' AND a.expires_at <= now()))::integer AS expired
+          count(*) FILTER (WHERE (a.status='expired'
+              OR (a.status='pending' AND a.expires_at <= now()))
+            AND e.status = 'pending_approval'
+            AND (r.status IS NULL OR r.status IN ('running','waiting_approval','blocked')))::integer AS expired
         FROM approval_requests a
         LEFT JOIN tool_executions e ON e.id = a.tool_execution_id
         LEFT JOIN agent_runs r ON r.id = e.agent_run_id AND r.user_id = a.user_id

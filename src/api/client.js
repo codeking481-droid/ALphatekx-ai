@@ -619,6 +619,8 @@ export const api = {
     // Callers must fall back to the derived roster from portfolio +
     // active jobs + approvals + projects on any failure, incl. 404.
     roster: () => request('/api/agents', { timeoutMs: 8000 }),
+    reissueAssignment: (id) => request(`/api/agent-assignments/${encodeURIComponent(id)}/reissue`, { method: 'POST', body: {} }),
+    dismissAssignment: (id) => request(`/api/agent-assignments/${encodeURIComponent(id)}/cancel`, { method: 'POST', body: {} }),
   },
   workflows: {
     list: () => request('/api/workflows'),

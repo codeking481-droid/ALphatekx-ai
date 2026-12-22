@@ -240,7 +240,7 @@ function DetailSection({ title, children }) {
   );
 }
 
-function AgentDetail({ agent, busy, onAutomationAction, onClose = null }) {
+function AgentDetail({ agent, busy, onAutomationAction, onExpiredAssignment, onClose = null }) {
   if (!agent) {
     return (
       <div className="flex h-full items-center justify-center px-6 text-center text-sm text-muted-foreground">
@@ -253,7 +253,7 @@ function AgentDetail({ agent, busy, onAutomationAction, onClose = null }) {
     : agent.kind === "standing" ? "Take over controls"
     : agent.kind === "project" ? "Take over in Projects"
     : "Take over in chat";
-  const showApprovals = agent.approvals > 0 || agent.status === "waiting_approval";
+  const showApprovals = agent.approvals > 0 || agent.expiredApprovals > 0 || agent.status === "waiting_approval";
   return (
     <div className="min-h-0 flex-1 overflow-y-auto px-5 py-5">
       <div className="flex items-start gap-3.5">
@@ -306,7 +306,8 @@ function AgentDetail({ agent, busy, onAutomationAction, onClose = null }) {
             className="inline-flex min-h-10 items-center gap-1.5 rounded-full border border-foreground/60 px-4 py-2 text-[13px] font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           >
             <ShieldCheck className="h-4 w-4" aria-hidden="true" />
-            Review approvals{agent.approvals > 0 ? ` (${agent.approvals})` : ""}
+            {agent.approvals > 0 ? `Review approvals (${agent.approvals})`
+              : `Review expired approvals (${agent.expiredApprovals})`}
           </Link>
         )}
         {agent.automationId && agent.status !== "done" && (
@@ -353,7 +354,8 @@ function AgentDetail({ agent, busy, onAutomationAction, onClose = null }) {
         {agent.blocker && (
           <section className="rounded-2xl border border-destructive/25 px-3.5 py-3">
             <h3 className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-[0.08em] text-destructive">
-              <AlertTriangle className="h-3.5 w-3.5" aria-hidden="true" /> Blocked
+              <AlertTriangle className="h-3.5 w-3.5" aria-hidden="true" />
+              {agent.status === "blocked" ? "Blocked" : "Needs you"}
             </h3>
             <p className="mt-1.5 text-[13.5px] leading-relaxed">
               {agent.blocker.message}
@@ -361,6 +363,25 @@ function AgentDetail({ agent, busy, onAutomationAction, onClose = null }) {
                 <span className="text-muted-foreground"> {agent.blocker.next}</span>
               )}
             </p>
+            {agent.expiredAssignments?.length > 0 && (
+              <ul className="mt-2.5 space-y-2">
+                {agent.expiredAssignments.map((assignment) => (
+                  <li key={assignment.id} className="flex flex-wrap items-center gap-2">
+                    <span className="min-w-0 flex-1 truncate text-[13px]">{assignment.title}</span>
+                    <button type="button" disabled={busy}
+                      onClick={() => onExpiredAssignment?.(assignment, "reissue")}
+                      className="min-h-9 rounded-full border border-foreground/60 px-3 py-1.5 text-[12.5px] font-semibold disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+                      Reissue
+                    </button>
+                    <button type="button" disabled={busy}
+                      onClick={() => onExpiredAssignment?.(assignment, "dismiss")}
+                      className="min-h-9 rounded-full border border-border px-3 py-1.5 text-[12.5px] font-medium disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+                      Dismiss
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
           </section>
         )}
         <DetailSection title="Proof — recorded evidence">
@@ -534,6 +555,27 @@ export default function Agents() {
     }
   };
 
+  const expiredAssignmentAction = async (assignment, action) => {
+    if (busy) return;
+    setBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      if (action === "reissue") {
+        await api.agents.reissueAssignment(assignment.id);
+        setNotice("Assignment reissued for a fresh decision. Nothing runs until you approve it.");
+      } else {
+        await api.agents.dismissAssignment(assignment.id);
+        setNotice("Expired assignment dismissed. Nothing ran.");
+      }
+      await load({ silent: true });
+    } catch (requestError) {
+      setError(requestError.message || "That action couldn't be completed. Nothing changed — try again.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
   // One summary sentence, only what is non-zero — no KPI tiles.
   // Approvals waiting = live pending only; blocked/expired is separate.
   const summaryParts = [];
@@ -689,7 +731,7 @@ export default function Agents() {
           aria-label="Selected agent"
           className="hidden min-h-0 flex-col overflow-hidden rounded-3xl border border-border/60 bg-card/70 dark:bg-[#141815] lg:flex"
         >
-          <AgentDetail agent={selected} busy={busy} onAutomationAction={automationAction} />
+          <AgentDetail agent={selected} busy={busy} onAutomationAction={automationAction} onExpiredAssignment={expiredAssignmentAction} />
         </section>
       </div>
 
@@ -707,6 +749,7 @@ export default function Agents() {
               agent={selected}
               busy={busy}
               onAutomationAction={automationAction}
+              onExpiredAssignment={expiredAssignmentAction}
               onClose={() => setSheetOpen(false)}
             />
           </div>
