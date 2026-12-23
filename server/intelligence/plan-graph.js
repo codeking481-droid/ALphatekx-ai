@@ -917,9 +917,19 @@ export function validatePlanGraph(graph, { toolExists = (id) => Boolean(getTool(
       if (!task.toolInput || typeof task.toolInput !== 'object' || Array.isArray(task.toolInput)) {
         throw new Error(`PlanGraph tool task "${task.id}" must provide input for a registered tool.`)
       }
-      const schemaErrors = validateJsonSchema(tool.inputSchema, task.toolInput)
       task.toolInput = sanitizeMalformedTaskOutputReferences(task.toolInput)
       const outputReferences = collectTaskOutputReferences(task.toolInput)
+      // A task-output reference is a deferred value, not the literal
+      // string the tool will receive. Validate the surrounding input
+      // with a schema-sized sentinel at each reference path; the
+      // resolved value is validated again by the tool executor
+      // before approval/execution. Without this, EX-25's image
+      // file_id reference (43 chars) failed Gmail's real 36-char
+      // UUID schema at plan time and recovery invented call_biz_email.
+      const schemaErrors = validateJsonSchema(
+        tool.inputSchema,
+        inputWithReferenceSentinels(tool.inputSchema, task.toolInput, outputReferences),
+      )
       for (const reference of outputReferences) {
         if (!task.dependencies.includes(reference.taskId) ||
           !task.requiredInputs.some((input) =>
@@ -981,6 +991,28 @@ export function validatePlanGraph(graph, { toolExists = (id) => Boolean(getTool(
 
   topologicalOrder(graph)
   return { tasks: graph.tasks }
+}
+
+function inputWithReferenceSentinels(schema, input, references) {
+  if (!references.length) return input
+  const clone = JSON.parse(JSON.stringify(input))
+  for (const reference of references) {
+    const targetSchema = getInputSchemaAtPath(schema, reference.targetPath)
+    const min = Number.isInteger(targetSchema?.minLength) ? targetSchema.minLength : 1
+    const max = Number.isInteger(targetSchema?.maxLength) ? targetSchema.maxLength : Math.max(min, 1)
+    const sentinel = 'x'.repeat(Math.min(Math.max(min, 1), Math.max(max, 1)))
+    let current = clone
+    for (const segment of reference.targetPath.slice(0, -1)) {
+      current = Array.isArray(current) ? current[Number(segment)] : current?.[segment]
+      if (!current || typeof current !== 'object') break
+    }
+    const last = reference.targetPath.at(-1)
+    if (current && typeof current === 'object' && last !== undefined) {
+      if (Array.isArray(current)) current[Number(last)] = sentinel
+      else current[last] = sentinel
+    }
+  }
+  return clone
 }
 
 function getInputSchemaAtPath(schema, path) {

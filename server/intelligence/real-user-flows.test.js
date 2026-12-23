@@ -899,14 +899,22 @@ test('real-user flow EX-25 chain: research 5 apps, report file, image, email sto
     inputSchema: {
       type: 'object',
       properties: {
-        to: { type: 'string' }, subject: { type: 'string' }, body: { type: 'string' },
+        // Real Gmail constraints: the loose mock hid EX-25's signed-in
+        // failure, where the deferred image file_id reference is
+        // longer than Gmail's 36-char UUID schema at plan time.
+        to: { type: 'string', minLength: 3, maxLength: 254 },
+        subject: { type: 'string', minLength: 1, maxLength: 998 },
+        body: { type: 'string', minLength: 1, maxLength: 100000 },
         attachments: {
           type: 'array',
+          maxItems: 5,
           items: {
             type: 'object',
             properties: {
-              name: { type: 'string' }, mime_type: { type: 'string' },
-              file_id: { type: 'string' }, workspace_path: { type: 'string' },
+              name: { type: 'string', minLength: 1, maxLength: 255 },
+              mime_type: { type: 'string', maxLength: 120 },
+              file_id: { type: 'string', minLength: 36, maxLength: 36 },
+              workspace_path: { type: 'string', minLength: 1, maxLength: 1024 },
             },
             required: ['name'],
             additionalProperties: false,
