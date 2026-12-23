@@ -581,8 +581,10 @@ img,video{max-width:100%}
 .biz-character--success .biz-character__spark--two,.biz-character--done .biz-character__spark--two,.biz-character--happy .biz-character__spark--two{animation-delay:.35s}
 .biz-character--loading .biz-character__stage{animation:biz-char-loading 3.6s ease-in-out infinite}
 .biz-presence-avatar{background:transparent;box-shadow:none;border-radius:0}
-.biz-hero{height:clamp(92px,14dvh,148px);width:clamp(92px,14dvh,148px);opacity:1}
-.biz-hero--guest{height:clamp(88px,13dvh,136px);width:clamp(88px,13dvh,136px);opacity:1}
+.biz-hero{height:clamp(132px,19dvh,184px);width:clamp(132px,19dvh,184px);margin-inline:auto;opacity:1}
+.biz-character--hero .biz-character__stage{animation:none;border-radius:30%;overflow:hidden;background:#f1e9da;box-shadow:inset 0 0 0 1px hsl(var(--border))}
+.biz-character__video{object-fit:cover}
+.biz-hero--guest{height:clamp(124px,18dvh,172px);width:clamp(124px,18dvh,172px);opacity:1}
 .biz-hero__img{width:100%;height:100%;object-fit:contain;filter:none;-webkit-mask-image:none;mask-image:none}
 .biz-hero__glow{display:none}
 @keyframes biz-char-breathe{0%,100%{transform:scale(1) translateY(0)}50%{transform:scale(1.014,1.024) translateY(-1.1%)}}
@@ -597,4 +599,4 @@ img,video{max-width:100%}
 @media (prefers-reduced-motion:reduce){
  .biz-character__stage,.biz-character__phone-glow,.biz-character__thought i,.biz-character__spark{animation:none!important}
 }
-@media (max-width:480px){.biz-hero{height:clamp(84px,12dvh,116px);width:clamp(84px,12dvh,116px)}.biz-hero--guest{height:clamp(80px,11dvh,108px);width:clamp(80px,11dvh,108px)}}
+@media (max-width:480px){.biz-hero{height:clamp(118px,17dvh,148px);width:clamp(118px,17dvh,148px)}.biz-hero--guest{height:clamp(112px,16dvh,140px);width:clamp(112px,16dvh,140px)}}

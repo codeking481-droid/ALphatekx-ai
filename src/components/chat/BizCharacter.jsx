@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { bizAvatarMotionPreference } from "./biz-avatar-motion";
 
-const VERSION = "single-pose-v1";
+const VERSION = "hero-video-v1";
 const STATES = new Set([
   "idle",
   "thinking",
@@ -19,11 +19,10 @@ export function normalizeBizCharacterState(state, active) {
 }
 
 /**
- * Biz — one character, one pose: cream robot, sage cap, holding its phone.
- * Every state uses that exact uploaded bottom-left pose; CSS motion alone
- * distinguishes idle, thinking, typing/working, success and loading.
- * The fixed square box prevents layout shift, and motion stops completely
- * for reduced-motion / data-saver / slow-link users.
+ * Biz — one character: cream robot, sage cap, holding its phone.
+ * Hero (home centre) plays the owner-uploaded animated loop; avatar and
+ * favicon stay still. Reduced-motion / data-saver / slow-link users get
+ * the poster still instead of video bytes. Fixed square box, no shift.
  */
 export default function BizCharacter({
   state = undefined,
@@ -59,14 +58,33 @@ export default function BizCharacter({
       aria-hidden={label ? undefined : "true"}
     >
       <span className="biz-character__stage">
-        <img
-          src={`/images/biz-character.webp?${VERSION}`}
-          alt=""
-          width="768"
-          height="768"
-          draggable="false"
-          className="biz-character__layer is-current"
-        />
+        {variant === "hero" && motion ? (
+          <video
+            className="biz-character__layer biz-character__video is-current"
+            poster={`/images/biz-hero-poster.webp?${VERSION}`}
+            autoPlay
+            muted
+            loop
+            playsInline
+            preload="metadata"
+            width="480"
+            height="480"
+            aria-hidden="true"
+            tabIndex={-1}
+          >
+            <source src={`/images/biz-hero-loop.webm?${VERSION}`} type="video/webm" />
+            <source src={`/images/biz-hero-loop.mp4?${VERSION}`} type="video/mp4" />
+          </video>
+        ) : (
+          <img
+            src={variant === "hero" ? `/images/biz-hero-poster.webp?${VERSION}` : `/images/biz-character.webp?${VERSION}`}
+            alt=""
+            width="768"
+            height="768"
+            draggable="false"
+            className="biz-character__layer is-current"
+          />
+        )}
         <span className="biz-character__phone-glow" aria-hidden="true" />
         <span className="biz-character__thought" aria-hidden="true"><i /><i /><i /></span>
         <span className="biz-character__spark biz-character__spark--one" />

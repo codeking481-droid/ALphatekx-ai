@@ -36,11 +36,12 @@ test("single Biz pose everywhere: brand, home, chat, guest, loading, buddy", () 
   assert.match(read("../../App.jsx"), /BizCharacter state="loading"/);
   assert.match(read("./BizBuddy.jsx"), /BizCharacter/);
   const component = read("./BizCharacter.jsx");
-  for (const token of ["biz-character.webp","biz-character__phone-glow","biz-character__thought","data-biz-character-state","single-pose-v1"]) {
+  for (const token of ["biz-character.webp","biz-character__phone-glow","biz-character__thought","data-biz-character-state","hero-video-v1","biz-hero-loop.webm","biz-hero-loop.mp4","biz-hero-poster.webp","autoPlay","playsInline"]) {
     assert.ok(component.includes(token), `character must include ${token}`);
   }
   assert.equal(component.match(/<img/g)?.length, 1, "one character image, not many poses");
-  assert.doesNotMatch(component, /biz-thinking|biz-done|biz-sleepy|biz-cap|biz-character__eyelid|biz-typing\.mp4|biz-hero\.mp4/);
+  assert.doesNotMatch(component, /biz-thinking|biz-done|biz-sleepy|biz-cap|biz-character__eyelid|biz-typing\.mp4/);
+  assert.match(component, /variant === "hero" && motion/, "video only for hero with motion allowed; avatar/favicon still");
 });
 
 test("animation states, reduced motion and no layout shift", () => {
@@ -51,4 +52,13 @@ test("animation states, reduced motion and no layout shift", () => {
   }
   assert.match(css, /\.biz-character__layer\{position:absolute;inset:0/);
   assert.match(read("../../pages/Chat.jsx"), /BizTypingAvatar active=\{bizWorking\} state=\{bizSuccessPulse/);
+});
+
+test("hero loop assets are optimized and poster exists", () => {
+  for (const name of ["biz-hero-loop.webm","biz-hero-loop.mp4","biz-hero-poster.webp"]) {
+    const url = new URL(`../../../public/images/${name}`, import.meta.url);
+    assert.ok(existsSync(url), `${name} must exist`);
+    const bytes = readFileSync(url).length;
+    assert.ok(bytes > 1000 && bytes < 600_000, `${name} optimized (${bytes})`);
+  }
 });
