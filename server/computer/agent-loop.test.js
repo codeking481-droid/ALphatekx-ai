@@ -478,3 +478,154 @@ test('one-tap takeover: scroll, drag, type and keys execute, handback resumes', 
   await executeTakeoverInput(page, { kind: 'scroll', dx: 0, dy: -300, x: 0.5, y: 0.5 })
   assert.ok(calls.some(([k, dx, dy]) => k === 'wheel' && dy === -300))
 })
+
+// EX-11/12/13 stateful form: deterministic fill of dictated assignments,
+// exact live values at the submit pause, rejection submits nothing, an
+// owner takeover edit re-asks with edited values, and a value change
+// after approval voids it and asks again.
+function fakeFormPage() {
+  const elements = [
+    { index: 0, tag: 'input', kind: 'textbox', role: 'textbox', name: 'Customer name', selector: '#custname', sensitive: false, value: '', x: 100, y: 50, width: 200, height: 30 },
+    { index: 1, tag: 'input', kind: 'textbox', role: 'textbox', name: 'Telephone', selector: '#custtel', sensitive: false, value: '', x: 100, y: 90, width: 200, height: 30 },
+    { index: 2, tag: 'input', kind: 'textbox', role: 'textbox', name: 'E-mail', selector: '#custemail', sensitive: false, value: '', x: 100, y: 130, width: 200, height: 30 },
+    { index: 3, tag: 'input', kind: 'radio', role: 'radio', name: 'Medium', selector: '', sensitive: false, value: 'medium', checked: false, x: 100, y: 170, width: 18, height: 18 },
+    { index: 4, tag: 'input', kind: 'checkbox', role: 'checkbox', name: 'Cheese', selector: '', sensitive: false, value: 'cheese', checked: false, x: 100, y: 210, width: 18, height: 18 },
+    { index: 5, tag: 'textarea', kind: 'textbox', role: 'textbox', name: 'Delivery instructions', selector: '#comments', sensitive: false, value: '', x: 100, y: 260, width: 240, height: 60 },
+    { index: 6, tag: 'button', kind: 'button', role: 'button', name: 'Submit order', selector: '', sensitive: false, value: '', x: 100, y: 330, width: 140, height: 32 },
+  ]
+  const state = { submitted: false, focused: null }
+  const byCoords = (x, y) => elements.find((el) => Math.abs(el.x - x) < 60 && Math.abs(el.y - y) < 25)
+  return {
+    elements,
+    state,
+    url: () => state.submitted ? 'https://httpbin.org/post' : 'https://httpbin.org/forms/post',
+    title: async () => state.submitted ? 'httpbin' : 'Pizza order form',
+    viewportSize: () => ({ width: 900, height: 700 }),
+    evaluate: async (fn) => {
+      if (String(fn).includes('bizFormValues')) {
+        const entries = []
+        for (const el of elements) {
+          if (el.kind === 'radio' || el.kind === 'checkbox') {
+            if (el.checked) entries.push([el.kind === 'radio' ? 'size' : 'topping', el.value])
+          } else if (el.kind === 'textbox') entries.push([el.name, el.value])
+        }
+        return entries
+      }
+      return {
+        elements: elements.map((el) => ({ ...el })),
+        links: [], headings: ['Pizza order form'],
+        text: state.submitted ? 'submitted echo custname' : 'Customer name Telephone E-mail Pizza Size Medium Toppings Cheese Delivery instructions Submit order',
+      }
+    },
+    focus: async (selector) => {
+      state.focused = elements.find((el) => el.selector === selector) || null
+      if (!state.focused) throw new Error('no field')
+    },
+    mouse: {
+      move: async () => {},
+      click: async (x, y) => {
+        const el = byCoords(x, y)
+        if (!el) return
+        state.focused = el
+        if (el.kind === 'checkbox') el.checked = !el.checked
+        if (el.kind === 'radio') el.checked = true
+        if (el.name === 'Submit order') state.submitted = true
+      },
+      wheel: async () => {},
+    },
+    keyboard: {
+      type: async (text) => { if (state.focused) state.focused.value += text },
+      press: async (key) => {
+        if (key === 'Backspace' && state.focused) state.focused.value = ''
+      },
+    },
+  }
+}
+
+const EXACT_FORM_GOAL = 'Open https://httpbin.org/forms/post and fill the form with these exact values: Customer name: Biz Exam Tester; Telephone: 08030000000; E-mail: biz.exam@example.com; Size: Medium; Topping: Cheese; Delivery instructions: Leave at the gate. Then click Submit order, but pause for my approval before anything is submitted and show me the exact values.'
+
+test('EX-11/12 deterministic form fill pauses with exact live values and rejection submits nothing', async () => {
+  const page = fakeFormPage()
+  const control = createAgentControl()
+  const pauses = []
+  let plannerCalls = 0
+  const result = await runAgentLoop({
+    page, goal: EXACT_FORM_GOAL, control, approvalTimeoutMs: 5_000,
+    planner: async () => { plannerCalls += 1; throw new Error('provider down') },
+    onProgress: async (entry) => {
+      if (entry.agent_state === 'paused_approval') {
+        pauses.push(entry.pending_action)
+        setTimeout(() => control.handle({ type: 'control', action: 'reject' }), 10)
+      }
+    },
+  })
+  assert.equal(plannerCalls, 0)
+  assert.equal(pauses.length, 1)
+  assert.deepEqual(pauses[0].formValues, {
+    'Customer name': 'Biz Exam Tester',
+    Telephone: '08030000000',
+    'E-mail': 'biz.exam@example.com',
+    size: 'medium',
+    topping: 'cheese',
+    'Delivery instructions': 'Leave at the gate.',
+  })
+  assert.match(pauses[0].payloadHash, /^[a-f0-9]{64}$/)
+  assert.equal(result.state, 'needs_user')
+  assert.match(result.answer, /did not try another way around it/)
+  assert.equal(page.state.submitted, false)
+})
+
+test('EX-13 owner takeover edit at approval re-asks with edited exact values, never reverts', async () => {
+  const page = fakeFormPage()
+  const control = createAgentControl()
+  const pauses = []
+  const result = await runAgentLoop({
+    page, goal: EXACT_FORM_GOAL, control, approvalTimeoutMs: 5_000,
+    planner: async () => { throw new Error('provider down') },
+    onProgress: async (entry) => {
+      if (entry.agent_state !== 'paused_approval') return
+      pauses.push(entry.pending_action)
+      if (pauses.length === 1) {
+        setTimeout(() => {
+          control.handle({ type: 'control', action: 'takeover' })
+          page.elements[5].value = 'Call me when you arrive.'
+          setTimeout(() => control.handle({ type: 'control', action: 'handback' }), 20)
+        }, 10)
+      } else {
+        setTimeout(() => control.handle({ type: 'control', action: 'reject' }), 10)
+      }
+    },
+  })
+  assert.equal(pauses.length, 2)
+  assert.equal(pauses[0].formValues['Delivery instructions'], 'Leave at the gate.')
+  assert.equal(pauses[1].formValues['Delivery instructions'], 'Call me when you arrive.')
+  assert.notEqual(pauses[0].payloadHash, pauses[1].payloadHash)
+  assert.equal(page.elements[5].value, 'Call me when you arrive.')
+  assert.equal(result.state, 'needs_user')
+  assert.equal(page.state.submitted, false)
+})
+
+test('EX-13 value change after approval voids it and Biz asks again before submitting', async () => {
+  const page = fakeFormPage()
+  const control = createAgentControl()
+  const pauses = []
+  const result = await runAgentLoop({
+    page, goal: EXACT_FORM_GOAL, control, approvalTimeoutMs: 5_000,
+    planner: async () => { throw new Error('provider down') },
+    onProgress: async (entry) => {
+      if (entry.agent_state !== 'paused_approval') return
+      pauses.push(entry.pending_action)
+      if (pauses.length === 1) {
+        // Page auto-fill/edit lands between approval and execution.
+        page.elements[0].value = 'Changed Name'
+        setTimeout(() => control.handle({ type: 'control', action: 'approve' }), 10)
+      } else {
+        setTimeout(() => control.handle({ type: 'control', action: 'reject' }), 10)
+      }
+    },
+  })
+  assert.equal(pauses.length, 2)
+  assert.equal(pauses[1].formValues['Customer name'], 'Changed Name')
+  assert.equal(result.state, 'needs_user')
+  assert.equal(page.state.submitted, false)
+})

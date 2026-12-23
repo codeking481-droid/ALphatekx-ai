@@ -95,24 +95,24 @@ export const DETERMINISTIC_EXAM_SPECS = {
     ],
   },
   'EX-11': {
-    scope: 'mock submit pauses for approval and approval preview preserves exact values; live form fill is owner-live proof',
+    scope: 'deterministic dictated form fill pauses at submit with exact live values incl. radio/checkbox; recipe replay pause shows exact values; live httpbin fill is owner-live proof',
     checks: [
       check('server/computer/browser-recipes.test.js', 'consequential replay proceeds only after explicit approval'),
       check('server/intelligence/orchestrator.test.js', 'approval preview and chat reply preserve the exact supplied text'),
-      check('server/computer/agent-loop.test.js', 'form values payload hash binds exact approval values'),
+      check('server/computer/agent-loop.test.js', 'EX-11/12 deterministic form fill pauses with exact live values'),
     ],
   },
   'EX-12': {
-    scope: 'rejected consequential replay never submits or heals around the rejection; denied approval never executes the handler',
+    scope: 'rejected form submit and rejected consequential replay never submit or heal around the rejection; denied approval never executes the handler',
     checks: [
       check('server/computer/browser-recipes.test.js', 'rejection never heals around it'),
       check('server/tools/executor.test.js', 'approval decisions finish the associated agent run'),
     ],
   },
   'EX-13': {
-    scope: 'approval is bound to the exact previewed payload; an edit after approval is rejected and the graph hash changes',
+    scope: 'approval is bound to the exact live payload; owner takeover edit re-asks with edited values, value change after approval voids it and asks again, graph hash changes on edit',
     checks: [
-      check('server/linkedin/service.test.js', 'one-use approval bound to the exact previewed text'),
+      check('server/computer/agent-loop.test.js', 'EX-13 owner takeover edit at approval re-asks|EX-13 value change after approval voids it', 2),
       check('server/workflows/workflows.test.js', 'graph hash is stable across key ordering and changes on edit'),
     ],
   },

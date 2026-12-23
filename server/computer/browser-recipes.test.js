@@ -202,7 +202,7 @@ function fakeCheckout() {
     title: async () => 'Checkout',
     viewportSize: () => ({ width: 800, height: 600 }),
     evaluate: async () => ({
-      elements: [{ index: 0, tag: 'button', kind: 'button', role: 'button', name: 'Submit order', selector: '#submit', sensitive: false, x: 100, y: 50, width: 140, height: 30 }],
+      elements: [{ index: 0, tag: 'input', kind: 'textbox', role: 'textbox', name: 'Customer name', selector: '#custname', sensitive: false, value: 'Ada Lovelace', x: 100, y: 20, width: 200, height: 30 }, { index: 1, tag: 'button', kind: 'button', role: 'button', name: 'Submit order', selector: '#submit', sensitive: false, x: 100, y: 50, width: 140, height: 30 }],
       text: state.submitted ? 'Order placed. Thank you.' : 'Review your order',
       headings: [],
     }),
@@ -242,16 +242,19 @@ test('consequential replay pauses for approval; rejection never heals around it'
   const { state, page } = fakeCheckout()
   const control = createAgentControl()
   let modelCalls = 0
+  const pauses = []
   const result = await runBrowserTaskWithRecipes({
     page, goal: 'submit the order', startUrl: 'https://example.com/checkout',
     userId: 'user-a', store, control, replayOptions: FAST,
     planner: async () => { modelCalls += 1; return '{"action":"click","index":0}' },
     onProgress: async (entry) => {
       if (entry.agent_state === 'paused_approval') {
+        pauses.push(entry.pending_action)
         setTimeout(() => control.handle({ type: 'control', action: 'reject' }), 5)
       }
     },
   })
+  assert.deepEqual(pauses[0].formValues, { 'Customer name': 'Ada Lovelace' })
   assert.equal(result.state, 'needs_user')
   assert.equal(state.submitted, false)
   assert.equal(modelCalls, 0, 'rejected consequential replay must not fall through to the agent loop')

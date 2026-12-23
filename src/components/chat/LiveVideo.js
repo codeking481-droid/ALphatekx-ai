@@ -606,6 +606,14 @@ export default function LiveVideo({
         "div",
         { className: "rounded-lg border border-amber-400/40 bg-amber-400/10 px-3 py-2 text-[11px]" },
         h("p", null, `Biz paused: approval needed to ${pendingAction.action} "${pendingAction.label}".`),
+        pendingAction.formValues && Object.keys(pendingAction.formValues).length > 0 && h(
+          "div",
+          { className: "mt-2 max-h-32 overflow-y-auto rounded-md bg-background/60 px-2 py-1.5" },
+          h("p", { className: "font-semibold" }, "Exact values to submit:"),
+          h("ul", { className: "mt-1 space-y-0.5" },
+            Object.entries(pendingAction.formValues).map(([field, value]) =>
+              h("li", { key: field, className: "break-words" }, `${field}: ${value}`))),
+        ),
         h("div", { className: "mt-2 flex gap-2" },
           h("button", {
             type: "button",

@@ -27,7 +27,10 @@ import {
   createAgentControl,
   executeAction,
   executeTakeoverInput,
+  extractFormValues,
   extractObservation,
+  formPayloadHash,
+  formatFormValues,
   isConsequentialAction,
   runAgentLoop,
   verifyStep,
@@ -309,43 +312,74 @@ export async function replayRecipe({
       await gate()
       observation = await extractObservation(page)
     }
-    const element = ['click', 'type', 'select'].includes(action.action)
+    let element = ['click', 'type', 'select'].includes(action.action)
       ? resolveRecipeElement(recipeStep, observation, params)
       : null
     if (['click', 'type', 'select'].includes(action.action) && !element) {
       return stale(`step ${index + 1} (${action.action} "${substitute(recipeStep.element?.name, params)}") no longer matches the page`)
     }
     // Consequential gate: stored flag OR live classification, whichever
-    // fires. Approval is per replay, never inherited from the recording.
+    // fires. Approval is per replay, never inherited from the recording,
+    // and exact like the agent loop (EX-11/12/13): live form values are
+    // shown at the pause, rejection ends the task with no workaround,
+    // an owner takeover edit re-asks with the edited values, and any
+    // value change after approval voids it and asks again.
     if (recipeStep.consequential || isConsequentialAction(action, element)) {
       const label = element?.name || action.action
-      steps.push(`Paused for approval: ${action.action} "${label}"`)
-      await emit(`Approval needed before Biz can ${action.action} "${label}". Approve or reject in the live view.`, {
-        agent_state: 'paused_approval',
-        pending_action: { action: action.action, label, reason: 'saved recipe step' },
-      })
-      const approvalSnapshot = takeoverSnapshot(control)
-      const approved = await control.requestApproval(action, element, approvalTimeoutMs)
-      if (takeoverHappenedSince(control, approvalSnapshot) || control.mode === 'takeover') {
-        await gate()
-        return stale(`step ${index + 1} approval was interrupted by owner takeover; re-planning from the owner's page`)
-      }
-      if (control.stopped || signal?.aborted) {
-        return { ok: false, reason: 'stopped', state: 'stopped', answer: 'Stopped by the owner. The pending action was not taken.', steps, history, verified: false, elapsedMs: Date.now() - startedAt }
-      }
-      if (!approved) {
-        return {
-          ok: false,
-          reason: 'gated',
-          state: 'needs_user',
-          answer: `You rejected ${action.action} "${label}", so Biz stopped there and did not try another way around it. Tell Biz what to do instead.`,
-          steps,
-          history,
-          verified: false,
-          elapsedMs: Date.now() - startedAt,
+      let formValues = {}
+      while (true) {
+        formValues = await extractFormValues(page, observation, formValues)
+        const payloadHash = formPayloadHash(formValues)
+        const valuesText = formatFormValues(formValues)
+        steps.push(`Paused for approval: ${action.action} "${label}"${valuesText ? ` with exact values { ${valuesText} }` : ''} (payload ${payloadHash.slice(0, 12)})`)
+        await emit(`Approval needed before Biz can ${action.action} "${label}".${valuesText ? ` Exact values to submit: ${valuesText}.` : ''} Approve or reject in the live view.`, {
+          agent_state: 'paused_approval',
+          pending_action: {
+            action: action.action, label, reason: 'saved recipe step',
+            formValues: { ...formValues }, payloadHash,
+          },
+        })
+        const approvalSnapshot = takeoverSnapshot(control)
+        const approved = await control.requestApproval(action, element, approvalTimeoutMs)
+        if (takeoverHappenedSince(control, approvalSnapshot) || control.mode === 'takeover') {
+          await gate()
+          if (control.stopped || signal?.aborted) {
+            return { ok: false, reason: 'stopped', state: 'stopped', answer: 'Stopped by the owner. The pending action was not taken.', steps, history, verified: false, elapsedMs: Date.now() - startedAt }
+          }
+          observation = await extractObservation(page)
+          element = ['click', 'type', 'select'].includes(action.action)
+            ? resolveRecipeElement(recipeStep, observation, params) : element
+          if (['click', 'type', 'select'].includes(action.action) && !element) {
+            return stale(`step ${index + 1} approval was interrupted by owner takeover and the control no longer matches the page`)
+          }
+          steps.push(`Owner handed back — re-asking approval for ${action.action} "${label}" with the current exact values`)
+          continue
         }
+        if (control.stopped || signal?.aborted) {
+          return { ok: false, reason: 'stopped', state: 'stopped', answer: 'Stopped by the owner. The pending action was not taken.', steps, history, verified: false, elapsedMs: Date.now() - startedAt }
+        }
+        if (!approved) {
+          return {
+            ok: false,
+            reason: 'gated',
+            state: 'needs_user',
+            answer: `You rejected ${action.action} "${label}", so Biz stopped there and did not try another way around it. Tell Biz what to do instead.`,
+            steps,
+            history,
+            verified: false,
+            elapsedMs: Date.now() - startedAt,
+          }
+        }
+        const afterValues = await extractFormValues(page, observation, formValues)
+        if (formPayloadHash(afterValues) === payloadHash) {
+          formValues = afterValues
+          steps.push(`Approved: ${action.action} "${label}"`)
+          break
+        }
+        formValues = afterValues
+        steps.push(`Values changed after approval for ${action.action} "${label}" — asking again with the new exact values`)
+        await emit(`The form values changed after approval, so that approval no longer counts. Biz will ask again with the new exact values before ${action.action} "${label}".`)
       }
-      steps.push(`Approved: ${action.action} "${label}"`)
     }
     const description = describeReplayStep(action, element)
     steps.push(description)

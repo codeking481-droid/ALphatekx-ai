@@ -50,6 +50,91 @@ export function formPayloadHash(formValues) {
   return createHash('sha256').update(JSON.stringify(stable)).digest('hex')
 }
 
+export function formatFormValues(formValues) {
+  return Object.entries(formValues || {})
+    .map(([field, value]) => `${field}: ${value}`).join('; ')
+}
+
+// Exact current form payload, read from the live page at approval time —
+// never only what Biz remembers typing. Prefilled fields, checkbox/radio
+// choices and owner takeover edits are therefore in the approval, and a
+// change after approval changes the hash so Biz must ask again (EX-11/13).
+// Password values are never read; only filled/empty is shown.
+export function observationFormValues(observation, fallback = {}) {
+  const values = {}
+  for (const element of observation?.elements || []) {
+    const kind = element.kind || element.role
+    if (!['textbox', 'searchbox', 'date', 'dropdown', 'checkbox', 'radio'].includes(kind)) continue
+    const label = String(element.name || kind).trim() || kind
+    if (element.sensitive) {
+      values[label] = element.value ? '[hidden — filled]' : '[hidden — empty]'
+    } else if (kind === 'checkbox' || kind === 'radio') {
+      if (element.checked) values[label] = String(element.value || 'checked')
+    } else if (kind === 'dropdown') {
+      values[label] = String(element.selectedText || element.value || '')
+    } else {
+      values[label] = String(element.value || '')
+    }
+  }
+  return Object.keys(values).length ? values : { ...(fallback || {}) }
+}
+
+export async function extractFormValues(page, observation, fallback = {}) {
+  if (typeof page?.evaluate === 'function') {
+    try {
+      const entries = await page.evaluate(() => {
+        // bizFormValues: exact approval payload from the live DOM.
+        const clean = (value) => String(value || '').replace(/\s+/g, ' ').trim().slice(0, 120)
+        const out = []
+        const seen = new Map()
+        const nodes = document.querySelectorAll('input, textarea, select, [contenteditable="true"]')
+        for (const node of nodes) {
+          if (out.length >= 60) break
+          const tag = node.tagName.toLowerCase()
+          const type = (node.getAttribute('type') || '').toLowerCase()
+          if (['hidden', 'file', 'button', 'submit', 'reset', 'image'].includes(type)) continue
+          const name = clean(node.getAttribute('name'))
+          const labelText = node.id
+            ? clean(document.querySelector(`label[for="${CSS.escape(node.id)}"]`)?.innerText)
+            : clean(node.closest('label')?.innerText)
+          let label = clean(node.getAttribute('aria-label')) ||
+            (['checkbox', 'radio'].includes(type) ? (name || labelText) : (labelText || name)) ||
+            clean(node.getAttribute('placeholder')) || clean(node.id) || tag
+          if (seen.has(label) && !['checkbox', 'radio'].includes(type)) {
+            label = name && name !== label ? `${label} (${name})` : `${label} ${seen.get(label) + 1}`
+          }
+          seen.set(label, (seen.get(label) || 0) + 1)
+          if (type === 'password') {
+            out.push([label, node.value ? '[hidden — filled]' : '[hidden — empty]'])
+          } else if (type === 'checkbox' || type === 'radio') {
+            if (node.checked) out.push([label, String(node.value || labelText || 'checked').slice(0, 2000)])
+          } else if (tag === 'select') {
+            out.push([label, String(node.selectedOptions?.[0]?.text || node.value || '').slice(0, 2000)])
+          } else if (node.getAttribute('contenteditable') === 'true') {
+            out.push([label, String(node.innerText || '').slice(0, 2000)])
+          } else {
+            out.push([label, String(node.value || '').slice(0, 2000)])
+          }
+        }
+        // Repeated checked groups (toppings) keep every choice.
+        const merged = {}
+        for (const [label, value] of out) {
+          merged[label] = label in merged ? `${merged[label]}, ${value}` : value
+        }
+        return Object.entries(merged)
+      })
+      if (Array.isArray(entries) && entries.length) return Object.fromEntries(entries)
+    } catch { /* fall through to observation capture */ }
+  }
+  return observationFormValues(observation, fallback)
+}
+
+function replaceFormValues(target, next) {
+  for (const key of Object.keys(target)) delete target[key]
+  Object.assign(target, next)
+  return target
+}
+
 export const AGENT_ACTIONS = ['click', 'type', 'select', 'press', 'scroll', 'navigate', 'wait', 'done', 'ask_user']
 export const AGENT_CONTROL_TYPES = [
   'stop', 'redirect', 'takeover', 'handback', 'approve', 'reject',
@@ -130,6 +215,11 @@ export function createAgentControl() {
         if (!control.stopped && control.mode !== 'takeover') {
           control.mode = 'takeover'
           control._notifyTakeover()
+          // Taking over at an approval pause (e.g. to edit a form field)
+          // interrupts that approval: it must not hang until timeout or
+          // be approved stale after hand-back. Callers re-ask with the
+          // current exact values (EX-13).
+          control._settleApproval('takeover')
         }
       } else if (type === 'handback') {
         if (!control.stopped && control.mode === 'takeover') {
@@ -179,6 +269,7 @@ export function createAgentControl() {
       }
     },
     requestApproval(action, element, timeoutMs = 120_000) {
+      if (control.mode === 'takeover') return Promise.resolve('takeover')
       if (control._earlyDecision && Date.now() - control._earlyDecision.at < 30_000) {
         const { value } = control._earlyDecision
         control._earlyDecision = null
@@ -276,7 +367,8 @@ export async function extractObservation(page) {
           ...(options ? { options } : {}),
           ...(kind === 'checkbox' || kind === 'radio' ? { checked: Boolean(node.checked) } : {}),
           ...(node.disabled ? { disabled: true } : {}),
-          value: sensitive ? '' : clean(node.value || '').slice(0, 80),
+          value: sensitive ? '' : String(node.value ?? (node.getAttribute('contenteditable') === 'true' ? node.innerText || '' : '')).slice(0, 2000),
+          ...(kind === 'dropdown' ? { selectedText: clean(node.selectedOptions?.[0]?.text || '') } : {}),
           ...(href ? { href } : {}),
           x: Math.round(rect.left + rect.width / 2),
           y: Math.round(rect.top + rect.height / 2),
@@ -350,7 +442,7 @@ function redactObservationText(text) {
 
 export function buildPlannerMessages({ goal, observation, history = [], redirect = null, banned = [] }) {
   const elementLines = observation.elements
-    .map((element) => `[${element.index}] ${element.kind || element.role} "${element.name}"${element.href ? ` -> ${element.href.slice(0, 160)}` : ''}${element.sensitive ? ' (password field)' : ''}${element.checked !== undefined ? ` (${element.checked ? 'checked' : 'unchecked'})` : ''}${element.disabled ? ' (disabled)' : ''}${element.options?.length ? ` options: ${element.options.join(' | ')}` : ''}${element.value ? ` (contains "${element.value}")` : ''}`)
+    .map((element) => `[${element.index}] ${element.kind || element.role} "${element.name}"${element.href ? ` -> ${element.href.slice(0, 160)}` : ''}${element.sensitive ? ' (password field)' : ''}${element.checked !== undefined ? ` (${element.checked ? 'checked' : 'unchecked'})` : ''}${element.disabled ? ' (disabled)' : ''}${element.options?.length ? ` options: ${element.options.join(' | ')}` : ''}${element.value ? ` (contains "${String(element.value).slice(0, 80)}")` : ''}`)
     .join('\n') || '(no interactive elements visible)'
   const linkLines = (observation.links || []).slice(0, 30)
     .map((link) => `- "${link.title}" -> ${link.url.slice(0, 160)}`).join('\n')
@@ -430,6 +522,111 @@ export function parsePlannerAction(text) {
 }
 
 
+
+// Explicit form assignments ("Customer name: Ada; Size: Medium; ...") are
+// deterministic-first: a provider lane must never paraphrase, drop or
+// reorder exact values the owner dictated, and filling must not die when
+// every lane is busy. General across sites/fields — labels are matched to
+// the live page, values are compared with the live page, and the submit
+// control still pauses at the exact-approval gate below.
+export function parseFormAssignments(goal) {
+  const assignments = []
+  for (const rawSegment of String(goal || '').split(/[;\n]/)) {
+    let segment = rawSegment.trim()
+    const valuesAt = segment.search(/\bexact values?\s*:/i)
+    if (valuesAt >= 0) segment = segment.slice(valuesAt).replace(/^exact values?\s*:\s*/i, '')
+    else {
+      const fillAt = segment.search(/\bfill(?: in)?\b[^:]*:\s*/i)
+      if (fillAt >= 0) segment = segment.slice(fillAt).replace(/^fill(?: in)?\b[^:]*:\s*/i, '')
+    }
+    const match = /^([^:=]{2,60}?)\s*[:=]\s*(.+?)\s*$/.exec(segment)
+    if (!match) continue
+    const label = match[1].trim().replace(/^[-*]\s*/, '')
+    const value = match[2].trim()
+      // Trailing instruction after the last assignment is not part of
+      // the exact value ("...: Leave at the gate. Then click Submit…").
+      .replace(/\.\s+(?:Then\s+)?(?:click|submit|pause|show|approve|do not|don't)\b[\s\S]*$/i, '.')
+      .replace(/\s+then\s+(?:click|submit)\b[\s\S]*$/i, '')
+      .replace(/^["']|["']$/g, '')
+    if (!value || label.split(/\s+/).length > 5) continue
+    if (/https?|www\.|\b(open|click|submit|approval|approve|pause|show|then|form)\b/i.test(label)) continue
+    assignments.push({ label, value })
+  }
+  return assignments
+}
+
+export function planDeterministicFormAction({ goal, observation }) {
+  const text = String(goal || '')
+  if (!/\b(fill|form|submit)\b/i.test(text)) return null
+  const assignments = parseFormAssignments(text)
+  const wantsSubmit = /\b(submit|send|place (?:the )?order)\b/i.test(text) &&
+    !/\b(?:do not|don't|never)\s+(?:submit|send)\b/i.test(text)
+  if (assignments.length < 2 && !(assignments.length === 1 && wantsSubmit)) return null
+  const elements = (observation?.elements || []).filter((el) => !el.disabled && !el.sensitive)
+  const norm = (value) => String(value || '').toLowerCase().replace(/[^a-z0-9 ]/g, ' ').replace(/\s+/g, ' ').trim()
+  const tokens = (value) => new Set(norm(value).split(' ').filter((w) => w.length > 1))
+  const labelScore = (element, label) => {
+    const name = norm(element.name)
+    const wanted = norm(label)
+    if (!name || !wanted) return 0
+    if (name === wanted) return 100
+    if (name.includes(wanted) || wanted.includes(name)) return 70
+    const wantedTokens = tokens(label)
+    const overlap = [...wantedTokens].filter((token) => tokens(element.name).has(token)).length
+    return wantedTokens.size ? Math.round((overlap / wantedTokens.size) * 60) : 0
+  }
+  let matched = 0
+  for (const { label, value } of assignments) {
+    const candidates = elements
+      .filter((el) => ['textbox', 'searchbox', 'date', 'dropdown', 'checkbox', 'radio'].includes(el.kind || el.role))
+      .map((el) => {
+        const kind = el.kind || el.role
+        let score = labelScore(el, label)
+        // Radio/checkbox groups are named by their option on the page
+        // ("Medium", "Cheese") while the owner names the group
+        // ("Size: Medium") — the value is the element evidence there.
+        if (['checkbox', 'radio'].includes(kind) &&
+            (norm(el.name) === norm(value) || norm(el.value) === norm(value))) score = Math.max(score, 90)
+        return { el, kind, score }
+      })
+      .filter(({ score }) => score >= 50)
+      .sort((a, b) => b.score - a.score)
+    const found = candidates[0]
+    if (!found) continue
+    matched += 1
+    const { el, kind } = found
+    if (kind === 'checkbox' || kind === 'radio') {
+      const wantsOff = /^(no|false|off|unchecked|none)$/i.test(value)
+      if (wantsOff && el.checked) return { action: 'click', index: el.index, reason: `uncheck ${el.name}` }
+      if (!wantsOff && !el.checked) return { action: 'click', index: el.index, reason: `choose ${el.name}` }
+      continue
+    }
+    if (kind === 'dropdown') {
+      const current = norm(el.selectedText || el.value)
+      if (current !== norm(value)) {
+        const option = (el.options || []).find((o) => norm(o) === norm(value)) || value
+        return { action: 'select', index: el.index, text: option, reason: `select ${label}` }
+      }
+      continue
+    }
+    const current = String(el.value || '')
+    const filled = current === value || (current.length >= 80 && value.startsWith(current))
+    if (!filled) return { action: 'type', index: el.index, text: value, submit: false, reason: `fill ${label}` }
+  }
+  if (matched < assignments.length) return null
+  if (wantsSubmit) {
+    const submit = elements.find((el) => ['button', 'link'].includes(el.kind || el.role) &&
+      /\b(submit|send|place (?:the )?order|confirm order)\b/i.test(el.name || ''))
+    if (submit) return { action: 'click', index: submit.index, reason: 'submit the filled form' }
+    return null
+  }
+  return {
+    action: 'done',
+    text: `Form filled with the exact values: ${assignments.map(({ label, value }) => `${label}: ${value}`).join('; ')}. Nothing was submitted.`,
+    expectedText: assignments[0]?.value || '',
+  }
+}
+
 // Deterministic planner fallback (provider-outage fountain, owner
 // 2026-12-16: "open youtube search alphatekx" died as AI-service-
 // unavailable even though routing was deterministic). Common browser
@@ -439,6 +636,8 @@ export function parsePlannerAction(text) {
 // still pause for approval in the loop. Returns null when it cannot
 // safely decide (then the honest planner_failed path runs).
 export function planDeterministicAction({ goal, observation, history = [] }) {
+  const formAction = planDeterministicFormAction({ goal, observation })
+  if (formAction) return formAction
   const text = String(goal || '')
   const lower = text.toLowerCase()
   const elements = observation?.elements || []
@@ -694,6 +893,10 @@ export async function runAgentLoop({
   const failures = new Map() // "action:index" -> unverified count; banned at 2
   const rejectedKeys = new Set()
   const formValues = {}
+  // Consequential action paused when the owner took over to edit: after
+  // hand-back Biz re-asks approval for that same action with the edited
+  // live values — it never replans in a way that reverts the owner's edit.
+  let pendingResumeAction = null
   const injectionFlags = []
   const flaggedPages = new Set()
   const banned = () => [...failures.entries()].filter(([, count]) => count >= 2).map(([key]) => key)
@@ -755,6 +958,7 @@ export async function runAgentLoop({
     if (redirect) {
       redirected = true
       currentGoal = redirect
+      pendingResumeAction = null
       steps.push(`Owner redirected: ${redirect}`)
       await emit(`Redirected: ${redirect}`)
     }
@@ -835,9 +1039,23 @@ export async function runAgentLoop({
       }
     }
     let action = null
+    if (pendingResumeAction) {
+      const resume = pendingResumeAction
+      pendingResumeAction = null
+      const element = observation.elements.find((el) =>
+        (el.kind || el.role) === resume.elementKind &&
+        String(el.name || '').toLowerCase() === resume.label.toLowerCase())
+      if (element) {
+        action = { action: resume.action, index: element.index, reason: resume.reason || 'resume paused action after owner edit' }
+        steps.push(`Owner handed back — re-asking approval for ${action.action} "${resume.label}" with the current exact values`)
+      }
+    }
+    if (!action) action = planDeterministicFormAction({ goal: currentGoal, observation })
     try {
-      const reply = await raceCancellation(() => planner(buildPlannerMessages({ goal: currentGoal, observation, history, redirect, banned: banned() }), { signal: combinedSignal }), combinedSignal, control)
-      action = parsePlannerAction(typeof reply === 'string' ? reply : reply?.text)
+      if (!action) {
+        const reply = await raceCancellation(() => planner(buildPlannerMessages({ goal: currentGoal, observation, history, redirect, banned: banned() }), { signal: combinedSignal }), combinedSignal, control)
+        action = parsePlannerAction(typeof reply === 'string' ? reply : reply?.text)
+      }
     } catch (error) {
       if (interrupted()) return finish('stopped', 'Stopped by the owner. No further action was taken.')
       // Provider outage must not kill a routable browser task.
@@ -915,45 +1133,67 @@ export async function runAgentLoop({
     }
 
     // Safety gate: consequential actions pause for explicit owner approval.
+    // Approval is exact (EX-11/12/13): values are read from the live page
+    // at the pause, rejection ends the task with no workaround, and any
+    // value change after approval (owner edit, page auto-fill) voids that
+    // approval — Biz asks again with the new exact values before acting.
     if (isConsequentialAction(action, element)) {
       const label = element?.name || action.reason || action.action
       if (rejectedKeys.has(`${action.action}:${label}`)) {
         if (await gateTakeover()) { step -= 1; continue }
         return finish('needs_user', `You rejected ${action.action} "${label}", so Biz stopped there instead of asking again. Tell Biz what to do instead.`)
       }
-      const payloadHash = formPayloadHash(formValues)
-      const valuesText = Object.entries(formValues)
-        .map(([field, value]) => `${field}: ${value}`).join('; ')
-      steps.push(`Paused for approval: ${action.action} "${label}"${valuesText ? ` with exact values { ${valuesText} }` : ''} (payload ${payloadHash.slice(0, 12)})`)
-      await emit(`Approval needed before Biz can ${action.action} "${label}".${valuesText ? ` Exact values to submit: ${valuesText}.` : ''} Approve or reject in the live view.`, {
-        agent_state: 'paused_approval',
-        pending_action: {
-          action: action.action, label, reason: action.reason,
-          formValues: { ...formValues }, payloadHash,
-        },
-      })
-      const approvalSnapshot = takeoverSnapshot(control)
-      const approved = await control.requestApproval(action, element, approvalTimeoutMs)
-      if (interrupted()) return finish('stopped', 'Stopped by the owner. The pending action was not taken.')
-      if (takeoverHappenedSince(control, approvalSnapshot) || control.mode === 'takeover') {
-        // Owner took control while approval was pending: freeze and
-        // discard the queued action; re-observe/re-plan after hand-back
-        // (a fresh approval is asked if it is still needed).
-        await gateTakeover()
+      let resumeAfterTakeover = false
+      while (true) {
+        replaceFormValues(formValues, await extractFormValues(page, observation, formValues))
+        const payloadHash = formPayloadHash(formValues)
+        const valuesText = formatFormValues(formValues)
+        steps.push(`Paused for approval: ${action.action} "${label}"${valuesText ? ` with exact values { ${valuesText} }` : ''} (payload ${payloadHash.slice(0, 12)})`)
+        await emit(`Approval needed before Biz can ${action.action} "${label}".${valuesText ? ` Exact values to submit: ${valuesText}.` : ''} Approve or reject in the live view.`, {
+          agent_state: 'paused_approval',
+          pending_action: {
+            action: action.action, label, reason: action.reason,
+            formValues: { ...formValues }, payloadHash,
+          },
+        })
+        const approvalSnapshot = takeoverSnapshot(control)
+        const approved = await control.requestApproval(action, element, approvalTimeoutMs)
         if (interrupted()) return finish('stopped', 'Stopped by the owner. The pending action was not taken.')
-        step -= 1; continue
+        if (takeoverHappenedSince(control, approvalSnapshot) || control.mode === 'takeover') {
+          // Owner took control while approval was pending (e.g. to edit a
+          // field): freeze, discard the queued action, and after hand-back
+          // re-ask for this same action with the edited exact values.
+          pendingResumeAction = {
+            action: action.action, label,
+            elementKind: element?.kind || element?.role || '',
+            reason: action.reason || '',
+          }
+          await gateTakeover()
+          if (interrupted()) return finish('stopped', 'Stopped by the owner. The pending action was not taken.')
+          resumeAfterTakeover = true
+          break
+        }
+        if (!approved) {
+          // Owner said no: stop honestly. Replanning let the planner propose
+          // the same consequential outcome another way (Submit rejected ->
+          // press Enter -> another 120s approval wait, gauntlet 2026-12-16).
+          rejectedKeys.add(`${action.action}:${label}`)
+          history.push({ action: action.action, label, verified: false, note: 'owner rejected; task ended needs_user' })
+          steps.push(`Not taken (rejected): ${action.action} "${label}"`)
+          await emit(`Skipped "${label}" — not approved.`)
+          return finish('needs_user', `You rejected ${action.action} "${label}", so Biz stopped there and did not try another way around it. Tell Biz what to do instead.`)
+        }
+        const afterValues = await extractFormValues(page, observation, formValues)
+        if (formPayloadHash(afterValues) === payloadHash) {
+          replaceFormValues(formValues, afterValues)
+          steps.push(`Approved: ${action.action} "${label}"`)
+          break
+        }
+        replaceFormValues(formValues, afterValues)
+        steps.push(`Values changed after approval for ${action.action} "${label}" — asking again with the new exact values`)
+        await emit(`The form values changed after approval, so that approval no longer counts. Biz will ask again with the new exact values before ${action.action} "${label}".`)
       }
-      if (!approved) {
-        // Owner said no: stop honestly. Replanning let the planner propose
-        // the same consequential outcome another way (Submit rejected ->
-        // press Enter -> another 120s approval wait, gauntlet 2026-12-16).
-        rejectedKeys.add(`${action.action}:${label}`)
-        history.push({ action: action.action, label, verified: false, note: 'owner rejected; task ended needs_user' })
-        steps.push(`Not taken (rejected): ${action.action} "${label}"`)
-        await emit(`Skipped "${label}" — not approved.`)
-        return finish('needs_user', `You rejected ${action.action} "${label}", so Biz stopped there and did not try another way around it. Tell Biz what to do instead.`)
-      }
-      steps.push(`Approved: ${action.action} "${label}"`)
+      if (resumeAfterTakeover) { step -= 1; continue }
     }
 
     if (['type', 'select'].includes(action.action) && element && !element.sensitive) {
