@@ -574,7 +574,7 @@ img,video{max-width:100%}
 .biz-character__spark{position:absolute;width:7%;height:7%;opacity:0;background:#7fa98a;clip-path:polygon(50% 0,62% 38%,100% 50%,62% 62%,50% 100%,38% 62%,0 50%,38% 38%)}
 .biz-character__spark--one{right:8%;top:12%}.biz-character__spark--two{left:5%;top:24%;width:5%;height:5%}
 .biz-character--thinking .biz-character__stage,.biz-character--working .biz-character__stage{animation:biz-char-think 2.8s ease-in-out infinite}
-.biz-character--typing .biz-character__stage{animation:biz-char-typing 1.15s ease-in-out infinite}
+.biz-character--typing .biz-character__stage,.biz-character--responding .biz-character__stage{animation:biz-char-typing 1.15s ease-in-out infinite}
 .biz-character--typing .biz-character__phone-glow,.biz-character--working .biz-character__phone-glow{opacity:.75}
 .biz-character--success .biz-character__stage,.biz-character--done .biz-character__stage,.biz-character--happy .biz-character__stage{animation:biz-char-success 1.5s ease-in-out infinite}
 .biz-character--success .biz-character__spark,.biz-character--done .biz-character__spark,.biz-character--happy .biz-character__spark{animation:biz-char-spark 1.5s ease-in-out infinite}
@@ -582,7 +582,11 @@ img,video{max-width:100%}
 .biz-character--loading .biz-character__stage{animation:biz-char-loading 3.6s ease-in-out infinite}
 .biz-presence-avatar{background:transparent;box-shadow:none;border-radius:0}
 .biz-hero{height:clamp(132px,19dvh,184px);width:clamp(132px,19dvh,184px);margin-inline:auto;opacity:1}
-.biz-character--hero .biz-character__stage{animation:none;border-radius:30%;overflow:hidden;background:#f1e9da;box-shadow:inset 0 0 0 1px hsl(var(--border))}
+.biz-character--hero .biz-character__stage{border-radius:30%;overflow:hidden;background:#f1e9da;box-shadow:inset 0 0 0 1px hsl(var(--border))}
+.biz-character--hero.biz-character--idle .biz-character__stage{animation:biz-char-breathe 4.8s ease-in-out infinite}
+.biz-character--hero.biz-character--typing .biz-character__stage,.biz-character--hero.biz-character--responding .biz-character__stage{animation:biz-char-typing 1.15s ease-in-out infinite}
+.biz-character--hero.biz-character--thinking .biz-character__stage,.biz-character--hero.biz-character--working .biz-character__stage{animation:biz-char-think 2.8s ease-in-out infinite}
+.biz-character--hero.biz-character--success .biz-character__stage,.biz-character--hero.biz-character--done .biz-character__stage{animation:biz-char-success 1.5s ease-in-out infinite}
 .biz-character__video{object-fit:cover}
 .biz-hero--guest{height:clamp(124px,18dvh,172px);width:clamp(124px,18dvh,172px);opacity:1}
 .biz-hero__img{width:100%;height:100%;object-fit:contain;filter:none;-webkit-mask-image:none;mask-image:none}

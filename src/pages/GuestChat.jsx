@@ -15,6 +15,7 @@ import { TypingIndicator } from '@/components/chat/JobProgress'
 import BizAnimatedAvatar from '@/components/chat/BizAnimatedAvatar'
 import SponsoredCard from '@/components/chat/SponsoredCard'
 import { wantsExactOnlyReply } from '@/lib/exact-only'
+import { bizPresence } from '@/lib/biz-presence'
 import { isScrollUpGesture, nextPinnedState, shouldShowJump } from '@/lib/chat-scroll'
 import { BizBrowserPreview, mergeBizBrowserProgress } from '@/components/chat/LiveVideo.js'
 
@@ -213,7 +214,7 @@ export default function GuestChat() {
   const [draft, setDraft] = useState('')
   const [busy, setBusy] = useState(false)
   const [guestSuccessPulse, setGuestSuccessPulse] = useState(false)
-  const wasGuestBusyRef = useRef(false)
+  const guestDoneTimerRef = useRef(null)
   const [progress, setProgress] = useState('')
   const [browserProgress, setBrowserProgress] = useState(null)
   const [activeGuestJobId, setActiveGuestJobId] = useState(null)
@@ -320,6 +321,10 @@ export default function GuestChat() {
         },
       })
       if (job.status === 'completed') {
+        // Answer arrived: typing stops now, Done briefly, then Ready.
+        window.clearTimeout(guestDoneTimerRef.current)
+        setGuestSuccessPulse(true)
+        guestDoneTimerRef.current = window.setTimeout(() => setGuestSuccessPulse(false), 1800)
         setMessages((current) => current.map((item) =>
           item.id === assistantId
             ? { ...item, content: job.result?.reply || '', results: job.result?.results, loading: false }
@@ -330,6 +335,8 @@ export default function GuestChat() {
         }
         return
       }
+      window.clearTimeout(guestDoneTimerRef.current)
+      setGuestSuccessPulse(false)
       setMessages((current) => current.map((item) =>
         item.id === assistantId
           ? { ...item, content: job.status === 'cancelled' ? 'Stopped. No further action was taken.' : `${job.error?.message || 'Guest task failed.'} Tap Retry to send it again.`, loading: false, failed: job.status !== 'cancelled', retryJobId: jobId }
@@ -377,6 +384,8 @@ export default function GuestChat() {
     const assistantId = `${id}-assistant`
     setDraft('')
     pinToBottom('auto')
+    window.clearTimeout(guestDoneTimerRef.current)
+    setGuestSuccessPulse(false)
     setBusy(true)
     setProgress('Biz is working in the background — you can leave this page.')
     setMessages((current) => [
@@ -408,16 +417,7 @@ export default function GuestChat() {
     }
   }
 
-  useEffect(() => {
-    if (wasGuestBusyRef.current && !busy && messages.some((m) => m.role === 'assistant' && m.content && !m.failed)) {
-      setGuestSuccessPulse(true)
-      const timer = window.setTimeout(() => setGuestSuccessPulse(false), 1800)
-      wasGuestBusyRef.current = busy
-      return () => window.clearTimeout(timer)
-    }
-    wasGuestBusyRef.current = busy
-    return undefined
-  }, [busy, messages])
+  useEffect(() => () => window.clearTimeout(guestDoneTimerRef.current), [])
 
   return (
     <main className="biz-shell flex h-[100dvh] flex-col overflow-hidden bg-background text-foreground">
@@ -429,7 +429,7 @@ export default function GuestChat() {
           </span>
           {messages.length > 0 && (
             <span role="status" className="-mt-3 rounded-full bg-[#2b2f36] px-3.5 py-1 text-[12px] font-medium leading-tight text-white shadow-[0_8px_24px_rgb(0_0_0/0.22)]">
-              {busy ? 'Typing…' : guestSuccessPulse ? 'Done' : 'Ready'}
+              {bizPresence({ working: busy, done: guestSuccessPulse }).label}
             </span>
           )}
         </a>

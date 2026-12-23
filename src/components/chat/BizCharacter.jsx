@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { bizAvatarMotionPreference } from "./biz-avatar-motion";
+import { isBizGenerating } from "@/lib/biz-presence";
 
 const VERSION = "hero-video-v1";
 const STATES = new Set([
@@ -11,6 +12,7 @@ const STATES = new Set([
   "done",
   "loading",
   "happy",
+  "responding",
 ]);
 
 export function normalizeBizCharacterState(state, active) {
@@ -20,9 +22,11 @@ export function normalizeBizCharacterState(state, active) {
 
 /**
  * Biz — one character: cream robot, sage cap, holding its phone.
- * Hero (home centre) plays the owner-uploaded animated loop; avatar and
- * favicon stay still. Reduced-motion / data-saver / slow-link users get
- * the poster still instead of video bytes. Fixed square box, no shift.
+ * Hero (home centre) plays the owner-uploaded animated loop ONLY while
+ * Biz is generating (typing/thinking/working). Idle before the owner
+ * asks and Done/Ready after the answer arrives show the still poster —
+ * typing stops immediately, Muse-style. Reduced-motion / data-saver /
+ * slow-link users always get the poster. Fixed square box, no shift.
  */
 export default function BizCharacter({
   state = undefined,
@@ -32,6 +36,7 @@ export default function BizCharacter({
   label = undefined,
 }) {
   const resolved = normalizeBizCharacterState(state, active);
+  const generating = isBizGenerating(resolved);
   const [motion, setMotion] = useState(true);
 
   useEffect(() => {
@@ -58,7 +63,7 @@ export default function BizCharacter({
       aria-hidden={label ? undefined : "true"}
     >
       <span className="biz-character__stage">
-        {variant === "hero" && motion ? (
+        {variant === "hero" && motion && generating ? (
           <video
             className="biz-character__layer biz-character__video is-current"
             poster={`/images/biz-hero-poster.webp?${VERSION}`}

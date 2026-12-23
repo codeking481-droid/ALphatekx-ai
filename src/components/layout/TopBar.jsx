@@ -26,9 +26,11 @@ export default function TopBar({ onMenu, pendingApprovals = 0 }) {
     return () => window.removeEventListener("biz-presence", onPresence);
   }, []);
 
+  // Any navigation resets to idle/Ready: a stale Typing… from a previous
+  // chat must never linger before the owner asks anything here.
   useEffect(() => {
-    if (!inConversation) setPresence({ state: "idle", label: "Ready" });
-  }, [inConversation, location.pathname]);
+    setPresence({ state: "idle", label: "Ready" });
+  }, [location.pathname]);
 
   return (
     <header className="relative z-30 flex h-[calc(3.75rem+env(safe-area-inset-top))] shrink-0 items-start justify-between pl-[max(1rem,env(safe-area-inset-left))] pr-[max(1rem,env(safe-area-inset-right))] pt-[calc(0.65rem+env(safe-area-inset-top))] sm:px-6 lg:h-[4.25rem]">

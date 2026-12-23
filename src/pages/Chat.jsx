@@ -17,7 +17,7 @@ import { watchJobStream } from "@/api/job-stream";
 import { useAuth } from "@/lib/AuthContext";
 import { isUiPreview } from "@/lib/ui-preview";
 import { getAdsOptOut, setAdsOptOut, useAdsOptOut } from "@/lib/ads-preference";
-import { typeReply } from "@/lib/reply-typewriter";
+import { bizPresence, isBizDoneStatus } from "@/lib/biz-presence";
 import { isScrollUpGesture, nextPinnedState, shouldShowJump } from "@/lib/chat-scroll";
 import { shouldClearBrowserProgress, terminalJobResponse } from "@/lib/job-result";
 import { shouldShowBizComputerMonitor } from "@/components/chat/biz-computer-monitor-state.js";
@@ -62,14 +62,9 @@ export default function Chat() {
   const lastScrollHeightRef = useRef(0);
   const touchStartYRef = useRef(null);
   const prevMessageCountRef = useRef(0);
-  const replyRenderFrameRef = useRef(null);
-  const pendingReplyContentRef = useRef(null);
   const loadedIdRef = useRef(null);
   const activePollRef = useRef(null);
-  const buddyDoneTimerRef = useRef(null);
-  const replyControllerRef = useRef(null);
-  const replyMessageIdRef = useRef(null);
-  const replyStartFrameRef = useRef(null);
+  const bizDoneTimerRef = useRef(null);
   const commandMessagesRef = useRef(new Map());
   const connectionNoticeRef = useRef("");
   const computerAgent = useComputerAgent();
@@ -86,7 +81,6 @@ export default function Chat() {
   const [limitCountdown, setLimitCountdown] = useState(0);
   const [voiceOpen, setVoiceOpen] = useState(false);
   const [activeJobId, setActiveJobId] = useState(null);
-  const [replyTyping, setReplyTyping] = useState(false);
   const [jobProgress, setJobProgress] = useState("");
   const [jobSteps, setJobSteps] = useState([]);
   const [bizBrowserProgress, setBizBrowserProgress] = useState(null);
@@ -99,37 +93,25 @@ export default function Chat() {
     try { localStorage.setItem(COMPUTER_MODE_KEY, mode); } catch {}
   }, []);
   const [, setBuddyJobStage] = useState("");
-  const [, setBuddyDone] = useState(false);
   const [showJump, setShowJump] = useState(false);
   const [projects, setProjects] = useState([]);
   const [selectedProjectId, setSelectedProjectId] = useState("");
-  const markBuddyDone = useCallback(() => {
-    setBuddyDone(true);
-    window.clearTimeout(buddyDoneTimerRef.current);
-    buddyDoneTimerRef.current = window.setTimeout(() => setBuddyDone(false), 1800);
+  // Done shows briefly only for truly completed work, then Ready.
+  // Failed/cancelled/waiting-approval clears straight to Ready.
+  const markBizDone = useCallback((done) => {
+    window.clearTimeout(bizDoneTimerRef.current);
+    setBizSuccessPulse(Boolean(done));
+    if (done) {
+      bizDoneTimerRef.current = window.setTimeout(() => setBizSuccessPulse(false), 1800);
+    }
   }, []);
 
   const bizWorking = Boolean(activeJobId || sending);
-  const wasBizWorkingRef = useRef(false);
-  useEffect(() => {
-    if (wasBizWorkingRef.current && !bizWorking && messages.some((m) => m.role === "assistant" && m.content)) {
-      setBizSuccessPulse(true);
-      const timer = window.setTimeout(() => setBizSuccessPulse(false), 1800);
-      wasBizWorkingRef.current = bizWorking;
-      return () => window.clearTimeout(timer);
-    }
-    wasBizWorkingRef.current = bizWorking;
-    return undefined;
-  }, [bizWorking, messages]);
   // Presence lives in the top-centre header avatar (Muse-style), not a
   // side row in the conversation.
   useEffect(() => {
     window.dispatchEvent(new CustomEvent("biz-presence", {
-      detail: bizWorking
-        ? { state: "typing", label: "Typing…" }
-        : bizSuccessPulse
-          ? { state: "success", label: "Done" }
-          : { state: "idle", label: "Ready" },
+      detail: bizPresence({ working: bizWorking, done: bizSuccessPulse }),
     }));
   }, [bizWorking, bizSuccessPulse]);
   // Biz is free for everyone: no plan gate. Sponsored cards show only
@@ -163,135 +145,29 @@ export default function Chat() {
     return () => window.clearInterval(timer);
   }, [limitRetryAt, failedSend]);
 
-  const stopReplyTyping = useCallback(() => {
-    const controller = replyControllerRef.current;
-    if (!controller) return false;
-
-    controller.abort();
-    replyControllerRef.current = null;
-    if (replyStartFrameRef.current !== null) {
-      window.cancelAnimationFrame(replyStartFrameRef.current);
-      replyStartFrameRef.current = null;
-    }
-    if (replyRenderFrameRef.current !== null) {
-      window.cancelAnimationFrame(replyRenderFrameRef.current);
-      replyRenderFrameRef.current = null;
-    }
-
-    const messageId = replyMessageIdRef.current;
-    replyMessageIdRef.current = null;
-    const pendingContent = pendingReplyContentRef.current;
-    pendingReplyContentRef.current = null;
-    if (messageId) {
-      setMessages((previous) => previous.map((message) =>
-        message.id === messageId
-          ? {
-              ...message,
-              ...(typeof pendingContent === "string" ? { content: pendingContent } : {}),
-              isTyping: false,
-            }
-          : message
-      ));
-    }
-    setReplyTyping(false);
-    return true;
-  }, []);
-
-  const typeAssistantReply = useCallback((messageId, response) => {
-    stopReplyTyping();
+  // The answer has arrived: show it in full immediately and stop typing
+  // in the same render, Muse-style. No fake typewriter re-typing a
+  // completed reply (real streaming partials already showed live).
+  const showAssistantReply = useCallback((messageId, response, done) => {
     const text = String(response || "");
-    const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    const shouldAnimate = text.length > 0 && !reducedMotion;
-
     setMessages((previous) => previous.map((message) =>
-      message.id === messageId
-        ? { ...message, content: shouldAnimate ? "" : text, isTyping: shouldAnimate }
-        : message
+      message.id === messageId ? { ...message, content: text, isTyping: false } : message
     ));
-
-    if (!shouldAnimate) {
-      markBuddyDone();
-      return;
-    }
-
-    const controller = new AbortController();
-    replyControllerRef.current = controller;
-    replyMessageIdRef.current = messageId;
-    setReplyTyping(true);
-    replyStartFrameRef.current = window.requestAnimationFrame(() => {
-      replyStartFrameRef.current = null;
-      if (controller.signal.aborted) return;
-
-      typeReply(text, {
-        signal: controller.signal,
-        onUpdate: (content) => {
-          if (replyControllerRef.current !== controller) return;
-          pendingReplyContentRef.current = content;
-          if (replyRenderFrameRef.current !== null) return;
-          replyRenderFrameRef.current = window.requestAnimationFrame(() => {
-            replyRenderFrameRef.current = null;
-            const latestContent = pendingReplyContentRef.current;
-            pendingReplyContentRef.current = null;
-            if (replyControllerRef.current !== controller || typeof latestContent !== "string") return;
-            setMessages((previous) => previous.map((message) =>
-              message.id === messageId ? { ...message, content: latestContent } : message
-            ));
-          });
-        },
-      }).then((completed) => {
-        if (!completed || replyControllerRef.current !== controller) return;
-        if (replyRenderFrameRef.current !== null) {
-          window.cancelAnimationFrame(replyRenderFrameRef.current);
-          replyRenderFrameRef.current = null;
-        }
-        pendingReplyContentRef.current = null;
-        replyControllerRef.current = null;
-        replyMessageIdRef.current = null;
-        setReplyTyping(false);
-        setMessages((previous) => previous.map((message) =>
-          message.id === messageId ? { ...message, content: text, isTyping: false } : message
-        ));
-        markBuddyDone();
-      }).catch((typingError) => {
-        if (controller.signal.aborted || replyControllerRef.current !== controller) return;
-        if (replyRenderFrameRef.current !== null) {
-          window.cancelAnimationFrame(replyRenderFrameRef.current);
-          replyRenderFrameRef.current = null;
-        }
-        const pendingContent = pendingReplyContentRef.current;
-        pendingReplyContentRef.current = null;
-        replyControllerRef.current = null;
-        replyMessageIdRef.current = null;
-        setReplyTyping(false);
-        setMessages((previous) => previous.map((message) =>
-          message.id === messageId
-            ? {
-                ...message,
-                ...(typeof pendingContent === "string" ? { content: pendingContent } : {}),
-                isTyping: false,
-              }
-            : message
-        ));
-        setError(typingError.message || "Biz's reply stopped unexpectedly.");
-      });
-    });
-  }, [markBuddyDone, stopReplyTyping]);
+    markBizDone(done);
+  }, [markBizDone]);
 
   useEffect(() => () => {
-    window.clearTimeout(buddyDoneTimerRef.current);
-    replyControllerRef.current?.abort();
-    if (replyStartFrameRef.current !== null) window.cancelAnimationFrame(replyStartFrameRef.current);
-    if (replyRenderFrameRef.current !== null) window.cancelAnimationFrame(replyRenderFrameRef.current);
+    window.clearTimeout(bizDoneTimerRef.current);
     if (scrollFrameRef.current !== null) window.cancelAnimationFrame(scrollFrameRef.current);
   }, []);
 
   useEffect(() => {
     if (loadedIdRef.current !== (conversationId || null)) {
-      stopReplyTyping();
+      markBizDone(false);
       pinnedRef.current = true;
       setShowJump(false);
     }
-  }, [conversationId, stopReplyTyping]);
+  }, [conversationId, markBizDone]);
   const handleBizBrowserStreamEnded = useCallback(() => {
     setBizBrowserProgress((current) => current
       ? { ...current, stream_open: false }
@@ -465,9 +341,9 @@ export default function Chat() {
     // fresh message landing while idle.
     const heightChanged = el.scrollHeight !== lastScrollHeightRef.current;
     if (!heightChanged && !grew) return undefined;
-    pinToBottom(grew && !sending && !replyTyping && messages.length > 1 ? "smooth" : "auto");
+    pinToBottom(grew && !sending && messages.length > 1 ? "smooth" : "auto");
     return undefined;
-  }, [messages, replyTyping, sending, loading, jobSteps, jobProgress, bizBrowserProgress, pinToBottom]);
+  }, [messages, sending, loading, jobSteps, jobProgress, bizBrowserProgress, pinToBottom]);
 
   const trackConversation = useCallback((id) => {
     if (!conversationId && id) {
@@ -546,15 +422,15 @@ export default function Chat() {
           : message
       );
     });
-    typeAssistantReply(assistantMessageId, response);
+    showAssistantReply(assistantMessageId, response, isBizDoneStatus(job.status, job.result, decision));
     trackConversation(job.result?.conversation_id || job.conversation_id);
     if (job.result?.pending_approval_id) {
       void attachPendingApproval(job.result.assistant_message_id || messageId, job.result.pending_approval_id);
     }
-  }, [attachPendingApproval, trackConversation, typeAssistantReply]);
+  }, [attachPendingApproval, trackConversation, showAssistantReply]);
 
   const cancelActiveJob = async () => {
-    stopReplyTyping();
+    markBizDone(false);
     if (!activeJobId) return;
     setJobProgress("Stopping…");
     try {
@@ -569,8 +445,8 @@ export default function Chat() {
 
   const handleSend = useCallback(
     async (text, attachments, clarificationAnswers = [], options = {}) => {
-      stopReplyTyping();
       if (sending) return false;
+      markBizDone(false);
       if (isUiPreview()) {
         setError("This UI preview is offline. Connect the local API to send messages.");
         return false;
@@ -704,7 +580,7 @@ export default function Chat() {
         return true;
       }
     },
-    [applyJobResult, computerMode, conversationId, navigate, pinToBottom, sending, selectedProjectId, stopReplyTyping]
+    [applyJobResult, computerMode, conversationId, markBizDone, navigate, pinToBottom, sending, selectedProjectId]
   );
 
 

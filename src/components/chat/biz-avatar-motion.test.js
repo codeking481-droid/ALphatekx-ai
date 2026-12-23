@@ -30,7 +30,7 @@ test("Biz single-pose assets are committed as b64 and web-light", () => {
 test("single Biz pose everywhere: brand, home, chat, guest, loading, buddy", () => {
   const read = (path) => readFileSync(new URL(path, import.meta.url), "utf8");
   assert.match(read("../Brand.jsx"), /biz-face\.webp/);
-  assert.match(read("./ChatWelcome.jsx"), /BizAnimatedAvatar variant="hero"/);
+  assert.match(read("../layout/TopBar.jsx"), /BizAnimatedAvatar[\s\S]*variant="hero"/);
   assert.match(read("../../pages/GuestChat.jsx"), /guestSuccessPulse/);
   assert.match(read("../../pages/Chat.jsx"), /bizSuccessPulse/);
   assert.match(read("../../App.jsx"), /BizCharacter state="loading"/);
@@ -41,7 +41,7 @@ test("single Biz pose everywhere: brand, home, chat, guest, loading, buddy", () 
   }
   assert.equal(component.match(/<img/g)?.length, 1, "one character image, not many poses");
   assert.doesNotMatch(component, /biz-thinking|biz-done|biz-sleepy|biz-cap|biz-character__eyelid|biz-typing\.mp4/);
-  assert.match(component, /variant === "hero" && motion/, "video only for hero with motion allowed; avatar/favicon still");
+  assert.match(component, /variant === "hero" && motion && generating/, "hero video only while generating; idle/Done poster still");
 });
 
 test("animation states, reduced motion and no layout shift", () => {
@@ -51,7 +51,7 @@ test("animation states, reduced motion and no layout shift", () => {
     assert.ok(css.includes(token), `css must include ${token}`);
   }
   assert.match(css, /\.biz-character__layer\{position:absolute;inset:0/);
-  assert.match(read("../../pages/Chat.jsx"), /BizTypingAvatar active=\{bizWorking\} state=\{bizSuccessPulse/);
+  assert.match(read("../../pages/Chat.jsx"), /bizPresence\(\{ working: bizWorking, done: bizSuccessPulse \}\)/);
 });
 
 test("hero loop assets are optimized and poster exists", () => {
