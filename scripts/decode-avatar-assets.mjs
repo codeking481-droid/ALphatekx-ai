@@ -27,6 +27,11 @@ const TARGETS = {
   "icon-512.png": "public/icon-512.png",
   "favicon.png": "public/favicon.png",
   "favicon.ico": "public/favicon.ico",
+  "biz-apple-touch-icon-white.png": "public/biz-apple-touch-icon-white.png",
+  "biz-icon-white-192.png": "public/biz-icon-white-192.png",
+  "biz-icon-white-512.png": "public/biz-icon-white-512.png",
+  "biz-favicon-white.png": "public/biz-favicon-white.png",
+  "biz-favicon-white.ico": "public/biz-favicon-white.ico",
 };
 
 let decoded = 0;

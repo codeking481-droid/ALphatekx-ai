@@ -75,7 +75,7 @@ export function notifyBizTask({ jobId, title, body }, browser = globalThis) {
   }
   const notification = new browser.Notification(title, {
     body: String(body || "").slice(0, 180),
-    icon: "/icon-192.png",
+    icon: "/biz-icon-white-192.png",
     tag: `biz-job-${String(jobId || "update").slice(0, 80)}`,
   });
   notification.onclick = () => {

@@ -17,8 +17,8 @@ self.addEventListener('push', (event) => {
       typeof payload.title === 'string' ? payload.title : 'Biz update',
       {
         body: typeof payload.body === 'string' ? payload.body : 'Open Biz to see the update.',
-        icon: '/icon-192.png',
-        badge: '/icon-192.png',
+        icon: '/biz-icon-white-192.png',
+        badge: '/biz-icon-white-192.png',
         tag: typeof payload.tag === 'string' ? payload.tag : 'biz-update',
         data: { url },
       },

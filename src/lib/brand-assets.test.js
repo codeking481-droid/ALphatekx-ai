@@ -9,23 +9,29 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..")
 
 test("Biz entry point links the favicon, Apple icon, and web app manifest", async () => {
   const html = await readFile(path.join(root, "index.html"), "utf8");
-  assert.match(html, /rel="icon" href="\/favicon\.ico"/);
-  assert.match(html, /rel="icon" href="\/favicon\.png"/);
-  assert.match(html, /rel="icon" href="\/favicon\.svg"/);
-  assert.match(html, /rel="apple-touch-icon" href="\/apple-touch-icon\.png"/);
+  assert.match(html, /rel="icon" href="\/biz-favicon-white\.ico"/);
+  assert.match(html, /rel="icon" href="\/biz-favicon-white\.png"/);
+  assert.match(html, /rel="icon" href="\/biz-favicon-white\.svg"/);
+  assert.match(html, /rel="apple-touch-icon" href="\/biz-apple-touch-icon-white\.png"/);
   assert.match(html, /rel="manifest" href="\/manifest\.webmanifest"/);
+  assert.match(html, /name="theme-color" content="#ffffff"/);
+  assert.match(html, /class="biz-boot"/);
+  assert.match(html, /src="\/biz-icon-white-512\.png"/);
+  assert.doesNotMatch(html, />B</);
 });
 
-test("Biz favicon and install icons have valid formats, sizes, and mint character on cream pixels", async () => {
+test("Biz favicon and install icons have valid formats, sizes, and single cream cap-and-phone character on pure white", async () => {
   const manifest = JSON.parse(await readFile(path.join(root, "public", "manifest.webmanifest"), "utf8"));
   assert.equal(manifest.name, "Biz — AI assistant");
   assert.equal(manifest.short_name, "Biz");
-  assert.deepEqual(manifest.icons.map(({ sizes }) => sizes), ["192x192", "512x512"]);
+  assert.equal(manifest.background_color, "#ffffff");
+  assert.equal(manifest.theme_color, "#ffffff");
+  assert.deepEqual(manifest.icons.map(({ src }) => src), ["/biz-icon-white-192.png", "/biz-icon-white-192.png", "/biz-icon-white-512.png", "/biz-icon-white-512.png"]);
 
   const icons = [
-    { file: "apple-touch-icon.png", size: 180 },
-    { file: "icon-192.png", size: 192 },
-    { file: "icon-512.png", size: 512 },
+    { file: "biz-apple-touch-icon-white.png", size: 180 },
+    { file: "biz-icon-white-192.png", size: 192 },
+    { file: "biz-icon-white-512.png", size: 512 },
   ];
   for (const { file, size } of icons) {
     const bytes = await readFile(path.join(root, "public", file));
@@ -41,10 +47,10 @@ test("Biz favicon and install icons have valid formats, sizes, and mint characte
     }
     assert.ok(emeraldPixels > size * size * 0.02, `${file} should visibly contain the mint Biz character`);
     const background = Jimp.intToRGBA(image.getPixelColor(0, 0));
-    assert.ok(background.r > 220 && background.g > 210 && background.b > 200, `${file} should use the cream character theme`);
+    assert.deepEqual(background, { r: 255, g: 255, b: 255, a: 255 }, `${file} should use a pure white background`);
   }
 
-  const ico = await readFile(path.join(root, "public", "favicon.ico"));
+  const ico = await readFile(path.join(root, "public", "biz-favicon-white.ico"));
   assert.equal(ico.readUInt16LE(0), 0);
   assert.equal(ico.readUInt16LE(2), 1);
   assert.equal(ico.readUInt16LE(4), 1);
