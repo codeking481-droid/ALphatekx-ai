@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { deterministicSearchUrl, headlineLinksFromObservation, normalizeYouTubeObservation, ownStorySummary, parseDeterministicStep, selectYouTubeChannel, pickStoryLinks, priceQueryApplied, productIdentityScore, renderDocsReport, renderGitHubRepoReport, renderPriceReport, runDeterministicStep, subscriberEvidence, verifyYouTubeEvidence } from './deterministic-browser-steps.js'
+import { deterministicSearchUrl, headlineLinksFromObservation, normalizeYouTubeObservation, ownStorySummary, parseDeterministicStep, parseNavigationStep, selectYouTubeChannel, pickStoryLinks, priceQueryApplied, productIdentityScore, renderDocsReport, renderGitHubRepoReport, renderPriceReport, runDeterministicStep, subscriberEvidence, verifyYouTubeEvidence } from './deterministic-browser-steps.js'
 
 function fakeSession(pages) {
   const visited = []
@@ -1391,4 +1391,30 @@ test('exact YouTube wall uses public results fallback, labelled partial', async 
   assert.match(result.answer, /consent\/bot wall/)
   assert.match(result.answer, /Channel: MrBeast/)
   assert.match(result.answer, /1\. I Built a House/)
+})
+
+test('EX-48 visible typing term is exact, never the instruction clause', () => {
+  const plan = parseDeterministicStep({ topic: 'youtube', goal: 'search for alphatekx, type alphatekx into the YouTube search box visibly, then click the first channel result and report the opened channel name, subscriber count and first five visible video titles' })
+  assert.equal(plan.term, 'alphatekx')
+})
+
+test('EX-09 BBC top headline reads index, never clicks article; Guardian +link opens story', () => {
+  const bbc = parseNavigationStep({ topic: 'bbc', url: 'https://www.bbc.com/news', goal: 'open https://www.bbc.com/news and tell me the top headline you can see' })
+  assert.deepEqual(bbc.actions.map((a) => a.kind), ['banner', 'headline'])
+  const guardian = parseNavigationStep({ topic: 'guardian', goal: 'guardian top headline rn + link' })
+  assert.ok(guardian.actions.some((a) => a.kind === 'story'))
+})
+
+test('EX-09 headline action reports index headline without story click', async () => {
+  const headline = 'Russian strikes kill at least 10 in Ukraine on eve of Christmas ceasefire'
+  const session = fakeSession([
+    { match: 'https://www.bbc.com/news', page: { title: 'BBC News', url: 'https://www.bbc.com/news', text: `${headline} ${'news '.repeat(80)}`, headings: [headline], links: [{ text: headline, href: 'https://www.bbc.com/news/articles/cqgkk722013zo' }] },
+      reportPage: { title: 'BBC News', url: 'https://www.bbc.com/news', text: `${headline} ${'news '.repeat(80)}`, headings: [headline], links: [{ text: headline, href: 'https://www.bbc.com/news/articles/cqgkk722013zo' }] },
+      dismissBanner: { clicked: false, bannerPresent: false } },
+  ])
+  const result = await runDeterministicStep({ step: { topic: 'bbc', url: 'https://www.bbc.com/news', goal: 'open https://www.bbc.com/news and tell me the top headline you can see' }, session })
+  assert.match(result.answer, /Top headline on the page:/)
+  assert.match(result.answer, new RegExp(headline.slice(0, 30)))
+  assert.doesNotMatch(result.answer, /Top story opened:/)
+  assert.deepEqual(session.visited, ['https://www.bbc.com/news'])
 })

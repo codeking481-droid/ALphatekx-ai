@@ -113,7 +113,15 @@ export function parseNavigationStep(step) {
     }
   }
   // "open a top story" / "… and a top story" after a section.
-  const storyOpen = /\b(?:open|click|identify)\b[^.;,]{0,40}\b(?:top|first|main|latest|lead(?:ing)?)[-\s]+(?:top[-\s]+)?(?:story|headline|article)\b/i.exec(goal)
+  // Report-only index headline: "tell me the top headline you can
+  // see" reads the index page itself — never click into the article.
+  // Opening needs an explicit open/click verb or article fields
+  // (link/summary/byline/story URL).
+  const headlineOnly = /\b(?:top|first|main|latest|lead(?:ing)?)\s+(?:story|headline|article)\b/i.test(goal) &&
+    !/\b(?:open|click|tap)\b[^.;,]{0,40}\b(?:top|first|main|latest|lead(?:ing)?)[-\s]+(?:story|headline|article)\b/i.test(goal) &&
+    !/(?:\b(?:summary|story\s+url|article\s+url|standfirst|byline)\b|\+\s*link\b|\band\s+(?:its\s+)?link\b)/i.test(goal) &&
+    step?.selection !== 'top_story' && !structured.includes('open_top_story')
+  const storyOpen = headlineOnly ? null : /\b(?:open|click|identify)\b[^.;,]{0,40}\b(?:top|first|main|latest|lead(?:ing)?)[-\s]+(?:top[-\s]+)?(?:story|headline|article)\b/i.exec(goal)
     || /\bclick\s+(?:the\s+)?(?:first\s+)?(?:top-story\s+)?headline\b/i.exec(goal)
     || /\bopen\s+(?:a\s+|the\s+|its\s+|their\s+)?(?:top|first|main|latest|lead(?:ing)?)\s+(?:story|headline|article)\b/i.exec(goal) ||
     (actions.some((a) => a.kind === 'click')
@@ -135,7 +143,11 @@ export function parseNavigationStep(step) {
   // still top-story work: dismiss fundraiser/banner, open the lead
   // story, bind text to its headline frame. Generic page summary
   // claimed a headline the fundraiser screenshot did not show.
-  if (!actions.some((a) => a.kind === 'story') &&
+  if (headlineOnly && !actions.some((a) => a.kind === 'headline')) {
+    if (!actions.some((a) => a.kind === 'banner')) actions.push({ kind: 'banner', index: 0 })
+    actions.push({ kind: 'headline', index: 90 })
+  }
+  if (!headlineOnly && !actions.some((a) => a.kind === 'story') &&
       /\b(?:top|first|main|latest|lead(?:ing)?)\s+(?:story|headline|article)\b/i.test(goal) &&
       !['youtube','wikipedia','github','mdn','jumia','konga','amazon','ebay','aliexpress','temu','shein','web','bing','google','duckduckgo','brave','yahoo','ecosia','mojeek','startpage'].includes(topic)) {
     if (!actions.some((a) => a.kind === 'banner')) actions.push({ kind: 'banner', index: 0 })
@@ -2537,6 +2549,15 @@ async function runNavigationStep({ plan, session, onProgress, signal = null, con
             ? `clicked ${action.label} but reaching it could not be verified on the final page`
             : `no visible ${action.label} link could be found to click`
         }
+      } else if (action.kind === 'headline') {
+        await progress('Reading the top headline on this page')
+        const page = await extract(session.page, 'reportPage').catch(() => ({}))
+        sectionObservation = sectionObservation || page
+        if (!capturedHeadlines.length) capturedHeadlines = headlineCandidates(page)
+        if (!capturedHeadlineLinks.length) capturedHeadlineLinks = headlineLinksFromObservation(page, 10)
+        const top = capturedHeadlineLinks[0]?.text || capturedHeadlines[0] || ''
+        action.done = Boolean(top)
+        action.evidence = top ? `read \"${top}\" from the index page without opening the article` : 'no top headline could be verified on the index page'
       } else if (action.kind === 'story') {
         // Top story means top of the requested section only. Never
         // pick a story from the home/edition page while the section
@@ -2716,6 +2737,7 @@ async function runNavigationStep({ plan, session, onProgress, signal = null, con
   const sectionReached = !state.some((a) => a.kind === 'click') ||
     state.some((a) => a.kind === 'click' && a.done)
   const story = clean(storyObservation?.h1 || storyObservation?.storyText || '') ||
+    (state.some((a) => a.kind === 'headline') ? clean(claimedHeadlines[0]?.text || capturedHeadlines[0] || '') : '') ||
     (sectionReached && !state.some((a) => a.kind === 'story' && !a.done)
       ? [...(observation.headings || []), ...(observation.links || []).map((l) => l.text)]
     .map(clean).filter((t) => t.length >= 25 && t.length <= 220 &&
@@ -2807,6 +2829,10 @@ async function runNavigationStep({ plan, session, onProgress, signal = null, con
   for (const action of state.filter((a) => a.kind === 'click')) {
     lines.push(`${action.label} section: ${action.evidence}.`)
     if (!action.done) missing.push(`${action.label} section`)
+  }
+  for (const action of state.filter((a) => a.kind === 'headline')) {
+    lines.push(`Top headline on the page: ${action.evidence}.`)
+    if (!action.done) missing.push('top headline')
   }
   for (const action of state.filter((a) => a.kind === 'story')) {
     lines.push(`Top story opened: ${action.evidence}.`)
@@ -3599,6 +3625,11 @@ async function runDeterministicStepInner({ step, session, onProgress = async () 
             await session.page.mouse.click(box.x + box.width / 2, box.y + box.height / 2).catch(() => {})
           } else await input.click().catch(() => {})
           await session.page.keyboard.type(plan.term, { delay: 90 })
+          const typedValue = await input.inputValue().catch(() => '')
+          if (clean(typedValue) !== clean(plan.term)) {
+            await session.page.keyboard.press('Control+A').catch(() => {})
+            await session.page.keyboard.type(plan.term, { delay: 90 })
+          }
           await abortableDelay(600, signal, control)
           await session.page.keyboard.press('Enter')
           await abortableDelay(1500, signal, control)
@@ -3636,7 +3667,7 @@ async function runDeterministicStepInner({ step, session, onProgress = async () 
       }
       let channel=firstChannel && found.channels.length ? found.channels[0] : selectYouTubeChannel(found.channels, plan.term)
       const fieldKeys = new Set((plan.fields || []).map((f) => f.key))
-      const wantsChannel = plan.actions?.includes('open_channel') || fieldKeys.has('subscriber_count') ||
+      const wantsChannel = firstChannel || plan.actions?.includes('open_channel') || fieldKeys.has('subscriber_count') ||
         /\b(?:open (?:the )?channel|subscriber|most viewed|popular|latest videos?)\b/i.test(plan.goal)
       const conditionalExactChannel = /if no exact channel is shown, report the verified search-result video titles/i.test(plan.goal)
       const searchResultsFallback = () => {
@@ -3664,7 +3695,7 @@ async function runDeterministicStepInner({ step, session, onProgress = async () 
       // substitute. Try the compact handle directly and accept it
       // only when the opened header name/handle exactly matches.
       let directChannelObs = null
-      if (!isExactYouTubeChannel(channel, plan.term)) {
+      if (!firstChannel && !isExactYouTubeChannel(channel, plan.term)) {
         const handle = clean(plan.term).replace(/[^A-Za-z0-9._-]/g, '')
         const qualifiedSibling = channel && norm(channel.name).startsWith(norm(plan.term))
         if (handle && handle.length >= 3) {
@@ -3715,7 +3746,8 @@ async function runDeterministicStepInner({ step, session, onProgress = async () 
         let clickedVisibly = false
         if (firstChannel && session.page?.locator) {
           try {
-            const link = session.page.locator(`a[href*="${new URL(channel.href).pathname}"]`).first()
+            const link = session.page.locator(`ytd-channel-renderer a[href*="${new URL(channel.href).pathname}"], a#main-link[href*="${new URL(channel.href).pathname}"], a[href*="${new URL(channel.href).pathname}"]`).first()
+            await link.scrollIntoViewIfNeeded().catch(() => {})
             const box = await link.boundingBox().catch(() => null)
             if (box && session.page.mouse?.move) {
               await session.page.mouse.move(box.x + Math.min(80, box.width / 2), box.y + box.height / 2, { steps: 12 }).catch(() => {})
