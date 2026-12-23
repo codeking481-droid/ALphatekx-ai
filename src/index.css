@@ -6,25 +6,25 @@
 
 @layer base {
   :root {
-    --background: 42 24% 97%;
-    --foreground: 60 6% 9%;
+    --background: 0 0% 100%;
+    --foreground: 0 0% 9%;
     --card: 0 0% 100%;
-    --card-foreground: 60 6% 9%;
+    --card-foreground: 0 0% 9%;
     --popover: 0 0% 100%;
-    --popover-foreground: 150 24% 8%;
-    --primary: 154 58% 27%;
-    --primary-foreground: 0 0% 100%;
-    --secondary: 145 22% 93%;
-    --secondary-foreground: 150 24% 8%;
-    --muted: 145 20% 94%;
-    --muted-foreground: 147 11.63% 36%;
-    --accent: 145 35% 92%;
-    --accent-foreground: 150 24% 8%;
+    --popover-foreground: 0 0% 9%;
+    --primary: 0 0% 100%;
+    --primary-foreground: 0 0% 9%;
+    --secondary: 0 0% 96%;
+    --secondary-foreground: 0 0% 9%;
+    --muted: 0 0% 96%;
+    --muted-foreground: 0 0% 38%;
+    --accent: 0 0% 96%;
+    --accent-foreground: 0 0% 9%;
     --destructive: 0 84.24% 60.20%;
     --destructive-foreground: 0 0% 100%;
-    --border: 42 12% 86%;
-    --input: 145 18% 80%;
-    --ring: 165 100% 39.22%;
+    --border: 0 0% 88%;
+    --input: 0 0% 84%;
+    --ring: 0 0% 9%;
     --radius: 0.875rem;
 
     --font-display: 'Instrument Serif', ui-serif, Georgia, serif;
@@ -32,20 +32,20 @@
     --font-body: 'Inter', ui-sans-serif, system-ui, sans-serif;
     --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 
-    --chart-1: 165 100% 39.22%;
-    --chart-2: 163.57 100% 32.94%;
-    --chart-3: 147 11.63% 66.27%;
-    --chart-4: 144.71 32.69% 20.39%;
-    --chart-5: 37.69 92.13% 50.20%;
+    --chart-1: 0 0% 9%;
+    --chart-2: 0 0% 32%;
+    --chart-3: 0 0% 52%;
+    --chart-4: 0 0% 70%;
+    --chart-5: 0 0% 84%;
 
-    --sidebar-background: 42 14% 93%;
-    --sidebar-foreground: 150 24% 8%;
-    --sidebar-primary: 165 100% 39.22%;
-    --sidebar-primary-foreground: 150 24% 8%;
-    --sidebar-accent: 145 35% 92%;
-    --sidebar-accent-foreground: 150 24% 8%;
-    --sidebar-border: 42 12% 86%;
-    --sidebar-ring: 165 100% 39.22%;
+    --sidebar-background: 0 0% 100%;
+    --sidebar-foreground: 0 0% 9%;
+    --sidebar-primary: 0 0% 100%;
+    --sidebar-primary-foreground: 0 0% 9%;
+    --sidebar-accent: 0 0% 96%;
+    --sidebar-accent-foreground: 0 0% 9%;
+    --sidebar-border: 0 0% 88%;
+    --sidebar-ring: 0 0% 9%;
   }
 
   .dark {
@@ -561,7 +561,7 @@ select{max-width:100%}
 img,video{max-width:100%}
 
 /* ---- Biz: one cream robot, sage cap, holding its phone ---- */
-.biz-brand-mark{display:inline-grid;place-items:center;overflow:hidden;border-radius:28%;background:#f6f0e8;box-shadow:inset 0 0 0 1px hsl(var(--border))}
+.biz-brand-mark{display:inline-grid;place-items:center;overflow:hidden;border-radius:28%;background:#ffffff;box-shadow:inset 0 0 0 1px hsl(var(--border))}
 .biz-brand-mark img{width:100%;height:100%;max-width:none;object-fit:contain}
 .biz-character{position:relative;display:block;flex:0 0 auto;aspect-ratio:1/1;overflow:visible;pointer-events:none}
 .biz-character__stage{position:absolute;inset:0;display:block;transform-origin:50% 88%;animation:biz-char-breathe 4.8s ease-in-out infinite;will-change:transform}
@@ -582,7 +582,7 @@ img,video{max-width:100%}
 .biz-character--loading .biz-character__stage{animation:biz-char-loading 3.6s ease-in-out infinite}
 .biz-presence-avatar{background:transparent;box-shadow:none;border-radius:0}
 .biz-hero{height:clamp(132px,19dvh,184px);width:clamp(132px,19dvh,184px);margin-inline:auto;opacity:1}
-.biz-character--hero .biz-character__stage{border-radius:30%;overflow:hidden;background:#f1e9da;box-shadow:inset 0 0 0 1px hsl(var(--border))}
+.biz-character--hero .biz-character__stage{border-radius:30%;overflow:hidden;background:#ffffff;box-shadow:inset 0 0 0 1px hsl(var(--border))}
 .biz-character--hero.biz-character--idle .biz-character__stage{animation:biz-char-breathe 4.8s ease-in-out infinite}
 .biz-character--hero.biz-character--typing .biz-character__stage,.biz-character--hero.biz-character--responding .biz-character__stage{animation:biz-char-typing 1.15s ease-in-out infinite}
 .biz-character--hero.biz-character--thinking .biz-character__stage,.biz-character--hero.biz-character--working .biz-character__stage{animation:biz-char-think 2.8s ease-in-out infinite}
@@ -609,3 +609,12 @@ img,video{max-width:100%}
 .biz-top-avatar__ring{display:block;border-radius:50%;padding:3px;background:hsl(var(--background));box-shadow:0 10px 28px rgb(20 45 35/.18),0 0 0 1px hsl(var(--border))}
 .biz-top-avatar .biz-character--hero .biz-character__stage{border-radius:50%}
 .biz-welcome{padding-top:clamp(28px,5dvh,52px)}
+
+/* Custom white: keep white controls/text readable on white surfaces. */
+:root[data-accent="#ffffff"] .text-primary { color: hsl(var(--foreground)); }
+:root[data-accent="#ffffff"] .border-primary { border-color: hsl(var(--border)); }
+:root[data-accent="#ffffff"] button.bg-primary,
+:root[data-accent="#ffffff"] a.bg-primary {
+  border: 1px solid hsl(var(--border));
+  box-shadow: 0 6px 18px rgb(0 0 0 / 0.08);
+}

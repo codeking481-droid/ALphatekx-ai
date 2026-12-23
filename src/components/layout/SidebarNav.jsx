@@ -119,7 +119,7 @@ export default function SidebarNav({ onNavigate, onClose, pendingApprovals = 0 }
         >
           <span
             aria-hidden="true"
-            className="biz-sidebar-avatar flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-[#0b3d2a] text-[15px] font-bold tracking-wide text-white ring-1 ring-inset ring-primary/35"
+            className="biz-sidebar-avatar flex h-11 w-11 shrink-0 items-center justify-center rounded-full border border-border bg-white text-[15px] font-bold tracking-wide text-foreground"
           >
             {accountInitials(name === "Your account" ? "" : name, email === "Signed in" ? "" : email)}
           </span>

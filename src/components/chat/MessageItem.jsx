@@ -185,7 +185,7 @@ export default function MessageItem({ message, onApprovalDecision, onApprovalEdi
             </div>
           )}
           {message.content && (
-            <div className="whitespace-pre-wrap break-words rounded-[22px] bg-[#212b26] px-4 py-2.5 sm:px-[18px] sm:py-3 text-[15.5px] leading-[1.5] tracking-[-0.01em] text-white shadow-[0_14px_32px_-24px_rgb(0_0_0/0.9)] ring-1 ring-inset ring-white/[0.06] sm:text-[16px]">
+            <div className="whitespace-pre-wrap break-words rounded-[22px] border border-border bg-[#f4f4f5] px-4 py-2.5 sm:px-[18px] sm:py-3 text-[15.5px] leading-[1.5] tracking-[-0.01em] text-foreground shadow-[0_10px_24px_-20px_rgb(0_0_0/0.35)] sm:text-[16px]">
               {message.content}
             </div>
           )}

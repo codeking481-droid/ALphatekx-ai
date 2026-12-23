@@ -1,5 +1,9 @@
-const STORAGE_KEY = "alphatekx-theme";
-const ACCENT_STORAGE_KEY = "alphatekx-accent";
+// Appearance v2 is the owner's clean-white reset: existing devices move
+// once to light + custom white, then any later choice is preserved.
+const STORAGE_KEY = "alphatekx-theme-v2";
+const ACCENT_STORAGE_KEY = "alphatekx-accent-v2";
+export const DEFAULT_ACCENT = "#ffffff";
+export const APPEARANCE_VERSION = 2;
 const DESIGN_STORAGE_KEY = "alphatekx-design";
 
 export const ACCENT_OPTIONS = [
@@ -40,9 +44,9 @@ export function getTheme() {
 export function getAccent() {
   try {
     const accent = localStorage.getItem(ACCENT_STORAGE_KEY);
-    return isAccent(accent) ? accent : "emerald";
+    return isAccent(accent) ? accent : DEFAULT_ACCENT;
   } catch {
-    return "emerald";
+    return DEFAULT_ACCENT;
   }
 }
 
@@ -79,7 +83,7 @@ function hexContrastForeground(hex) {
     channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4
   ));
   const luminance = 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2];
-  return luminance > 0.179 ? "150 24% 8%" : "147.69 100% 97.45%";
+  return luminance > 0.179 ? "0 0% 9%" : "0 0% 100%";
 }
 
 function hslContrastForeground(value) {
@@ -96,7 +100,7 @@ function hslContrastForeground(value) {
     component <= 0.04045 ? component / 12.92 : ((component + 0.055) / 1.055) ** 2.4
   ));
   const luminance = 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2];
-  return luminance > 0.179 ? "150 24% 8%" : "147.69 100% 97.45%";
+  return luminance > 0.179 ? "0 0% 9%" : "0 0% 100%";
 }
 
 function getAccentPalette(primary, isDark, isSystem) {
@@ -126,7 +130,30 @@ function getAccentPalette(primary, isDark, isSystem) {
     };
   }
 
-  const [hue, saturation] = primary.match(/[\d.]+/g).map(Number);
+  const [hue, saturation, lightness] = primary.match(/[\d.]+/g).map(Number);
+  if (saturation === 0) {
+    // Clean custom white (and any grey): pure white surfaces in light
+    // mode, neutral ink/borders so white controls stay visible.
+    const white = lightness >= 99;
+    return {
+      surface: isDark ? "0 0% 16%" : "0 0% 96%",
+      surfaceForeground: isDark ? "0 0% 96%" : "0 0% 9%",
+      border: isDark ? "0 0% 28%" : "0 0% 86%",
+      strong: isDark ? "0 0% 96%" : "0 0% 9%",
+      foreground: isDark ? "0 0% 97%" : "0 0% 9%",
+      hueRotation: "0deg",
+      background: isDark ? "0 0% 7%" : white ? "0 0% 100%" : "0 0% 98%",
+      card: isDark ? "0 0% 10%" : "0 0% 100%",
+      secondary: isDark ? "0 0% 14%" : "0 0% 96%",
+      muted: isDark ? "0 0% 14%" : "0 0% 96%",
+      mutedForeground: isDark ? "0 0% 68%" : "0 0% 38%",
+      borderColor: isDark ? "0 0% 22%" : "0 0% 88%",
+      input: isDark ? "0 0% 26%" : "0 0% 84%",
+      sidebarBackground: isDark ? "0 0% 9%" : "0 0% 100%",
+      ring: isDark ? "0 0% 96%" : "0 0% 9%",
+      charts: ["0 0% 9%", "0 0% 32%", "0 0% 52%", "0 0% 70%", "0 0% 84%"],
+    };
+  }
   const surfaceSaturation = Math.max(10, Math.min(46, Math.round(saturation * 0.42)));
   const strongSaturation = Math.max(48, Math.min(92, Math.round(saturation)));
   const surface = isDark
@@ -203,7 +230,7 @@ export function applyTheme(theme, accent = getAccent(), design = getDesign()) {
   root.style.setProperty("--accent", palette.surface);
   root.style.setProperty("--accent-foreground", palette.surfaceForeground);
   root.style.setProperty("--primary", primary);
-  root.style.setProperty("--ring", primary);
+  root.style.setProperty("--ring", palette.ring || primary);
   root.style.setProperty("--sidebar-primary", primary);
   root.style.setProperty("--sidebar-primary-foreground", foreground);
   root.style.setProperty("--sidebar-background", palette.sidebarBackground);
@@ -211,20 +238,20 @@ export function applyTheme(theme, accent = getAccent(), design = getDesign()) {
   root.style.setProperty("--sidebar-accent", palette.surface);
   root.style.setProperty("--sidebar-accent-foreground", palette.surfaceForeground);
   root.style.setProperty("--sidebar-border", palette.borderColor);
-  root.style.setProperty("--sidebar-ring", primary);
+  root.style.setProperty("--sidebar-ring", palette.ring || primary);
   palette.charts.forEach((value, index) => root.style.setProperty(`--chart-${index + 1}`, value));
   root.style.setProperty("--biz-accent-soft", palette.surface);
   root.style.setProperty("--biz-accent-border", palette.border);
   root.style.setProperty("--biz-accent-strong", palette.strong);
   root.style.setProperty("--biz-avatar-hue-rotation", palette.hueRotation);
   root.style.setProperty("--primary-foreground", foreground);
-  root.dataset.accent = isAccent(accent) ? accent : "emerald";
+  root.dataset.accent = isAccent(accent) ? accent : DEFAULT_ACCENT;
   root.dataset.design = isDesign(design) ? design : "classic";
   root.style.setProperty("--radius", root.dataset.design === "soft" ? "1.25rem" : root.dataset.design === "sharp" ? "0.55rem" : "0.875rem");
 }
 
 export function setTheme(theme) {
-  const safeTheme = ["dark", "light", "system"].includes(theme) ? theme : "dark";
+  const safeTheme = ["dark", "light", "system"].includes(theme) ? theme : "light";
   try {
     localStorage.setItem(STORAGE_KEY, safeTheme);
   } catch {
@@ -234,7 +261,7 @@ export function setTheme(theme) {
 }
 
 export function setAccent(accent) {
-  const safeAccent = isAccent(accent) ? accent : "emerald";
+  const safeAccent = isAccent(accent) ? accent : DEFAULT_ACCENT;
   try {
     localStorage.setItem(ACCENT_STORAGE_KEY, safeAccent);
   } catch {

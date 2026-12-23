@@ -2506,7 +2506,7 @@ app.get('/api/settings', requireUser, async (req, res, next) => {
 
 app.patch('/api/settings', requireUser, requireObjectBody, async (req, res, next) => {
   try {
-    const { theme, accent, design, language_style } = req.body
+    const { theme, accent, design, language_style, appearance_version } = req.body
     if (theme !== undefined && !['dark', 'light', 'system'].includes(theme)) {
       return res.status(400).json({ error: 'Theme must be dark, light, or system.' })
     }
@@ -2514,6 +2514,9 @@ app.patch('/api/settings', requireUser, requireObjectBody, async (req, res, next
       !['emerald', 'ocean', 'violet', 'rose', 'amber', 'sky', 'lime'].includes(accent) &&
       !(typeof accent === 'string' && /^#[0-9a-f]{6}$/i.test(accent))) {
       return res.status(400).json({ error: 'Choose a supported accent preset or a six-digit hex color.' })
+    }
+    if (appearance_version !== undefined && ![1, 2].includes(appearance_version)) {
+      return res.status(400).json({ error: 'Appearance version is not supported.' })
     }
     if (design !== undefined && !['classic', 'soft', 'aurora', 'sharp'].includes(design)) {
       return res.status(400).json({ error: 'Choose a supported interface style.' })
@@ -2526,6 +2529,7 @@ app.patch('/api/settings', requireUser, requireObjectBody, async (req, res, next
       ...(accent ? { accent } : {}),
       ...(design ? { design } : {}),
       ...(language_style ? { language_style } : {}),
+      ...(appearance_version ? { appearance_version } : {}),
     }
     const { rows } = await pool.query(
       `INSERT INTO user_settings (user_id, preferences)

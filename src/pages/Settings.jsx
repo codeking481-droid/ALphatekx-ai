@@ -7,6 +7,8 @@ import PageContainer from "@/components/layout/PageContainer";
 import Section from "@/components/settings/Section";
 import {
   ACCENT_OPTIONS,
+  APPEARANCE_VERSION,
+  DEFAULT_ACCENT,
   DESIGN_OPTIONS,
   applyTheme,
   getAccent,
@@ -174,11 +176,14 @@ export default function Settings() {
   useEffect(() => {
     api.settings.get()
       .then(({ preferences }) => {
-        const nextTheme = THEMES.some((item) => item.value === preferences.theme) ? preferences.theme : getTheme();
-        const nextAccent = ACCENT_OPTIONS.some((item) => item.value === preferences.accent) ||
-          (typeof preferences.accent === "string" && /^#[0-9a-f]{6}$/i.test(preferences.accent))
-          ? preferences.accent
-          : getAccent();
+        const cleanWhiteReset = preferences.appearance_version !== APPEARANCE_VERSION;
+        const nextTheme = cleanWhiteReset ? "light"
+          : THEMES.some((item) => item.value === preferences.theme) ? preferences.theme : getTheme();
+        const nextAccent = cleanWhiteReset ? DEFAULT_ACCENT
+          : ACCENT_OPTIONS.some((item) => item.value === preferences.accent) ||
+            (typeof preferences.accent === "string" && /^#[0-9a-f]{6}$/i.test(preferences.accent))
+            ? preferences.accent
+            : getAccent();
         const nextDesign = DESIGN_OPTIONS.some((item) => item.value === preferences.design) ? preferences.design : getDesign();
         const nextLanguageStyle = ["professional", "pidgin"].includes(preferences.language_style)
           ? preferences.language_style
@@ -191,6 +196,11 @@ export default function Settings() {
         setAccent(nextAccent);
         setDesign(nextDesign);
         applyTheme(nextTheme, nextAccent, nextDesign);
+        if (cleanWhiteReset) {
+          void api.settings.update({
+            theme: nextTheme, accent: nextAccent, appearance_version: APPEARANCE_VERSION,
+          }).catch(() => {});
+        }
       })
       .catch(() => setSettingsError("Your saved appearance settings couldn't be loaded."));
   }, []);
@@ -415,7 +425,7 @@ export default function Settings() {
     applyTheme(next);
     setSettingsError("");
     try {
-      await api.settings.update({ theme: next });
+      await api.settings.update({ theme: next, appearance_version: APPEARANCE_VERSION });
     } catch (requestError) {
       setSettingsError(requestError.message || "Your appearance preference couldn't be saved.");
     }
@@ -428,7 +438,7 @@ export default function Settings() {
     setAccentSavePending(false);
     setSettingsError("");
     try {
-      await api.settings.update({ accent: next });
+      await api.settings.update({ accent: next, appearance_version: APPEARANCE_VERSION });
     } catch (requestError) {
       setSettingsError(requestError.message || "Your accent color couldn't be saved.");
     }
@@ -446,7 +456,7 @@ export default function Settings() {
     if (!/^#[0-9a-f]{6}$/i.test(accent)) return;
     setSettingsError("");
     try {
-      await api.settings.update({ accent });
+      await api.settings.update({ accent, appearance_version: APPEARANCE_VERSION });
       setAccentSavePending(false);
     } catch (requestError) {
       setSettingsError(requestError.message || "Your custom color couldn't be saved.");
@@ -459,7 +469,7 @@ export default function Settings() {
     applyTheme(theme, accent, next);
     setSettingsError("");
     try {
-      await api.settings.update({ design: next });
+      await api.settings.update({ design: next, appearance_version: APPEARANCE_VERSION });
     } catch (requestError) {
       setSettingsError(requestError.message || "Your design preference couldn't be saved.");
     }
@@ -755,7 +765,7 @@ export default function Settings() {
         <div className="mt-6">
           <div className="mb-3">
             <h3 className="text-[13px] font-medium text-foreground">Accent color</h3>
-            <p className="mt-1 text-xs text-muted-foreground">System restores Biz's built-in Emerald; your selected color carries through the whole interface.</p>
+            <p className="mt-1 text-xs text-muted-foreground">Clean custom white is the default; your selected color carries through the whole interface.</p>
           </div>
           <div className="grid max-w-xl grid-cols-2 gap-2 sm:grid-cols-4">
             {ACCENT_OPTIONS.map((option) => {
@@ -783,11 +793,11 @@ export default function Settings() {
               <input
                 type="color"
                 aria-label="Choose a custom accent color"
-                value={/^#[0-9a-f]{6}$/i.test(accent) ? accent : "#00c79a"}
+                value={/^#[0-9a-f]{6}$/i.test(accent) ? accent : DEFAULT_ACCENT}
                 onChange={(event) => previewCustomAccent(event.target.value)}
                 className="h-5 w-5 cursor-pointer rounded-full border-0 bg-transparent p-0"
               />
-              Custom
+              Custom white
             </label>
           </div>
           {accentSavePending && (

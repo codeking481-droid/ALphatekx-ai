@@ -451,7 +451,7 @@ export default function GuestChat() {
             <BizAnimatedAvatar variant="hero" active={busy} state={guestSuccessPulse ? "success" : undefined} className="h-[76px] w-[76px] lg:h-[84px] lg:w-[84px]" />
           </span>
           {messages.length > 0 && (
-            <span role="status" className="relative z-10 -mt-2 rounded-full bg-[#2b2f36] px-3.5 py-1 text-[12px] font-medium leading-tight text-white shadow-[0_8px_24px_rgb(0_0_0/0.22)]">
+            <span role="status" className="relative z-10 -mt-2 rounded-full border border-border bg-white px-3.5 py-1 text-[12px] font-medium leading-tight text-foreground shadow-[0_8px_24px_rgb(0_0_0/0.08)]">
               {bizPresence({ working: busy, done: guestSuccessPulse }).label}
             </span>
           )}
@@ -492,7 +492,7 @@ export default function GuestChat() {
           ) : (
             <div className="biz-scroll-room space-y-7">
               {messages.map((message) => (
-                <article key={message.id} className={message.role === 'user' ? 'ml-auto w-fit max-w-[86%] rounded-[26px] bg-[#262a31] px-5 py-3.5 text-white sm:max-w-[78%]' : 'max-w-full'}>
+                <article key={message.id} className={message.role === 'user' ? 'ml-auto w-fit max-w-[86%] rounded-[26px] border border-border bg-[#f4f4f5] px-5 py-3.5 text-foreground sm:max-w-[78%]' : 'max-w-full'}>
                   {message.role === 'user' ? (
                     <p className="whitespace-pre-wrap break-words text-[16px] leading-[1.45]">{message.content}</p>
                   ) : (

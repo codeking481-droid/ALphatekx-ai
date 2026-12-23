@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { applyTheme } from "./theme.js";
+import { applyTheme, DEFAULT_ACCENT, getAccent, getTheme } from "./theme.js";
 
 function withDocument(callback) {
   const previous = Object.getOwnPropertyDescriptor(globalThis, "document");
@@ -37,13 +37,17 @@ test("custom accent color updates the interface and selects readable button text
   withDocument(({ root, values, classes }) => {
     applyTheme("light", "#ffffff", "soft");
     assert.equal(values.get("--primary"), "0 0% 100.00%");
-    assert.equal(values.get("--primary-foreground"), "150 24% 8%");
+    assert.equal(values.get("--primary-foreground"), "0 0% 9%");
     assert.equal(values.get("--radius"), "1.25rem");
-    assert.equal(values.get("--accent"), "0 10% 94%");
+    assert.equal(values.get("--background"), "0 0% 100%");
+    assert.equal(values.get("--card"), "0 0% 100%");
+    assert.equal(values.get("--sidebar-background"), "0 0% 100%");
+    assert.equal(values.get("--accent"), "0 0% 96%");
+    assert.equal(values.get("--ring"), "0 0% 9%");
     assert.equal(values.get("--sidebar-primary"), "0 0% 100.00%");
     assert.equal(values.get("--sidebar-accent"), values.get("--accent"));
-    assert.equal(values.get("--chart-1"), "0 0% 100.00%");
-    assert.equal(values.get("--biz-avatar-hue-rotation"), "-150deg");
+    assert.equal(values.get("--chart-1"), "0 0% 9%");
+    assert.equal(values.get("--biz-avatar-hue-rotation"), "0deg");
     assert.equal(root.dataset.accent, "#ffffff");
     assert.equal(root.dataset.design, "soft");
     assert.equal(classes.has("dark"), false);
@@ -69,8 +73,14 @@ test("preset accents keep readable contrast in dark mode", () => {
   withDocument(({ values, classes }) => {
     applyTheme("dark", "amber", "classic");
     assert.equal(values.get("--primary"), "38 96% 62%");
-    assert.equal(values.get("--primary-foreground"), "150 24% 8%");
+    assert.equal(values.get("--primary-foreground"), "0 0% 9%");
     assert.equal(values.get("--radius"), "0.875rem");
     assert.equal(classes.has("dark"), true);
   });
+});
+
+test("clean white is the default custom colour and light theme", () => {
+  assert.equal(DEFAULT_ACCENT, "#ffffff");
+  assert.equal(getAccent(), "#ffffff");
+  assert.equal(getTheme(), "light");
 });
