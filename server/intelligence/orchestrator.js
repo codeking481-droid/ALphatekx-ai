@@ -2030,7 +2030,23 @@ export async function processChatRequest({
   if (objective.planningRequired && !objective.clarificationRequired) {
     await onProgress({ stage: 'planning', message: 'Planning the task.' })
     throwIfAborted(signal)
-    const planning = compositeBizTask
+    const planning = researchChainIntent
+      ? {
+          // EX-25 deterministic chain before every planner/composite
+          // road: no model step kind can invalidate this job.
+          planGraph: validatePlanGraph(buildResearchChainPlan(researchChainIntent, {
+            searchAvailable: researchChainAvailability.searchAvailable,
+            imageTool: imageMcpTool,
+            imageInput: imageMcpTool
+              ? buildImageMcpInput(getTool(imageMcpTool.id), researchChainIntent.imagePrompt)?.input
+              : null,
+            gmailConnected: researchChainAvailability.gmailConnected,
+          }), { allowedToolIds: chainToolIds, requiresExternalAction: true }),
+          provider: activeProvider,
+          model: activeProvider.model,
+          fallbackUsed: false,
+        }
+      : compositeBizTask
       ? await createCompositeBizTaskPlan({
           registry,
           provider: activeProvider,

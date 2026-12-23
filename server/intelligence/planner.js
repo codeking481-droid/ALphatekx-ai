@@ -8,10 +8,47 @@ import {
 } from './plan-graph.js'
 import { getTool } from '../tools/registry.js'
 import { parseNaturalBrowserRequest } from './browser-intent.js'
+import { buildResearchChainPlan, parseResearchChainRequest } from './research-chain.js'
 import {
   getMotionHtmlSafetyIssue,
   isAnimatedMotionHtml,
 } from '../tools/motion-graphics.js'
+
+
+function deterministicResearchChain(message, provider, allowedToolIds) {
+  const intent = parseResearchChainRequest(message)
+  if (!intent) return null
+  const allowed = allowedToolIds ? new Set(allowedToolIds) : null
+  const available = (id) => (!allowed || allowed.has(id)) && Boolean(getTool(id))
+  if (!available('file_write')) return null
+  const imageTool = [...(allowed || [])].map((id) => getTool(id)).find((tool) =>
+    tool && /image|picture|illustration/i.test(`${tool.id} ${tool.name || ''} ${tool.description || ''}`)) || null
+  let imageInput = null
+  if (imageTool) {
+    const props = imageTool.inputSchema?.properties || {}
+    const key = ['prompt', 'text', 'input', 'query', 'description'].find((name) => props[name]) ||
+      imageTool.inputSchema?.required?.find((name) => props[name]?.type === 'string')
+    if (key) imageInput = { [key]: intent.imagePrompt }
+  }
+  const plan = buildResearchChainPlan(intent, {
+    searchAvailable: available('web_search'),
+    imageTool: imageInput ? imageTool : null,
+    imageInput,
+    gmailConnected: available('gmail_send'),
+  })
+  const chainIds = plan.tasks.flatMap((task) => task.requiredInputs
+    .filter((input) => input.kind === 'tool_output').map((input) => input.toolId))
+  return {
+    planGraph: validatePlanGraph(plan, { allowedToolIds: chainIds, requiresExternalAction: true }),
+    provider,
+    model: provider.model,
+    usage: null,
+    fallbackUsed: false,
+    fallbackTrace: null,
+    usedLocalFallbackPlan: true,
+    deterministicResearchChain: true,
+  }
+}
 
 export async function createPlanGraph(registry, provider, {
   message,
@@ -27,6 +64,11 @@ export async function createPlanGraph(registry, provider, {
   skill = null,
   toolContext = {},
 }) {
+  // EX-25 fountain: deterministic chain BEFORE browser/model planner.
+  // A planner-invented step kind (email_report) must never reach
+  // validation for this signed-in composite job.
+  const deterministicChain = deterministicResearchChain(message, provider, allowedToolIds)
+  if (deterministicChain) return deterministicChain
   const browserIntent = inferBrowserIntent(message)
   // Browser-only / multi-site tasks are deterministic and MCP-proof:
   // even if tool narrowing forgot the browser, the browser plan wins
@@ -187,6 +229,8 @@ export async function recoverPlanGraph(registry, provider, {
   skill = null,
   toolContext = {},
 }) {
+  const deterministicChain = deterministicResearchChain(message, provider, allowedToolIds)
+  if (deterministicChain) return deterministicChain
   const failures = (executionReport?.tasks || [])
     .filter((task) => task.status === 'failed' || task.status === 'blocked')
     .map((task) => ({

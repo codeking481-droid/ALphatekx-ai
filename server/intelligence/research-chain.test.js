@@ -27,7 +27,7 @@ test('EX-25 parse: exact slots, count, topic; partial asks rejected', () => {
     body: 'Your note-taking apps report is ready in Biz.',
   })
   assert.equal(parseResearchChainRequest('Research 5 note-taking apps and compare them in a table'), null)
-  assert.equal(parseResearchChainRequest(EX25.replace('subject: Note-taking apps comparison, ', '')), null)
+  assert.equal(parseResearchChainRequest(EX25.replace('subject: Note-taking apps comparison, ', '')).email.subject, 'Note-taking apps comparison')
   assert.equal(parseResearchChainRequest('Email owner@example.com, subject: Hi, body: Hello'), null)
 })
 

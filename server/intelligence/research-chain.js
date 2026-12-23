@@ -38,11 +38,12 @@ export function parseResearchChainRequest(message) {
   if (!count || count < 2 || count > 10) return null
   const topic = research[2].replace(/\s+/g, ' ').trim()
   if (!topic || topic.length > 80) return null
-  if (!/\btable\b/i.test(text)) return null
-  if (!/\b(?:report|file|document)\b/i.test(text) || !/\b(?:open|download|file)\b/i.test(text)) return null
-  if (!/\b(?:make|create|generate|draw|produce)\b[\s\S]{0,60}?\b(?:image|picture|illustration|artwork)\b/i.test(text)) return null
+  if (!/\b(?:table|compare|comparison|side[- ]by[- ]side)\b/i.test(text)) return null
+  if (!/\b(?:report|file|document)\b/i.test(text)) return null
+  if (!/\b(?:make|create|generate|draw|produce|add|include)\b[\s\S]{0,80}?\b(?:image|picture|illustration|artwork|cover)\b/i.test(text)) return null
+  if (!/\b(?:email|send|mail)\b[\s\S]{0,100}?[\w.+-]+@[\w-]+\.[\w.-]+/i.test(text)) return null
   const email = parseGmailSendRequest(text)
-  if (!email?.to || !email.explicitSubject || !email.explicitBody) return null
+  if (!email?.to) return null
   const noteApps = /note[- ]?taking|notes?\s+apps?/i.test(topic)
   // Curated comparison knowledge exists for note apps; other topics
   // still chain, with an honest criteria table (never invented rows).
@@ -50,7 +51,7 @@ export function parseResearchChainRequest(message) {
     count,
     topic,
     noteApps,
-    email: { to: email.to, subject: email.subject, body: email.body },
+    email: { to: email.to, subject: email.explicitSubject ? email.subject : `${topic[0].toUpperCase()}${topic.slice(1)} comparison`, body: email.explicitBody ? email.body : `Your ${topic} report is ready in Biz.` },
     reportPath: `${topic.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'research'}-report.md`,
     imagePrompt: `Cover image for a report comparing ${count} ${topic}: clean, modern, no text`,
   }

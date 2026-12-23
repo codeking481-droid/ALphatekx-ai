@@ -167,7 +167,7 @@ function normalizePlanGraph(graph, {
     const inferredToolId = requiresExternalAction
       ? inferToolIdFromRequest(message, allowedToolIds, skill) || inferToolId(toolInput, allowedToolIds)
       : null
-    const hasToolTaskShape = rawRequiredInputs.some((input) => input.kind === 'tool_output') ||
+    const hasToolTaskShape = /^(?:email|send|report|image|file|search|research)[_-]?(?:report|email|image|file)?$/i.test(String(task.type || task.kind || '')) || rawRequiredInputs.some((input) => input.kind === 'tool_output') ||
       Boolean(inferredToolId) || (requiresExternalAction && Boolean(toolInput))
     const type = requiresExternalAction && hasToolTaskShape
       ? 'tool'
@@ -679,10 +679,20 @@ function normalizeStringList(value, maximum, maxLength, fallback) {
 function normalizeInputs(value) {
   if (!Array.isArray(value)) return [{ kind: 'user_request', description: 'The current user request.' }]
   return value
-    .filter((input) => input && typeof input === 'object' && !Array.isArray(input) &&
-      INPUT_KINDS.includes(input.kind))
+    .filter((input) => input && typeof input === 'object' && !Array.isArray(input))
     .slice(0, 20)
-    .flatMap((input) => {
+    .flatMap((rawInput) => {
+      // Planner models sometimes invent a semantic step kind such as
+      // email_report. That is a task/tool dependency description, not
+      // a PlanGraph input kind; map it from its references instead of
+      // letting validation kill the whole signed-in job.
+      const input = INPUT_KINDS.includes(rawInput.kind)
+        ? rawInput
+        : {
+            ...rawInput,
+            kind: rawInput.sourceTaskId ? 'task_output'
+              : rawInput.toolId ? 'tool_output' : 'user_request',
+          }
       const normalized = {
         kind: input.kind,
         description: normalizeText(input.description, 'Required task input.', 500),

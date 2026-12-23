@@ -445,3 +445,24 @@ test('planner rejects malformed JSON instead of substituting a task list', async
     /invalid PlanGraph JSON/,
   )
 })
+
+test('EX-25 planner guard: deterministic chain before model, no email_report step kind', async () => {
+  let calls = 0
+  const unregisters = ['web_search', 'file_write', 'gmail_send'].map((id) => registerTool({
+    id, name: id, connector: 'builtin', description: id,
+    inputSchema: { type: 'object', properties: { query: { type: 'string' }, max_results: { type: 'integer' }, path: { type: 'string' }, content: { type: 'string' }, to: { type: 'string' }, subject: { type: 'string' }, body: { type: 'string' }, attachments: { type: 'array', items: { type: 'object', properties: { name: { type: 'string' }, mime_type: { type: 'string' }, workspace_path: { type: 'string' }, file_id: { type: 'string' } } } } }, additionalProperties: true },
+    permissions: ['tool:read'], readOnly: id !== 'gmail_send', requiresApproval: id === 'gmail_send', validate: () => true, execute: async () => ({}),
+  }))
+  const provider = { id: 'p', model: 'm', capabilities: {}, async generate() { calls += 1; throw new Error('planner must not run') } }
+  const result = await createPlanGraph({ list: () => [], get: () => null }, provider, {
+    message: 'Research 5 note-taking apps, compare them in a table, write the report as a file I can open, make an image for the report, and email the report to owner@example.com, subject: Note-taking apps comparison, body: Your note-taking apps report is ready in Biz. Stop at approval — do not send until I approve.',
+    objective: { goal: 'EX-25', planningRequired: true, requiresExternalAction: true },
+    userId: 'user-1', database: { async query() { return { rowCount: 1 } } },
+    allowedToolIds: ['web_search', 'file_write', 'gmail_send'], requiresExternalAction: true,
+  })
+  assert.equal(calls, 0)
+  assert.deepEqual(result.planGraph.tasks.map((task) => task.id), ['research-topic', 'write-report', 'email-report'])
+  assert.ok(result.planGraph.tasks.every((task) => task.type === 'tool'))
+  assert.ok(result.planGraph.tasks.flatMap((task) => task.requiredInputs).every((input) => input.kind !== 'email_report'))
+  unregisters.forEach((unregister) => unregister())
+})
