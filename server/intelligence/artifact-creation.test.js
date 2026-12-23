@@ -21,7 +21,7 @@ test('EX-44 exact HTML file is created verbatim, never browsed', async () => {
   const message = "EX44-3 STRICT TEST: Create an artifact file named ex44-3-artifact.html with exactly this content, and give me the artifact to open: <!doctype html><html><head><title>EX44-3 Artifact Test</title></head><body><h1>EX44-3 Artifact Test</h1><p>The artifact opened successfully.</p></body></html>"
   const result = await runArtifactRequest({ userId: 'u1', message, getToolImpl: fakeFileTool(store) })
   assert.equal(result.verified, true)
-  assert.match(store[0].path, /^artifacts\/ex44-3-artifact-[0-9a-f]{8}\.html$/)
+  assert.match(store[0].path, /^artifacts\/[0-9a-f]{8}\/ex44-3-artifact\.html$/)
   assert.match(store[0].content, /<h1>EX44-3 Artifact Test<\/h1>/)
   assert.match(result.reply, /Download ex44-3-artifact\.html/)
   assert.match(result.reply, /Proof: \d+ bytes, SHA-256/)
@@ -53,6 +53,52 @@ test('EX-44 HTML page and compare report artifacts are real content', async () =
   assert.match(store[1].content, /Notion/)
   assert.match(store[1].content, /Obsidian/)
   assert.doesNotMatch(store[1].content, /lorem/i)
+})
+
+test('EX-44 exact filename + heading honoured for html/md/txt variants', async () => {
+  const store = []
+  const html = await runArtifactRequest({
+    userId: 'u1', getToolImpl: fakeFileTool(store),
+    message: 'Create an HTML artifact named ex44-alpha.html with heading EX44-ALPHA-20261223 that I can open',
+  })
+  assert.equal(html.verified, true)
+  assert.match(store[0].path, /\/ex44-alpha\.html$/)
+  assert.match(store[0].content, /<h1>EX44-ALPHA-20261223<\/h1>/)
+  assert.doesNotMatch(store[0].content, /My page|Welcome to your new page/)
+  assert.match(html.reply, /Download ex44-alpha\.html/)
+
+  const md = await runArtifactRequest({
+    userId: 'u1', getToolImpl: fakeFileTool(store),
+    message: 'Create a report artifact named ex44-report.md with heading "# EX44-BETA-20261223" containing "Status: verified" that I can open/download',
+  })
+  assert.equal(md.verified, true)
+  assert.match(store[1].path, /\/ex44-report\.md$/)
+  assert.match(store[1].content, /^# EX44-BETA-20261223$/m)
+  assert.match(store[1].content, /^Status: verified$/m)
+  assert.doesNotMatch(store[1].content, /## EX44-BETA/)
+
+  const txt = await runArtifactRequest({
+    userId: 'u1', getToolImpl: fakeFileTool(store),
+    message: 'Create a text file artifact named ex44-gamma.txt containing exactly one line: EX44-GAMMA-20261223 verified',
+  })
+  assert.equal(txt.verified, true)
+  assert.match(store[2].path, /\/ex44-gamma\.txt$/)
+  assert.equal(store[2].content, 'EX44-GAMMA-20261223 verified')
+  assert.match(txt.reply, /Download ex44-gamma\.txt/)
+})
+
+test('EX-44 exact-line phrasings never fall through to a refusal', async () => {
+  for (const message of [
+    'Create an artifact file named note.txt with exactly this content: hello biz',
+    'Make a file called note2.txt containing one exact line: second line',
+    'Create note3.txt with the content: third line',
+    'Generate a txt artifact named note4.txt, exact content: fourth line',
+  ]) {
+    const store = []
+    const result = await runArtifactRequest({ userId: 'u1', message, getToolImpl: fakeFileTool(store) })
+    assert.equal(result?.verified, true, message)
+    assert.match(store[0].path, /\/note\d?\.txt$/)
+  }
 })
 
 test('artifact lane does not hijack normal chat or LinkedIn', () => {

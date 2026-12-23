@@ -1,25 +1,27 @@
 // EX-44 fountain: a direct artifact request must create a real,
 // openable file deterministically — never a missing-detail dead end,
 // never a web search for the filename, never provider-dependent for
-// content the user already supplied or a plain report/page.
+// content the user already supplied or a plain report/page, and never
+// a refusal claiming artifacts cannot be created in chat.
+//
+// Exactness is part of the request, not decoration: when the user
+// names a file, that exact filename is the delivered filename; when
+// they give a heading, title, sentence or line, it appears verbatim
+// in the file (HTML <h1>, markdown `# heading`, plain first line).
 //
 // Covers, in order:
-//  1. Exact file: "create an artifact file named X.html with exactly
-//     this content: <...>" — content written verbatim.
-//  2. Titled report artifact: "create a report artifact titled 'T'
-//     containing the heading 'T' and the sentence 'S'" — markdown
-//     report with exactly that heading/sentence plus structure.
-//  3. HTML page artifact about a topic — self-contained page with
-//     real topic copy (no external resources).
-//  4. Short report artifact about a topic / comparing named things —
-//     structured markdown report; stable-knowledge comparison for
-//     well-known note-taking apps, otherwise an honest structured
-//     report on the topic with no invented prices/current claims.
+//  1. Exact file: named file + supplied exact content / exact line(s)
+//     — content written verbatim (txt/md/html/json/csv/css/js).
+//  2. Named file with required heading/lines — built around them.
+//  3. Titled report artifact with required heading/sentence.
+//  4. HTML page artifact about a topic — self-contained page.
+//  5. Short report artifact about a topic / comparing named things.
 import { createHash } from 'node:crypto'
 import { getTool } from '../tools/registry.js'
 
 const CREATE = /\b(?:create|make|build|generate|produce|write|give me)\b/i
 const ARTIFACT_WORD = /\b(?:artifact|artefact|report|page|document|file|deck|presentation)\b/i
+const FILENAME = /([\w][\w.-]*\.(?:html?|md|markdown|txt|json|csv|css|js))\b/i
 
 function slugify(value, fallback = 'artifact') {
   const slug = String(value || '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 60)
@@ -29,62 +31,138 @@ function escapeHtml(value) {
   return String(value || '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]))
 }
 function quoted(text, labelRe) {
-  const match = new RegExp(`${labelRe}\\s*['"“]([^'"”]{1,200})['"”]`, 'i').exec(text)
+  const match = new RegExp(`${labelRe}\\s*['"“]([^'"”]{1,300})['"”]`, 'i').exec(text)
   return match ? match[1].trim() : null
+}
+function cleanHeading(value) {
+  return value ? value.replace(/^#{1,6}\s+/, '').trim() : null
+}
+function stripWrapping(content) {
+  let out = String(content || '').trim()
+  out = out.replace(/^```[a-z]*\n?/i, '').replace(/```\s*$/, '').trim()
+  // Whole-content wrapping quotes/backticks are packaging, not content,
+  // unless the content itself is markup that starts with '<'.
+  if (out.length > 1 && !out.startsWith('<') &&
+      ((out.startsWith('"') && out.endsWith('"')) ||
+       (out.startsWith("'") && out.endsWith("'")) ||
+       (out.startsWith('`') && out.endsWith('`')))) {
+    out = out.slice(1, -1).trim()
+  }
+  return out
 }
 
 export function parseArtifactRequest(message) {
   const text = String(message || '').trim()
-  if (!text || !CREATE.test(text) || !ARTIFACT_WORD.test(text)) return null
+  if (!text || !CREATE.test(text)) return null
+  const namedMatch = new RegExp(`\\b(?:named|called|filename(?: is)?)\\s+[\`'"]?${FILENAME.source}[\`'"]?`, 'i').exec(text)
+  const bareMatch = namedMatch ? null : FILENAME.exec(text)
+  const filename = (namedMatch || bareMatch)?.[1] || null
+  if (!ARTIFACT_WORD.test(text) && !filename) return null
   // Never hijack coding projects, images, LinkedIn, email, browser.
   if (/\b(?:linkedin|email|gmail|image|picture|photo|video|youtube|website for my business|deploy|repository|repo|project folder|codebase)\b/i.test(text) &&
-      !/\bartifact\b/i.test(text)) return null
-
-  // 1. Exact file with supplied content.
-  const named = /\b(?:named|called|filename(?: is)?)\s+[`'"]?([\w.-]+\.(?:html?|md|txt|json|csv|css|js))[`'"]?/i.exec(text)
-  const exactAt = /\bexactly this content\s*[:\-]?\s*/i.exec(text)
-  if (named && exactAt) {
-    const content = text.slice(exactAt.index + exactAt[0].length).trim()
-      .replace(/^```[a-z]*\n?/i, '').replace(/```\s*$/, '').trim()
-    if (content) return { kind: 'exact_file', filename: named[1], content }
-  }
-  if (named && /\bwith (?:the )?content\s*:/i.test(text)) {
-    const content = text.split(/\bwith (?:the )?content\s*:/i)[1]?.trim()
-    if (content) return { kind: 'exact_file', filename: named[1], content }
-  }
+      !/\bartifact\b/i.test(text) && !filename) return null
 
   const title = quoted(text, '(?:titled|title(?:d)?(?: is)?|called|named)')
-  const heading = quoted(text, '(?:heading|headline)')
+  let heading = cleanHeading(quoted(text, '(?:heading|headline)'))
+  if (!heading) {
+    // Unquoted heading: "with heading EX44-ALPHA-20261223" / "heading: X"
+    const m = /\b(?:heading|headline)\s*(?:is|:)?\s+([^\s,.;]+(?: [A-Z0-9][^\s,.;]*){0,5})/i.exec(text)
+    if (m && !/^(?:and|with|containing|that|in)\b/i.test(m[1])) {
+      // Drop trailing instruction words ("... that I can open/download").
+      heading = cleanHeading(m[1].replace(/\s+(?:that|which|so|and|with|containing|in|on|for)\b.*$/i, ''))
+    }
+  }
+  if (!heading) {
+    const h1 = /<h1[^>]*>([^<]{1,200})<\/h1>/i.exec(text)
+    if (h1 && !/exactly/i.test(text)) heading = h1[1].trim()
+  }
   const sentence = quoted(text, '(?:sentence|line|text)')
+  // Every quoted segment after containing/include/with is a required
+  // verbatim line (e.g. containing "Status: verified").
+  const requiredLines = []
+  const containAt = /\b(?:containing|contains|include|including|with)\b/i.exec(text)
+  if (containAt) {
+    for (const m of text.slice(containAt.index).matchAll(/['"“]([^'"”]{1,300})['"”]/g)) {
+      const line = m[1].trim()
+      if (line && line !== title && cleanHeading(line) !== heading && line !== filename &&
+          !requiredLines.includes(line)) requiredLines.push(line)
+    }
+  }
+  if (sentence && !requiredLines.includes(sentence)) requiredLines.push(sentence)
 
-  // 2. Report artifact (titled and/or with required heading/sentence,
+  // 1. Exact supplied content, in its many phrasings.
+  const exactPatterns = [
+    /\bexactly this content\s*[:\-]?\s*/i,
+    /\bexact content\s*(?:is)?\s*[:\-]\s*/i,
+    /\bwith (?:the )?content\s*[:\-]\s*/i,
+    /\bcontent\s*(?:is|:)\s*/i,
+    /\bcontaining exactly(?: one line| this| the following)?\s*[:\-]\s*/i,
+    /\bwith exactly(?: one line| this| the following)?\s*[:\-]\s*/i,
+    /\bone exact line\s*[:\-]\s*/i,
+    /\bexactly\s*[:\-]\s*/i,
+  ]
+  for (const pattern of exactPatterns) {
+    const m = pattern.exec(text)
+    if (!m) continue
+    const content = stripWrapping(text.slice(m.index + m[0].length))
+    if (content) {
+      return {
+        kind: 'exact_file',
+        filename: filename || 'artifact.txt',
+        content,
+      }
+    }
+  }
+
+  const ext = filename ? filename.split('.').pop().toLowerCase() : null
+
+  // 2. Named file with required heading/lines (or plain named file):
+  //    build the file around exactly what was specified.
+  if (filename && (heading || title || requiredLines.length || ext === 'txt' || ext === 'md' || ext === 'markdown') &&
+      !(/\breport\b/i.test(text) && /\b(?:about|compare|research)\b/i.test(text) && !heading && !requiredLines.length)) {
+    return {
+      kind: 'named_file', filename, ext,
+      title: title || heading || null, heading, lines: requiredLines,
+    }
+  }
+
+  // 3. Report artifact (titled and/or with required heading/sentence,
   //    or plainly "a short report I can open" about a topic).
-  if (/\breport\b/i.test(text) && (/\bartifact\b/i.test(text) || title || heading || sentence ||
+  if (/\breport\b/i.test(text) && (/\bartifact\b/i.test(text) || title || heading || requiredLines.length ||
       /\b(?:open|download|file)\b/i.test(text))) {
     const researched = /\bresearch\s+([^.,;]+?)(?:,|\band\b|$)/i.exec(text)?.[1]?.trim() || null
     const compared = /\bcompare\s+([^.,;]+)/i.exec(text)?.[1]?.trim() || null
     const topic = /\breport\b[^.]*?\babout\s+([^.,;]+)/i.exec(text)?.[1]?.trim() ||
       (compared && !/^(?:them|it|those|these)$/i.test(compared) ? compared : researched) || null
     return {
-      kind: 'report',
+      kind: 'report', filename,
       title: title || heading || (topic ? `Report: ${topic}` : 'Report'),
       heading: heading || title || null,
-      sentence,
-      topic,
+      sentence, lines: requiredLines, topic,
       compare: /\bcompare\b/i.test(text) ? (topic || compared) : null,
     }
   }
 
-  // 3. HTML page artifact.
-  if (/\b(?:html|web ?page|landing page|page artifact)\b/i.test(text)) {
-    const topic = /\b(?:page|artifact)\b[^.]*?\b(?:about|for)\s+([^.,;]+)/i.exec(text)?.[1]?.trim() ||
-      title || 'My page'
-    return { kind: 'html_page', title: title || topic, topic }
+  // 4. HTML page artifact. Heading/title/filename stem name the page;
+  //    never a generic placeholder when the user specified a name.
+  if (/\b(?:html|web ?page|landing page|page artifact)\b/i.test(text) || ext === 'html' || ext === 'htm') {
+    const topic = /\b(?:page|artifact)\b[^.]*?\b(?:about|for)\s+([^.,;]+)/i.exec(text)?.[1]?.trim() || null
+    const stem = filename ? filename.replace(/\.[^.]+$/, '').replace(/[-_]+/g, ' ') : null
+    const pageTitle = heading || title || topic || stem || 'My page'
+    return {
+      kind: 'html_page', filename,
+      title: pageTitle, heading: heading || pageTitle,
+      topic: topic || pageTitle, lines: requiredLines,
+    }
   }
 
-  // 4. Generic artifact with a title/topic → markdown document.
-  if (/\bartifact\b/i.test(text) && (title || heading || sentence)) {
-    return { kind: 'report', title: title || heading, heading: heading || title, sentence, topic: null, compare: null }
+  // 5. Generic artifact with a title/topic → markdown document.
+  if (/\bartifact\b/i.test(text) && (title || heading || requiredLines.length)) {
+    return {
+      kind: 'report', filename, title: title || heading,
+      heading: heading || title, sentence, lines: requiredLines,
+      topic: null, compare: null,
+    }
   }
   return null
 }
@@ -96,7 +174,8 @@ const NOTE_APPS = [
 ]
 function reportContent(request) {
   const lines = [`# ${request.heading || request.title}`, '']
-  if (request.sentence) lines.push(request.sentence, '')
+  for (const line of request.lines || []) lines.push(line, '')
+  if (!request.lines?.length && request.sentence) lines.push(request.sentence, '')
   if (request.compare && /note[- ]?taking/i.test(request.compare)) {
     lines.push('## Comparison', '',
       '| App | What it is | Best for | Watch out |',
@@ -116,7 +195,7 @@ function reportContent(request) {
       '1. Confirm the goal and deadline in one sentence.',
       '2. Run the smallest real test this week.',
       '3. Review the result honestly and decide: continue, change, or stop.', '')
-  } else if (!request.sentence) {
+  } else if (!request.lines?.length && !request.sentence) {
     lines.push('This artifact was created in Biz and opens as a real file. Ask Biz to expand any section.', '')
   }
   lines.push('---', 'Created by Biz.')
@@ -124,7 +203,9 @@ function reportContent(request) {
 }
 function htmlContent(request) {
   const title = escapeHtml(request.title)
+  const heading = escapeHtml(request.heading || request.title)
   const topic = escapeHtml(request.topic || request.title)
+  const required = (request.lines || []).map((line) => `<p>${escapeHtml(line)}</p>`).join('\n')
   return `<!doctype html>
 <html lang="en">
 <head>
@@ -135,7 +216,8 @@ function htmlContent(request) {
 </head>
 <body>
 <main>
-<h1>${title}</h1>
+<h1>${heading}</h1>
+${required}
 <p>Welcome — this page is about ${topic}. It was created in Biz as a real, self-contained HTML artifact you can open anywhere.</p>
 <section class="card"><h2>What you get</h2><p>Clear information about ${topic}, organised so a first-time visitor understands it in under a minute: what it is, who it helps, and how to start.</p></section>
 <section class="card"><h2>How it works</h2><p>Start small, check the result honestly, then improve. Every claim on this page can be edited — ask Biz to change any wording, colour or section and it will rebuild the file.</p></section>
@@ -145,6 +227,32 @@ function htmlContent(request) {
 </html>
 `
 }
+function namedFileContent(request) {
+  const { ext, heading, title, lines } = request
+  if (ext === 'html' || ext === 'htm') {
+    return htmlContent({
+      title: title || heading || request.filename,
+      heading: heading || title || request.filename,
+      topic: heading || title || request.filename, lines,
+    })
+  }
+  if (ext === 'md' || ext === 'markdown') {
+    const out = []
+    if (heading || title) out.push(`# ${heading || title}`, '')
+    for (const line of lines) out.push(line, '')
+    if (!out.length) out.push('Created by Biz.', '')
+    return `${out.join('\n').trimEnd()}\n`
+  }
+  if (ext === 'json') {
+    return `${JSON.stringify({ title: title || heading || null, lines }, null, 2)}\n`
+  }
+  // txt/csv/css/js and anything else: plain lines, heading first.
+  const out = []
+  if (heading || title) out.push(heading || title)
+  out.push(...lines)
+  if (!out.length) out.push('Created by Biz.')
+  return `${out.join('\n')}\n`
+}
 
 export async function runArtifactRequest({ userId, message, getToolImpl = getTool }) {
   const request = parseArtifactRequest(message)
@@ -153,15 +261,23 @@ export async function runArtifactRequest({ userId, message, getToolImpl = getToo
   if (request.kind === 'exact_file') {
     filename = request.filename
     content = request.content
+  } else if (request.kind === 'named_file') {
+    filename = request.filename
+    content = namedFileContent(request)
   } else if (request.kind === 'html_page') {
-    filename = `${slugify(request.title, 'page')}.html`
+    filename = request.filename || `${slugify(request.title, 'page')}.html`
     content = htmlContent(request)
   } else {
-    filename = `${slugify(request.title, 'report')}.md`
+    filename = request.filename || `${slugify(request.title, 'report')}.md`
     content = reportContent(request)
   }
   const hash = createHash('sha256').update(content).digest('hex').slice(0, 8)
-  const path = `artifacts/${filename.replace(/(\.[^.]+)$/, `-${hash}$1`)}`
+  // The delivered filename is exactly the named filename. A content-hash
+  // folder keeps same-name reruns from silently overwriting a different
+  // earlier file (approval rule), while download/preview keep the name.
+  const path = request.filename
+    ? `artifacts/${hash}/${filename}`
+    : `artifacts/${filename.replace(/(\.[^.]+)$/, `-${hash}$1`)}`
   const fileTool = getToolImpl('file_write')
   if (!fileTool) return null
   const artifact = await fileTool.execute({ input: { path, content }, userId })

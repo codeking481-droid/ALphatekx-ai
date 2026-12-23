@@ -77,14 +77,15 @@ export function registerFileWriteTool({ workspaceDir = config.workspaceDir } = {
       const persistedHash = createHash('sha256').update(await readFile(target.path)).digest('hex')
       if (persistedHash !== sha256) throw new Error('Workspace file verification failed after writing.')
       const url = `/api/workspace/files?path=${encodeURIComponent(target.relativePath)}`
-      const isHtml = path.extname(target.relativePath).toLowerCase() === '.html'
+      const previewable = ['.html', '.htm', '.md', '.markdown', '.txt', '.json', '.csv']
+        .includes(path.extname(target.relativePath).toLowerCase())
       return {
         path: target.relativePath,
         bytes,
         sha256,
         action: unchanged ? 'unchanged' : target.exists ? 'updated' : 'created',
         url,
-        ...(isHtml ? { previewUrl: `/api/workspace/files/preview?path=${encodeURIComponent(target.relativePath)}` } : {}),
+        ...(previewable ? { previewUrl: `/api/workspace/files/preview?path=${encodeURIComponent(target.relativePath)}` } : {}),
       }
     },
     verifyResult: (result) => Boolean(result &&

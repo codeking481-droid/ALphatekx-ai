@@ -1653,14 +1653,19 @@ app.get('/api/workspace/files/preview', requireUser, async (req, res, next) => {
       userId: req.user.id,
       relativePath: req.query.path,
     })
-    if (!file.stat.isFile() || path.extname(file.relativePath).toLowerCase() !== '.html') {
-      return res.status(415).json({ error: 'Only workspace HTML files can be previewed.' })
+    const ext = path.extname(file.relativePath).toLowerCase()
+    const isHtml = ext === '.html' || ext === '.htm'
+    const textTypes = { '.md': 'text/markdown', '.markdown': 'text/markdown', '.txt': 'text/plain', '.json': 'application/json', '.csv': 'text/csv' }
+    if (!file.stat.isFile() || (!isHtml && !textTypes[ext])) {
+      return res.status(415).json({ error: 'Only workspace HTML and text files can be previewed.' })
     }
     res.set({
-      'Content-Type': 'text/html; charset=utf-8',
+      'Content-Type': isHtml ? 'text/html; charset=utf-8' : `${textTypes[ext]}; charset=utf-8`,
       'Content-Length': file.stat.size,
       'Content-Disposition': 'inline',
-      'Content-Security-Policy': "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; media-src data: blob:; font-src data:; connect-src 'none'; object-src 'none'; frame-src 'none'; worker-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'",
+      'Content-Security-Policy': isHtml
+        ? "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; media-src data: blob:; font-src data:; connect-src 'none'; object-src 'none'; frame-src 'none'; worker-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'"
+        : "default-src 'none'; script-src 'none'; style-src 'none'; frame-ancestors 'self'",
       'X-Content-Type-Options': 'nosniff',
       'Cache-Control': 'private, no-store',
     })
