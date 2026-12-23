@@ -233,7 +233,7 @@ test('Task9 navigation: banner dismiss, scroll, World click, story report verifi
   const goal = 'Open BBC, if a cookie banner appears dismiss it, scroll down, click World, report the banner, the action you took, the top story, and whether the page is usable'
   const plan = parseDeterministicStep({ topic: 'bbc', url: 'https://www.bbc.com/', goal })
   assert.equal(plan.navigation, true)
-  assert.deepEqual(plan.actions.map((a) => a.kind), ['banner', 'scroll', 'click'])
+  assert.deepEqual(plan.actions.map((a) => a.kind), ['banner', 'scroll', 'click', 'headline'])
   let page = 'home'
   let banner = true
   const visited = []
@@ -1398,11 +1398,19 @@ test('EX-48 visible typing term is exact, never the instruction clause', () => {
   assert.equal(plan.term, 'alphatekx')
 })
 
+test('EX-48 exact prompt without search verb still parses typed term', () => {
+  const plan = parseDeterministicStep({ topic: 'youtube', goal: 'open youtube, type alphatekx into the search box, then click the first channel result' })
+  assert.equal(plan.term, 'alphatekx')
+  assert.equal(plan.topic, 'youtube')
+})
+
 test('EX-09 BBC top headline reads index, never clicks article; Guardian +link opens story', () => {
   const bbc = parseNavigationStep({ topic: 'bbc', url: 'https://www.bbc.com/news', goal: 'open https://www.bbc.com/news and tell me the top headline you can see' })
   assert.deepEqual(bbc.actions.map((a) => a.kind), ['banner', 'headline'])
   const guardian = parseNavigationStep({ topic: 'guardian', goal: 'guardian top headline rn + link' })
   assert.ok(guardian.actions.some((a) => a.kind === 'story'))
+  const exactIndex = parseNavigationStep({ topic: 'bbc', exactUrl: true, url: 'https://www.bbc.com/news', selection: 'top_story', actions: ['open_top_story'], goal: 'open https://www.bbc.com/news and tell me the top headline you can see + link' })
+  assert.deepEqual(exactIndex.actions.map((a) => a.kind), ['banner', 'headline'])
 })
 
 test('EX-09 headline action reports index headline without story click', async () => {

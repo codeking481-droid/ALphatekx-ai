@@ -117,10 +117,16 @@ export function parseNavigationStep(step) {
   // see" reads the index page itself — never click into the article.
   // Opening needs an explicit open/click verb or article fields
   // (link/summary/byline/story URL).
-  const headlineOnly = /\b(?:top|first|main|latest|lead(?:ing)?)\s+(?:story|headline|article)\b/i.test(goal) &&
-    !/\b(?:open|click|tap)\b[^.;,]{0,40}\b(?:top|first|main|latest|lead(?:ing)?)[-\s]+(?:story|headline|article)\b/i.test(goal) &&
+  const explicitStoryOpen = /\b(?:open|click|tap)\b[^.;,]{0,40}\b(?:top|first|main|latest|lead(?:ing)?)[-\s]+(?:story|headline|article)\b/i.test(goal)
+  // Exact index URL + "tell me the top headline" stays on the index
+  // even if a planner adds selection/actions or asks for its link:
+  // the link is read from the index, the article is never opened.
+  const indexHeadlineOnly = Boolean(step?.exactUrl && step?.url) &&
+    /\b(?:top|first|main|latest|lead(?:ing)?)\s+(?:story|headline|article)\b/i.test(goal) && !explicitStoryOpen
+  const headlineOnly = indexHeadlineOnly || (/\b(?:top|first|main|latest|lead(?:ing)?)\s+(?:story|headline|article)\b/i.test(goal) &&
+    !explicitStoryOpen &&
     !/(?:\b(?:summary|story\s+url|article\s+url|standfirst|byline)\b|\+\s*link\b|\band\s+(?:its\s+)?link\b)/i.test(goal) &&
-    step?.selection !== 'top_story' && !structured.includes('open_top_story')
+    step?.selection !== 'top_story' && !structured.includes('open_top_story'))
   const storyOpen = headlineOnly ? null : /\b(?:open|click|identify)\b[^.;,]{0,40}\b(?:top|first|main|latest|lead(?:ing)?)[-\s]+(?:top[-\s]+)?(?:story|headline|article)\b/i.exec(goal)
     || /\bclick\s+(?:the\s+)?(?:first\s+)?(?:top-story\s+)?headline\b/i.exec(goal)
     || /\bopen\s+(?:a\s+|the\s+|its\s+|their\s+)?(?:top|first|main|latest|lead(?:ing)?)\s+(?:story|headline|article)\b/i.exec(goal) ||
@@ -143,6 +149,9 @@ export function parseNavigationStep(step) {
   // still top-story work: dismiss fundraiser/banner, open the lead
   // story, bind text to its headline frame. Generic page summary
   // claimed a headline the fundraiser screenshot did not show.
+  if (headlineOnly) {
+    for (let i = actions.length - 1; i >= 0; i -= 1) if (actions[i].kind === 'story') actions.splice(i, 1)
+  }
   if (headlineOnly && !actions.some((a) => a.kind === 'headline')) {
     if (!actions.some((a) => a.kind === 'banner')) actions.push({ kind: 'banner', index: 0 })
     actions.push({ kind: 'headline', index: 90 })
@@ -318,8 +327,9 @@ export function parseDeterministicStep(step) {
     // preserves their term and engine.)
     return parseExactUrlStep(step)
   }
-  const topic = canonicalSiteTopic(step?.topic)
   const goal = clean(step?.goal)
+  const topic = canonicalSiteTopic(step?.topic) ||
+    (/\byoutube\b|\bfirst channel\b/i.test(goal) ? 'youtube' : '')
   const urlEngine = webEngineFromUrl(step?.url)
   const goalEngine = /\b(?:duckduckgo|ddg)\s+lite\b/i.test(goal) ? 'duckduckgo-lite'
     : /\bduckduckgo\b/i.test(goal) ? 'duckduckgo'
@@ -344,8 +354,12 @@ export function parseDeterministicStep(step) {
   // Dotted terms are terms, not domains/sentences: Array.prototype.map
   // must survive whole (splitting on '.' searched "Array" and failed).
   const search = /\bsearch\s+(?:for\s+)?(.+)$/i.exec(goal)?.[1]
-  // Structured entity wins over prose re-parsing (paraphrase fountain).
-  let term = stripInstructionClauses(clean(step?.query || step?.entity)) ||
+  // "type alphatekx into the search box" names the exact term even
+  // with no "search" verb — without this the exact EX-48 prompt
+  // returned null and fell to the agent loop (search-only/refuse).
+  const typed = /\b(?:type|enter|fill(?:\s+in)?)\s+["“']?(.+?)["”']?\s+(?:into|in)\s+(?:the\s+)?.{0,30}?\bsearch\s*(?:box|bar|field)\b/i.exec(goal)?.[1]
+  let term = stripInstructionClauses(typed) ||
+    stripInstructionClauses(clean(step?.query || step?.entity)) ||
     stripInstructionClauses(search).replace(/^(?:the\s+)/i, '')
   if (!term && topic === 'mdn') {
     // "Open MDN page for Array.prototype.map, tell syntax" has no
@@ -2635,6 +2649,14 @@ async function runNavigationStep({ plan, session, onProgress, signal = null, con
   }
   await gate()
   let observation = await extract(session.page, 'reportPage').catch(() => ({}))
+  // Headline-only work must finish ON the index: if anything moved
+  // the page into an article, return before screenshot/report.
+  if (state.some((a) => a.kind === 'headline') && sectionObservation?.url &&
+      observation.url && norm(observation.url) !== norm(sectionObservation.url) && session.navigate) {
+    await nav(sectionObservation.url).catch((error) => { if (isCancellationError(error, signal) || control?.stopped) throw error })
+    await wait(700)
+    observation = await extract(session.page, 'reportPage').catch(() => observation)
+  }
   // Final identity recovery: if a banner click / takeover left the
   // page somewhere else, return to the exact top-story URL the
   // section offered before claiming anything about the final page.
@@ -3612,7 +3634,7 @@ async function runDeterministicStepInner({ step, session, onProgress = async () 
     }
     if (plan.topic === 'youtube') {
       const visibleType = /\btype\b[^.]*\bsearch box\b/i.test(plan.goal || '')
-      const firstChannel = /\bfirst channel result\b/i.test(plan.goal || '')
+      const firstChannel = /\bfirst channel(?:\s+result)?\b|\b(?:click|open|tap)\s+(?:the\s+)?first\s+channel\b/i.test(plan.goal || '')
       let typedVisibly = false
       if (visibleType && session.page?.locator && session.page?.keyboard) {
         try {
@@ -3730,6 +3752,14 @@ async function runDeterministicStepInner({ step, session, onProgress = async () 
           return partial(`YouTube search for ${plan.term} only verified the qualified sibling "${channel.name}", so it was not substituted for the exact channel; no subscriber or video claim is made.`, steps)
         }
       }
+      if (!channel && firstChannel && session.page?.locator) {
+        // Extraction missed channel cards: take the first channel
+        // renderer link the results page itself offers, in DOM order.
+        try {
+          const href = await session.page.locator('ytd-channel-renderer a[href*="/@"], ytd-channel-renderer a[href*="/channel/"]').first().getAttribute('href')
+          if (href) channel = { name: '', handle: '', subscribers: '', href: new URL(href, 'https://www.youtube.com').href }
+        } catch { /* honest partial below */ }
+      }
       if (!channel) {
         if (conditionalExactChannel) {
           const fallback = searchResultsFallback()
@@ -3753,8 +3783,18 @@ async function runDeterministicStepInner({ step, session, onProgress = async () 
               await session.page.mouse.move(box.x + Math.min(80, box.width / 2), box.y + box.height / 2, { steps: 12 }).catch(() => {})
               await session.page.mouse.click(box.x + Math.min(80, box.width / 2), box.y + box.height / 2)
               await abortableDelay(1500, signal, control)
-              clickedVisibly = true
-              steps.push('Clicked the first channel result visibly')
+              // A click that stayed on /results is not completion:
+              // verify navigation, retry the link, then follow the
+              // exact href the page offered. Never settle search-only.
+              const onChannel = () => {
+                try { return new URL(session.page.url()).pathname.replace(/\/$/, '') === new URL(channel.href).pathname.replace(/\/$/, '') } catch { return false }
+              }
+              if (!onChannel()) {
+                await link.click().catch(() => {})
+                await abortableDelay(1500, signal, control)
+              }
+              clickedVisibly = onChannel()
+              if (clickedVisibly) steps.push('Clicked the first channel result visibly')
             }
           } catch { clickedVisibly = false }
         }
@@ -3763,6 +3803,10 @@ async function runDeterministicStepInner({ step, session, onProgress = async () 
       }
       for (let attempt=0; attempt<4 && !channelObs.header?.subscribers && !channelObs.videos.length; attempt+=1) {
         await abortableDelay(700, signal, control)
+        channelObs = normalizeYouTubeObservation(await extract(session.page, 'youtube').catch(() => channelObs))
+      }
+      if (firstChannel && /\/results\b/.test(channelObs.url || '')) {
+        await go(channel.href, `Opening the ${channel.name || plan.term} channel`, { skipPageExtract: true, navigateOptions: { contentWaitMs: 4000 } })
         channelObs = normalizeYouTubeObservation(await extract(session.page, 'youtube').catch(() => channelObs))
       }
       // Header-bound only. Search-card count is fallback only for the
