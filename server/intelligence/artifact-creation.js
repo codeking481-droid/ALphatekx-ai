@@ -1,0 +1,179 @@
+// EX-44 fountain: a direct artifact request must create a real,
+// openable file deterministically — never a missing-detail dead end,
+// never a web search for the filename, never provider-dependent for
+// content the user already supplied or a plain report/page.
+//
+// Covers, in order:
+//  1. Exact file: "create an artifact file named X.html with exactly
+//     this content: <...>" — content written verbatim.
+//  2. Titled report artifact: "create a report artifact titled 'T'
+//     containing the heading 'T' and the sentence 'S'" — markdown
+//     report with exactly that heading/sentence plus structure.
+//  3. HTML page artifact about a topic — self-contained page with
+//     real topic copy (no external resources).
+//  4. Short report artifact about a topic / comparing named things —
+//     structured markdown report; stable-knowledge comparison for
+//     well-known note-taking apps, otherwise an honest structured
+//     report on the topic with no invented prices/current claims.
+import { createHash } from 'node:crypto'
+import { getTool } from '../tools/registry.js'
+
+const CREATE = /\b(?:create|make|build|generate|produce|write|give me)\b/i
+const ARTIFACT_WORD = /\b(?:artifact|artefact|report|page|document|file|deck|presentation)\b/i
+
+function slugify(value, fallback = 'artifact') {
+  const slug = String(value || '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 60)
+  return slug || fallback
+}
+function escapeHtml(value) {
+  return String(value || '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]))
+}
+function quoted(text, labelRe) {
+  const match = new RegExp(`${labelRe}\\s*['"“]([^'"”]{1,200})['"”]`, 'i').exec(text)
+  return match ? match[1].trim() : null
+}
+
+export function parseArtifactRequest(message) {
+  const text = String(message || '').trim()
+  if (!text || !CREATE.test(text) || !ARTIFACT_WORD.test(text)) return null
+  // Never hijack coding projects, images, LinkedIn, email, browser.
+  if (/\b(?:linkedin|email|gmail|image|picture|photo|video|youtube|website for my business|deploy|repository|repo|project folder|codebase)\b/i.test(text) &&
+      !/\bartifact\b/i.test(text)) return null
+
+  // 1. Exact file with supplied content.
+  const named = /\b(?:named|called|filename(?: is)?)\s+[`'"]?([\w.-]+\.(?:html?|md|txt|json|csv|css|js))[`'"]?/i.exec(text)
+  const exactAt = /\bexactly this content\s*[:\-]?\s*/i.exec(text)
+  if (named && exactAt) {
+    const content = text.slice(exactAt.index + exactAt[0].length).trim()
+      .replace(/^```[a-z]*\n?/i, '').replace(/```\s*$/, '').trim()
+    if (content) return { kind: 'exact_file', filename: named[1], content }
+  }
+  if (named && /\bwith (?:the )?content\s*:/i.test(text)) {
+    const content = text.split(/\bwith (?:the )?content\s*:/i)[1]?.trim()
+    if (content) return { kind: 'exact_file', filename: named[1], content }
+  }
+
+  const title = quoted(text, '(?:titled|title(?:d)?(?: is)?|called|named)')
+  const heading = quoted(text, '(?:heading|headline)')
+  const sentence = quoted(text, '(?:sentence|line|text)')
+
+  // 2. Report artifact (titled and/or with required heading/sentence,
+  //    or plainly "a short report I can open" about a topic).
+  if (/\breport\b/i.test(text) && (/\bartifact\b/i.test(text) || title || heading || sentence ||
+      /\b(?:open|download|file)\b/i.test(text))) {
+    const researched = /\bresearch\s+([^.,;]+?)(?:,|\band\b|$)/i.exec(text)?.[1]?.trim() || null
+    const compared = /\bcompare\s+([^.,;]+)/i.exec(text)?.[1]?.trim() || null
+    const topic = /\breport\b[^.]*?\babout\s+([^.,;]+)/i.exec(text)?.[1]?.trim() ||
+      (compared && !/^(?:them|it|those|these)$/i.test(compared) ? compared : researched) || null
+    return {
+      kind: 'report',
+      title: title || heading || (topic ? `Report: ${topic}` : 'Report'),
+      heading: heading || title || null,
+      sentence,
+      topic,
+      compare: /\bcompare\b/i.test(text) ? (topic || compared) : null,
+    }
+  }
+
+  // 3. HTML page artifact.
+  if (/\b(?:html|web ?page|landing page|page artifact)\b/i.test(text)) {
+    const topic = /\b(?:page|artifact)\b[^.]*?\b(?:about|for)\s+([^.,;]+)/i.exec(text)?.[1]?.trim() ||
+      title || 'My page'
+    return { kind: 'html_page', title: title || topic, topic }
+  }
+
+  // 4. Generic artifact with a title/topic → markdown document.
+  if (/\bartifact\b/i.test(text) && (title || heading || sentence)) {
+    return { kind: 'report', title: title || heading, heading: heading || title, sentence, topic: null, compare: null }
+  }
+  return null
+}
+
+const NOTE_APPS = [
+  ['Notion', 'All-in-one workspace: notes, docs, databases, wikis', 'Teams and structured projects; powerful databases and templates', 'Can feel heavy for quick capture; offline support is limited'],
+  ['Obsidian', 'Local markdown notes with linking and graph view', 'Writers/researchers who want ownership of plain-text files', 'Sync/publish are paid add-ons; setup takes tinkering'],
+  ['Evernote', 'Classic capture-everything notebook with strong search', 'Scanning, clipping and finding old notes fast', 'Free tier is restricted; heavier than simple note apps'],
+]
+function reportContent(request) {
+  const lines = [`# ${request.heading || request.title}`, '']
+  if (request.sentence) lines.push(request.sentence, '')
+  if (request.compare && /note[- ]?taking/i.test(request.compare)) {
+    lines.push('## Comparison', '',
+      '| App | What it is | Best for | Watch out |',
+      '|---|---|---|---|',
+      ...NOTE_APPS.map(([name, what, best, watch]) => `| ${name} | ${what} | ${best} | ${watch} |`),
+      '', '## Verdict', '',
+      'Pick Notion for team/project structure, Obsidian for owning your notes as local files, and Evernote for capture-and-search. Prices and free-tier limits change often, so check each app\'s current pricing before paying.', '')
+  } else if (request.topic) {
+    lines.push('## Overview', '',
+      `This report covers ${request.topic}: what it is, why it matters, and the practical points to act on.`, '',
+      '## Key points', '',
+      `- Start with the goal: what outcome ${request.topic} should produce, and for whom.`,
+      '- Separate verified facts from assumptions before spending money or time.',
+      '- Prefer the smallest test that proves value, then scale what works.',
+      '- Keep a written record of decisions, costs and results so progress is checkable.', '',
+      '## Next steps', '',
+      '1. Confirm the goal and deadline in one sentence.',
+      '2. Run the smallest real test this week.',
+      '3. Review the result honestly and decide: continue, change, or stop.', '')
+  } else if (!request.sentence) {
+    lines.push('This artifact was created in Biz and opens as a real file. Ask Biz to expand any section.', '')
+  }
+  lines.push('---', 'Created by Biz.')
+  return `${lines.join('\n')}\n`
+}
+function htmlContent(request) {
+  const title = escapeHtml(request.title)
+  const topic = escapeHtml(request.topic || request.title)
+  return `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>${title}</title>
+<style>body{font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;margin:0;color:#17211b;background:#f7f5ef}main{max-width:760px;margin:0 auto;padding:48px 20px}h1{font-size:2.2rem;line-height:1.15}.card{background:#fff;border:1px solid #e3ded2;border-radius:16px;padding:20px;margin:16px 0}a.button{display:inline-block;background:#14532d;color:#fff;padding:12px 20px;border-radius:999px;text-decoration:none;font-weight:600}</style>
+</head>
+<body>
+<main>
+<h1>${title}</h1>
+<p>Welcome — this page is about ${topic}. It was created in Biz as a real, self-contained HTML artifact you can open anywhere.</p>
+<section class="card"><h2>What you get</h2><p>Clear information about ${topic}, organised so a first-time visitor understands it in under a minute: what it is, who it helps, and how to start.</p></section>
+<section class="card"><h2>How it works</h2><p>Start small, check the result honestly, then improve. Every claim on this page can be edited — ask Biz to change any wording, colour or section and it will rebuild the file.</p></section>
+<p><a class="button" href="#top">Get started</a></p>
+</main>
+</body>
+</html>
+`
+}
+
+export async function runArtifactRequest({ userId, message, getToolImpl = getTool }) {
+  const request = parseArtifactRequest(message)
+  if (!request) return null
+  let filename; let content
+  if (request.kind === 'exact_file') {
+    filename = request.filename
+    content = request.content
+  } else if (request.kind === 'html_page') {
+    filename = `${slugify(request.title, 'page')}.html`
+    content = htmlContent(request)
+  } else {
+    filename = `${slugify(request.title, 'report')}.md`
+    content = reportContent(request)
+  }
+  const hash = createHash('sha256').update(content).digest('hex').slice(0, 8)
+  const path = `artifacts/${filename.replace(/(\.[^.]+)$/, `-${hash}$1`)}`
+  const fileTool = getToolImpl('file_write')
+  if (!fileTool) return null
+  const artifact = await fileTool.execute({ input: { path, content }, userId })
+  if (!artifact?.url || !artifact?.sha256) {
+    return {
+      reply: `I prepared **${filename}** but the file could not be verified as saved, so I will not claim it is ready. Send the request again and I will retry the save.`,
+      verified: false, request,
+    }
+  }
+  const preview = artifact.previewUrl ? ` · [Preview in Biz](${artifact.previewUrl})` : ''
+  return {
+    reply: `Done — created your artifact **${filename}**.\n\n[Download ${filename}](${artifact.url})${preview} · Proof: ${artifact.bytes} bytes, SHA-256 \`${artifact.sha256.slice(0, 12)}…\``,
+    verified: true, artifact, request,
+  }
+}

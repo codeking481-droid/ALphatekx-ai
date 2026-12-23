@@ -72,6 +72,7 @@ import { detectMediaIntent, matchMediaToolsByIntent, matchToolsByIntent } from '
 import { log } from '../observability/logger.js'
 import { getMcpToolPreferences } from '../mcp/tool-learning.js'
 import { parseMcpChatRequest, runMcpChatRequest } from '../mcp/chat-connect.js'
+import { parseArtifactRequest, runArtifactRequest } from './artifact-creation.js'
 import { getActivePluginContext } from '../plugins/service.js'
 import { classifyIntent } from './intent-router.js'
 import { detectCurrentUiFact } from './current-ui-facts.js'
@@ -254,6 +255,25 @@ export async function processChatRequest({
         auditEvent: 'conversation.mcp_chat_connect',
         auditDetails: { request_id: requestId, server: mcpResult.server?.name, executed: mcpResult.executed, verified: Boolean(mcpResult.verified), tool: mcpResult.tool || null },
         progressMessage: mcpResult.verified ? 'MCP report created and verified.' : 'MCP server checked.',
+      })
+    }
+  }
+  // EX-44: direct artifact creation is deterministic — exact supplied
+  // content, titled reports and HTML pages never wait on a provider
+  // lane, never dead-end on a "missing detail", and the filename is
+  // never treated as a website to browse/search.
+  if (!attachments.length && parseArtifactRequest(message)) {
+    const artifactResult = await runArtifactRequest({ userId, message })
+    if (artifactResult) {
+      return persistRecentHistoryReply({
+        userId, requestId, conversationId,
+        projectId: context.projectId || projectId,
+        message, reply: artifactResult.reply, count: 0,
+        attachments, activeTask: context.activeTask,
+        database, signal, jobId, workerId,
+        auditEvent: 'conversation.artifact.created',
+        auditDetails: { request_id: requestId, kind: artifactResult.request?.kind, verified: Boolean(artifactResult.verified) },
+        progressMessage: artifactResult.verified ? 'Artifact created and verified.' : 'Artifact save checked.',
       })
     }
   }

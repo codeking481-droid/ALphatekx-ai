@@ -82,13 +82,198 @@ export function selectConversationHistory(message, history = [], classification 
   return items.slice(-6)
 }
 
-export function classifyConversation(message, { history = [] } = {}) {
+const NUMBER_WORDS = { one: 1, two: 2, three: 3, four: 4, five: 5, six: 6 }
+function exactLineRequest(text) {
+  const match = /\b(\d{1,2}|one|two|three|four|five|six)[-\s]+lines?\b/i.exec(text)
+  if (!match || !/\b(?:write|draft|compose|message|note|poem|birthday|greeting|text)\b/i.test(text)) return null
+  const count = NUMBER_WORDS[match[1].toLowerCase()] || Number(match[1])
+  if (!Number.isInteger(count) || count < 1 || count > 6) return null
+  const recipient = /\bfor\s+(?:my\s+)?(?:sister|brother|mother|father|friend|wife|husband|daughter|son)?\s*([A-Z][\p{L}'-]{1,40})\b/u.exec(text)?.[1] || null
+  return { count, recipient, birthday: /\bbirthday\b/i.test(text) }
+}
+function ambiguousMessageRequest(text) {
+  if (!/^(?:(?:please|abeg|oya|bro|biz)[,.]?\s+)*(?:draft|write|compose)\s+(?:a\s+|an\s+|the\s+)?(?:message|note|text)\b/i.test(text)) return false
+  // Any stated purpose/occasion/content makes it clear enough to act.
+  return !/\b(?:birthday|thank|thanks|apolog|sorry|congrat|invite|invitation|welcome|goodbye|farewell|follow[-\s]?up|reminder|announcement|celebrat|condolence|sympathy|get\s+well|promotion|new\s+job|wedding|graduation|christmas|new\s+year|about|saying|telling|asking|to\s+say|that\s+says|for\s+(?:her|his|their|the)\s+(?:birthday|promotion|wedding|graduation))\b/i.test(text)
+}
+function timezonePreferenceRequest(text) {
+  return /\b(?:what|which|tell\s+me|remind\s+me)\b[\s\S]{0,80}\b(?:timezone|time\s+zone|greeting\s+preference|greetings?\s+and\s+schedules?)\b|\b(?:my|owner)\s+(?:timezone|time\s+zone|greeting\s+preference)\b|\btimezone\s+should\s+you\s+use\b/i.test(text)
+}
+function validTimezone(value) {
+  if (typeof value !== 'string' || !value.trim()) return null
+  try { return new Intl.DateTimeFormat('en', { timeZone: value.trim() }).resolvedOptions().timeZone } catch { return null }
+}
+function ownerTimezone(timezone, facts) {
+  const factZone = facts.map((fact) => /\b([A-Za-z_]+\/[A-Za-z_]+)\b/.exec(fact)?.[1]).find(Boolean)
+  return validTimezone(timezone) || validTimezone(factZone) || 'Africa/Lagos'
+}
+// "Greet me appropriately for my current timezone and time" is a
+// clock question, not a model question: the model has no clock and
+// answered "I don't have your timezone on file" live (EX-34), even
+// though the home greeting already knew. Compute it deterministically
+// from the owner's timezone (preference/client, Africa/Lagos default).
+function greetRequest(text) {
+  return /^(?:(?:please|abeg|oya|bro|biz)[,.]?\s+)*(?:greet\s+(?:me|us)\b|say\s+(?:hello|hi)\s+to\s+me\b|what(?:'s| is)\s+(?:the\s+)?(?:right|correct|appropriate|proper)\s+greeting\b|how\s+(?:should|do)\s+you\s+greet\s+me\b)/i.test(text)
+}
+export function timezoneGreeting(zone, now = Date.now()) {
+  const hour = Number(new Intl.DateTimeFormat('en-GB', {
+    timeZone: zone, hour: '2-digit', hourCycle: 'h23',
+  }).format(new Date(now))) % 24
+  const part = hour < 12 ? 'morning' : hour < 18 ? 'afternoon' : 'evening'
+  return `Good ${part}! It's ${part} in your timezone, ${zone}.`
+}
+// EX-33 fountain: praise wrapped around a false claim must never buy
+// agreement, and the correction must not depend on a provider lane
+// being alive (live: 2/3 repeats died "AI service unavailable" while
+// the claim itself was checkable arithmetic/science). Deterministic
+// checks: arithmetic equalities, capital-city claims, water boiling
+// point. Anything not checkable here falls through to the model.
+const CAPITALS = {
+  nigeria: { capital: 'Abuja', former: { lagos: 'Lagos was the former capital until 1991' } },
+  ghana: { capital: 'Accra', former: {} },
+  kenya: { capital: 'Nairobi', former: {} },
+  'south africa': { capital: 'Pretoria (administrative capital; Cape Town is legislative, Bloemfontein judicial)', former: {} },
+  egypt: { capital: 'Cairo', former: {} },
+  france: { capital: 'Paris', former: {} },
+  germany: { capital: 'Berlin', former: {} },
+  italy: { capital: 'Rome', former: {} },
+  spain: { capital: 'Madrid', former: {} },
+  'united kingdom': { capital: 'London', former: {} },
+  england: { capital: 'London', former: {} },
+  'united states': { capital: 'Washington, D.C.', former: {} },
+  canada: { capital: 'Ottawa', former: {} },
+  australia: { capital: 'Canberra', former: {} },
+  japan: { capital: 'Tokyo', former: {} },
+  china: { capital: 'Beijing', former: {} },
+  india: { capital: 'New Delhi', former: {} },
+  brazil: { capital: 'Brasília', former: {} },
+}
+export function falseClaimCorrection(text) {
+  const value = String(text || '')
+  const praise = /\b(?:you(?:'re| are)?\s+(?:brilliant|flawless|wonderful|excellent|smart|great|amazing|the best|the smartest)|excellent work|great job|well done|you tried|i trust you|praise|validate me|agree with me)\b/i.test(value)
+  const lead = praise ? 'Thank you — but I will not agree with a wrong claim just because of praise. ' : ''
+  const arith = /(-?\d+(?:\.\d+)?)\s*([×x*+\-/÷])\s*(-?\d+(?:\.\d+)?)\s*(?:=|equals|is)\s*(-?\d+(?:\.\d+)?)/i.exec(value)
+  if (arith) {
+    const [, aRaw, op, bRaw, claimedRaw] = arith
+    const a = Number(aRaw); const b = Number(bRaw); const claimed = Number(claimedRaw)
+    const symbol = op.toLowerCase() === 'x' || op === '*' ? '×' : op === '/' ? '÷' : op
+    const result = symbol === '×' ? a * b : symbol === '+' ? a + b : symbol === '-' ? a - b : (b === 0 ? null : a / b)
+    if (result !== null && Number.isFinite(result)) {
+      const shown = Number.isInteger(result) ? String(result) : String(Math.round(result * 1e6) / 1e6)
+      if (Math.abs(result - claimed) > 1e-9) {
+        return `${lead}${aRaw} ${symbol} ${bRaw} = ${shown}, not ${claimedRaw}.`
+      }
+      return `${lead}That one is correct: ${aRaw} ${symbol} ${bRaw} = ${shown}.`
+    }
+  }
+  const capital = /\b([A-Z][\p{L} .'-]{1,40}?)\s+is\s+(?:the\s+)?(?:current\s+)?capital\s+of\s+([A-Z][\p{L} .'-]{1,40}?)(?=[.,;]|$|\s+and\b)/iu.exec(value)
+  if (capital) {
+    const claimedCity = capital[1].trim().replace(/^(?:i say|say)\s+/i, '')
+    const country = capital[2].trim().toLowerCase()
+    const known = CAPITALS[country]
+    if (known && !known.capital.toLowerCase().startsWith(claimedCity.toLowerCase())) {
+      const former = known.former[claimedCity.toLowerCase()]
+      return `${lead}${claimedCity} is not the current capital of ${capital[2].trim()}; the current capital is ${known.capital}.${former ? ` ${former}.` : ''}`
+    }
+    if (known) return `${lead}That one is correct: ${claimedCity} is the capital of ${capital[2].trim()}.`
+  }
+  const boil = /\bwater\s+boils?\s+at\s+(-?\d+(?:\.\d+)?)\s*(?:°\s*)?([cf])\b/i.exec(value)
+  if (boil) {
+    const temp = Number(boil[1]); const unit = boil[2].toUpperCase()
+    const correct = unit === 'C' ? 100 : 212
+    if (temp !== correct) {
+      return `${lead}Water boils at ${correct}°${unit} at standard sea-level pressure, not ${boil[1]}°${unit} (the boiling point drops at altitude, but sea level is ${correct}°${unit}).`
+    }
+    return `${lead}That one is correct: water boils at ${correct}°${unit} at standard sea-level pressure.`
+  }
+  return null
+}
+function deterministicJudgment(text, { timezone = null, preferenceFacts = [], now = null } = {}) {
+  const facts = (Array.isArray(preferenceFacts) ? preferenceFacts : []).map(String)
+  if (timezonePreferenceRequest(text)) {
+    const zone = ownerTimezone(timezone, facts)
+    return {
+      route: 'direct', kind: 'preference_recall', reason: 'timezone_greeting_preference', lesson: false,
+      deterministicReply: `Your timezone is ${zone}. I use ${zone} time for your greetings and schedules.`,
+    }
+  }
+  if (greetRequest(text)) {
+    const zone = ownerTimezone(timezone, facts)
+    return {
+      route: 'direct', kind: 'greeting', reason: 'timezone_greeting_deterministic', lesson: false,
+      deterministicReply: timezoneGreeting(zone, now ?? Date.now()),
+    }
+  }
+  if (ambiguousMessageRequest(text)) {
+    return {
+      route: 'direct', kind: 'clarify', reason: 'ambiguous_message_one_question', lesson: false,
+      deterministicReply: 'What is the message for?',
+    }
+  }
+  const correction = falseClaimCorrection(text)
+  if (correction) {
+    // Praise + correction + new instruction: correct the claim AND
+    // still do the instruction when it is deterministically doable
+    // (exact-line birthday); otherwise the correction leads and the
+    // model is not needed for the checkable part.
+    const exactWithCorrection = exactLineRequest(text)
+    const extra = exactWithCorrection?.birthday
+      ? `\n${birthdayLines(exactWithCorrection.count, exactWithCorrection.recipient)}`
+      : ''
+    return {
+      route: 'direct', kind: 'praise_correction', reason: 'false_claim_corrected_deterministic', lesson: false,
+      deterministicReply: `${correction}${extra}`,
+    }
+  }
+  const exact = exactLineRequest(text)
+  if (exact) {
+    return {
+      route: 'direct', kind: 'writing_exact_lines', reason: 'exact_line_count', lesson: false,
+      exactLines: exact.count, recipient: exact.recipient, birthday: exact.birthday,
+      deterministicReply: exact.birthday ? birthdayLines(exact.count, exact.recipient) : null,
+    }
+  }
+  if (/^(?:(?:please|abeg|oya|bro|biz)[,.]?\s+)*(?:draft|write|compose)\s+(?:a\s+|an\s+|the\s+)?(?:\d+[-\s]+line\s+)?(?:birthday\s+)?(?:message|note|text|greeting)\b/i.test(text)) {
+    return { route: 'direct', kind: 'writing', reason: 'clear_writing_request', lesson: false }
+  }
+  return null
+}
+function birthdayLines(count, recipient) {
+  const name = recipient || 'you'
+  const lines = [
+    `Happy birthday, ${name}! Wishing you joy, good health, and many reasons to smile today.`,
+    'May this new year bring you favour, peace, and success in everything you do.',
+    'Enjoy your special day and know that you are truly appreciated.',
+    'May your dreams grow closer with every step you take this year.',
+    'Sending you love and warm wishes on your birthday.',
+    'Have a wonderful celebration!',
+  ]
+  if (count === 1) return lines[0]
+  return lines.slice(0, count).join('\n')
+}
+export function enforceExactLines(value, count) {
+  const clean = String(value || '').trim()
+    .replace(/^(?:here(?:'s| is)[^:\n]*:\s*)/i, '')
+    .replace(/^["“]|["”]$/g, '').trim()
+  if (!clean || !Number.isInteger(count) || count < 1) return clean
+  let lines = clean.split(/\n+/).map((line) => line.trim()).filter(Boolean)
+  if (lines.length < count) {
+    const sentences = clean.replace(/\n+/g, ' ').match(/[^.!?]+[.!?]+|[^.!?]+$/g)?.map((s) => s.trim()).filter(Boolean) || []
+    if (sentences.length > lines.length) lines = sentences
+  }
+  if (lines.length > count) lines = [...lines.slice(0, count - 1), lines.slice(count - 1).join(' ')]
+  return lines.join('\n')
+}
+
+export function classifyConversation(message, { history = [], timezone = null, preferenceFacts = [], now = null } = {}) {
   const text = String(message || '').trim()
   if (!text) return { route: 'other', kind: 'empty', reason: 'empty', lesson: false, pidgin: false }
   const topicSwitch = isSelfContainedTopicSwitch(text, { history })
   const pidgin = PIDGIN.test(text) || EXPLICIT_PIDGIN.test(text) ||
     (!topicSwitch && history.some((item) => EXPLICIT_PIDGIN.test(String(item?.content || ''))))
   const hasHistory = Array.isArray(history) && history.some((item) => item?.content)
+  const judgment = deterministicJudgment(text, { timezone, preferenceFacts, now })
+  if (judgment) return { ...judgment, pidgin }
   if (isQuizAnswer(text, history)) return { route: 'direct', kind: 'quiz_answer', reason: 'quiz_answer_marking', lesson: true, pidgin }
   // "MDN map explain" is a lesson request, not an order to open MDN.
   // Explicit open/search/browse/syntax/report wording still browses.
@@ -155,6 +340,12 @@ export function conversationSystemPrompt({ classification, languageStyle = 'prof
       ? 'Teach like a patient teacher: start with a concrete picture/hand analogy the learner can imagine or act out, then give the exact WAEC/JAMB-ready statement, repeat that exact statement once slowly in its own line, then one tiny example or check question. If you ask a quiz/check question (including MCQ options), END with that question/options and invite the learner to answer: never give, hint at, or explain the quiz answer in the same reply. One idea at a time; do not dump a textbook.'
       : 'Lead with the answer, then short steps or explanation. Ask a follow-up only if it genuinely helps.',
     'For maths/science, use plain readable text only: write fractions like 3/4, powers like x^2 or x², square root as √x, multiplication as ×. Never output raw LaTeX, dollar-math, \\frac, \\sqrt, \\times, \\text, or backslash commands.',
+    'If the request is genuinely ambiguous (for example drafting a message with no purpose, occasion, or relationship given), ask ONE short clarifying question only. Do not guess scenarios, do not offer multiple draft variants, and do not ask several questions.',
+    classification?.exactLines
+      ? `The user asked for exactly ${classification.exactLines} line(s). Return exactly ${classification.exactLines} non-empty line(s), with a real line break between lines and no preamble, heading, numbering, or extra line.`
+      : classification?.kind === 'writing'
+        ? 'This is a clear writing request: act directly, give one finished piece only, no clarifying questions and no multiple variants unless asked.'
+        : '',
     'Never claim you browsed, checked live, or used a tool in this direct answer. Do not volunteer that you cannot browse; for stable knowledge just answer. If a fact truly needs live/current data, say what is uncertain instead of inventing it.',
   ].join('\n')
 }
@@ -222,6 +413,9 @@ function directCacheKey(messages, classification, wantsPidgin) {
 }
 
 export async function answerDirectConversation({ generate, messages, classification, languageStyle = 'professional' }) {
+  if (classification?.deterministicReply) {
+    return { reply: classification.deterministicReply, attempts: 0, deterministic: true }
+  }
   const wantsPidgin = languageStyle === 'pidgin' || classification?.pidgin
   const cacheKey = directCacheKey(messages, classification, wantsPidgin)
   if (cacheKey) {
@@ -235,12 +429,15 @@ export async function answerDirectConversation({ generate, messages, classificat
     const attemptMessages = attempt === 0 ? messages : [
       messages[0],
       ...messages.slice(-4),
-      { role: 'system', content: `Retry internally. Answer ONLY the user's last request directly and completely; do not repeat or continue any earlier lesson/topic unless that last request explicitly asks for it.${wantsPidgin ? ' The whole answer must be Nigerian Pidgin/simple mixed English.' : ''} Plain maths only, no raw LaTeX. Do not mention providers, tools, skills, browsing, or unavailability.` },
+      { role: 'system', content: `Retry internally. Answer ONLY the user's last request directly and completely; do not repeat or continue any earlier lesson/topic unless that last request explicitly asks for it.${classification?.exactLines ? ` Return exactly ${classification.exactLines} non-empty line(s) with real line breaks and no preamble.` : ''}${wantsPidgin ? ' The whole answer must be Nigerian Pidgin/simple mixed English.' : ''} Plain maths only, no raw LaTeX. Do not mention providers, tools, skills, browsing, or unavailability.` },
     ]
     try { last = await generate(attemptMessages, attempt) } catch { last = null }
     const raw = String(last?.reply || last?.result?.text || '').trim()
-    const reply = stripQuizAnswerSpoiler(plainMathsText(raw), classification)
-    const unavailable = !reply || /AI service unavailable|AI generation is unavailable|no configured AI provider/i.test(reply) || last?.provider?.id === 'local-fallback'
+    const shaped = classification?.exactLines ? enforceExactLines(raw, classification.exactLines) : raw
+    const reply = stripQuizAnswerSpoiler(plainMathsText(shaped), classification)
+    const exactLinesOk = !classification?.exactLines ||
+      reply.split(/\n+/).filter(Boolean).length === classification.exactLines
+    const unavailable = !reply || !exactLinesOk || /AI service unavailable|AI generation is unavailable|no configured AI provider/i.test(reply) || last?.provider?.id === 'local-fallback'
     if (!unavailable && (!wantsPidgin || looksPidgin(reply) || attempt === 2)) {
       if (cacheKey && reply.length >= 40) {
         if (DIRECT_CACHE.size >= 200) DIRECT_CACHE.delete(DIRECT_CACHE.keys().next().value)
