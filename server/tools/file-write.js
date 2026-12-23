@@ -5,17 +5,31 @@ import { config } from '../config.js'
 import { registerTool } from './registry.js'
 import { createWorkspaceTemporaryPath, getWorkspaceApprovalScope, isValidWorkspacePath, MAX_WORKSPACE_FILE_BYTES, prepareWorkspaceWriteTarget } from './workspace.js'
 
+// Text via `content`, binary (PDF/XLSX/PPTX/DOCX…) via
+// `contentBase64` — exactly one of the two, never both/neither.
+export function fileWriteBuffer(input) {
+  if (typeof input?.content === 'string' && input.contentBase64 === undefined) {
+    return Buffer.from(input.content, 'utf8')
+  }
+  if (typeof input?.contentBase64 === 'string' && input.content === undefined &&
+      /^[A-Za-z0-9+/]+={0,2}$/.test(input.contentBase64) && input.contentBase64.length % 4 === 0) {
+    return Buffer.from(input.contentBase64, 'base64')
+  }
+  return null
+}
+
 export function registerFileWriteTool({ workspaceDir = config.workspaceDir } = {}) {
   return registerTool({
     id: 'file_write',
-    description: 'Create a UTF-8 file in the current user workspace; new files are written directly and replacing an existing file requires approval.',
+    description: 'Create a file in the current user workspace (UTF-8 text via content, binary via contentBase64); new files are written directly and replacing an existing file requires approval.',
     inputSchema: {
       type: 'object',
       properties: {
         path: { type: 'string', minLength: 1, maxLength: 1024 },
         content: { type: 'string', maxLength: MAX_WORKSPACE_FILE_BYTES },
+        contentBase64: { type: 'string', maxLength: Math.ceil(MAX_WORKSPACE_FILE_BYTES / 3) * 4 },
       },
-      required: ['path', 'content'],
+      required: ['path'],
       additionalProperties: false,
     },
     permissions: ['tool:approved'],
@@ -30,54 +44,60 @@ export function registerFileWriteTool({ workspaceDir = config.workspaceDir } = {
       // Rewriting identical content is a no-op (idempotent rerun of a
       // creation request), not a change needing approval.
       try {
-        const existing = await readFile(target.path, 'utf8')
-        return existing !== input.content
+        const existing = await readFile(target.path)
+        const buffer = fileWriteBuffer(input)
+        return !buffer || !existing.equals(buffer)
       } catch {
         return true
       }
     },
     retrySafe: false,
     approvalScope: getWorkspaceApprovalScope(workspaceDir),
-    describeAction: (input) => `Write ${input.path} (${Buffer.byteLength(input.content, 'utf8')} bytes) in this workspace.`,
-    auditDetails: (input) => ({
-      path: input.path,
-      bytes: Buffer.byteLength(input.content, 'utf8'),
-      sha256: createHash('sha256').update(input.content).digest('hex'),
-    }),
+    describeAction: (input) => `Write ${input.path} (${fileWriteBuffer(input)?.length ?? 0} bytes) in this workspace.`,
+    auditDetails: (input) => {
+      const buffer = fileWriteBuffer(input) || Buffer.alloc(0)
+      return {
+        path: input.path,
+        bytes: buffer.length,
+        sha256: createHash('sha256').update(buffer).digest('hex'),
+      }
+    },
     validate: (input) => typeof input?.path === 'string' &&
       input.path.trim().length > 0 &&
       input.path.length <= 1024 &&
       isValidWorkspacePath(input.path) &&
-      typeof input.content === 'string' &&
-      Buffer.byteLength(input.content, 'utf8') <= MAX_WORKSPACE_FILE_BYTES,
+      fileWriteBuffer(input) !== null &&
+      fileWriteBuffer(input).length <= MAX_WORKSPACE_FILE_BYTES,
     execute: async ({ input, userId }) => {
+      const buffer = fileWriteBuffer(input)
+      if (!buffer) throw new Error('file_write needs exactly one of content / contentBase64.')
       const target = await prepareWorkspaceWriteTarget({
         workspaceDir,
         userId,
         relativePath: input.path,
       })
       const unchanged = target.exists &&
-        await readFile(target.path, 'utf8').catch(() => null) === input.content
+        (await readFile(target.path).catch(() => null))?.equals(buffer)
       if (unchanged) {
         // Idempotent rerun: verified in place, nothing rewritten.
       } else if (target.exists) {
         const temporaryPath = createWorkspaceTemporaryPath(path.dirname(target.path))
         try {
-          await writeFile(temporaryPath, input.content, { encoding: 'utf8', flag: 'wx', mode: 0o600 })
+          await writeFile(temporaryPath, buffer, { flag: 'wx', mode: 0o600 })
           await rename(temporaryPath, target.path)
         } catch (error) {
           await rm(temporaryPath, { force: true })
           throw error
         }
       } else {
-        await writeFile(target.path, input.content, { encoding: 'utf8', flag: 'wx', mode: 0o600 })
+        await writeFile(target.path, buffer, { flag: 'wx', mode: 0o600 })
       }
-      const bytes = Buffer.byteLength(input.content, 'utf8')
-      const sha256 = createHash('sha256').update(input.content).digest('hex')
+      const bytes = buffer.length
+      const sha256 = createHash('sha256').update(buffer).digest('hex')
       const persistedHash = createHash('sha256').update(await readFile(target.path)).digest('hex')
       if (persistedHash !== sha256) throw new Error('Workspace file verification failed after writing.')
       const url = `/api/workspace/files?path=${encodeURIComponent(target.relativePath)}`
-      const previewable = ['.html', '.htm', '.md', '.markdown', '.txt', '.json', '.csv']
+      const previewable = ['.html', '.htm', '.md', '.markdown', '.txt', '.json', '.csv', '.pdf', '.xlsx', '.pptx', '.docx']
         .includes(path.extname(target.relativePath).toLowerCase())
       return {
         path: target.relativePath,

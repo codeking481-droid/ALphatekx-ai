@@ -8,10 +8,13 @@ const fakeFileTool = (store) => () => ({
   execute: async ({ input }) => {
     store.push(input)
     const { createHash } = await import('node:crypto')
+    const buffer = input.contentBase64
+      ? Buffer.from(input.contentBase64, 'base64')
+      : Buffer.from(input.content)
     return {
       url: `/api/files/${input.path}`,
-      bytes: Buffer.byteLength(input.content),
-      sha256: createHash('sha256').update(input.content).digest('hex'),
+      bytes: buffer.length,
+      sha256: createHash('sha256').update(buffer).digest('hex'),
     }
   },
 })
@@ -176,4 +179,68 @@ test('EX-44 one prompt creates ALL exact files, no template, direct preview href
   // Preview hrefs are direct API URLs, never bare /preview/<uuid> routes.
   assert.equal((result.reply.match(/\/api\/workspace\/files\/preview\?path=/g) || []).length, 3)
   assert.doesNotMatch(result.reply, /\]\(\/preview\//)
+})
+
+test('EX-44 office artifacts: real PDF/XLSX/PPTX/DOCX exact names, preview+download', async () => {
+  const { officePreviewHtml } = await import('../files/office-artifacts.js')
+  const JSZip = (await import('jszip')).default
+  const cases = [
+    ['Create a PDF artifact named ex44-report.pdf with heading "EX44 PDF" containing "Status: verified" that I can open/download', 'ex44-report.pdf', '%PDF-'],
+    ['Create an Excel artifact named ex44-data.xlsx with heading "EX44 Sheet" containing "Status: verified" that I can open/download', 'ex44-data.xlsx', 'PK'],
+    ['Create a PowerPoint artifact named ex44-deck.pptx with heading "EX44 Deck" containing "Status: verified" that I can open/download', 'ex44-deck.pptx', 'PK'],
+    ['Create a Word artifact named ex44-doc.docx with heading "EX44 Doc" containing "Status: verified" that I can open/download', 'ex44-doc.docx', 'PK'],
+  ]
+  for (const [message, filename, magic] of cases) {
+    const store = []
+    const result = await runArtifactRequest({ userId: 'u1', message, getToolImpl: fakeFileTool(store) })
+    assert.equal(result.verified, true, message)
+    assert.match(store[0].path, new RegExp(`^artifacts/[0-9a-f]{8}/${filename.replace('.', '\\.')}$`))
+    assert.ok(store[0].contentBase64, 'binary via contentBase64')
+    const buffer = Buffer.from(store[0].contentBase64, 'base64')
+    assert.equal(buffer.slice(0, magic.length).toString(), magic)
+    assert.match(result.reply, new RegExp(`Download ${filename.replace('.', '\\.')}`))
+    assert.match(result.reply, /Preview in Biz/)
+    assert.match(result.reply, /Proof: \d+ bytes, SHA-256/)
+    const ext = filename.split('.').pop()
+    if (ext === 'xlsx' || ext === 'pptx' || ext === 'docx') {
+      const html = await officePreviewHtml({ ext, filename, buffer })
+      assert.match(html, /EX44 (Sheet|Deck|Doc)/)
+      assert.match(html, /Status: verified/)
+    }
+    if (ext === 'pptx') {
+      const zip = await JSZip.loadAsync(buffer)
+      const slide = await zip.files['ppt/slides/slide1.xml'].async('string')
+      assert.match(slide, /EX44 Deck/)
+      assert.match(slide, /Status: verified/)
+    }
+    if (ext === 'docx') {
+      const zip = await JSZip.loadAsync(buffer)
+      const doc = await zip.files['word/document.xml'].async('string')
+      assert.match(doc, /EX44 Doc/)
+      assert.match(doc, /Status: verified/)
+    }
+  }
+})
+
+test('EX-44 office format in words + mixed multi-file prompt', async () => {
+  const store = []
+  const pdf = await runArtifactRequest({
+    userId: 'u1', getToolImpl: fakeFileTool(store),
+    message: 'Create a PDF report about note-taking apps that I can open',
+  })
+  assert.equal(pdf.verified, true)
+  assert.match(store[0].path, /\.pdf$/)
+  assert.equal(Buffer.from(store[0].contentBase64, 'base64').slice(0, 5).toString(), '%PDF-')
+
+  const mixed = []
+  const result = await runArtifactRequest({
+    userId: 'u1', getToolImpl: fakeFileTool(mixed),
+    message: 'Create three artifacts: ex44-alpha.html with heading "EX44 Alpha", ex44-report.pdf with heading "EX44 PDF" containing "Status: verified", and ex44-data.xlsx with heading "EX44 Sheet" containing "Status: verified"',
+  })
+  assert.equal(result.verified, true)
+  assert.equal(mixed.length, 3)
+  assert.match(mixed[0].path, /ex44-alpha\.html$/)
+  assert.match(mixed[1].path, /ex44-report\.pdf$/)
+  assert.match(mixed[2].path, /ex44-data\.xlsx$/)
+  assert.equal((result.reply.match(/Preview in Biz/g) || []).length, 3)
 })

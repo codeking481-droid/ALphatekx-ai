@@ -18,6 +18,8 @@ import { config } from '../config.js'
 import { providerRegistry } from '../providers/registry.js'
 import { deleteConversation, deleteConversations, getConversation, getMessages, listConversations } from '../conversations/repository.js'
 import { getOwnedFile, MAX_FILE_BYTES, saveUpload } from '../files/service.js'
+import { officePreviewHtml } from '../files/office-artifacts.js'
+import { readFile } from 'node:fs/promises'
 import { cancelOwnedJob, getActiveJobs, getOwnedJob, getRecentJobNotifications, submitChatJob } from '../jobs/service.js'
 import { createMemory, decideMemoryWrite, deleteAllMemories, deleteMemory, listMemories, updateMemory } from '../memory/service.js'
 import {
@@ -672,13 +674,34 @@ app.get('/api/guest/files/:artifactId', async (req, res, next) => {
     return res.status(404).json({ error: 'Guest file not found or expired.', requestId: req.requestId })
   }
   const preview = req.query.preview === '1'
+  const ext = path.extname(artifact.filename).toLowerCase()
+  const isMotionHtml = ext === '.html' && /^\s*(?:<!doctype|<html)/i.test(artifact.content)
   res.set({
     'Cache-Control': 'no-store',
-    'Content-Security-Policy': guestFileCsp,
+    'Content-Security-Policy': ext === '.pdf'
+      ? "default-src 'none'; object-src 'self'; frame-ancestors 'self'"
+      : guestFileCsp,
     'Content-Disposition': `${preview ? 'inline' : 'attachment'}; filename="${artifact.filename}"`,
     'X-Content-Type-Options': 'nosniff',
   })
-  res.type('html').send(artifact.content)
+  if (isMotionHtml) return res.type('html').send(artifact.content)
+  // Guest artifact files are stored base64 (content column is TEXT).
+  const buffer = Buffer.from(artifact.content, 'base64')
+  if (preview && ['.xlsx', '.pptx', '.docx'].includes(ext)) {
+    const html = await officePreviewHtml({ ext: ext.slice(1), filename: artifact.filename, buffer })
+    return res.type('html').send(html)
+  }
+  const types = {
+    '.pdf': 'application/pdf',
+    '.xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    '.pptx': 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+    '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    '.html': 'text/html; charset=utf-8', '.htm': 'text/html; charset=utf-8',
+    '.md': 'text/markdown; charset=utf-8', '.txt': 'text/plain; charset=utf-8',
+    '.json': 'application/json', '.csv': 'text/csv; charset=utf-8',
+  }
+  res.set('Content-Type', types[ext] || 'application/octet-stream')
+  return res.send(buffer)
 })
 
 app.get('/api/computer/signing-key', (_req, res) => {
@@ -1656,8 +1679,35 @@ app.get('/api/workspace/files/preview', requireUser, async (req, res, next) => {
     const ext = path.extname(file.relativePath).toLowerCase()
     const isHtml = ext === '.html' || ext === '.htm'
     const textTypes = { '.md': 'text/markdown', '.markdown': 'text/markdown', '.txt': 'text/plain', '.json': 'application/json', '.csv': 'text/csv' }
-    if (!file.stat.isFile() || (!isHtml && !textTypes[ext])) {
-      return res.status(415).json({ error: 'Only workspace HTML and text files can be previewed.' })
+    const officeExt = ['.xlsx', '.pptx', '.docx'].includes(ext) ? ext.slice(1) : null
+    if (!file.stat.isFile() || (!isHtml && !textTypes[ext] && ext !== '.pdf' && !officeExt)) {
+      return res.status(415).json({ error: 'Only workspace HTML, text and office files can be previewed.' })
+    }
+    if (officeExt) {
+      const html = await officePreviewHtml({
+        ext: officeExt,
+        filename: path.basename(file.relativePath),
+        buffer: await readFile(file.path),
+      })
+      res.set({
+        'Content-Type': 'text/html; charset=utf-8',
+        'Content-Disposition': 'inline',
+        'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'self'",
+        'X-Content-Type-Options': 'nosniff',
+        'Cache-Control': 'private, no-store',
+      })
+      return res.send(html)
+    }
+    if (ext === '.pdf') {
+      res.set({
+        'Content-Type': 'application/pdf',
+        'Content-Length': file.stat.size,
+        'Content-Disposition': 'inline',
+        'Content-Security-Policy': "default-src 'none'; object-src 'self'; frame-ancestors 'self'",
+        'X-Content-Type-Options': 'nosniff',
+        'Cache-Control': 'private, no-store',
+      })
+      return createReadStream(file.path).on('error', next).pipe(res)
     }
     res.set({
       'Content-Type': isHtml ? 'text/html; charset=utf-8' : `${textTypes[ext]}; charset=utf-8`,

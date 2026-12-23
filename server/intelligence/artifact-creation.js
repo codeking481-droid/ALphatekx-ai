@@ -18,10 +18,12 @@
 //  5. Short report artifact about a topic / comparing named things.
 import { createHash } from 'node:crypto'
 import { getTool } from '../tools/registry.js'
+import { buildOfficeArtifact, OFFICE_EXTENSIONS } from '../files/office-artifacts.js'
 
 const CREATE = /\b(?:create|make|build|generate|produce|write|give me)\b/i
-const ARTIFACT_WORD = /\b(?:artifact|artefact|report|page|document|file|deck|presentation)\b/i
-const FILENAME = /([\w][\w.-]*\.(?:html?|md|markdown|txt|json|csv|css|js))\b/i
+const ARTIFACT_WORD = /\b(?:artifact|artefact|report|page|document|file|deck|presentation|spreadsheet|slides|pdf|excel|powerpoint)\b/i
+const FILENAME = /([\w][\w.-]*\.(?:html?|md|markdown|txt|json|csv|css|js|pdf|xlsx|pptx|docx))\b/i
+const isOffice = (ext) => OFFICE_EXTENSIONS.includes(ext)
 
 function slugify(value, fallback = 'artifact') {
   const slug = String(value || '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 60)
@@ -110,6 +112,19 @@ export function parseArtifactRequest(message) {
     if (!m) continue
     const content = stripWrapping(text.slice(m.index + m[0].length))
     if (content) {
+      const exactExt = filename ? filename.split('.').pop().toLowerCase() : null
+      if (isOffice(exactExt)) {
+        // Office files are binary: supplied text becomes the document
+        // lines verbatim, built into a real PDF/XLSX/PPTX/DOCX.
+        const contentLines = content.split(/\r?\n/).map((line) => line.trim()).filter(Boolean)
+        return {
+          kind: 'office_file', filename, ext: exactExt,
+          title: title || heading || contentLines[0] || null,
+          heading: heading || title || contentLines[0] || null,
+          lines: heading || title ? contentLines : contentLines.slice(1),
+          topic: null, compare: null,
+        }
+      }
       return {
         kind: 'exact_file',
         filename: filename || 'artifact.txt',
@@ -120,6 +135,17 @@ export function parseArtifactRequest(message) {
 
   const ext = filename ? filename.split('.').pop().toLowerCase() : null
 
+  // 1b. Named office file (PDF/XLSX/PPTX/DOCX): exact filename,
+  //     heading/lines verbatim inside a real binary document.
+  if (filename && isOffice(ext)) {
+    const topic = /\b(?:about|for)\s+([^.,;]+)/i.exec(text)?.[1]?.trim() || null
+    return {
+      kind: 'office_file', filename, ext,
+      title: title || heading || null, heading, lines: requiredLines,
+      topic, compare: /\bcompare\b/i.test(text) ? topic : null,
+    }
+  }
+
   // 2. Named file with required heading/lines (or plain named file):
   //    build the file around exactly what was specified.
   if (filename && (heading || title || requiredLines.length || ext === 'txt' || ext === 'md' || ext === 'markdown') &&
@@ -127,6 +153,29 @@ export function parseArtifactRequest(message) {
     return {
       kind: 'named_file', filename, ext,
       title: title || heading || null, heading, lines: requiredLines,
+    }
+  }
+
+  // 2b. Office format named in words, no filename: "a PDF report
+  //     about X", "an Excel spreadsheet", "a PowerPoint deck",
+  //     "a Word document" — real binary file, slug filename.
+  const formatExt = /\bpdf\b/i.test(text) ? 'pdf'
+    : /\b(?:xlsx|excel|spreadsheet)\b/i.test(text) ? 'xlsx'
+      : /\b(?:pptx|powerpoint|deck|slides|presentation)\b/i.test(text) ? 'pptx'
+        : /\b(?:docx|word document)\b/i.test(text) ? 'docx' : null
+  if (formatExt && (/\bartifact\b/i.test(text) || title || heading || requiredLines.length ||
+      /\b(?:report|document|spreadsheet|deck|slides|presentation|open|download|file)\b/i.test(text))) {
+    const researched = /\bresearch\s+([^.,;]+?)(?:,|\band\b|$)/i.exec(text)?.[1]?.trim() || null
+    const compared = /\bcompare\s+([^.,;]+)/i.exec(text)?.[1]?.trim() || null
+    const topic = /\b(?:about|for)\s+([^.,;]+)/i.exec(text)?.[1]?.trim() ||
+      (compared && !/^(?:them|it|those|these)$/i.test(compared) ? compared : researched) || null
+    const officeTitle = title || heading || (topic ? `${topic}` : 'Artifact')
+    return {
+      kind: 'office_file', ext: formatExt,
+      filename: `${slugify(officeTitle, 'artifact')}.${formatExt}`,
+      title: officeTitle, heading: heading || title || officeTitle,
+      lines: requiredLines, topic,
+      compare: /\bcompare\b/i.test(text) ? (topic || compared) : null,
     }
   }
 
@@ -285,11 +334,35 @@ export function parseArtifactRequests(message) {
   return requests
 }
 
-async function writeArtifact({ userId, request, getToolImpl }) {
-  const fileTool = getToolImpl('file_write')
-  if (!fileTool) return null
-  let filename; let content
-  if (request.kind === 'exact_file') {
+function officeLines(request) {
+  if (request.lines?.length) return request.lines
+  if (request.topic || request.compare) {
+    // Real body from the report builder, markdown stripped to lines.
+    return reportContent({
+      heading: request.heading || request.title, title: request.title,
+      lines: [], sentence: null, topic: request.topic, compare: request.compare,
+    }).split('\n')
+      .map((line) => line.replace(/^#{1,6}\s+/, '').replace(/^\|/, '').replace(/\|$/, '').trim())
+      .filter((line) => line && line !== (request.heading || request.title) &&
+        line !== '---' && line !== 'Created by Biz.' && !/^[|\s-]+$/.test(line))
+  }
+  return []
+}
+
+// Shared builder (signed-in workspace + guest): one request →
+// exact filename + real file bytes.
+export async function buildArtifactFile(request) {
+  let filename; let content; let buffer = null
+  if (request.kind === 'office_file') {
+    filename = request.filename
+    const stem = filename.replace(/\.[^.]+$/, '').replace(/[-_]+/g, ' ')
+    buffer = await buildOfficeArtifact({
+      ext: request.ext,
+      heading: request.heading || request.title || stem,
+      lines: officeLines(request),
+    })
+    content = buffer
+  } else if (request.kind === 'exact_file') {
     filename = request.filename
     content = request.content
   } else if (request.kind === 'named_file') {
@@ -302,6 +375,14 @@ async function writeArtifact({ userId, request, getToolImpl }) {
     filename = request.filename || `${slugify(request.title, 'report')}.md`
     content = reportContent(request)
   }
+  return { filename, content, buffer: buffer || Buffer.from(content) }
+}
+
+async function writeArtifact({ userId, request, getToolImpl }) {
+  const fileTool = getToolImpl('file_write')
+  if (!fileTool) return null
+  const { filename, content, buffer: built } = await buildArtifactFile(request)
+  const buffer = request.kind === 'office_file' ? built : null
   const hash = createHash('sha256').update(content).digest('hex').slice(0, 8)
   // The delivered filename is exactly the named filename. A content-hash
   // folder keeps same-name reruns from silently overwriting a different
@@ -309,11 +390,14 @@ async function writeArtifact({ userId, request, getToolImpl }) {
   const path = request.filename
     ? `artifacts/${hash}/${filename}`
     : `artifacts/${filename.replace(/(\.[^.]+)$/, `-${hash}$1`)}`
-  const artifact = await fileTool.execute({ input: { path, content }, userId })
+  const artifact = await fileTool.execute({
+    input: buffer ? { path, contentBase64: buffer.toString('base64') } : { path, content },
+    userId,
+  })
   if (!artifact?.url || !artifact?.sha256) return { filename, verified: false, request }
   // Preview href is always the direct API preview URL (works copied /
   // opened directly), never a bare /preview/<id> app route.
-  const previewable = /\.(?:html?|md|markdown|txt|json|csv)$/i.test(filename)
+  const previewable = /\.(?:html?|md|markdown|txt|json|csv|pdf|xlsx|pptx|docx)$/i.test(filename)
   const previewUrl = artifact.previewUrl ||
     (previewable ? `/api/workspace/files/preview?path=${encodeURIComponent(path)}` : null)
   return { filename, verified: true, artifact: { ...artifact, previewUrl }, request }

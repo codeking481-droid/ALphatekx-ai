@@ -1,4 +1,5 @@
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
+import { buildArtifactFile, parseArtifactRequests } from '../intelligence/artifact-creation.js'
 import { browsePublicPage, normalizeBizBrowserUrl } from '../computer/biz-browser.js'
 import { extractExactUrls } from '../computer/site-resolution.js'
 import {
@@ -90,6 +91,33 @@ export function createGuestService({
     }
   }
 
+  // Guest artifact files (EX-44 parity): real bytes stored base64 in
+  // the guest artifact store (content column is TEXT), exact filename,
+  // preview + download links. Motion HTML keeps its own road above.
+  async function storeGuestFile(filename, buffer) {
+    pruneArtifacts()
+    const id = createId()
+    const createdAt = now()
+    const artifact = {
+      id,
+      filename,
+      content: buffer.toString('base64'),
+      size: buffer.length,
+      createdAt,
+      expiresAt: createdAt + GUEST_ARTIFACT_TTL_MS,
+    }
+    artifacts.set(id, artifact)
+    if (artifactStore) await artifactStore(artifact)
+    return {
+      name: filename,
+      size: artifact.size,
+      sha256: createHash('sha256').update(buffer).digest('hex'),
+      previewUrl: `/api/guest/files/${id}?preview=1`,
+      downloadUrl: `/api/guest/files/${id}`,
+      expiresAt: new Date(artifact.expiresAt).toISOString(),
+    }
+  }
+
   function getArtifact(id) {
     pruneArtifacts()
     return artifacts.get(id) || null
@@ -142,6 +170,29 @@ export function createGuestService({
       return {
         reply: `Here is your LinkedIn post draft about ${pendingLinkedInTopic}:\n\n${linkedin.drafts.join('\n\n')}\n\n${linkedin.note}`,
         results: { linkedin },
+      }
+    }
+    // EX-44 guest parity: direct artifact creation (exact files,
+    // reports, pages, PDF/XLSX/PPTX/DOCX) is deterministic — never
+    // browsed as a website, never provider-dependent. Motion
+    // graphics keep their own road.
+    if (!isMotionGraphicsRequest(cleanMessage)) {
+      const artifactRequests = parseArtifactRequests(cleanMessage)
+      if (artifactRequests.length) {
+        progress('creating', 'Biz is creating your artifact…')
+        const created = []
+        for (const request of artifactRequests) {
+          const { filename, buffer } = await buildArtifactFile(request)
+          created.push(await storeGuestFile(filename, buffer))
+        }
+        const lines = created.map((file) =>
+          `- **${file.name}** — [Download ${file.name}](${file.downloadUrl}) · [Preview in Biz](${file.previewUrl}) · Proof: ${file.size} bytes, SHA-256 \`${file.sha256.slice(0, 12)}…\``)
+        return {
+          reply: created.length === 1
+            ? `Done — created your artifact **${created[0].name}**.\n\n${lines[0].replace(/^- /, '')}`
+            : `Done — created ${created.length} artifacts:\n\n${lines.join('\n')}`,
+          results: { artifacts: created },
+        }
       }
     }
     const conversation = classifyConversation(cleanMessage, { history: priorTurns, timezone })

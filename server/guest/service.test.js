@@ -384,3 +384,18 @@ test('EX-32: About python after LinkedIn topic question drafts about Python', as
   assert.match(result.reply, /LinkedIn post draft about python/i)
   assert.doesNotMatch(result.reply, /What topic should/)
 })
+
+test('guest EX-44 parity: office artifacts created deterministically, never browsed', async () => {
+  const guest = createGuestService({ registry: { list: () => [], get: () => null } })
+  const result = await guest.processMessage({
+    message: 'Create a PDF artifact named ex44-office.pdf with heading "EX44 Office" containing "Status: verified" that I can open/download, and an Excel artifact named ex44-office.xlsx with heading "EX44 Sheet" containing "Status: verified"',
+  })
+  assert.match(result.reply, /Done — created 2 artifacts/)
+  assert.match(result.reply, /Download ex44-office\.pdf/)
+  assert.match(result.reply, /Download ex44-office\.xlsx/)
+  assert.equal(result.results.artifacts.length, 2)
+  const pdf = guest.getArtifact(result.results.artifacts[0].downloadUrl.split('/').pop())
+  assert.equal(Buffer.from(pdf.content, 'base64').slice(0, 5).toString(), '%PDF-')
+  const xlsx = guest.getArtifact(result.results.artifacts[1].downloadUrl.split('/').pop())
+  assert.equal(Buffer.from(xlsx.content, 'base64').slice(0, 2).toString(), 'PK')
+})
