@@ -5,7 +5,7 @@ import BizAnimatedAvatar from "./BizAnimatedAvatar";
 
 // Persistent Biz presence: same fixed circular badge idle and typing.
 // It stays mounted after the answer and returns to idle in place.
-export function BizTypingAvatar({ className = "h-12 w-12 sm:h-14 sm:w-14", active = true, state }) {
+export function BizTypingAvatar({ className = "h-12 w-12 sm:h-14 sm:w-14", active = true, state = undefined }) {
   return (
     <span
       aria-hidden="true"

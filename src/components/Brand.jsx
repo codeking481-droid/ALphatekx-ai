@@ -2,13 +2,13 @@ import React from "react";
 import { cn } from "@/lib/utils";
 
 /**
- * Biz character 3 (mint spirit, leaf cap) is the brand mark everywhere.
+ * Biz — cream robot, sage cap, holding its phone — is the brand mark everywhere.
  * Fixed square box + object-contain: no crop, no layout shift, any size.
  */
 export function BrandMark({ className = "h-9 w-9" }) {
   return (
     <span aria-hidden="true" className={cn("biz-brand-mark shrink-0", className)}>
-      <img src="/images/biz-face.webp?char3-v1" alt="" width="96" height="96" draggable="false" />
+      <img src="/images/biz-face.webp?single-pose-v1" alt="" width="96" height="96" draggable="false" />
     </span>
   );
 }

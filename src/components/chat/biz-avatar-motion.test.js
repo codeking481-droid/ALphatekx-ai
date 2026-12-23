@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { shouldAnimateBizAvatar } from "./biz-avatar-motion.js";
 
 test("character motion plays by default, still for reduced motion / data saver / slow link", () => {
@@ -11,9 +11,9 @@ test("character motion plays by default, still for reduced motion / data saver /
   assert.equal(shouldAnimateBizAvatar({ effectiveType: "2g" }), false);
 });
 
-test("Biz character 3 assets are committed as b64 and web-light", () => {
+test("Biz single-pose assets are committed as b64 and web-light", () => {
   const images = new URL("../../../assets/avatar/", import.meta.url);
-  for (const name of ["biz-character.webp","biz-face.webp","biz-thinking.webp","biz-happy.webp","biz-done.webp","biz-sleepy.webp","biz-cap.webp","biz-avatar.png","favicon.png","favicon.ico","icon-192.png","icon-512.png"]) {
+  for (const name of ["biz-character.webp","biz-face.webp","biz-thinking.webp","biz-happy.webp","biz-done.webp","biz-sleepy.webp","biz-avatar.png","favicon.png","favicon.ico","icon-192.png","icon-512.png"]) {
     const url = new URL(`${name}.b64`, images);
     assert.ok(existsSync(url), `${name}.b64 must exist`);
     const decoded = Buffer.from(readFileSync(url, "utf8"), "base64");
@@ -21,9 +21,13 @@ test("Biz character 3 assets are committed as b64 and web-light", () => {
     if (name.endsWith(".webp")) assert.equal(decoded.subarray(0,4).toString(), "RIFF");
     if (name.endsWith(".png")) assert.equal(decoded.subarray(1,4).toString(), "PNG");
   }
+  const master = readFileSync(new URL("biz-character.webp.b64", images), "utf8");
+  for (const name of ["biz-thinking.webp","biz-happy.webp","biz-done.webp","biz-sleepy.webp"]) {
+    assert.equal(readFileSync(new URL(`${name}.b64`, images), "utf8"), master, `${name} must be the same single pose`);
+  }
 });
 
-test("character 3 everywhere: brand, home, chat, guest, loading, buddy", () => {
+test("single Biz pose everywhere: brand, home, chat, guest, loading, buddy", () => {
   const read = (path) => readFileSync(new URL(path, import.meta.url), "utf8");
   assert.match(read("../Brand.jsx"), /biz-face\.webp/);
   assert.match(read("./ChatWelcome.jsx"), /BizAnimatedAvatar variant="hero"/);
@@ -32,16 +36,17 @@ test("character 3 everywhere: brand, home, chat, guest, loading, buddy", () => {
   assert.match(read("../../App.jsx"), /BizCharacter state="loading"/);
   assert.match(read("./BizBuddy.jsx"), /BizCharacter/);
   const component = read("./BizCharacter.jsx");
-  for (const token of ["biz-character.webp","biz-thinking.webp","biz-done.webp","biz-sleepy.webp","biz-cap.webp","biz-character__phone","biz-character__eyelid","data-biz-character-state"]) {
+  for (const token of ["biz-character.webp","biz-character__phone-glow","biz-character__thought","data-biz-character-state","single-pose-v1"]) {
     assert.ok(component.includes(token), `character must include ${token}`);
   }
-  assert.doesNotMatch(component, /biz-typing\.mp4|biz-hero\.mp4/);
+  assert.equal(component.match(/<img/g)?.length, 1, "one character image, not many poses");
+  assert.doesNotMatch(component, /biz-thinking|biz-done|biz-sleepy|biz-cap|biz-character__eyelid|biz-typing\.mp4|biz-hero\.mp4/);
 });
 
 test("animation states, reduced motion and no layout shift", () => {
   const read = (path) => readFileSync(new URL(path, import.meta.url), "utf8");
   const css = read("../../index.css");
-  for (const token of ["biz-char-breathe","biz-cap-bounce","biz-char-blink","biz-phone-glow","biz-char-think","biz-char-typing","biz-char-success","biz-char-loading","aspect-ratio:1/1","prefers-reduced-motion:reduce"]) {
+  for (const token of ["biz-char-breathe","biz-phone-glow","biz-thought-dot","biz-char-think","biz-char-typing","biz-char-success","biz-char-loading","aspect-ratio:1/1","prefers-reduced-motion:reduce"]) {
     assert.ok(css.includes(token), `css must include ${token}`);
   }
   assert.match(css, /\.biz-character__layer\{position:absolute;inset:0/);

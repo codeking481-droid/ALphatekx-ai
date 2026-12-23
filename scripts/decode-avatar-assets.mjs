@@ -1,4 +1,4 @@
-// Biz character 3 media is committed as base64 text (assets/avatar/*.b64)
+// Biz single-pose media is committed as base64 text (assets/avatar/*.b64)
 // because the GitHub connector push path is UTF-8 only. This materializes
 // the real character/favicon/icon files before Vite copies public/ to dist,
 // so a fresh clone + `npm run build` reproduces Biz exactly on Pages/Oracle.
@@ -40,6 +40,6 @@ for (const name of readdirSync(sourceDir)) {
   decoded += 1;
 }
 if (!existsSync(join(root, "public/images/biz-character.webp"))) {
-  throw new Error("Biz character 3 asset missing after decode");
+  throw new Error("Biz single-pose asset missing after decode");
 }
 console.log(`Decoded ${decoded} Biz character asset(s)`);
