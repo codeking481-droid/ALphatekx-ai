@@ -51,7 +51,7 @@ Set these on both API and worker so OAuth can start/callback and the worker can 
 
 Set `GOOGLE_REDIRECT_URI` to the exact registered callback URL, normally `https://alphatekx-ai.pages.dev/api/oauth/google/callback`. The Google OAuth client must also retain the existing sign-in callback `https://alphatekx-ai.pages.dev/api/auth/callback/google`.
 
-If any Google OAuth variable is missing, the Connections page shows **Ask your admin to configure Google OAuth** and links to the README setup instructions; the user-facing connect button remains disabled.
+If any Google OAuth variable is missing or `GOOGLE_REDIRECT_URI` is malformed (not HTTPS/localhost ending `/api/oauth/google/callback`), `/api/oauth/status` reports `configured: false` and the Connections **Connect with Google** button stays disabled. A well-formed URI still fails at Google with `redirect_uri_mismatch` if it is not registered exactly in Google Cloud Console — only a real connect attempt proves registration.
 
 ### LinkedIn
 

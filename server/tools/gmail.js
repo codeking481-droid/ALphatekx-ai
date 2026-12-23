@@ -63,7 +63,7 @@ export function parseGmailSendRequest(message) {
   const addressedDraft = Boolean(addressAnywhere) &&
     /\b(?:send|draft|compose|write)\b[^@]{0,60}\bto\b/i.test(message)
   if (!hasEmailWord && !addressedDraft) return null
-  if (/\b(?:read|search|list|check|find|show)\b[\s\S]*\b(?:gmail|emails?|inbox)\b/i.test(message) &&
+  if (/\b(?:read|search|list|check|find|show|summari[sz]e)\b[\s\S]*\b(?:gmail|(?:e-?)?mails?|inbox|business\s+(?:messages?|(?:e-?)?mails?))\b/i.test(message) &&
     !/\b(?:send|draft|compose|write)\b/i.test(message)) return null
 
   const subjectLabel = SUBJECT_LABEL_RE.exec(message)
@@ -177,17 +177,18 @@ export const GMAIL_BUSINESS_QUERY =
 export function parseGmailReadRequest(message) {
   if (typeof message !== 'string' || parseGmailSendRequest(message)) return null
   const text = message.trim()
-  const mailWord = /\b(?:gmail|emails?|inbox|messages?)\b/i.test(text)
+  const mailWord = /\b(?:gmail|(?:e-?)?mails?|inbox|messages?)\b/i.test(text)
   if (!mailWord) return null
   const explicitRead = /\b(?:read|check|show|list|search|find|look|summari[sz]e|fetch|retrieve|view|get|tell me)\b/i.test(text)
-  const clearQuestion = /\b(?:what(?:'s| is)?|latest|recent|unread|new|any)\b[\s\S]{0,60}\b(?:gmail|emails?|inbox|messages?)\b/i.test(text)
+  const clearQuestion = /\b(?:what(?:'s| is)?|latest|recent|unread|new|any)\b[\s\S]{0,60}\b(?:gmail|(?:e-?)?mails?|inbox|messages?)\b/i.test(text)
   // "look for business messages, tell me what they say" is a Gmail
-  // search even without the word Gmail/email.
-  const businessMessages = /\bbusiness\b[\s\S]{0,40}\bmessages?\b|\bmessages?\b[\s\S]{0,40}\bbusiness\b/i.test(text)
+  // search even without the word Gmail/email. A bare business+mail ask
+  // ("Business emails please", "Read business mail") is the same ask.
+  const businessMessages = /\bbusiness\b[\s\S]{0,40}\b(?:messages?|(?:e-?)?mails?|inbox|gmail)\b|\b(?:messages?|(?:e-?)?mails?)\b[\s\S]{0,40}\bbusiness\b/i.test(text)
   if (!explicitRead && !clearQuestion && !businessMessages) return null
   // A bare "messages" ask with no mail/business context could be
   // WhatsApp etc. — only claim it when Gmail/email/inbox/business is named.
-  if (!/\b(?:gmail|emails?|inbox|business)\b/i.test(text)) return null
+  if (!/\b(?:gmail|(?:e-?)?mails?|inbox|business)\b/i.test(text)) return null
 
   const parts = []
   let topic = ''
@@ -203,13 +204,27 @@ export function parseGmailReadRequest(message) {
   } else if (aboutMatch && !/^(?:it|them|that|this)$/i.test(aboutMatch[1].trim())) {
     topic = aboutMatch[1].trim()
     parts.push(topic)
+  } else {
+    // Topic words with no about/quoted phrase ("search Gmail for client
+    // messages", "check inbox for invoice messages") must still search
+    // that topic — an empty query silently returns the latest inbox.
+    const topicWord = /\b(clients?|customers?|invoices?|payments?|orders?|proposals?|contracts?|quotes?|meetings?|partnerships?)\b/i.exec(text)
+    if (topicWord) {
+      topic = topicWord[1].toLowerCase()
+      parts.push(`in:inbox ${topic}`)
+    }
   }
-  if (fromMatch && !/^(?:my|the|me)\b/i.test(fromMatch[1].trim())) {
-    parts.push(`from:${fromMatch[1].trim().replace(/\s+/g, '')}`)
+  // "emails from clients" is a topic, not a sender named clients.
+  const fromValue = fromMatch?.[1]?.trim() || ''
+  if (fromValue && !/^(?:my|the|me)\b/i.test(fromValue) &&
+    !/^(?:clients?|customers?|business(?:es)?)$/i.test(fromValue)) {
+    parts.push(`from:${fromValue.replace(/\s+/g, '')}`)
   }
   if (/\bunread\b/i.test(text)) parts.push('is:unread')
   if (/\b(?:today|this morning)\b/i.test(text)) parts.push('newer_than:1d')
-  else if (/\b(?:latest|recent|new)\b/i.test(text) && !businessMessages) parts.push('newer_than:30d')
+  // "latest business emails" and "latest business messages" must mean
+  // the same search; neither gets an extra 30-day fence.
+  else if (/\b(?:latest|recent|new)\b/i.test(text) && topic !== 'business') parts.push('newer_than:30d')
   return {
     query: parts.join(' ').trim(),
     topic,
@@ -468,6 +483,12 @@ export async function readGmail({
   }
   const pipedream = await findPipedreamGmail({ userId, database, send: false })
   if (!pipedream) {
+    // The app-password method is send-only (SMTP); it cannot search or
+    // read. Saying "not connected" to a user who connected it is false.
+    const direct = await findDirectGmail({ userId, database })
+    if (direct) {
+      throw new Error('Gmail app password is connected for sending, but Biz cannot search or read Gmail with it. Connect Gmail with Google in Connections to search and summarize messages. No email data was returned.')
+    }
     throw new Error('Connect Gmail in Connections first. Gmail read is not configured. No email data was returned.')
   }
   try {

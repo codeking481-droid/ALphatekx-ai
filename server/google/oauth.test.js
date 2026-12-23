@@ -8,6 +8,7 @@ import {
   disconnectGoogleOAuth,
   getGoogleOAuthAccessToken,
   GOOGLE_OAUTH_SCOPES,
+  isGoogleOAuthConfigured,
   listGoogleOAuthStatus,
 } from './oauth.js'
 
@@ -163,6 +164,29 @@ test('OAuth start rejects missing Google configuration without generating a redi
   )
   assert.equal(calls.authOptions, null)
   assert.equal(database.states.size, 0)
+})
+
+test('configured check validates the redirect URI shape, not just presence', () => {
+  assert.equal(isGoogleOAuthConfigured(ENV), true)
+  assert.equal(isGoogleOAuthConfigured({
+    ...ENV,
+    GOOGLE_REDIRECT_URI: 'https://alphatekx-ai.pages.dev/api/oauth/google/callback',
+  }), true)
+  assert.equal(isGoogleOAuthConfigured({
+    ...ENV,
+    GOOGLE_REDIRECT_URI: ' http://localhost:3001/api/oauth/google/callback ',
+  }), true)
+  for (const bad of [
+    'https://alphatekx-ai.pages.dev/api/auth/callback/google',
+    'https://alphatekx-ai.pages.dev/api/oauth/google/callback/',
+    'http://alphatekx-ai.pages.dev/api/oauth/google/callback',
+    'https://alphatekx-ai.pages.dev/api/oauth/google/callback?x=1',
+    'not-a-url',
+    '',
+  ]) {
+    assert.equal(isGoogleOAuthConfigured({ ...ENV, GOOGLE_REDIRECT_URI: bad }), false, bad)
+  }
+  assert.equal(isGoogleOAuthConfigured({ ...ENV, GOOGLE_CLIENT_SECRET: '  ' }), false)
 })
 
 test('OAuth start stores a hashed, expiring state and requests only the chosen service scopes', async () => {

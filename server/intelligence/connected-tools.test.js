@@ -17,6 +17,7 @@ test('connected tool context exposes only connected connector tools and built-in
   }
   const tools = [
     { id: 'gmail_read', name: 'Read Gmail', connector: 'gmail' },
+    { id: 'gmail_send', name: 'Send Gmail', connector: 'gmail' },
     { id: 'calendar_list', name: 'List Calendar Events', connector: 'google-calendar' },
     { id: 'sheets_read', name: 'Read Google Sheets', connector: 'google-sheets' },
     { id: 'linkedin_post', name: 'Publish LinkedIn Post', connector: 'linkedin' },
@@ -28,8 +29,10 @@ test('connected tool context exposes only connected connector tools and built-in
 
   const result = await getConnectedToolContext({ userId: 'user-1', database, tools })
 
+  // gmail_direct (app password) is send-only: gmail true, gmailRead false.
   assert.deepEqual(result.connected, {
     gmail: true,
+    gmailRead: false,
     calendar: false,
     sheets: true,
     drive: false,
@@ -43,7 +46,7 @@ test('connected tool context exposes only connected connector tools and built-in
     trello: false,
   })
   assert.deepEqual(result.tools.map(({ id }) => id), [
-    'gmail_read',
+    'gmail_send',
     'sheets_read',
     'linkedin_post',
     'motion_graphics_create',

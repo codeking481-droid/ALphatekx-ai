@@ -26,7 +26,7 @@ import { registerGmailTools } from '../tools/gmail.js'
 import { registerCoderTools } from '../tools/coder.js'
 import { registerAutomationTool } from '../automations/service.js'
 import { saveUpload } from '../files/service.js'
-import { processChatRequest, recoverPreviousBrowserFollowup, repairGmailPlanSlots, resumeExecutionAfterApproval } from './orchestrator.js'
+import { createLinkedInPostPlan, linkedinDeterministicPlanReady, processChatRequest, recoverPreviousBrowserFollowup, renderGmailReadResult, repairGmailPlanSlots, resumeExecutionAfterApproval } from './orchestrator.js'
 import { BIZ_CORE_SYSTEM_PROMPT } from './biz-core.js'
 import { createLinkedInDraft } from './linkedin-draft.js'
 
@@ -174,7 +174,7 @@ function createDatabase({
     if (sql.includes('FROM integration_accounts')) {
       return {
         rows: [
-          ...(state.connectedConnectors.includes('gmail') ? [{ provider_id: 'gmail_direct' }] : []),
+          ...(state.connectedConnectors.includes('gmail') || state.connectedConnectors.includes('gmail_direct') ? [{ provider_id: 'gmail_direct' }] : []),
           ...(state.connectedConnectors.includes('mcp') ? [{ provider_id: 'mcp:test-server' }] : []),
         ],
       }
@@ -3770,6 +3770,37 @@ test('Gmail requests with no connection tell the user to connect Gmail without d
   }
 })
 
+test('business-message search with app-password-only Gmail explains Google connect is needed to read', async () => {
+  const unregister = registerGmailTools()
+  const database = createDatabase({ connectedConnectors: ['gmail_direct'] })
+  const { registry } = createRegistry()
+  try {
+    const result = await request({
+      database,
+      registry,
+      message: 'Look for business messages and tell me what they say',
+      skillResolver: async () => [],
+    })
+    assert.match(result.reply, /app password is connected for sending, but Biz cannot search or read/i)
+    assert.match(result.reply, /Connect Gmail with Google in Connections/i)
+    assert.doesNotMatch(result.reply, /Gmail is not connected yet/i)
+    assert.equal(database.state.toolExecutions.length, 0)
+  } finally {
+    unregister.forEach((remove) => remove())
+  }
+})
+
+test('verified Gmail read renders its grounded summary without model synthesis', () => {
+  const planGraph = { tasks: [{ id: 'read-gmail', requiredInputs: [{ kind: 'tool_output', toolId: 'gmail_read' }] }] }
+  const summary = 'Found 1 business message in Gmail (1 unread). What they say:\n- Client — "Website order": We want a website.'
+  assert.equal(renderGmailReadResult(planGraph, {
+    tasks: [{ taskId: 'read-gmail', status: 'verified', output: { items: [{ id: 'm1' }], summary, broadened: true } }],
+  }), `${summary}\n\n(Nothing matched in the inbox, so Biz searched all mail.)`)
+  assert.equal(renderGmailReadResult(planGraph, {
+    tasks: [{ taskId: 'read-gmail', status: 'failed', output: { items: [], summary } }],
+  }), null)
+})
+
 test('send-email intent with no Gmail connection returns connector guidance without approval', async () => {
   const database = createDatabase({ connectedConnectors: [] })
   const { registry } = createRegistry()
@@ -5746,4 +5777,22 @@ test('followup recovery answers from previous Biz browser evidence without model
   const out = recoverPreviousBrowserFollowup('Which was the topmost lead? Summarise it cleanly.', [
     {role:'assistant',content:'Top story: Leaders agree deal\nStory URL: https://example.com/story\nOne-sentence summary: In short, leaders agreed.'}])
   assert.match(out,/Leaders agree deal/); assert.match(out,/Summary:/)
+})
+
+test('linkedin compose/post: deterministic plan, no planner model needed', () => {
+  assert.equal(linkedinDeterministicPlanReady({ kind: 'compose', topic: 'using Python and AI in business' }), true)
+  assert.equal(linkedinDeterministicPlanReady({ kind: 'compose' }), false)
+  assert.equal(linkedinDeterministicPlanReady({ kind: 'post', text: 'Hello world, this is my exact post.' }), true)
+  assert.equal(linkedinDeterministicPlanReady(
+    { kind: 'compose', topic: 'AI' }, { compositeChain: true }), false)
+  const plan = createLinkedInPostPlan({ kind: 'compose', topic: 'using Python and AI in business' })
+  assert.equal(plan.tasks.length, 1)
+  assert.equal(plan.tasks[0].requiredInputs[0].toolId, 'linkedin_post')
+  assert.match(plan.tasks[0].toolInput.text, /^Draft about using Python/)
+  const exact = createLinkedInPostPlan(
+    { kind: 'post', text: 'Hello world, this is my exact post.' },
+    { mode: 'scheduled', scheduledAt: '2026-12-23T08:00:00.000Z', timezone: 'Africa/Lagos' },
+  )
+  assert.equal(exact.tasks[0].toolInput.text, 'Hello world, this is my exact post.')
+  assert.equal(exact.tasks[0].toolInput.schedule.timezone, 'Africa/Lagos')
 })

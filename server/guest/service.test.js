@@ -359,3 +359,28 @@ test('guest exact URL runs shared engine on the supplied address, not homepage',
   assert.equal(yt.results.browser.url, 'https://www.youtube.com/results?search_query=mr+beast')
   assert.match(yt.reply, /MrBeast/)
 })
+
+test('EX-32: LinkedIn draft without topic asks cleanly, never failure-framed', async () => {
+  const guest = createGuestService({ registry: createTestRegistry() })
+  const result = await guest.processMessage({ message: 'Draft a linkedin post for me' })
+  assert.equal(result.results.linkedin.status, 'clarification')
+  assert.equal(
+    result.reply,
+    'What topic should the LinkedIn post be about? Tell me the topic and I will draft it — nothing will be posted.',
+  )
+  assert.doesNotMatch(result.reply, /could not finish|Tap Retry|faked as done/i)
+})
+
+test('EX-32: About python after LinkedIn topic question drafts about Python', async () => {
+  const guest = createGuestService({ registry: createTestRegistry() })
+  const result = await guest.processMessage({
+    message: 'About python',
+    history: [
+      { role: 'user', content: 'Draft a linkedin post for me' },
+      { role: 'assistant', content: 'What topic should the LinkedIn post be about? Tell me the topic and I will draft it — nothing will be posted.' },
+    ],
+  })
+  assert.equal(result.results.linkedin.status, 'ready')
+  assert.match(result.reply, /LinkedIn post draft about python/i)
+  assert.doesNotMatch(result.reply, /What topic should/)
+})

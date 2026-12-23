@@ -405,6 +405,19 @@ test('business messages ask becomes a real Gmail business search + summary inten
   }
   assert.match(parseGmailReadRequest('Check my unread emails').query, /is:unread/)
   assert.match(parseGmailReadRequest('Search Gmail about invoice from Ada').query, /invoice/)
+  // Bare business+mail asks and topic-word searches are the same job.
+  for (const ask of ['Business emails please', 'Read business mail', 'Any business emails?']) {
+    assert.equal(parseGmailReadRequest(ask)?.query, GMAIL_BUSINESS_QUERY, ask)
+  }
+  assert.equal(
+    parseGmailReadRequest('Show me my latest business emails').query,
+    parseGmailReadRequest('Show me my latest business messages').query,
+  )
+  assert.match(parseGmailReadRequest('Search Gmail for client messages and summarize').query, /in:inbox client\b/)
+  assert.match(parseGmailReadRequest('Check inbox for invoice messages').query, /in:inbox invoice/)
+  const fromClients = parseGmailReadRequest('Find emails from clients')
+  assert.match(fromClients.query, /clients/)
+  assert.doesNotMatch(fromClients.query, /from:clients/)
   // WhatsApp-style asks are not claimed as Gmail.
   assert.equal(parseGmailReadRequest('Check my messages'), null)
   const summary = summarizeGmailItems([
@@ -469,4 +482,24 @@ test('gmail_read business search returns summary, broadens once, never sends (mo
   assert.match(result.summary, /Found 1 business message/)
   assert.match(result.summary, /Website order/)
   assert.doesNotMatch(result.summary, /hunter2/)
+})
+
+test('gmail_read with app-password-only connection says Google connect is needed, not "not connected"', async () => {
+  const direct = encryptCredential(JSON.stringify({
+    email: 'owner@gmail.com', appPassword: 'secret-app-password', method: 'smtp-app-password',
+  }))
+  const database = {
+    async query(sql) {
+      if (sql.includes('FROM oauth_tokens')) return { rows: [] }
+      if (sql.includes("provider_id LIKE 'mcp:%'")) return { rows: [] }
+      if (sql.includes("provider_id='gmail_direct'")) {
+        return { rows: [{ encrypted_credentials: direct.value, credential_key_version: direct.version }] }
+      }
+      return { rows: [] }
+    },
+  }
+  await assert.rejects(
+    readGmail({ userId: 'u1', input: { query: GMAIL_BUSINESS_QUERY, topic: 'business' }, database }),
+    /app password is connected for sending, but Biz cannot search or read Gmail with it\. Connect Gmail with Google/,
+  )
 })

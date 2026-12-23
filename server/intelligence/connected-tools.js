@@ -57,10 +57,15 @@ export async function getConnectedToolContext({ userId, database, tools = [], qu
   const mcpMatches = (pattern) => mcpTools.some((tool) =>
     pattern.test(`${tool.id} ${tool.name} ${tool.description}`))
 
+  // App-password Gmail is send-only (SMTP): it makes gmail_send real
+  // but gmail_read/search impossible. Keep the two capabilities apart
+  // so a business-message search never routes into a dead read path
+  // or claims Gmail is simply "not connected".
+  const gmailRead = oauth.get('gmail') === 'connected' ||
+    (mcpConnected && mcpMatches(/\b(?:gmail|email|inbox)\b/i))
   const connected = {
-    gmail: oauth.get('gmail') === 'connected' ||
-      integrationIds.has('gmail_direct') ||
-      (mcpConnected && mcpMatches(/\b(?:gmail|email|inbox)\b/i)),
+    gmail: gmailRead || integrationIds.has('gmail_direct'),
+    gmailRead,
     calendar: oauth.get('calendar') === 'connected' ||
       (mcpConnected && mcpMatches(/\b(?:calendar|event|meeting)\b/i)),
     sheets: oauth.get('sheets') === 'connected' ||
@@ -76,6 +81,7 @@ export async function getConnectedToolContext({ userId, database, tools = [], qu
     trello: mcpConnected && mcpMatches(/\btrello\b/i),
   }
   const filteredTools = tools.filter((tool) => {
+    if (tool.id === 'gmail_read') return connected.gmailRead
     const connector = CONNECTOR_TOOL_MAP[tool.connector]
     return connector ? connected[connector] : tool.connector !== 'mcp' || mcpConnected
   })

@@ -95,7 +95,22 @@ export function createGuestService({
     return artifacts.get(id) || null
   }
 
-  async function processMessage({ message, timezone = 'UTC', requestId = null, onProgress = null, jobId = null, signal = null } = {}) {
+  async function processMessage({ message, timezone = 'UTC', requestId = null, onProgress = null, jobId = null, signal = null, history = [] } = {}) {
+    const priorTurns = (Array.isArray(history) ? history : [])
+      .filter((turn) => turn && ['user', 'assistant'].includes(turn.role) && typeof turn.content === 'string' && turn.content.trim())
+      .slice(-6)
+      .map((turn) => ({ role: turn.role, content: turn.content.slice(0, 2_000) }))
+    // Pending clarification slot (EX-32 fountain): Biz asked for a
+    // LinkedIn topic, the next short message IS the topic value —
+    // never a new generic question, never the instruction echoed.
+    const lastAssistant = [...priorTurns].reverse().find((turn) => turn.role === 'assistant')?.content || ''
+    const topicAnswer = /^\s*(?:about\s+)?(.{2,80}?)\s*[.!]?\s*$/i.exec(String(message || '').trim())?.[1] || null
+    const pendingLinkedInTopic = /what topic should the linkedin post be about/i.test(lastAssistant) &&
+      topicAnswer && topicAnswer.split(/\s+/).length <= 8 &&
+      !/[?]/.test(String(message || '')) &&
+      !/^\s*(?:draft|write|create|open|search|send|post|explain|teach)\b/i.test(String(message || ''))
+      ? topicAnswer
+      : null
     const progress = (stage, message, extra = {}) => { try { onProgress?.({ stage, message, ...extra }) } catch {} }
     const browserProgress = async (item) => forwardSharedBrowserProgress(item, async (update) => {
       try { onProgress?.(update) } catch {}
@@ -118,7 +133,18 @@ export function createGuestService({
         blocked: privateToolCategory,
       }
     }
-    const conversation = classifyConversation(cleanMessage)
+    if (pendingLinkedInTopic) {
+      progress('drafting', 'Biz is drafting your LinkedIn post…')
+      const linkedin = await createGuestDrafts({
+        registry, message: `Draft a linkedin post about ${pendingLinkedInTopic}`,
+        timezone, requestId, database, topic: pendingLinkedInTopic,
+      })
+      return {
+        reply: `Here is your LinkedIn post draft about ${pendingLinkedInTopic}:\n\n${linkedin.drafts.join('\n\n')}\n\n${linkedin.note}`,
+        results: { linkedin },
+      }
+    }
+    const conversation = classifyConversation(cleanMessage, { history: priorTurns, timezone })
     if (conversation.route === 'direct') {
       progress('thinking', conversation.lesson ? 'Biz is teaching…' : 'Biz is thinking…')
       const provider = selectProvider(registry)
@@ -126,6 +152,7 @@ export function createGuestService({
         classification: conversation,
         messages: [
           { role: 'system', content: `${BIZ_IDENTITY_SYSTEM_PROMPT}\n${conversationSystemPrompt({ classification: conversation })}\nGuest mode: no account data; answer directly. Public browsing is available when the user asks to open, search, or verify something live.` },
+          ...priorTurns,
           { role: 'user', content: cleanMessage },
         ],
         generate: (messages) => generateBizCoreResponse({
@@ -227,7 +254,13 @@ export function createGuestService({
           topic: wantsMotion ? "Biz's motion-graphics introduction" : null,
         })
       } catch (error) {
-        results.linkedin = { status: 'failed', error: safeErrorMessage(error) }
+        // Clarification is a question, not a failure (EX-32 fountain):
+        // live guest framed "What topic…?" as "I could not finish…
+        // Next step: Tap Retry", which tells the user to retry instead
+        // of answering. Keep it a clean question the next turn fills.
+        results.linkedin = error?.code === 'clarification_required'
+          ? { status: 'clarification', question: error.clarificationQuestion }
+          : { status: 'failed', error: safeErrorMessage(error) }
       }
     }
 
@@ -411,10 +444,17 @@ async function summarizePublicPage({ registry, title, url, text, requestId, data
   return summary.slice(0, 2_500)
 }
 
+function clarificationError(question) {
+  return Object.assign(new Error(question), {
+    code: 'clarification_required',
+    clarificationQuestion: question,
+  })
+}
+
 async function createGuestDrafts({ registry, message, timezone, requestId, database, topic }) {
   const schedule = parseScheduleIntent(message, { timezone, defaultSameText: false })
   if (schedule?.clarificationQuestion) {
-    throw new Error(schedule.clarificationQuestion)
+    throw clarificationError(schedule.clarificationQuestion)
   }
   const explicitCount = Number(/\b(\d{1,2})\s+(?:different\s+)?(?:linkedin\s+)?(?:drafts?|posts?)\b/i.exec(message)?.[1]) || 1
   const count = schedule?.mode === 'recurring' ? schedule.count : explicitCount
@@ -425,7 +465,7 @@ async function createGuestDrafts({ registry, message, timezone, requestId, datab
   const drafts = await generateLinkedInDrafts({
     registry,
     provider,
-    topic: topic || extractLinkedInTopic(message) || guestTopicFromPlan(message) || (() => { throw new Error('What topic should the LinkedIn post be about? Tell me the topic and I will draft it — nothing will be posted.') })(),
+    topic: topic || extractLinkedInTopic(message) || guestTopicFromPlan(message) || (() => { throw clarificationError('What topic should the LinkedIn post be about? Tell me the topic and I will draft it — nothing will be posted.') })(),
     count,
     userId: null,
     requestId,
@@ -526,6 +566,9 @@ function summarizeResults(results, message = '') {
   const failed = Object.entries(results)
     .filter(([, result]) => result.status === 'failed')
     .map(([key, result]) => failureEnvelope(new Error(result.error)).message)
+  const clarifications = Object.values(results)
+    .filter((result) => result.status === 'clarification' && result.question)
+    .map((result) => result.question)
   const browserSummary = results.browser?.summary
     ? (results.browser.step_results?.length ? results.browser.summary : `Page summary: ${results.browser.summary}`)
     : ''
@@ -547,8 +590,13 @@ function summarizeResults(results, message = '') {
     draftText,
     browserSummary,
     browserSummaryError,
+    ...clarifications,
     ...failed,
-    'This guest session is temporary. Nothing was saved to an account, posted, scheduled, or added to Approvals.',
+    // A pure clarification needs no temporary-session footer; the
+    // question itself already says nothing will be posted.
+    clarifications.length && !completed.length && !failed.length
+      ? ''
+      : 'This guest session is temporary. Nothing was saved to an account, posted, scheduled, or added to Approvals.',
   ].filter(Boolean).join('\n\n')
 }
 

@@ -21,8 +21,34 @@ const SERVICE_LABELS = Object.freeze({
   calendar: 'Calendar',
 })
 
+// Truthful configured check: presence alone let Connections enable the
+// Connect button with a malformed/wrong-path redirect URI, which only
+// failed after the click (or at Google with redirect_uri_mismatch).
+// The status endpoint and the start route must agree, so both use the
+// same validation. This still cannot prove the URI is registered in
+// Google Cloud Console — only a real connect attempt proves that.
+export function googleOAuthConfig(env = process.env) {
+  const clientId = typeof env.GOOGLE_CLIENT_ID === 'string' ? env.GOOGLE_CLIENT_ID.trim() : ''
+  const clientSecret = typeof env.GOOGLE_CLIENT_SECRET === 'string' ? env.GOOGLE_CLIENT_SECRET.trim() : ''
+  const redirectRaw = typeof env.GOOGLE_REDIRECT_URI === 'string' ? env.GOOGLE_REDIRECT_URI.trim() : ''
+  if (!clientId || !clientSecret || !redirectRaw) return null
+  let redirectUri
+  try {
+    redirectUri = new URL(redirectRaw)
+  } catch {
+    return null
+  }
+  if (!['https:', 'http:'].includes(redirectUri.protocol) ||
+    (redirectUri.protocol === 'http:' && !['localhost', '127.0.0.1'].includes(redirectUri.hostname)) ||
+    redirectUri.username || redirectUri.password || redirectUri.search || redirectUri.hash ||
+    redirectUri.pathname !== '/api/oauth/google/callback') {
+    return null
+  }
+  return { clientId, clientSecret, redirectUri: redirectUri.toString() }
+}
+
 export function isGoogleOAuthConfigured(env = process.env) {
-  return Boolean(env.GOOGLE_CLIENT_ID && env.GOOGLE_CLIENT_SECRET && env.GOOGLE_REDIRECT_URI)
+  return googleOAuthConfig(env) !== null
 }
 
 export async function beginGoogleOAuth({
@@ -305,25 +331,14 @@ async function markReconnectNeeded({ userId, service, database }) {
 }
 
 function createOAuthClient({ env, googleClient }) {
-  if (!isGoogleOAuthConfigured(env)) {
-    throw httpError('Google OAuth not configured. Set GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, and GOOGLE_REDIRECT_URI.', 503)
-  }
-  let redirectUri
-  try {
-    redirectUri = new URL(env.GOOGLE_REDIRECT_URI)
-  } catch {
-    throw httpError('Google OAuth not configured. GOOGLE_REDIRECT_URI must be a valid URL.', 503)
-  }
-  if (!['https:', 'http:'].includes(redirectUri.protocol) ||
-    (redirectUri.protocol === 'http:' && !['localhost', '127.0.0.1'].includes(redirectUri.hostname)) ||
-    redirectUri.username || redirectUri.password || redirectUri.search || redirectUri.hash ||
-    redirectUri.pathname !== '/api/oauth/google/callback') {
-    throw httpError('Google OAuth not configured. GOOGLE_REDIRECT_URI must use the Google callback path over HTTPS (or localhost during development).', 503)
+  const config = googleOAuthConfig(env)
+  if (!config) {
+    throw httpError('Google OAuth not configured. Set GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, and GOOGLE_REDIRECT_URI (HTTPS, or localhost in development, ending /api/oauth/google/callback, exactly as registered in Google Cloud Console).', 503)
   }
   return new googleClient.auth.OAuth2(
-    env.GOOGLE_CLIENT_ID,
-    env.GOOGLE_CLIENT_SECRET,
-    redirectUri.toString(),
+    config.clientId,
+    config.clientSecret,
+    config.redirectUri,
   )
 }
 
