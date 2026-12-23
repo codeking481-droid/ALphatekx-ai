@@ -52,7 +52,18 @@ export function parseResearchChainRequest(message) {
     count,
     topic,
     noteApps,
-    email: { to: email.to, subject: email.explicitSubject ? email.subject : `${topic[0].toUpperCase()}${topic.slice(1)} comparison`, body: email.explicitBody ? email.body : `Your ${topic} report is ready in Biz.` },
+    // Composed slots are marked explicit by the Gmail parser, but a
+    // chain default is better than a subject composed from the body.
+    // Only a dictated subject:/body: label overrides chain defaults.
+    email: {
+      to: email.to,
+      subject: /\bsubject\s*(?:is\s+|[:=]\s*|[-—–]\s+)/i.test(text)
+        ? email.subject
+        : `${topic[0].toUpperCase()}${topic.slice(1)} comparison`,
+      body: /\bbody\s*(?:is\s+|[:=]\s*|[-—–]\s+)/i.test(text)
+        ? email.body
+        : `Your ${topic} report is ready in Biz.`,
+    },
     reportPath: `${topic.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'research'}-report.md`,
     imagePrompt: `Cover image for a report comparing ${count} ${topic}: clean, modern, no text`,
   }
@@ -189,9 +200,12 @@ export function buildResearchChainPlan(intent, {
       workspace_path: '{{task-output:write-report#/path}}',
     }]
     if (hasImage) {
+      // Bind only the owned file identity. Gmail resolves the real
+      // mime type from that file record at send time; referencing
+      // optional artifact metadata here made approval creation fail
+      // whenever an image producer omitted it.
       attachments.push({
         name: '{{task-output:make-image#/imageArtifact/name}}',
-        mime_type: '{{task-output:make-image#/imageArtifact/mimeType}}',
         file_id: '{{task-output:make-image#/imageArtifact/fileId}}',
       })
     }

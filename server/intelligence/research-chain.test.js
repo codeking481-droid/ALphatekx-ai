@@ -217,8 +217,10 @@ async function runChain({ connectedGmail, withImage }) {
       execute: async () => ({
         content: [{ type: 'text', text: 'Image generated.' }],
         imageArtifact: {
+          // Real signed-in image artifacts may omit optional mime
+          // metadata; the email leg must bind the owned file only.
           fileId: '123e4567-e89b-42d3-a456-426614174000', name: 'note-apps-report.png',
-          mimeType: 'image/png', size: 68,
+          size: 68,
           previewUrl: '/api/files/123e4567-e89b-42d3-a456-426614174000/preview',
           downloadUrl: '/api/files/123e4567-e89b-42d3-a456-426614174000',
         },
@@ -240,6 +242,35 @@ async function runChain({ connectedGmail, withImage }) {
     await rm(workspaceDir, { recursive: true, force: true })
   }
 }
+
+test('EX-25 signed-in exact: image artifact without mime metadata still reaches exact email approval', async () => {
+  const { result, database, report } = await runChain({ connectedGmail: true, withImage: true })
+  assert.equal(database.state.approvals.length, 1)
+  const gmail = database.state.toolExecutions.find((row) => row.toolId === 'gmail_send')
+  assert.equal(gmail.status, 'pending_approval')
+  assert.deepEqual(
+    { to: gmail.input.to, subject: gmail.input.subject, body: gmail.input.body },
+    {
+      to: 'owner@example.com',
+      subject: 'Note-taking apps comparison',
+      body: 'Your note-taking apps report is ready in Biz.',
+    },
+  )
+  assert.deepEqual(gmail.input.attachments, [
+    {
+      name: 'note-taking-apps-report.md', mime_type: 'text/markdown',
+      workspace_path: 'note-taking-apps-report.md',
+    },
+    {
+      name: 'note-apps-report.png',
+      file_id: '123e4567-e89b-42d3-a456-426614174000',
+    },
+  ])
+  assert.equal(report.split('\n').filter((line) => /^\| (Notion|Obsidian|Evernote|Bear|Joplin) \|/.test(line)).length, 5)
+  assert.match(result.reply, /^Done so far/)
+  assert.match(result.reply, /Attachments: note-taking-apps-report\.md, note-apps-report\.png/)
+  assert.doesNotMatch(result.reply, /missing value|email (?:was |has been )?sent/i)
+})
 
 test('EX-25 degradation: Gmail missing still delivers research+report+image, exact draft, no approval', async () => {
   const { result, database, report } = await runChain({ connectedGmail: false, withImage: true })

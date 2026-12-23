@@ -401,6 +401,7 @@ test('image-generation MCP saves large image bytes and returns an agent-safe art
     assert.deepEqual(execution.imageArtifact, {
       fileId: '18a6ef67-1f12-46ce-86a3-987d41a3b95d',
       name: 'generated-a-cat.png',
+      mimeType: 'image/png',
       previewUrl: '/api/files/18a6ef67-1f12-46ce-86a3-987d41a3b95d/preview',
       downloadUrl: '/api/files/18a6ef67-1f12-46ce-86a3-987d41a3b95d',
       size: Buffer.from(imageData, 'base64').length,
@@ -488,6 +489,7 @@ test('image-generation MCP accepts a verified Pollinations media link', async ()
       imageArtifact: {
         fileId: '18a6ef67-1f12-46ce-86a3-987d41a3b95d',
         name: 'generated-a-red-car.png',
+        mimeType: 'image/png',
         previewUrl: '/api/files/18a6ef67-1f12-46ce-86a3-987d41a3b95d/preview',
         downloadUrl: '/api/files/18a6ef67-1f12-46ce-86a3-987d41a3b95d',
         size: Buffer.from(imageData, 'base64').length,

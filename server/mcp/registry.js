@@ -764,6 +764,7 @@ function createMcpTool(
             imageArtifact: {
               fileId: file.id,
               name: file.name,
+              mimeType: image.mimeType,
               previewUrl: `${filePath}/preview`,
               downloadUrl: filePath,
               size: verifiedImage.size,
@@ -888,6 +889,7 @@ function isSavedImageArtifact(result) {
   const path = `/api/files/${file.fileId}`
   return file.downloadUrl === path && file.previewUrl === `${path}/preview` &&
     typeof file.name === 'string' && file.name.length > 0 &&
+    ['image/png', 'image/jpeg'].includes(file.mimeType) &&
     Number.isSafeInteger(file.size) && file.size > 0 &&
     result.content?.length === 1 && result.content[0]?.type === 'text' &&
     result.content[0].text === 'Image created.'
