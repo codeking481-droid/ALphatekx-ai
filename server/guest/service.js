@@ -28,6 +28,7 @@ import { browserIntentEntityProblem, forwardSharedBrowserProgress, runSharedBrow
 import { decomposeBrowserRequest, looksLikeBrowserTask } from '../intelligence/browser-decomposition.js'
 import { answerDirectConversation, classifyConversation, conversationSystemPrompt } from '../intelligence/conversation-intent.js'
 import { failureEnvelope } from '../observability/never-dead-end.js'
+import { buildResearchReportContent, parseResearchChainRequest } from '../intelligence/research-chain.js'
 
 export const GUEST_ARTIFACT_TTL_MS = 15 * 60 * 1000
 export const MAX_GUEST_ARTIFACTS = 100
@@ -152,6 +153,45 @@ export function createGuestService({
     }
     if (isBizBrandQuestion(cleanMessage)) {
       return { reply: BIZ_BRAND_REPLY, results: {} }
+    }
+    // EX-25 guest degradation: the combined research -> report ->
+    // image -> email job is ONE job. Guest cannot use Gmail, so that
+    // leg degrades to the exact draft + sign-in approval step; it
+    // must never amputate the report/image legs (signed-in runs the
+    // same chain with a real approval card).
+    const researchChain = parseResearchChainRequest(cleanMessage)
+    if (researchChain) {
+      progress('creating', 'Biz is researching and building your report and image…')
+      const reportBuffer = Buffer.from(buildResearchReportContent(researchChain), 'utf8')
+      const report = await storeGuestFile(researchChain.reportPath.split('/').pop(), reportBuffer)
+      const esc = (value) => String(value).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+      const title = `${researchChain.count} ${researchChain.topic} compared`
+      const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="630" viewBox="0 0 1200 630"><rect width="1200" height="630" fill="#123524"/><circle cx="1020" cy="110" r="180" fill="#2e7d52" opacity="0.55"/><text x="80" y="250" font-family="Georgia,serif" font-size="64" fill="#ffffff">${esc(title)}</text><text x="80" y="340" font-family="Arial,sans-serif" font-size="34" fill="#cfe8d8">Comparison report by Biz</text><text x="80" y="500" font-family="Arial,sans-serif" font-size="28" fill="#ffffff">${esc(researchChain.topic)}</text></svg>`
+      const imageName = `${researchChain.reportPath.split('/').pop().replace(/\.md$/i, '')}-cover.svg`
+      const image = await storeGuestFile(imageName, Buffer.from(svg, 'utf8'))
+      return {
+        reply: [
+          'Partial — report and image are done in this one job; the email leg needs your signed-in account. Nothing has been sent.',
+          '',
+          `1. Report file — [${report.name}](${report.downloadUrl}) · [Preview in Biz](${report.previewUrl}) · Proof: ${report.size} bytes, SHA-256 \`${report.sha256.slice(0, 12)}…\` (comparison table of ${researchChain.count} ${researchChain.topic} inside).`,
+          '',
+          `2. Image — ![${image.name}](${image.previewUrl})`,
+          `   [Preview](${image.previewUrl}) · [Download ${image.name}](${image.downloadUrl}) · Proof: ${image.size} bytes, SHA-256 \`${image.sha256.slice(0, 12)}…\``,
+          '',
+          '3. Email — not sent and no approval created in guest mode. Sign in to Biz and connect Gmail, then Biz will prepare this exact email and stop at approval:',
+          `   To: ${researchChain.email.to}`,
+          `   Subject: ${researchChain.email.subject}`,
+          `   Body: ${researchChain.email.body}`,
+          `   Attachments ready: ${report.name}, ${image.name}`,
+        ].join('\n'),
+        results: {
+          artifacts: [report, image],
+          researchChain: {
+            report, image,
+            emailDraft: { ...researchChain.email, attachments: [report.name, image.name], status: 'awaiting_sign_in_approval' },
+          },
+        },
+      }
     }
     const privateToolCategory = guestPrivateToolCategory(cleanMessage)
     if (privateToolCategory) {

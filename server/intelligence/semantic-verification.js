@@ -269,8 +269,15 @@ export function evidenceFromResult(result, depth = 0) {
       }
     }
   }
-  for (const key of ['output', 'result', 'artifact', 'file', 'page']) {
-    if (result[key] && typeof result[key] === 'object') items.push(...evidenceFromResult(result[key], depth + 1))
+  for (const key of ['output', 'result', 'results', 'artifact', 'artifacts', 'file', 'files', 'image', 'images', 'attachment', 'attachments', 'page']) {
+    const value = result[key]
+    if (Array.isArray(value)) {
+      for (const item of value) {
+        if (item && typeof item === 'object') items.push(...evidenceFromResult(item, depth + 1))
+      }
+    } else if (value && typeof value === 'object') {
+      items.push(...evidenceFromResult(value, depth + 1))
+    }
   }
   return items
 }

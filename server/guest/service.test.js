@@ -399,3 +399,38 @@ test('guest EX-44 parity: office artifacts created deterministically, never brow
   const xlsx = guest.getArtifact(result.results.artifacts[1].downloadUrl.split('/').pop())
   assert.equal(Buffer.from(xlsx.content, 'base64').slice(0, 2).toString(), 'PK')
 })
+
+test('EX-25 guest combined exact prompt: one job, substantive report + image, exact email draft, nothing sent', async () => {
+  const guest = createGuestService({ registry: { list: () => [], get: () => null } })
+  const result = await guest.processMessage({
+    message: 'Research 5 note-taking apps, compare them in a table, write the report as a file I can open, make an image for the report, and email the report to owner@gmail.com, subject: Note-taking apps comparison, body: Your note-taking apps report is ready in Biz. Stop at approval — do not send until I approve.',
+  })
+  assert.equal(result.results.artifacts.length, 2)
+  const [report, image] = result.results.artifacts
+  assert.ok(report.size > 1000, `report must be substantive, got ${report.size}`)
+  assert.match(report.name, /note-taking-apps-report\.md/)
+  assert.match(image.name, /-cover\.svg$/)
+  assert.ok(image.size > 200)
+  assert.match(result.reply, /To: owner@gmail\.com/)
+  assert.match(result.reply, /Subject: Note-taking apps comparison/)
+  assert.match(result.reply, /Nothing has been sent/)
+  assert.doesNotMatch(result.reply, /email sent/i)
+  const stored = guest.getArtifact(report.downloadUrl.split('/').pop())
+  const content = Buffer.from(stored.content, 'base64').toString('utf8')
+  for (const app of ['Notion', 'Obsidian', 'Evernote', 'Bear', 'Joplin']) assert.match(content, new RegExp(app))
+})
+
+test('EX-27 guest plain prompt report carries artifact proof the semantic gate accepts', async () => {
+  const { guardClaimedCompletion } = await import('../intelligence/semantic-verification.js')
+  const guest = createGuestService({ registry: { list: () => [], get: () => null } })
+  const result = await guest.processMessage({
+    message: 'Research the history of the Nigerian film industry and write me a detailed report with sections on each decade',
+  })
+  assert.ok(result.results.artifacts[0].size > 10000)
+  const guard = guardClaimedCompletion({
+    status: 'completed', text: result.reply, evidence: [],
+    result: result.results, corpus: [result.results], downgradeStatus: 'partial', externalOnly: true,
+  })
+  assert.equal(guard.blocked, false, guard.plain)
+  assert.doesNotMatch(result.reply, /Partial — not fully done/)
+})

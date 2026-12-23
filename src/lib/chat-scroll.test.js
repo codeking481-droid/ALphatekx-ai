@@ -123,3 +123,12 @@ test('chat follow is height-gated and presence row never overlays the browser', 
   // Jump pill slot reserved while working: no viewport shrink jump.
   assert.match(chat, /bizWorking \|\| showJump/)
 })
+
+test('EX-10 short scroll-up still offers Jump to live', () => {
+  // Only 40px up (inside the old 96px near-bottom band): unpinned,
+  // and the Jump affordance must already be visible to tap.
+  const pinned = nextPinnedState({ pinned: true, metrics: at(1260), lastScrollTop: 1300 })
+  assert.equal(pinned, false)
+  assert.equal(shouldShowJump({ pinned, metrics: at(1260) }), true)
+  assert.equal(shouldShowJump({ pinned: false, metrics: at(1300) }), false)
+})

@@ -39,7 +39,7 @@ export function nextPinnedState({ pinned, metrics, lastScrollTop }) {
 
 /** Show the jump affordance only when unpinned and there is somewhere to jump to. */
 export function shouldShowJump({ pinned, metrics }) {
-  return !pinned && !isNearBottom(metrics);
+  return !pinned && distanceFromBottom(metrics) > 2;
 }
 
 /**
