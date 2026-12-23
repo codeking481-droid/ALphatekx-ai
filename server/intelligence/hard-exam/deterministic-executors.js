@@ -89,9 +89,9 @@ export const DETERMINISTIC_EXAM_SPECS = {
     ],
   },
   'EX-10': {
-    scope: 'scroll-up unpins, never yanked, jump-to-live offered (unit); owner phone scroll feel is owner-live',
+    scope: 'scroll-up unpins, never yanked, jump-to-live offered and returns (unit + real-Chromium viewport harness at 360x740/320x568, signed-in and guest, mocked API, in src/viewport-fit.test.js via the EX-50 check); owner phone scroll feel is owner-live',
     checks: [
-      check('src/lib/chat-scroll.test.js', 'scrolling up while browsing unpins|chat only auto-scrolls while pinned', 2),
+      check('src/lib/chat-scroll.test.js', 'scrolling up while browsing unpins|chat only auto-scrolls while pinned|touch scroll-up anchor', 3),
     ],
   },
   'EX-11': {
@@ -150,9 +150,11 @@ export const DETERMINISTIC_EXAM_SPECS = {
     checks: [],
   },
   'EX-25': {
-    scope: 'mock search/image/gmail handler, REAL report file reopened with 5-row table, PNG magic-byte verified, email stops at exact recipient/subject approval with handler never called and no sent claim; live research/image/email approval on the owner account is owner-live proof',
+    scope: 'deterministic chain research->report->image->email approval in ledger order, mock search/image/gmail handler, REAL report file reopened with 5-row table, PNG magic-byte verified, email stops at exact recipient/subject/body approval with report+image attachments bound from verified steps, handler never called, no sent claim; missing Gmail/image connector degrades honestly (rest delivered, exact draft/approval, missing leg named); live research/image/email approval on the owner account is owner-live proof',
     checks: [
       check('server/intelligence/real-user-flows.test.js', 'EX-25 chain: research 5 apps'),
+      check('server/intelligence/research-chain.test.js', 'EX-25 degradation: Gmail missing|EX-25 degradation: image tool missing|EX-25 ledger', 3),
+      check('server/tools/gmail.test.js', 'gmail attachments: MIME|gmail attachments: workspace', 2),
     ],
   },
   'EX-26': {

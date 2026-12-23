@@ -16,7 +16,7 @@ import BizAnimatedAvatar from '@/components/chat/BizAnimatedAvatar'
 import SponsoredCard from '@/components/chat/SponsoredCard'
 import { wantsExactOnlyReply } from '@/lib/exact-only'
 import { bizPresence } from '@/lib/biz-presence'
-import { isScrollUpGesture, nextPinnedState, shouldShowJump } from '@/lib/chat-scroll'
+import { isScrollUpGesture, nextPinnedState, shouldShowJump, touchScrollUp } from '@/lib/chat-scroll'
 import { BizBrowserPreview, mergeBizBrowserProgress } from '@/components/chat/LiveVideo.js'
 
 const examplePrompt = 'Make a motion graphics intro for Biz, create 7 different LinkedIn drafts for one week at 9am daily, and browse muse.ai and tell me what it does.'
@@ -226,6 +226,8 @@ export default function GuestChat() {
   // up unpins and progress/replies never yank the position back.
   const pinnedRef = useRef(true)
   const lastScrollTopRef = useRef(0)
+  const lastScrollHeightRef = useRef(0)
+  const scrollFrameRef = useRef(null)
   const touchStartYRef = useRef(null)
   const [showJump, setShowJump] = useState(false)
 
@@ -233,8 +235,14 @@ export default function GuestChat() {
     pinnedRef.current = true
     setShowJump(false)
     const el = scrollRef.current
-    if (el) requestAnimationFrame(() => {
+    if (!el) return
+    if (scrollFrameRef.current !== null) cancelAnimationFrame(scrollFrameRef.current)
+    scrollFrameRef.current = requestAnimationFrame(() => {
+      scrollFrameRef.current = null
       if (!pinnedRef.current) return
+      lastScrollHeightRef.current = el.scrollHeight
+      if (behavior === 'auto' &&
+          el.scrollHeight - el.scrollTop - el.clientHeight < 2) return
       el.scrollTo({ top: el.scrollHeight, behavior })
       lastScrollTopRef.current = el.scrollTop
     })
@@ -251,10 +259,18 @@ export default function GuestChat() {
 
   function cancelFollow(gesture) {
     if (!isScrollUpGesture(gesture)) return
-    pinnedRef.current = false
     const el = scrollRef.current
+    const wasPinned = pinnedRef.current
+    pinnedRef.current = false
+    if (scrollFrameRef.current !== null) {
+      cancelAnimationFrame(scrollFrameRef.current)
+      scrollFrameRef.current = null
+    }
     if (el) {
-      el.scrollTo({ top: el.scrollTop, behavior: 'instant' })
+      // Halt an in-flight smooth scroll once; repeated touchmove
+      // calls are already unpinned and must not scrollTo again or
+      // they shake under the finger (EX-10, same guard as Chat).
+      if (wasPinned) el.scrollTo({ top: el.scrollTop, behavior: 'auto' })
       const metrics = { scrollTop: el.scrollTop, scrollHeight: el.scrollHeight, clientHeight: el.clientHeight }
       setShowJump(shouldShowJump({ pinned: false, metrics }))
     }
@@ -268,9 +284,16 @@ export default function GuestChat() {
       setShowJump(shouldShowJump({ pinned: false, metrics }))
       return
     }
+    // Pinned: follow only when content height actually changed.
+    // Progress polls replace the progress object while Biz browses;
+    // scrolling on every poll shook the live view (same height gate
+    // as Chat). browserProgress is a dep so the live frame appearing
+    // or growing is followed / offered as jump-to-live at once.
+    const heightChanged = el.scrollHeight !== lastScrollHeightRef.current
+    if (!heightChanged) return
     pinToBottom('auto')
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [messages, progress])
+  }, [messages, progress, browserProgress])
 
   function saveSession(patch) {
     sessionRef.current = { ...sessionRef.current, ...patch }
@@ -444,8 +467,15 @@ export default function GuestChat() {
         onTouchStart={(event) => { touchStartYRef.current = event.touches[0]?.clientY ?? null }}
         onTouchMove={(event) => {
           if (touchStartYRef.current === null) return
-          cancelFollow({ touchDeltaY: (event.touches[0]?.clientY ?? touchStartYRef.current) - touchStartYRef.current })
+          const touch = touchScrollUp({
+            anchorY: touchStartYRef.current,
+            currentY: event.touches[0]?.clientY ?? touchStartYRef.current,
+          })
+          touchStartYRef.current = touch.anchorY
+          if (touch.scrollUp) cancelFollow({ touchDeltaY: 9 })
         }}
+        onTouchEnd={() => { touchStartYRef.current = null }}
+        onTouchCancel={() => { touchStartYRef.current = null }}
         className="biz-chat-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 sm:px-6"
       >
         <section className={`mx-auto flex min-h-full w-full max-w-3xl flex-col ${messages.length ? 'py-6' : 'py-4'}`}>
@@ -533,11 +563,13 @@ export default function GuestChat() {
       </div>
       <div className="shrink-0 px-4 pb-[var(--biz-composer-bottom)] pt-3 sm:px-6">
         <div className="mx-auto w-full max-w-3xl">
-          {showJump && (
-            <div className="flex h-11 shrink-0 items-center justify-center pb-2">
-              <button type="button" onClick={() => pinToBottom('smooth')} className="biz-jump-pill">
-                {busy ? 'Jump to live' : 'Jump to latest'}
-              </button>
+          {(busy || showJump) && (
+            <div className="flex h-11 shrink-0 items-center justify-center pb-2" aria-hidden={!showJump}>
+              {showJump && (
+                <button type="button" onClick={() => pinToBottom('smooth')} className="biz-jump-pill">
+                  {busy ? 'Jump to live' : 'Jump to latest'}
+                </button>
+              )}
             </div>
           )}
           {!messages.length && (

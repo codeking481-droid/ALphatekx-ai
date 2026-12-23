@@ -23,6 +23,10 @@ test('chat result is delivered by job polling with progress updates', () => {
 test('leaving chat restores the active job without duplicating the reply', () => {
   assert.match(source, /savePendingJob\(\{\s*jobId: submittedJobId/)
   assert.match(source, /api\.jobs\.active\(\)/)
-  assert.match(source, /assistant-resumed-/)
-  assert.match(source, /savedId && previous\.some/)
+  // Multi-job resume: placeholders + exactly-once reconciliation
+  // live in the pending-jobs lib (unit-tested there).
+  assert.match(source, /addResumePlaceholders\(previous, mine\)/)
+  assert.match(source, /reconcileJobResultMessage\(previous, messageId/)
+  assert.match(source, /clearPendingJob\(submittedJobId\)/)
+  assert.doesNotMatch(source, /savePendingJob\(null\)/)
 })

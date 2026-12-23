@@ -1,5 +1,9 @@
+import { readFile } from 'node:fs/promises'
+import path from 'node:path'
 import { google } from 'googleapis'
 import nodemailer from 'nodemailer'
+import { config } from '../config.js'
+import { resolveWorkspaceTarget } from './workspace.js'
 import { decryptCredential } from '../integrations/credential-vault.js'
 import { createGoogleApiClient } from '../google/oauth.js'
 import { callMcpTool } from '../mcp/client.js'
@@ -267,6 +271,24 @@ export function registerGmailTools() {
           to: { type: 'string', minLength: 3, maxLength: 254 },
           subject: { type: 'string', minLength: 1, maxLength: 998 },
           body: { type: 'string', minLength: 1, maxLength: 100000 },
+          // Real attachments only: an owned uploaded/generated file
+          // (file_id) or a workspace file (workspace_path), exactly
+          // one reference each. Names are shown in the approval.
+          attachments: {
+            type: 'array',
+            maxItems: 5,
+            items: {
+              type: 'object',
+              properties: {
+                name: { type: 'string', minLength: 1, maxLength: 255 },
+                mime_type: { type: 'string', maxLength: 120 },
+                file_id: { type: 'string', minLength: 36, maxLength: 36 },
+                workspace_path: { type: 'string', minLength: 1, maxLength: 1024 },
+              },
+              required: ['name'],
+              additionalProperties: false,
+            },
+          },
           project_id: { type: 'string', minLength: 36, maxLength: 36 },
         },
         required: ['to', 'subject', 'body'],
@@ -280,9 +302,13 @@ export function registerGmailTools() {
       validate: (input) =>
         isValidEmail(input?.to) &&
         typeof input?.subject === 'string' && input.subject.trim().length > 0 && input.subject.length <= 998 &&
-        typeof input?.body === 'string' && input.body.trim().length > 0 && input.body.length <= 100000,
-      describeAction: (input) => `Send Gmail:\n\nTo: ${input.to}\nSubject: ${input.subject}\n\n${input.body}`,
-      auditDetails: (input) => ({ to: input.to, subject: input.subject, bodyCharacters: input.body.length }),
+        typeof input?.body === 'string' && input.body.trim().length > 0 && input.body.length <= 100000 &&
+        validGmailAttachments(input?.attachments),
+      describeAction: (input) => `Send Gmail:\n\nTo: ${input.to}\nSubject: ${input.subject}\n\n${input.body}${input.attachments?.length ? `\n\nAttachments: ${input.attachments.map((item) => item.name).join(', ')}` : ''}`,
+      auditDetails: (input) => ({
+        to: input.to, subject: input.subject, bodyCharacters: input.body.length,
+        attachments: (input.attachments || []).map((item) => item.name),
+      }),
       execute: async ({ userId, input, database, signal }) => sendGmail({ userId, input, database, signal }),
       verifyResult: (result) => result?.sent === true &&
         typeof result?.to === 'string' &&
@@ -328,10 +354,17 @@ export async function sendGmail({
   googleClient = google,
   env = process.env,
   now = Date.now,
+  attachmentDirs = {},
 }) {
   if (!isValidEmail(input.to)) {
     throw Object.assign(new Error('What is the recipient email address? No email was guessed.'), { code: 'INVALID_RECIPIENT' })
   }
+  if (!validGmailAttachments(input.attachments)) {
+    throw Object.assign(new Error('Email attachments must each name one owned file. No email was sent.'), { code: 'INVALID_ATTACHMENT' })
+  }
+  // Resolve exact bytes BEFORE any send path: a missing attachment
+  // fails the send honestly instead of silently sending without it.
+  const attachments = await resolveGmailAttachments({ userId, attachments: input.attachments || [], database, ...attachmentDirs })
   const duplicate = await blockRecentGmailDuplicate({
     userId,
     to: input.to,
@@ -356,7 +389,7 @@ export async function sendGmail({
     try {
       const response = await gmail.users.messages.send({
         userId: 'me',
-        requestBody: { raw: encodeGmailMessage(input) },
+        requestBody: { raw: encodeGmailMessage({ ...input, attachments }) },
       }, { retry: false })
       const messageId = response?.data?.id
       if (typeof messageId !== 'string' || !messageId) {
@@ -369,6 +402,11 @@ export async function sendGmail({
     }
   } else {
     const pipedream = await findPipedreamGmail({ userId, database, send: true })
+    if (pipedream && attachments.length) {
+      // Pipedream send tools take text only; never drop the approved
+      // attachments silently.
+      throw new Error('This Gmail connection (Pipedream) cannot send attachments. Connect Gmail with Google in Connections, then approve again. No email was sent.')
+    }
     if (pipedream) {
     try {
       const response = await callImpl({
@@ -400,6 +438,11 @@ export async function sendGmail({
           to: input.to,
           subject: input.subject,
           text: input.body,
+          ...(attachments.length ? {
+            attachments: attachments.map((item) => ({
+              filename: item.name, content: item.content, contentType: item.mimeType,
+            })),
+          } : {}),
         })
         sent = { sent: true, provider: 'gmail-app-password', to: input.to, subject: input.subject, messageId: sentMail.messageId }
       } catch {
@@ -408,7 +451,7 @@ export async function sendGmail({
     }
   }
   await recordGmailSend({ userId, fingerprint: duplicate.fingerprint, database })
-  return sent
+  return { ...sent, attachments: attachments.map((item) => item.name) }
 }
 
 export async function readGmail({
@@ -578,24 +621,108 @@ function normalizeGmailRead(response) {
   return { items }
 }
 
-function encodeGmailMessage({ to, subject, body }) {
+const MAX_GMAIL_ATTACHMENT_BYTES = 20 * 1024 * 1024
+
+export function validGmailAttachments(attachments) {
+  if (attachments === undefined) return true
+  if (!Array.isArray(attachments) || attachments.length > 5) return false
+  return attachments.every((item) => item && typeof item === 'object' &&
+    typeof item.name === 'string' && item.name.trim().length > 0 && item.name.length <= 255 &&
+    !/[\r\n/\\]/.test(item.name) &&
+    (item.mime_type === undefined ||
+      (typeof item.mime_type === 'string' && /^[\w.+-]+\/[\w.+-]+$/.test(item.mime_type))) &&
+    Boolean(item.file_id) !== Boolean(item.workspace_path) &&
+    (item.file_id === undefined || /^[a-f0-9-]{36}$/i.test(item.file_id)) &&
+    (item.workspace_path === undefined ||
+      (typeof item.workspace_path === 'string' && item.workspace_path.length <= 1024)))
+}
+
+/**
+ * Resolve approved attachment references to exact bytes. file_id must
+ * be an attachment owned by this user; workspace_path must resolve
+ * inside this user's workspace (traversal/symlink/secret guards in
+ * resolveWorkspaceTarget). Any failure aborts the send.
+ */
+export async function resolveGmailAttachments({
+  userId, attachments = [], database,
+  workspaceDir = config.workspaceDir, uploadDir = config.uploadDir,
+} = {}) {
+  const resolved = []
+  let total = 0
+  for (const item of attachments) {
+    let content
+    let mimeType = item.mime_type || 'application/octet-stream'
+    if (item.file_id) {
+      if (!database?.query) throw new Error(`Attachment "${item.name}" could not be verified. No email was sent.`)
+      const { rows } = await database.query(
+        'SELECT original_name, mime_type, storage_key FROM attachments WHERE id = $1 AND user_id = $2',
+        [item.file_id, userId],
+      )
+      if (!rows[0]) throw new Error(`Attachment "${item.name}" was not found in your files. No email was sent.`)
+      mimeType = item.mime_type || rows[0].mime_type || mimeType
+      content = await readFile(path.join(uploadDir, path.basename(rows[0].storage_key)))
+    } else {
+      const target = await resolveWorkspaceTarget({
+        workspaceDir, userId, relativePath: item.workspace_path,
+      })
+      content = await readFile(target.path)
+    }
+    total += content.length
+    if (total > MAX_GMAIL_ATTACHMENT_BYTES) {
+      throw new Error('Email attachments are larger than 20 MB in total. No email was sent.')
+    }
+    resolved.push({ name: path.basename(item.name), mimeType, content })
+  }
+  return resolved
+}
+
+function base64Lines(buffer) {
+  return buffer.toString('base64').match(/.{1,76}/g)?.join('\r\n') || ''
+}
+
+export function encodeGmailMessage({ to, subject, body, attachments = [] }) {
   if (/[\r\n]/.test(subject)) throw new Error('Gmail subject must not contain line breaks.')
   const encodedSubject = /^[\x20-\x7e]*$/.test(subject)
     ? subject
     : `=?UTF-8?B?${Buffer.from(subject, 'utf8').toString('base64')}?=`
-  const encodedBody = Buffer.from(body.replace(/\r?\n/g, '\r\n'), 'utf8')
-    .toString('base64')
-    .match(/.{1,76}/g)
-    ?.join('\r\n') || ''
-  return Buffer.from([
+  const encodedBody = base64Lines(Buffer.from(body.replace(/\r?\n/g, '\r\n'), 'utf8'))
+  if (!attachments.length) {
+    return Buffer.from([
+      `To: ${to}`,
+      `Subject: ${encodedSubject}`,
+      'MIME-Version: 1.0',
+      'Content-Type: text/plain; charset=UTF-8',
+      'Content-Transfer-Encoding: base64',
+      '',
+      encodedBody,
+    ].join('\r\n')).toString('base64url')
+  }
+  const boundary = `biz-${Buffer.from(`${to}:${subject}`).toString('hex').slice(0, 24)}`
+  const parts = [
     `To: ${to}`,
     `Subject: ${encodedSubject}`,
     'MIME-Version: 1.0',
+    `Content-Type: multipart/mixed; boundary="${boundary}"`,
+    '',
+    `--${boundary}`,
     'Content-Type: text/plain; charset=UTF-8',
     'Content-Transfer-Encoding: base64',
     '',
     encodedBody,
-  ].join('\r\n')).toString('base64url')
+  ]
+  for (const item of attachments) {
+    const safeName = item.name.replace(/["\r\n]/g, '')
+    parts.push(
+      `--${boundary}`,
+      `Content-Type: ${item.mimeType}; name="${safeName}"`,
+      'Content-Transfer-Encoding: base64',
+      `Content-Disposition: attachment; filename="${safeName}"`,
+      '',
+      base64Lines(item.content),
+    )
+  }
+  parts.push(`--${boundary}--`, '')
+  return Buffer.from(parts.join('\r\n')).toString('base64url')
 }
 
 function sanitizeGmailSnippet(value) {

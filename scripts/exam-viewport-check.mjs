@@ -1,10 +1,15 @@
-// EX-50 phone-fit harness: real Chromium, real Vite preview build of
-// the app shell (?preview=1 fake signed-in user), /api/ mocked, all
-// external requests blocked. Asserts at 360x740 and 320x568: no
-// horizontal overflow, composer fully on-screen and typeable, home
-// visible, sidebar opens with every item reachable inside the width.
-// Honest scope: this is the preview shell with mock API — the owner's
-// real phone + keyboard remains the owner-live proof.
+// EX-50 phone-fit + EX-10 scroll harness: real Chromium, real Vite
+// dev build of the app shell (?preview=1 fake signed-in user for the
+// fit checks; a mocked signed-in session + active browsing job for
+// EX-10), /api/ mocked, all external requests blocked. Asserts at
+// 360x740 and 320x568: no horizontal overflow, composer fully
+// on-screen and typeable, home visible, sidebar opens with every
+// item reachable inside the width; and (EX-10, signed-in + guest)
+// scrolling up while Biz browses is never yanked back as content
+// grows below, the "Jump to live" pill appears without shrinking
+// the scroll viewport, and tapping it returns to the live bottom.
+// Honest scope: this is the app shell with mock API — the owner's
+// real phone scroll feel + keyboard remains the owner-live proof.
 import { spawn } from 'node:child_process'
 import { existsSync, readdirSync } from 'node:fs'
 import net from 'node:net'
@@ -64,6 +69,163 @@ async function waitForServer(url, timeoutMs = 30_000) {
     await new Promise((resolve) => setTimeout(resolve, 250))
   }
   throw new Error(`Vite preview did not start: ${lastError?.message || 'timeout'}`)
+}
+
+// ---- EX-10: scroll up while Biz browses, never yanked, Jump to live ----
+const EX10_MESSAGES = Array.from({ length: 24 }, (_, i) => ({
+  id: `ex10-m${i}`,
+  role: i % 2 ? 'assistant' : 'user',
+  content: `EX10 message ${i}. ` +
+    'Biz is browsing and the live view keeps growing below while you read older messages in peace. '.repeat(3),
+}))
+
+async function scrollMetrics(page) {
+  return page.evaluate(() => {
+    const el = document.querySelector('.biz-chat-scroll')
+    if (!el) return null
+    return {
+      scrollTop: el.scrollTop,
+      scrollHeight: el.scrollHeight,
+      clientHeight: el.clientHeight,
+      dist: el.scrollHeight - el.scrollTop - el.clientHeight,
+    }
+  }).catch(() => null)
+}
+
+// Wait until Biz is actually working (job ticks flowing) AND the chat
+// is pinned to the live bottom, so the scroll-up starts from the
+// exact EX-10 setup instead of a half-loaded chat.
+async function waitPinnedWorking(page, isWorking, label, failures) {
+  const deadline = Date.now() + 20_000
+  while (Date.now() < deadline) {
+    const metrics = await scrollMetrics(page)
+    if (isWorking() && metrics && metrics.scrollHeight > metrics.clientHeight * 2 && metrics.dist <= 96) {
+      await page.waitForTimeout(700)
+      const settled = await scrollMetrics(page)
+      if (settled && settled.dist <= 96) return settled
+    }
+    await page.waitForTimeout(250)
+  }
+  failures.push(`EX-10 ${label}: never reached pinned live bottom while Biz working`)
+  return null
+}
+
+async function exerciseJumpToLive(page, viewport, label, failures, { observeMs, expectGrowth }) {
+  const before = await scrollMetrics(page)
+  await page.mouse.move(viewport.width / 2, Math.round(viewport.height * 0.45))
+  await page.mouse.wheel(0, -700)
+  await page.waitForTimeout(500)
+  const up = await scrollMetrics(page)
+  if (!up || up.scrollTop >= before.scrollTop - 200) {
+    failures.push(`EX-10 ${label}: wheel-up did not scroll up (${JSON.stringify({ before, up })})`)
+    return
+  }
+  const pill = page.locator('button:text-is("Jump to live")')
+  if (!(await pill.isVisible().catch(() => false))) {
+    failures.push(`EX-10 ${label}: "Jump to live" not visible after scrolling up`)
+    return
+  }
+  const pillBox = await pill.boundingBox()
+  if (!pillBox || pillBox.x < 0 || pillBox.x + pillBox.width > viewport.width + 1) {
+    failures.push(`EX-10 ${label}: jump pill cut horizontally: ${JSON.stringify(pillBox)} viewport=${viewport.width}`)
+  }
+  // The pill slot is reserved while Biz works: its appearance must
+  // not shrink the scroll viewport and jump the content being read.
+  if (up.clientHeight !== before.clientHeight) {
+    failures.push(`EX-10 ${label}: scroll viewport shrank when jump pill appeared: clientHeight ${before.clientHeight} -> ${up.clientHeight}`)
+  }
+  await page.waitForTimeout(observeMs)
+  const after = await scrollMetrics(page)
+  if (!after || Math.abs(after.scrollTop - up.scrollTop) > 2) {
+    failures.push(`EX-10 ${label}: position yanked while reading: scrollTop ${up.scrollTop} -> ${after?.scrollTop}`)
+  }
+  if (expectGrowth && after && after.scrollHeight <= up.scrollHeight) {
+    failures.push(`EX-10 ${label}: no content growth below during observation (scrollHeight ${up.scrollHeight} -> ${after.scrollHeight}); no-yank unproven`)
+  }
+  await pill.click()
+  const landed = await page.waitForFunction(() => {
+    const el = document.querySelector('.biz-chat-scroll')
+    return el && (el.scrollHeight - el.scrollTop - el.clientHeight) <= 96
+  }, null, { timeout: 10_000 }).then(() => true).catch(() => false)
+  if (!landed) failures.push(`EX-10 ${label}: "Jump to live" did not return to the live bottom`)
+  await page.waitForTimeout(600)
+  if (await pill.isVisible().catch(() => false)) {
+    failures.push(`EX-10 ${label}: jump pill still visible after returning to live bottom`)
+  }
+}
+
+async function checkChatScroll(browser, baseUrl, viewport, failures) {
+  // Signed-in chat resuming an active browsing job: progress ticks
+  // grow the partial reply below while the user reads above.
+  {
+    const page = await browser.newPage({ viewport })
+    try {
+      let tick = 0
+      const progress = () => ({
+        stage: 'biz_browser', message: 'Browsing the web…',
+        partialReply: 'Live browsing update line.\n\n'.repeat(2 + tick * 2),
+        current_url: 'https://example.com/',
+      })
+      await page.route((url) => url.pathname.startsWith('/api/'), (route) => {
+        const p = new URL(route.request().url()).pathname
+        const json = (body) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) })
+        if (p === '/api/auth/get-session') return json({ user: { name: 'EX10', email: 'ex10@example.com' } })
+        if (p === '/api/account/status') return json({ emailVerified: true, verificationRequired: false, ageConfirmed18: true, adsOptOut: true, plan: 'free' })
+        if (p === '/api/conversations/ex10/messages') return json({ items: EX10_MESSAGES })
+        if (p === '/api/conversations/ex10') return json({ id: 'ex10', project_id: null })
+        if (p === '/api/jobs/active') return json({ items: [{ id: 'ex10-job', conversation_id: 'ex10', message: '' }] })
+        if (p === '/api/jobs/ex10-job/stream') {
+          tick += 1
+          const data = { jobId: 'ex10-job', status: 'running', progress: progress() }
+          return route.fulfill({ status: 200, contentType: 'text/event-stream', body: `id: ${tick}\ndata: ${JSON.stringify(data)}\n\n` })
+        }
+        if (p === '/api/jobs/ex10-job') { tick += 1; return json({ id: 'ex10-job', status: 'running', progress: progress() }) }
+        return json({ items: [], user: null })
+      })
+      await page.route((url) => !['127.0.0.1', 'localhost'].includes(url.hostname), (route) => route.abort())
+      await page.goto(`${baseUrl}/c/ex10`, { waitUntil: 'domcontentloaded', timeout: 20_000 })
+      await page.locator('.biz-chat-scroll').waitFor({ state: 'visible', timeout: 15_000 })
+      if (await waitPinnedWorking(page, () => tick > 0, 'chat', failures)) {
+        await exerciseJumpToLive(page, viewport, 'chat', failures, { observeMs: 2_500, expectGrowth: true })
+      }
+    } catch (error) {
+      failures.push(`EX-10 chat: ${error.message}`)
+    } finally {
+      await page.close().catch(() => {})
+    }
+  }
+  // Guest chat resuming a pending browsing job: same scroll contract.
+  {
+    const page = await browser.newPage({ viewport })
+    try {
+      let tick = 0
+      const guestMessages = [...EX10_MESSAGES, { id: 'a-last', role: 'assistant', content: '', loading: true }]
+      await page.addInitScript((msgs) => {
+        localStorage.setItem('biz-guest-session-v1', JSON.stringify({
+          token: 'ex10-token', pending: { jobId: 'g1', assistantId: 'a-last' }, messages: msgs,
+        }))
+      }, guestMessages)
+      await page.route((url) => url.pathname.startsWith('/api/'), (route) => {
+        const p = new URL(route.request().url()).pathname
+        const json = (body) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) })
+        if (p === '/api/guest/jobs/g1') {
+          tick += 1
+          return json({ id: 'g1', status: 'running', progress: { stage: 'biz_browser', message: 'Browsing…', partialReply: 'Live guest update line.\n\n'.repeat(2 + tick), current_url: 'https://example.com/' } })
+        }
+        return json({ items: [], user: null })
+      })
+      await page.route((url) => !['127.0.0.1', 'localhost'].includes(url.hostname), (route) => route.abort())
+      await page.goto(`${baseUrl}/try-biz`, { waitUntil: 'domcontentloaded', timeout: 20_000 })
+      await page.locator('.biz-chat-scroll').waitFor({ state: 'visible', timeout: 15_000 })
+      if (await waitPinnedWorking(page, () => tick > 0, 'guest', failures)) {
+        await exerciseJumpToLive(page, viewport, 'guest', failures, { observeMs: 1_500, expectGrowth: false })
+      }
+    } catch (error) {
+      failures.push(`EX-10 guest: ${error.message}`)
+    } finally {
+      await page.close().catch(() => {})
+    }
+  }
 }
 
 async function checkViewport(browser, baseUrl, viewport) {
@@ -149,6 +311,9 @@ async function checkViewport(browser, baseUrl, viewport) {
     if (!rosterBox || rosterBox.y + rosterBox.height > viewport.height + 1) {
       failures.push(`agents roster below fold: ${JSON.stringify(rosterBox)} viewport=${viewport.height}`)
     }
+    // EX-10 scroll contract at this exact phone shape (own pages:
+    // mocked signed-in session + guest session, active browsing job).
+    await checkChatScroll(browser, baseUrl, viewport, failures)
   } finally {
     await page.close().catch(() => {})
   }
@@ -188,7 +353,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
       failed = true
       console.error(`✖ ${viewport.width}x${viewport.height}: ${failures.join('; ')}`)
     } else {
-      console.log(`✔ ${viewport.width}x${viewport.height}: no overflow, composer + sidebar usable`)
+      console.log(`✔ ${viewport.width}x${viewport.height}: no overflow, composer + sidebar usable, EX-10 Jump to live holds (chat + guest)`)
     }
   }
   process.exit(failed ? 1 : 0)

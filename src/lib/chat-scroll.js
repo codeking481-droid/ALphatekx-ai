@@ -50,3 +50,22 @@ export function shouldShowJump({ pinned, metrics }) {
 export function isScrollUpGesture({ deltaY = 0, touchDeltaY = 0 } = {}) {
   return deltaY < 0 || touchDeltaY > 8;
 }
+
+/**
+ * Touch scroll-up detection with a moving anchor. The anchor is the
+ * finger Y where the current direction started: a slow drag still
+ * accumulates past the threshold, but once scroll-up fires (or the
+ * finger reverses toward the bottom) the anchor resets to the
+ * current Y. Without this, measuring from touch-start meant every
+ * later touchmove in the same gesture re-fired scroll-up — unpinning
+ * again even while the user dragged back to the bottom (EX-10).
+ */
+export function touchScrollUp({ anchorY, currentY }) {
+  if (anchorY === null || anchorY === undefined) {
+    return { scrollUp: false, anchorY: currentY };
+  }
+  const deltaY = currentY - anchorY;
+  if (deltaY > 8) return { scrollUp: true, anchorY: currentY };
+  if (deltaY < 0) return { scrollUp: false, anchorY: currentY };
+  return { scrollUp: false, anchorY };
+}

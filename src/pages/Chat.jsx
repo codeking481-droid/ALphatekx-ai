@@ -18,27 +18,33 @@ import { useAuth } from "@/lib/AuthContext";
 import { isUiPreview } from "@/lib/ui-preview";
 import { getAdsOptOut, setAdsOptOut, useAdsOptOut } from "@/lib/ads-preference";
 import { bizPresence, isBizDoneStatus } from "@/lib/biz-presence";
-import { isScrollUpGesture, nextPinnedState, shouldShowJump } from "@/lib/chat-scroll";
+import { isScrollUpGesture, nextPinnedState, shouldShowJump, touchScrollUp } from "@/lib/chat-scroll";
 import { shouldClearBrowserProgress, terminalJobResponse } from "@/lib/job-result";
+import {
+  addResumePlaceholders,
+  loadPendingJobs,
+  mergePendingJobs,
+  otherPendingJobs,
+  pendingForConversation,
+  reconcileJobResultMessage,
+  removePendingJob,
+  resumedAssistantId,
+  upsertPendingJob,
+} from "@/lib/pending-jobs";
 import { shouldShowBizComputerMonitor } from "@/components/chat/biz-computer-monitor-state.js";
 
-const PENDING_JOB_KEY = "biz-pending-job-v1";
 const COMPUTER_MODE_KEY = "biz-computer-mode-v1";
 
+// EX-27: pending jobs are a per-job list (multi-job, multi-chat,
+// voice included). Saving one never evicts another, and clearing
+// removes only the job that finished.
 function savePendingJob(pending) {
-  try {
-    if (pending) localStorage.setItem(PENDING_JOB_KEY, JSON.stringify(pending));
-    else localStorage.removeItem(PENDING_JOB_KEY);
-  } catch {}
+  try { upsertPendingJob(localStorage, pending); } catch {}
 }
 
-function loadPendingJob() {
-  try {
-    const parsed = JSON.parse(localStorage.getItem(PENDING_JOB_KEY) || "null");
-    return parsed && typeof parsed.jobId === "string" ? parsed : null;
-  } catch {
-    return null;
-  }
+function clearPendingJob(jobId) {
+  if (!jobId) return;
+  try { removePendingJob(localStorage, jobId); } catch {}
 }
 
 function userTimezone() {
@@ -63,7 +69,13 @@ export default function Chat() {
   const touchStartYRef = useRef(null);
   const prevMessageCountRef = useRef(0);
   const loadedIdRef = useRef(null);
-  const activePollRef = useRef(null);
+  // One abort controller per in-flight job poll (multi-job): leaving
+  // the chat aborts every poll here, but pending entries stay saved
+  // so returning resumes each job exactly once.
+  const pollControllersRef = useRef(new Map());
+  const resumedJobsRef = useRef(new Set());
+  const conversationIdRef = useRef(conversationId || null);
+  conversationIdRef.current = conversationId || null;
   const bizDoneTimerRef = useRef(null);
   const commandMessagesRef = useRef(new Map());
   const connectionNoticeRef = useRef("");
@@ -81,6 +93,7 @@ export default function Chat() {
   const [limitCountdown, setLimitCountdown] = useState(0);
   const [voiceOpen, setVoiceOpen] = useState(false);
   const [activeJobId, setActiveJobId] = useState(null);
+  const [otherPending, setOtherPending] = useState([]);
   const [jobProgress, setJobProgress] = useState("");
   const [jobSteps, setJobSteps] = useState([]);
   const [bizBrowserProgress, setBizBrowserProgress] = useState(null);
@@ -105,6 +118,29 @@ export default function Chat() {
       bizDoneTimerRef.current = window.setTimeout(() => setBizSuccessPulse(false), 1800);
     }
   }, []);
+
+  const registerPoll = useCallback((jobId) => {
+    const controller = new AbortController();
+    pollControllersRef.current.set(jobId, controller);
+    return controller;
+  }, []);
+  const unregisterPoll = useCallback((jobId, controller) => {
+    if (pollControllersRef.current.get(jobId) === controller) {
+      pollControllersRef.current.delete(jobId);
+    }
+  }, []);
+  const abortAllPolls = useCallback(() => {
+    for (const controller of pollControllersRef.current.values()) controller.abort();
+    pollControllersRef.current.clear();
+    resumedJobsRef.current.clear();
+  }, []);
+  // A job closure may only write UI state while its own chat is still
+  // open; after leaving, its pending entry (not stale state writes
+  // into the next chat) carries it to the return visit.
+  const stillInChat = useCallback(
+    (originConversationId) => (conversationIdRef.current || null) === (originConversationId || null),
+    [],
+  );
 
   const bizWorking = Boolean(activeJobId || sending);
   // Presence lives in the top-centre header avatar (Muse-style), not a
@@ -185,7 +221,7 @@ export default function Chat() {
     return () => { active = false; };
   }, []);
 
-  useEffect(() => () => activePollRef.current?.abort(), []);
+  useEffect(() => () => abortAllPolls(), [abortAllPolls]);
 
   useEffect(() => {
     if (computerAgent.status !== "connected") {
@@ -206,23 +242,23 @@ export default function Chat() {
   }, [computerAgent.status, conversationId, loading]);
 
   useEffect(() => {
+    // Leaving a chat (switch, new chat, close): stop its polls so no
+    // stale closure writes into the next chat, and reset job UI so
+    // the next chat is usable at once. Pending entries are NOT
+    // cleared — Biz keeps working server-side and returning to that
+    // chat resumes every pending job exactly once (EX-27).
+    abortAllPolls();
+    setSending(false);
+    setActiveJobId(null);
+    setJobProgress("");
+    setJobSteps([]);
+    setBizBrowserProgress(null);
+    setCoderBuildProgress(null);
     if (!conversationId) {
-      // New chat truly clears: a cancelled/finished job from the old
-      // chat must not resurrect here, and its poll must not write into
-      // the fresh chat. Biz Computer mode is preserved (persisted).
       loadedIdRef.current = null;
-      activePollRef.current?.abort();
-      activePollRef.current = null;
-      resumedJobRef.current = null;
       setMessages([]);
       setValue("");
       setLoading(false);
-      setSending(false);
-      setActiveJobId(null);
-      setJobProgress("");
-      setJobSteps([]);
-      setBizBrowserProgress(null);
-      setCoderBuildProgress(null);
       setFailedSend(null);
       setError("");
       return;
@@ -374,7 +410,7 @@ export default function Chat() {
     if (job.result?.project_id) setSelectedProjectId(job.result.project_id);
     const response = terminalJobResponse(job, decision);
     const assistantMessageId = decision
-      ? job.result?.assistant_message_id || `approval-result-${Date.now()}`
+      ? job.result?.assistant_message_id || `approval-result-${messageId}`
       : job.result?.assistant_message_id || messageId;
     setMessages((previous) => {
       if (decision) {
@@ -408,21 +444,20 @@ export default function Chat() {
         else updated.push(finalReply);
         return updated;
       }
-      return previous.map((message) =>
-        message.id === messageId
-          ? {
-              ...message,
-              id: job.result?.assistant_message_id || message.id,
-              content: "",
-              isTyping: false,
-              ...(typeof job.result?.screenshot === "string" ? { screenshot: job.result.screenshot } : {}),
-              ...(job.result?.presentation ? { presentation: job.result.presentation } : {}),
-              skill: job.result?.skill || null,
-              approvalId: job.result?.pending_approval_id || null,
-              approval: null,
-            }
-          : message
-      );
+      // Exactly once on return: saved reply already loaded -> drop
+      // the placeholder; placeholder present -> it becomes the reply;
+      // placeholder wiped by leaving/returning -> append once.
+      return reconcileJobResultMessage(previous, messageId, {
+        id: assistantMessageId,
+        role: "assistant",
+        content: "",
+        isTyping: false,
+        ...(typeof job.result?.screenshot === "string" ? { screenshot: job.result.screenshot } : {}),
+        ...(job.result?.presentation ? { presentation: job.result.presentation } : {}),
+        skill: job.result?.skill || null,
+        approvalId: job.result?.pending_approval_id || null,
+        approval: null,
+      });
     });
     showAssistantReply(assistantMessageId, response, isBizDoneStatus(job.status, job.result, decision));
     trackConversation(job.result?.conversation_id || job.conversation_id);
@@ -437,7 +472,8 @@ export default function Chat() {
     setJobProgress("Stopping…");
     try {
       const job = await api.jobs.cancel(activeJobId);
-      savePendingJob(null);
+      // Keep the pending entry until the cancelled result lands: if
+      // the user leaves now, return still shows the outcome once.
       setJobProgress(job.message || job.progress?.message || "Stopping…");
     } catch (requestError) {
       setError(requestError.message || "The task couldn't be cancelled.");
@@ -460,6 +496,8 @@ export default function Chat() {
       const tempId = `pending-${Date.now()}`;
       const assistantId = `assistant-pending-${Date.now()}`;
       let submittedJobId = null;
+      let pollController = null;
+      const originConversationId = conversationId || null;
       setBizBrowserProgress(null);
       setCoderBuildProgress(null);
       setBuddyJobStage("");
@@ -494,6 +532,7 @@ export default function Chat() {
           setSelectedProjectId(data.project_id || "");
         }
         if (!data.job_id) {
+          if (!stillInChat(originConversationId)) return true;
           applyJobResult(assistantId, {
             status: data.pending_approval_id ? "waiting_approval" : "completed",
             result: data,
@@ -514,10 +553,12 @@ export default function Chat() {
           message: text,
           clientMessageId,
         });
+        if (!stillInChat(originConversationId)) return true;
+        resumedJobsRef.current.add(submittedJobId);
         setActiveJobId(submittedJobId);
-        const controller = new AbortController();
-        activePollRef.current = controller;
-        const job = await pollJob(submittedJobId, controller.signal, (update) => {
+        pollController = registerPoll(submittedJobId);
+        const job = await pollJob(submittedJobId, pollController.signal, (update) => {
+          if (!stillInChat(originConversationId)) return;
           const progress = update.progress?.message || "Working on your task…";
           setBuddyJobStage(update.progress?.stage || "");
           setJobProgress(progress);
@@ -544,16 +585,18 @@ export default function Chat() {
             }));
           }
         });
-        applyJobResult(assistantId, job);
-        savePendingJob(null);
-        setActiveJobId(null);
-        setBuddyJobStage("");
-        setJobProgress("");
-        setJobSteps([]);
-        activePollRef.current = null;
-        setSending(false);
+        if (stillInChat(originConversationId)) {
+          applyJobResult(assistantId, job);
+          clearPendingJob(submittedJobId);
+          setActiveJobId(null);
+          setBuddyJobStage("");
+          setJobProgress("");
+          setJobSteps([]);
+          setSending(false);
+        }
         return true;
       } catch (requestError) {
+        if (!stillInChat(originConversationId)) return Boolean(submittedJobId);
         if (!submittedJobId) {
           setMessages((prev) => prev.filter((message) => message.id !== tempId && message.id !== assistantId));
           setFailedSend({ text, attachments, clarificationAnswers, clientMessageId });
@@ -580,97 +623,140 @@ export default function Chat() {
         setJobSteps([]);
         setSending(false);
         return true;
+      } finally {
+        if (submittedJobId && pollController) unregisterPoll(submittedJobId, pollController);
       }
     },
-    [applyJobResult, computerMode, conversationId, markBizDone, navigate, pinToBottom, sending, selectedProjectId]
+    [applyJobResult, computerMode, conversationId, markBizDone, navigate, pinToBottom, registerPoll, sending, selectedProjectId, stillInChat, unregisterPoll]
   );
 
 
-  const resumedJobRef = useRef(null);
+  // EX-27 return visit: resume EVERY pending job for this chat
+  // (local list merged with the server active list, deduped), show
+  // progress for each, and land each result exactly once. Jobs for
+  // other chats stay visible in the banner below instead of being
+  // evicted or forgotten.
   useEffect(() => {
     if (isUiPreview() || loading || sending) return undefined;
-    let alive = true;
+    const originConversationId = conversationId || null;
     (async () => {
-      let pending = loadPendingJob();
-      if (!pending) {
-        try {
-          const { items = [] } = await api.jobs.active();
-          const active = items.find((job) => (job.conversation_id || null) === (conversationId || null));
-          if (active) {
-            pending = {
-              jobId: active.id,
-              conversationId: active.conversation_id || null,
-              message: active.message || "",
-            };
-          }
-        } catch {}
-      }
-      if (!alive || !pending || resumedJobRef.current === pending.jobId) return;
-      if ((pending.conversationId || null) !== (conversationId || null)) return;
-      resumedJobRef.current = pending.jobId;
-      const assistantId = `assistant-resumed-${pending.jobId}`;
-      setMessages((previous) => {
-        if (previous.some((message) => message.id === assistantId)) return previous;
-        const hasUser = pending.message &&
-          previous.some((message) => message.role === "user" && message.content === pending.message);
-        return [
-          ...previous,
-          ...(hasUser || !pending.message
-            ? []
-            : [{ id: `user-resumed-${pending.jobId}`, role: "user", content: pending.message }]),
-          { id: assistantId, role: "assistant", content: "" },
-        ];
-      });
-      setSending(true);
-      setActiveJobId(pending.jobId);
-      setJobProgress("Biz kept working while you were away…");
-      const controller = new AbortController();
-      activePollRef.current = controller;
+      let items = [];
       try {
-        const job = await pollJob(pending.jobId, controller.signal, (update) => {
-          setBuddyJobStage(update.progress?.stage || "");
-          setJobProgress(update.progress?.message || "Biz is working…");
-          if (update.progress?.partialReply) {
-            setMessages((previous) => previous.map((item) =>
-              item.id === assistantId ? { ...item, content: update.progress.partialReply } : item));
-          }
-          if (Array.isArray(update.progress?.planSteps)) setJobSteps(update.progress.planSteps);
-        });
-        if (!alive) return;
-        // If the saved conversation already contains the assistant
-        // reply, drop the placeholder instead of duplicating it.
-        const savedId = job.result?.assistant_message_id;
-        setMessages((previous) =>
-          savedId && previous.some((message) => message.id === savedId)
-            ? previous.filter((message) => message.id !== assistantId)
-            : previous);
-        if (!savedId || !messages.some((message) => message.id === savedId)) {
-          applyJobResult(assistantId, job);
-        } else {
-          trackConversation(job.result?.conversation_id || job.conversation_id);
-        }
-        savePendingJob(null);
-      } catch (requestError) {
-        if (alive && requestError.name !== "AbortError") {
-          setJobProgress("Biz is still working — reopen this chat to check again.");
-        }
-      } finally {
-        if (alive) {
-          setActiveJobId(null);
-          setBuddyJobStage("");
-          setJobProgress("");
-          setJobSteps([]);
-          activePollRef.current = null;
-          setSending(false);
-        }
+        ({ items = [] } = await api.jobs.active());
+      } catch {}
+      if (!stillInChat(originConversationId)) return;
+      const merged = mergePendingJobs(loadPendingJobs(localStorage), items);
+      setOtherPending(otherPendingJobs(merged, conversationId || null));
+      const mine = pendingForConversation(merged, conversationId || null)
+        .filter((pending) => !resumedJobsRef.current.has(pending.jobId)
+          && !pollControllersRef.current.has(pending.jobId));
+      if (!mine.length) return;
+      for (const pending of mine) {
+        resumedJobsRef.current.add(pending.jobId);
+        // Persist server-discovered jobs too: if it finishes while
+        // the user is away again, the local entry still fetches the
+        // terminal result on the next return.
+        savePendingJob(pending);
       }
+      setMessages((previous) => addResumePlaceholders(previous, mine));
+      setSending(true);
+      setActiveJobId(mine[0].jobId);
+      setJobProgress("Biz kept working while you were away…");
+      const remaining = new Set(mine.map((pending) => pending.jobId));
+      await Promise.all(mine.map(async (pending) => {
+        const assistantId = resumedAssistantId(pending.jobId);
+        const controller = registerPoll(pending.jobId);
+        try {
+          const job = await pollJob(pending.jobId, controller.signal, (update) => {
+            if (!stillInChat(originConversationId)) return;
+            setBuddyJobStage(update.progress?.stage || "");
+            setJobProgress(update.progress?.message || "Biz is working…");
+            if (update.progress?.partialReply) {
+              setMessages((previous) => previous.map((item) =>
+                item.id === assistantId ? { ...item, content: update.progress.partialReply } : item));
+            }
+            if (Array.isArray(update.progress?.planSteps)) setJobSteps(update.progress.planSteps);
+            if (update.progress?.stage === "biz_browser") {
+              setBizBrowserProgress((current) => mergeBizBrowserProgress(current, {
+                ...update.progress,
+                jobId: update.progress.jobId || update.progress.job_id || update.id || pending.jobId,
+              }));
+            }
+            if (update.progress?.stage?.startsWith("coder_")) {
+              setCoderBuildProgress((current) => ({
+                ...current,
+                ...update.progress,
+                screenshot: update.progress.screenshot || current?.screenshot,
+                steps: update.progress.steps || current?.steps,
+                build_log: update.progress.build_log || current?.build_log,
+              }));
+            }
+          });
+          if (!stillInChat(originConversationId)) return;
+          const learnedConversationId = job.result?.conversation_id || job.conversation_id || null;
+          if (learnedConversationId) {
+            // Sibling jobs from the same brand-new chat follow it to
+            // the real conversation instead of stranding on "/".
+            for (const sibling of mine) {
+              if (sibling.jobId !== pending.jobId && !sibling.conversationId) {
+                savePendingJob({ ...sibling, conversationId: learnedConversationId });
+              }
+            }
+          }
+          applyJobResult(assistantId, job);
+          clearPendingJob(pending.jobId);
+        } catch (requestError) {
+          if (stillInChat(originConversationId) && requestError.name !== "AbortError") {
+            setJobProgress("Biz is still working — reopen this chat to check again.");
+          }
+        } finally {
+          unregisterPoll(pending.jobId, controller);
+          remaining.delete(pending.jobId);
+          if (stillInChat(originConversationId)) {
+            setActiveJobId(remaining.size ? [...remaining][0] : null);
+            if (!remaining.size) {
+              setBuddyJobStage("");
+              setJobProgress((current) =>
+                /still working — reopen/.test(current) ? current : "");
+              setJobSteps([]);
+              setSending(false);
+            }
+          }
+        }
+      }));
     })();
-    return () => { alive = false; };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [conversationId, loading]);
+    return undefined;
+  }, [conversationId, loading, sending]);
+
+  // Keep other chats' pending jobs visible while staying here: the
+  // banner clears itself once those jobs finish and are collected.
+  useEffect(() => {
+    if (isUiPreview()) return undefined;
+    let alive = true;
+    const refresh = async () => {
+      let items = [];
+      try {
+        ({ items = [] } = await api.jobs.active());
+      } catch {}
+      if (!alive) return;
+      const merged = mergePendingJobs(loadPendingJobs(localStorage), items);
+      setOtherPending(otherPendingJobs(merged, conversationId || null));
+    };
+    const timer = window.setInterval(refresh, 20000);
+    return () => {
+      alive = false;
+      window.clearInterval(timer);
+    };
+  }, [conversationId]);
 
   const handleVoiceAsk = useCallback(
     async (text) => {
+      const originConversationId = conversationId || null;
+      const clientMessageId = globalThis.crypto?.randomUUID
+        ? globalThis.crypto.randomUUID()
+        : `voice-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+      let voiceJobId = null;
+      let pollController = null;
       setMessages((prev) => [
         ...prev,
         { id: `voice-${Date.now()}`, role: "user", content: text, attachments: [] },
@@ -682,9 +768,7 @@ export default function Chat() {
           conversation_id: conversationId || null,
           project_id: selectedProjectId || null,
           message: text,
-          client_message_id: globalThis.crypto?.randomUUID
-            ? globalThis.crypto.randomUUID()
-            : `voice-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`,
+          client_message_id: clientMessageId,
           computer_mode: computerMode,
           timezone: userTimezone(),
           attachments: [],
@@ -692,18 +776,32 @@ export default function Chat() {
           onRetry: () => setJobProgress("Reconnecting — your message is kept…"),
         });
         const assistantId = `voice-reply-${Date.now()}`;
-        setMessages((previous) => [...previous, { id: assistantId, role: "assistant", content: "" }]);
         if (!data.job_id) {
+          if (!stillInChat(originConversationId)) return data.reply || "";
+          setMessages((previous) => [...previous, { id: assistantId, role: "assistant", content: "" }]);
           applyJobResult(assistantId, {
             status: data.pending_approval_id ? "waiting_approval" : "completed",
             result: data,
           });
           return data.reply || "";
         }
+        voiceJobId = data.job_id;
+        // Voice jobs are pending jobs too: leaving mid-answer must
+        // keep the job visible and resumable on return (EX-27).
+        savePendingJob({
+          jobId: data.job_id,
+          conversationId: conversationId || null,
+          message: text,
+          clientMessageId,
+          source: "voice",
+        });
+        if (!stillInChat(originConversationId)) return "";
+        resumedJobsRef.current.add(data.job_id);
+        setMessages((previous) => [...previous, { id: assistantId, role: "assistant", content: "" }]);
         setActiveJobId(data.job_id);
-        const controller = new AbortController();
-        activePollRef.current = controller;
-        const job = await pollJob(data.job_id, controller.signal, (update) => {
+        pollController = registerPoll(data.job_id);
+        const job = await pollJob(data.job_id, pollController.signal, (update) => {
+          if (!stillInChat(originConversationId)) return;
           setBuddyJobStage(update.progress?.stage || "");
           setJobProgress(update.progress?.message || "Biz is thinking...");
           if (update.progress?.partialReply) {
@@ -712,18 +810,28 @@ export default function Chat() {
           }
           if (Array.isArray(update.progress?.planSteps)) setJobSteps(update.progress.planSteps);
         });
-        applyJobResult(assistantId, job);
+        if (stillInChat(originConversationId)) {
+          applyJobResult(assistantId, job);
+          clearPendingJob(data.job_id);
+        }
         return job.result?.reply || "";
+      } catch (requestError) {
+        // Left the chat mid-answer: pending entry carries the job to
+        // the return visit; voice mode just ends quietly.
+        if (requestError.name === "AbortError") return "";
+        throw requestError;
       } finally {
-        setActiveJobId(null);
-        setBuddyJobStage("");
-        setJobProgress("");
-        setJobSteps([]);
-        activePollRef.current = null;
-        setSending(false);
+        if (voiceJobId && pollController) unregisterPoll(voiceJobId, pollController);
+        if (stillInChat(originConversationId)) {
+          setActiveJobId(null);
+          setBuddyJobStage("");
+          setJobProgress("");
+          setJobSteps([]);
+          setSending(false);
+        }
       }
     },
-    [applyJobResult, computerMode, conversationId, navigate, selectedProjectId]
+    [applyJobResult, computerMode, conversationId, navigate, registerPoll, selectedProjectId, stillInChat, unregisterPoll]
   );
 
   const handleRetryMessage = useCallback((assistantMessageId) => {
@@ -764,12 +872,21 @@ export default function Chat() {
         return;
       }
       if (result.job_id) {
+        const originConversationId = conversationId || null;
+        savePendingJob({
+          jobId: result.job_id,
+          conversationId: conversationId || null,
+          message: "",
+          source: "approval",
+        });
         setActiveJobId(result.job_id);
         setBuddyJobStage("");
         setJobProgress(decision === "approved" ? "Approval recorded. Biz is continuing the action…" : "Rejected. Biz is recording the cancellation…");
-        const controller = new AbortController();
-        activePollRef.current = controller;
-        const job = await pollJob(result.job_id, controller.signal, (update) => {
+        const controller = registerPoll(result.job_id);
+        let job;
+        try {
+          job = await pollJob(result.job_id, controller.signal, (update) => {
+          if (!stillInChat(originConversationId)) return;
           setBuddyJobStage(update.progress?.stage || "");
           setJobProgress(update.progress?.message || "Continuing the approved task…");
           if (Array.isArray(update.progress?.planSteps)) setJobSteps(update.progress.planSteps);
@@ -788,13 +905,18 @@ export default function Chat() {
               build_log: update.progress.build_log || current?.build_log,
             }));
           }
-        });
-        applyJobResult(message.id, job, decision);
-        setActiveJobId(null);
-        setBuddyJobStage("");
-        setJobProgress("");
-        setJobSteps([]);
-        activePollRef.current = null;
+          });
+        } finally {
+          unregisterPoll(result.job_id, controller);
+        }
+        if (stillInChat(originConversationId)) {
+          applyJobResult(message.id, job, decision);
+          clearPendingJob(result.job_id);
+          setActiveJobId(null);
+          setBuddyJobStage("");
+          setJobProgress("");
+          setJobSteps([]);
+        }
         return;
       }
       setMessages((previous) => previous.map((item) => item.approvalId === approval.id
@@ -814,7 +936,7 @@ export default function Chat() {
         : item));
       throw requestError;
     }
-  }, [applyJobResult, messages]);
+  }, [applyJobResult, conversationId, messages, registerPoll, stillInChat, unregisterPoll]);
 
   const handleApprovalDelete = useCallback(async (approval) => {
     const result = await api.approvals.remove(approval.id);
@@ -855,30 +977,42 @@ export default function Chat() {
         setError(requestError.message || "The after-action screenshot couldn't be loaded.");
       }
       if (jobId) {
+        const originConversationId = conversationId || null;
+        savePendingJob({
+          jobId,
+          conversationId: conversationId || null,
+          message: "",
+          source: "computer",
+        });
         setActiveJobId(jobId);
-        const controller = new AbortController();
-        activePollRef.current = controller;
+        const controller = registerPoll(jobId);
         try {
           const job = await pollJob(jobId, controller.signal, (update) => {
+            if (!stillInChat(originConversationId)) return;
             setBuddyJobStage(update.progress?.stage || "");
             setJobProgress(update.progress?.message || "Biz is recording the local action…");
             if (Array.isArray(update.progress?.planSteps)) setJobSteps(update.progress.planSteps);
           });
-          applyJobResult(message.id, job, status === "completed" ? "approved" : "computer_failed");
+          if (stillInChat(originConversationId)) {
+            applyJobResult(message.id, job, status === "completed" ? "approved" : "computer_failed");
+            clearPendingJob(jobId);
+          }
         } catch (requestError) {
-          if (requestError.name !== "AbortError") setError(requestError.message || "The local action result couldn't be refreshed.");
+          if (requestError.name !== "AbortError" && stillInChat(originConversationId)) setError(requestError.message || "The local action result couldn't be refreshed.");
         } finally {
-          setActiveJobId(null);
-          setBuddyJobStage("");
-          setJobProgress("");
-          activePollRef.current = null;
+          unregisterPoll(jobId, controller);
+          if (stillInChat(originConversationId)) {
+            setActiveJobId(null);
+            setBuddyJobStage("");
+            setJobProgress("");
+          }
         }
       }
       commandMessagesRef.current.delete(commandId);
     };
     window.addEventListener("biz-computer-command-result", onComputerResult);
     return () => window.removeEventListener("biz-computer-command-result", onComputerResult);
-  }, [applyJobResult, messages]);
+  }, [applyJobResult, conversationId, messages, registerPoll, stillInChat, unregisterPoll]);
 
   const isEmpty = !loading && messages.length === 0;
   const latestAssistant = [...messages].reverse().find((message) => message.role === "assistant");
@@ -887,7 +1021,7 @@ export default function Chat() {
   const changeProject = (projectId) => {
     setSelectedProjectId(projectId);
     if (conversationId) {
-      activePollRef.current?.abort();
+      abortAllPolls();
       loadedIdRef.current = null;
       setMessages([]);
       navigate("/", { replace: true });
@@ -932,6 +1066,19 @@ export default function Chat() {
     void handleSend(failedSend.text, failedSend.attachments || [], failedSend.clarificationAnswers || [], { clientMessageId: failedSend.clientMessageId });
   };
 
+  const pendingBanner = otherPending.length ? (
+    <button
+      type="button"
+      onClick={() => navigate(otherPending[0].conversationId ? `/c/${otherPending[0].conversationId}` : "/")}
+      className="mb-2.5 flex w-full items-center gap-3 rounded-xl border border-primary/25 bg-primary/[0.06] px-3 py-2 text-left text-[12.5px] text-foreground"
+    >
+      <span className="min-w-0 flex-1">
+        Biz has {otherPending.length === 1 ? "a job" : `${otherPending.length} jobs`} in another chat — open it to see progress or the result.
+      </span>
+      <span className="shrink-0 font-semibold text-primary">Open</span>
+    </button>
+  ) : null;
+
   const errorBanner = error ? (
     <div className="mb-2.5 flex items-start gap-3 rounded-xl border border-destructive/25 bg-destructive/[0.06] px-3 py-2 text-[12.5px] text-destructive">
       <span className="min-w-0 flex-1">
@@ -974,6 +1121,7 @@ export default function Chat() {
 
           <div className="shrink-0 bg-gradient-to-t from-background via-background to-background/0">
             <div className={`mx-auto w-full ${PAGE_WIDTH_CLASS} px-4 pb-[var(--biz-composer-bottom)] pt-3 sm:px-8`}>
+              {pendingBanner}
               {errorBanner}
               {composer}
               {footnote}
@@ -990,8 +1138,15 @@ export default function Chat() {
             onTouchStart={(event) => { touchStartYRef.current = event.touches[0]?.clientY ?? null; }}
             onTouchMove={(event) => {
               if (touchStartYRef.current === null) return;
-              cancelFollowForGesture({ touchDeltaY: (event.touches[0]?.clientY ?? touchStartYRef.current) - touchStartYRef.current });
+              const touch = touchScrollUp({
+                anchorY: touchStartYRef.current,
+                currentY: event.touches[0]?.clientY ?? touchStartYRef.current,
+              });
+              touchStartYRef.current = touch.anchorY;
+              if (touch.scrollUp) cancelFollowForGesture({ touchDeltaY: 9 });
             }}
+            onTouchEnd={() => { touchStartYRef.current = null; }}
+            onTouchCancel={() => { touchStartYRef.current = null; }}
             className="biz-chat-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain"
           >
             <div className={`mx-auto w-full biz-scroll-room ${PAGE_WIDTH_CLASS} px-4 pt-5 sm:px-8 sm:pt-9`}>
@@ -1106,6 +1261,7 @@ export default function Chat() {
                     handleSend(message, [], clarificationAnswers)}
                 />
               )}
+              {pendingBanner}
               {errorBanner}
               {composer}
               {footnote}

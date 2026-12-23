@@ -929,7 +929,21 @@ export function validatePlanGraph(graph, { toolExists = (id) => Boolean(getTool(
             && sourceToolId === 'coder_prepare_patch'
             && reference.targetPath.length === 1
             && ['session_id', 'patch_sha256'].includes(reference.targetPath[0])
-          if (!safePatchChain) {
+          // EX-25 chain: an approved email may bind ONLY its
+          // attachment references (name/mime/file/workspace path)
+          // from verified earlier file/image steps. References
+          // resolve before the approval preview is built, so the
+          // owner approves the exact recipient, subject, body and
+          // attachment names — a reference cannot smuggle a
+          // different recipient or message past approval.
+          const safeEmailAttachment = tool.id === 'gmail_send'
+            && reference.targetPath.length === 3
+            && reference.targetPath[0] === 'attachments'
+            && /^\d+$/.test(reference.targetPath[1])
+            && ['name', 'mime_type', 'file_id', 'workspace_path'].includes(reference.targetPath[2])
+            && (sourceToolId === 'file_write' ||
+              (typeof sourceToolId === 'string' && sourceToolId.startsWith('mcp:')))
+          if (!safePatchChain && !safeEmailAttachment) {
             throw new Error(`PlanGraph task "${task.id}" cannot use task-output references with a state-changing tool.`)
           }
         }

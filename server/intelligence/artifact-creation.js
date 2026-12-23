@@ -234,22 +234,30 @@ export function parseArtifactRequest(message) {
   return null
 }
 
-const NOTE_APPS = [
+export const NOTE_APPS = [
   ['Notion', 'All-in-one workspace: notes, docs, databases, wikis', 'Teams and structured projects; powerful databases and templates', 'Can feel heavy for quick capture; offline support is limited'],
   ['Obsidian', 'Local markdown notes with linking and graph view', 'Writers/researchers who want ownership of plain-text files', 'Sync/publish are paid add-ons; setup takes tinkering'],
   ['Evernote', 'Classic capture-everything notebook with strong search', 'Scanning, clipping and finding old notes fast', 'Free tier is restricted; heavier than simple note apps'],
+  ['Bear', 'Clean, fast markdown notes with tags (Apple devices)', 'Simple, beautiful writing and quick capture on iPhone/Mac', 'Apple-only; sync and themes need the paid plan'],
+  ['Joplin', 'Free open-source notes with notebooks and sync options', 'Privacy-minded users who want free sync across devices', 'Interface is plainer; some features need plugins'],
 ]
 function reportContent(request) {
   const lines = [`# ${request.heading || request.title}`, '']
   for (const line of request.lines || []) lines.push(line, '')
   if (!request.lines?.length && request.sentence) lines.push(request.sentence, '')
   if (request.compare && /note[- ]?taking/i.test(request.compare)) {
+    // Exactly as many apps as asked for (EX-25: five; a three-app
+    // ask gets three rows, never a padded or short table).
+    const wordCounts = { two: 2, three: 3, four: 4, five: 5 }
+    const asked = /\b(\d{1,2}|two|three|four|five)\b/i.exec(request.compare)?.[1]?.toLowerCase()
+    const count = asked ? (wordCounts[asked] || Number(asked)) : NOTE_APPS.length
+    const apps = NOTE_APPS.slice(0, Math.min(Math.max(count, 1), NOTE_APPS.length))
     lines.push('## Comparison', '',
       '| App | What it is | Best for | Watch out |',
       '|---|---|---|---|',
-      ...NOTE_APPS.map(([name, what, best, watch]) => `| ${name} | ${what} | ${best} | ${watch} |`),
+      ...apps.map(([name, what, best, watch]) => `| ${name} | ${what} | ${best} | ${watch} |`),
       '', '## Verdict', '',
-      'Pick Notion for team/project structure, Obsidian for owning your notes as local files, and Evernote for capture-and-search. Prices and free-tier limits change often, so check each app\'s current pricing before paying.', '')
+      'Pick Notion for team/project structure, Obsidian for owning your notes as local files, Evernote for capture-and-search, Bear for simple Apple-only writing, and Joplin for free open-source sync. Prices and free-tier limits change often, so check each app\'s current pricing before paying.', '')
   } else if (request.topic) {
     lines.push('## Overview', '',
       `This report covers ${request.topic}: what it is, why it matters, and the practical points to act on.`, '',

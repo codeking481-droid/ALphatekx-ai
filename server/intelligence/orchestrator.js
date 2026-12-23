@@ -73,6 +73,12 @@ import { log } from '../observability/logger.js'
 import { getMcpToolPreferences } from '../mcp/tool-learning.js'
 import { parseMcpChatRequest, runMcpChatRequest } from '../mcp/chat-connect.js'
 import { parseArtifactRequest, runArtifactRequest } from './artifact-creation.js'
+import {
+  buildResearchChainPlan,
+  evaluateResearchChainLedger,
+  parseResearchChainRequest,
+  renderResearchChainReply,
+} from './research-chain.js'
 import { getActivePluginContext } from '../plugins/service.js'
 import { classifyIntent } from './intent-router.js'
 import { detectCurrentUiFact } from './current-ui-facts.js'
@@ -757,7 +763,7 @@ export async function processChatRequest({
   const imageMcpCandidate = registeredTools.find((tool) =>
     tool.connector === 'mcp' && isImageGenerationMcpTool(tool))
   const imageSubjectMissing = (imageGenerationRequest || isImageConfigurationOnly(intentMessage)) &&
-    !hasImageSubject(imagePrompt)
+    !hasImageSubject(imagePrompt) && !parseResearchChainRequest(intentMessage)
   if (imageSubjectMissing) {
     return persistRecentHistoryReply({
       userId,
@@ -1462,9 +1468,26 @@ export async function processChatRequest({
     /\b(?:report|file|document|spreadsheet|presentation)\b/i.test(intentMessage),
     Boolean(imageGenerationRequest || selectedMediaTools.length),
   ].filter(Boolean).length
+  const researchChainIntent = parseResearchChainRequest(intentMessage)
   const compositeChain = Boolean(
-    gmailIntent?.to && gmailIntent.subject && gmailIntent.body && chainCategories >= 2,
+    researchChainIntent ||
+    (gmailIntent?.to && gmailIntent.subject && gmailIntent.body && chainCategories >= 2),
   )
+  // Degradation inputs for the chain ledger: a missing connector
+  // removes only its own leg, never the whole job.
+  const researchChainAvailability = researchChainIntent ? {
+    searchAvailable: registeredTools.some((tool) => tool.id === 'web_search'),
+    imageAvailable: Boolean(imageMcpTool),
+    gmailConnected: Boolean(connectedToolContext.connected.gmail),
+  } : null
+  if (researchChainIntent) {
+    understanding.objective.clarificationRequired = false
+    understanding.objective.clarificationQuestions = []
+    understanding.objective.executionQuestions = []
+    understanding.objective.planningRequired = true
+    understanding.objective.requiresExternalAction = true
+    understanding.objective.riskClassification = 'high'
+  }
   const chainToolIds = compositeChain
     ? [...new Set([
         'web_search',
@@ -2088,6 +2111,23 @@ export async function processChatRequest({
               model: activeProvider.model,
               fallbackUsed: false,
             }
+        : researchChainIntent
+          ? {
+              // EX-25: fixed order research -> report -> image ->
+              // email approval with exact slots + attachments.
+              // No planner call can drop a leg or drift the email.
+              planGraph: validatePlanGraph(buildResearchChainPlan(researchChainIntent, {
+                searchAvailable: researchChainAvailability.searchAvailable,
+                imageTool: imageMcpTool,
+                imageInput: imageMcpTool
+                  ? buildImageMcpInput(getTool(imageMcpTool.id), researchChainIntent.imagePrompt)?.input
+                  : null,
+                gmailConnected: researchChainAvailability.gmailConnected,
+              }), { allowedToolIds: chainToolIds, requiresExternalAction: true }),
+              provider: activeProvider,
+              model: activeProvider.model,
+              fallbackUsed: false,
+            }
         : gmailIntent?.to && gmailIntent.subject && gmailIntent.body &&
             gmailIntent.explicitBody && !compositeChain && gmailToolAcceptsExactSlots()
           ? {
@@ -2555,6 +2595,10 @@ export async function processChatRequest({
         executionReport,
       })
     : null
+  const researchChainReply = researchChainIntent && executionReport
+    ? renderResearchChainReply(researchChainIntent, evaluateResearchChainLedger(
+        researchChainIntent, planGraph, executionReport, researchChainAvailability))
+    : null
   const workspaceFileOutput = getFileWriteOutput(planGraph, executionReport)
   const compositeArtifactReply = artifactChain && !compositeChain && executionReport
     ? await renderCompositeArtifactResult({
@@ -2589,7 +2633,7 @@ export async function processChatRequest({
     : bizBrowserReply ? bizBrowserReply
     : motionGenerationUnavailable
       ? motionGenerationFailureMessage
-    : codingEditReply || codingCreationReply || codingExplorationReply || compositeReply || compositeArtifactReply || mediaArtifactReply || motionGraphicsReply || imageMcpReply || workspaceFileReply || gmailReadReply || gmailConnectionReply || webSearchReply || scheduleUpdateReply || clarificationReply || (executionReport && !executionReport.complete
+    : researchChainReply || codingEditReply || codingCreationReply || codingExplorationReply || compositeReply || compositeArtifactReply || mediaArtifactReply || motionGraphicsReply || imageMcpReply || workspaceFileReply || gmailReadReply || gmailConnectionReply || webSearchReply || scheduleUpdateReply || clarificationReply || (executionReport && !executionReport.complete
     ? renderIncompleteExecution(executionReport, planGraph, objective.requiresExternalAction && !verifiedExternalAction)
     : objective.requiresExternalAction && !verifiedExternalAction
       ? renderUnverifiedExternalAction(executionReport)
@@ -2637,7 +2681,7 @@ export async function processChatRequest({
   }
 
   if (compositeLedger && !compositeLedger.complete && executionReport?.complete &&
-      !compositeArtifactReply && !/^Partial\b/i.test(reply || '')) {
+      !compositeArtifactReply && !researchChainReply && !/^Partial\b/i.test(reply || '')) {
     reply = `Partial — not every requested deliverable is verified yet. Still missing: ${compositeLedger.missing.map((entry) => entry.label).join(', ')}.\n\n${reply || ''}`.trim()
   }
   reply = applySemanticReplyGuard(reply, { planGraph, executionReport, contextText: message, contextMessages })

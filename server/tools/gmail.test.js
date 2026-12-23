@@ -2,7 +2,10 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { decryptCredential, encryptCredential } from '../integrations/credential-vault.js'
 import { getTool, registerTool } from './registry.js'
-import { registerGmailTools, sendGmail, readGmail, isValidEmail, parseGmailSendRequest, parseGmailReadRequest, summarizeGmailItems, GMAIL_BUSINESS_QUERY } from './gmail.js'
+import { registerGmailTools, sendGmail, readGmail, isValidEmail, parseGmailSendRequest, parseGmailReadRequest, summarizeGmailItems, GMAIL_BUSINESS_QUERY, encodeGmailMessage, validGmailAttachments, resolveGmailAttachments } from './gmail.js'
+import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises'
+import os from 'node:os'
+import path from 'node:path'
 import { blockRecentGmailDuplicate, recordGmailSend } from './gmail-duplicate.js'
 
 test('gmail_send validates recipient and requires approval', () => {
@@ -502,4 +505,117 @@ test('gmail_read with app-password-only connection says Google connect is needed
     readGmail({ userId: 'u1', input: { query: GMAIL_BUSINESS_QUERY, topic: 'business' }, database }),
     /app password is connected for sending, but Biz cannot search or read Gmail with it\. Connect Gmail with Google/,
   )
+})
+
+test('gmail attachments: validation requires exactly one owned-file reference', () => {
+  assert.equal(validGmailAttachments(undefined), true)
+  assert.equal(validGmailAttachments([{ name: 'r.md', workspace_path: 'r.md' }]), true)
+  assert.equal(validGmailAttachments([{ name: 'r.md' }]), false)
+  assert.equal(validGmailAttachments([{ name: 'r.md', workspace_path: 'r.md', file_id: '123e4567-e89b-42d3-a456-426614174000' }]), false)
+  assert.equal(validGmailAttachments([{ name: '../r.md', workspace_path: 'r.md' }]), false)
+  const unregister = registerGmailTools()
+  try {
+    const send = getTool('gmail_send')
+    assert.equal(send.validate({
+      to: 'owner@example.com', subject: 'S', body: 'B',
+      attachments: [{ name: 'r.md', mime_type: 'text/markdown', workspace_path: 'r.md' }],
+    }), true)
+    assert.match(send.describeAction({
+      to: 'owner@example.com', subject: 'S', body: 'B',
+      attachments: [{ name: 'r.md', workspace_path: 'r.md' }],
+    }), /Attachments: r\.md/)
+  } finally {
+    unregister.forEach((remove) => remove())
+  }
+})
+
+test('gmail attachments: MIME multipart carries exact bytes and names', () => {
+  const raw = encodeGmailMessage({
+    to: 'owner@example.com', subject: 'Note-taking apps comparison', body: 'Ready.',
+    attachments: [
+      { name: 'note-taking-apps-report.md', mimeType: 'text/markdown', content: Buffer.from('# Report\n| Notion |') },
+      { name: 'cover.png', mimeType: 'image/png', content: Buffer.from([0x89, 0x50, 0x4e, 0x47]) },
+    ],
+  })
+  const mime = Buffer.from(raw, 'base64url').toString('utf8')
+  assert.match(mime, /Content-Type: multipart\/mixed/)
+  assert.match(mime, /filename="note-taking-apps-report\.md"/)
+  assert.match(mime, /filename="cover\.png"/)
+  assert.ok(mime.includes(Buffer.from('# Report\n| Notion |').toString('base64')))
+  assert.ok(mime.includes(Buffer.from([0x89, 0x50, 0x4e, 0x47]).toString('base64')))
+})
+
+test('gmail attachments: workspace + owned file resolve; unowned file aborts', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'biz-gmail-attach-'))
+  try {
+    const workspaceDir = path.join(root, 'workspace')
+    const uploadDir = path.join(root, 'uploads')
+    await mkdir(path.join(workspaceDir, 'users'), { recursive: true })
+    await mkdir(uploadDir, { recursive: true })
+    // Discover the per-user workspace root layout via a first resolve
+    // failure path is brittle; instead create through file_write tool
+    // layout users/<hash>/ used by resolveWorkspaceTarget.
+    const { getUserWorkspaceRoot } = await import('./workspace.js')
+    const userRoot = await getUserWorkspaceRoot(workspaceDir, 'u1')
+    await writeFile(path.join(userRoot, 'report.md'), '# Five apps')
+    const fileId = '123e4567-e89b-42d3-a456-426614174000'
+    await writeFile(path.join(uploadDir, fileId), Buffer.from([0x89, 0x50]))
+    const database = {
+      async query(sql, params) {
+        if (/FROM attachments/.test(sql)) {
+          return params[1] === 'u1'
+            ? { rows: [{ original_name: 'cover.png', mime_type: 'image/png', storage_key: fileId }] }
+            : { rows: [] }
+        }
+        return { rows: [] }
+      },
+    }
+    const resolved = await resolveGmailAttachments({
+      userId: 'u1', database, workspaceDir, uploadDir,
+      attachments: [
+        { name: 'report.md', mime_type: 'text/markdown', workspace_path: 'report.md' },
+        { name: 'cover.png', file_id: fileId },
+      ],
+    })
+    assert.equal(resolved[0].content.toString(), '# Five apps')
+    assert.equal(resolved[1].mimeType, 'image/png')
+    await assert.rejects(resolveGmailAttachments({
+      userId: 'someone-else', database, workspaceDir, uploadDir,
+      attachments: [{ name: 'cover.png', file_id: fileId }],
+    }), /not found in your files/)
+    await assert.rejects(resolveGmailAttachments({
+      userId: 'u1', database, workspaceDir, uploadDir,
+      attachments: [{ name: 'x.md', workspace_path: '../secret.md' }],
+    }))
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('gmail send with attachments via app-password passes exact files to SMTP', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'biz-gmail-smtp-'))
+  try {
+    const { getUserWorkspaceRoot } = await import('./workspace.js')
+    const workspaceDir = path.join(root, 'workspace')
+    const userRoot = await getUserWorkspaceRoot(workspaceDir, 'u-attach-test')
+    await writeFile(path.join(userRoot, 'ex25-report.md'), '# Report')
+    let mail
+    const result = await sendGmail({
+      userId: 'u-attach-test',
+      input: {
+        to: 'owner@example.com', subject: 'Note-taking apps comparison', body: 'Ready.',
+        attachments: [{ name: 'ex25-report.md', mime_type: 'text/markdown', workspace_path: 'ex25-report.md' }],
+      },
+      database: null,
+      directCredentials: { email: 'biz@gmail.com', appPassword: 'secret-app-password' },
+      transportFactory: () => ({ sendMail: async (message) => { mail = message; return { messageId: 'sent-2' } } }),
+      attachmentDirs: { workspaceDir },
+    })
+    assert.equal(result.sent, true)
+    assert.deepEqual(result.attachments, ['ex25-report.md'])
+    assert.equal(mail.attachments[0].filename, 'ex25-report.md')
+    assert.equal(mail.attachments[0].content.toString(), '# Report')
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
 })

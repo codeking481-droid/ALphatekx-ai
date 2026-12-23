@@ -900,6 +900,18 @@ test('real-user flow EX-25 chain: research 5 apps, report file, image, email sto
       type: 'object',
       properties: {
         to: { type: 'string' }, subject: { type: 'string' }, body: { type: 'string' },
+        attachments: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              name: { type: 'string' }, mime_type: { type: 'string' },
+              file_id: { type: 'string' }, workspace_path: { type: 'string' },
+            },
+            required: ['name'],
+            additionalProperties: false,
+          },
+        },
       },
       required: ['to', 'subject', 'body'],
       additionalProperties: false,
@@ -910,7 +922,7 @@ test('real-user flow EX-25 chain: research 5 apps, report file, image, email sto
     retrySafe: false,
     timeoutMs: 10_000,
     validate: (input) => ['to', 'subject', 'body'].every((key) => input?.[key]?.trim()),
-    describeAction: (input) => `Send Gmail:\n\nTo: ${input.to}\nSubject: ${input.subject}\n\n${input.body}`,
+    describeAction: (input) => `Send Gmail:\n\nTo: ${input.to}\nSubject: ${input.subject}\n\n${input.body}\n\nAttachments: ${(input.attachments || []).map((item) => item.name).join(', ')}`,
     execute: async () => { gmailHandlerCalls += 1; return { sent: true } },
     verifyResult: (result) => result?.sent === true,
   })
@@ -1003,6 +1015,30 @@ test('real-user flow EX-25 chain: research 5 apps, report file, image, email sto
     assert.equal(database.state.approvals.length, 1)
     assert.match(database.state.approvals[0].description, /owner@example\.com/)
     assert.match(database.state.approvals[0].description, /Note-taking apps comparison/)
+    // Exact attachments bound from verified earlier steps, resolved
+    // before the approval preview: report workspace file + image id.
+    assert.deepEqual(gmailExecution.input.attachments, [
+      {
+        name: 'note-taking-apps-report.md',
+        mime_type: 'text/markdown',
+        workspace_path: 'note-taking-apps-report.md',
+      },
+      {
+        name: 'note-apps-report.png',
+        mime_type: 'image/png',
+        file_id: '123e4567-e89b-42d3-a456-426614174000',
+      },
+    ])
+    assert.match(database.state.approvals[0].description, /note-taking-apps-report\.md/)
+    assert.match(database.state.approvals[0].description, /note-apps-report\.png/)
+    // Synthesis order is ledger order: research, report, image, email.
+    const order = ['1. Research', '2. Report file', '3. Image', '4. Email']
+      .map((label) => result.reply.indexOf(label))
+    assert.ok(order.every((index) => index >= 0), result.reply)
+    assert.deepEqual(order, [...order].sort((a, b) => a - b))
+    assert.match(result.reply, /To: owner@example\.com/)
+    assert.match(result.reply, /Subject: Note-taking apps comparison/)
+    assert.match(result.reply, /Attachments: note-taking-apps-report\.md, note-apps-report\.png/)
 
     // Report file is real: reopen it and count the 5 comparison rows.
     const [userDir] = await readdir(path.join(workspaceDir, 'users'))
