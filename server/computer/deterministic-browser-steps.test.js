@@ -603,10 +603,25 @@ test('Guardian story: opens top story, summary + story URL + headlines verified'
   assert.doesNotMatch(result.answer, /not verified/)
 })
 
-test('docs syntax cleaner rejects example code, keeps signatures', async () => {
+test('docs syntax cleaner rejects example code, keeps signatures verbatim (EX-07)', async () => {
   const { cleanDocsSyntax } = await import('./deterministic-browser-steps.js')
+  // Verbatim: MDN shows bare forms for prototype methods — no
+  // invented Array.prototype./String.prototype. prefix.
   assert.equal(cleanDocsSyntax('filter((word) => word.length > 6) filter(callbackFn) filter(callbackFn, thisArg)', 'Array.prototype.filter'),
-    'filter(callbackFn) filter(callbackFn, thisArg)')
+    'filter(callbackFn)\nfilter(callbackFn, thisArg)')
+  assert.equal(cleanDocsSyntax('reduce(callbackFn) reduce(callbackFn, initialValue)', 'Array.prototype.reduce'),
+    'reduce(callbackFn)\nreduce(callbackFn, initialValue)')
+  // All syntax lines, including the replacerFunction form.
+  assert.equal(cleanDocsSyntax('replaceAll(pattern, replacement) replaceAll(pattern, replacerFunction)', 'String.prototype.replaceAll'),
+    'replaceAll(pattern, replacement)\nreplaceAll(pattern, replacerFunction)')
+  // MDN qualifies this one — the observed prefix is kept exactly.
+  assert.equal(cleanDocsSyntax('Promise.allSettled(iterable)', 'Promise.allSettled'),
+    'Promise.allSettled(iterable)')
+  assert.equal(cleanDocsSyntax('allSettled(iterable)', 'Promise.allSettled'),
+    'allSettled(iterable)')
+  // Example receivers are not syntax evidence.
+  assert.equal(cleanDocsSyntax('arr.reduce(callbackFn, initialValue)', 'Array.prototype.reduce'), '')
+  assert.equal(cleanDocsSyntax('str.replaceAll(pattern, replacement)', 'String.prototype.replaceAll'), '')
 })
 
 test('docs parameter meanings are extracted from page text', async () => {
@@ -735,6 +750,10 @@ test('genuine brand/model identity rejects lookalikes, accessories, replicas, wr
   assert.equal(productIdentityScore('iPhone 15', 'Apple iPhone 15 Pro'), 0)
   // No specific brand/model asked: any brand may satisfy it.
   assert.ok(productIdentityScore('65W USB-C charger', 'Oraimo 65W USB-C Charger') > 0.5)
+  assert.equal(productIdentityScore('65W USB-C charger', '20W USB-C Charger'), 0)
+  assert.equal(productIdentityScore('65W USB-C charger', '65W USB-A Charger'), 0)
+  assert.equal(productIdentityScore('65W USB-C charger', '65W USB-C Cable'), 0)
+  assert.equal(productIdentityScore('65W USB-C charger', 'USB-C Charger Fast Charge'), 0)
   assert.ok(productIdentityScore('wireless earbuds', 'Oraimo Wireless Earbuds') > 0.5)
   // Accessory asked for is the product, not a rejection.
   assert.ok(productIdentityScore('AirPods Pro case', 'Apple AirPods Pro Case') > 0.5)
@@ -1009,7 +1028,7 @@ test('exact quoted web search uses light engine first, exact results only', asyn
 test('docs syntax cleaner rejects Map example variable as syntax', async () => {
   const { cleanDocsSyntax } = await import('./deterministic-browser-steps.js')
   assert.equal(cleanDocsSyntax('Map(kvArray)', 'Map'), '')
-  assert.equal(cleanDocsSyntax('new Map() new Map(iterable)', 'Map'), 'new Map() new Map(iterable)')
+  assert.equal(cleanDocsSyntax('new Map() new Map(iterable)', 'Map'), 'new Map()\nnew Map(iterable)')
 })
 
 

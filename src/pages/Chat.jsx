@@ -309,15 +309,17 @@ export default function Chat() {
   const cancelFollowForGesture = useCallback((gesture) => {
     if (!isScrollUpGesture(gesture)) return;
     const el = scrollRef.current;
+    const wasPinned = pinnedRef.current;
     pinnedRef.current = false;
     if (scrollFrameRef.current !== null) {
       window.cancelAnimationFrame(scrollFrameRef.current);
       scrollFrameRef.current = null;
     }
     if (el) {
-      // Never scrollTo during the gesture: setting scrollTop on every
-      // touchmove fights native drag/momentum and shakes the view
-      // (EX-10). Unpinning + cancelling the rAF is enough.
+      // Halt an in-flight smooth scroll once (instant scroll to the
+      // current position); repeated touchmove calls are already
+      // unpinned and must not scrollTo again or they shake (EX-10).
+      if (wasPinned) el.scrollTo({ top: el.scrollTop, behavior: "auto" });
       const metrics = { scrollTop: el.scrollTop, scrollHeight: el.scrollHeight, clientHeight: el.clientHeight };
       setShowJump(shouldShowJump({ pinned: false, metrics }));
     }

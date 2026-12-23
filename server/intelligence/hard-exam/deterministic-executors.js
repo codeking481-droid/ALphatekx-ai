@@ -78,6 +78,7 @@ export const DETERMINISTIC_EXAM_SPECS = {
     checks: [
       check('server/computer/agent-loop.test.js', 'agent loop: bot wall takes fallback road|agent loop: wall with no road left', 2),
       check('server/computer/biz-browser.test.js', 'bot wall with every road failing is honest failure'),
+      check('server/computer/deterministic-browser-steps.test.js', 'genuine brand/model identity rejects lookalikes'),
     ],
   },
   'EX-09': {

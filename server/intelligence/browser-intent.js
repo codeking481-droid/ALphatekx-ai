@@ -825,6 +825,15 @@ export function parseNaturalBrowserRequest(message, { history = [] } = {}) {
     const github = canonicalGitHubIntent(stripped)
     if (github) return github
   }
+  // EX-48 visible-action form: "open youtube, type X into the
+  // search box, then click the first channel result" — term is X,
+  // and the goal preserves visible typing + first-result click.
+  const visibleType = /\bopen\s+(?:the\s+)?youtube\b[^.]*?\btype\s+(.+?)\s+into\s+the\s+search\s+box\b/i.exec(stripped)
+  if (visibleType) {
+    const entity = cleanQuery(visibleType[1])
+    if (entity) return siteIntent('youtube',
+      `search for ${entity}, type ${entity} into the YouTube search box visibly, then click the first channel result and report the opened channel name, subscriber count and first five visible video titles`)
+  }
   const channelMatch = /^(?:open|go to|visit|check|show me)\s+(?:the\s+)?youtube\b[\s,]+(?:and\s+)?(?:tell me|show me|find|search(?:\s+for)?)?\s*(.+?)(?:\s+channel)?[.!?]*$/i.exec(stripped)
     || /^(?:open|go to|visit|check|show me)\s+(?:the\s+)?(.+?)\s+(?:youtube\s+channel|channel\s+on\s+youtube)[.!?]*$/i.exec(stripped)
   if (channelMatch && !/\b(?:search\s+only|do\s+not\s+open|then\s+open|wikipedia|github)\b/i.test(stripped) && !(/\bsearch\b/i.test(stripped) && !/\b(?:channel|subscriber|subs?|most viewed|popular|latest videos?)\b/i.test(stripped))) {

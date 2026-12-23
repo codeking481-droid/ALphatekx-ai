@@ -4,6 +4,7 @@
 // Uses only dependencies already in the tree: jspdf, exceljs, jszip,
 // mammoth. PPTX/DOCX are minimal valid OOXML packages.
 import JSZip from 'jszip'
+import { DEJAVU_FONTS } from './dejavu-fonts.js'
 
 export const OFFICE_EXTENSIONS = ['pdf', 'xlsx', 'pptx', 'docx']
 
@@ -24,6 +25,16 @@ function cleanLines(lines) {
 async function buildPdf({ heading, lines }) {
   const { jsPDF } = await import('jspdf')
   const doc = new jsPDF({ unit: 'pt', format: 'a4' })
+  // Embedded Unicode font: Helvetica silently mangles ₦/✓/é.
+  let font = 'helvetica'
+  try {
+    for (const [style, base64] of Object.entries(DEJAVU_FONTS)) {
+      const file = `DejaVu-${style}.ttf`
+      doc.addFileToVFS(file, base64)
+      doc.addFont(file, 'DejaVu', style)
+    }
+    font = 'DejaVu'
+  } catch { /* fall back to helvetica */ }
   const margin = 56
   const width = doc.internal.pageSize.getWidth() - margin * 2
   const pageHeight = doc.internal.pageSize.getHeight()
@@ -31,13 +42,13 @@ async function buildPdf({ heading, lines }) {
   const ensure = (needed) => {
     if (y + needed > pageHeight - margin) { doc.addPage(); y = margin + 10 }
   }
-  doc.setFont('helvetica', 'bold')
+  doc.setFont(font, 'bold')
   doc.setFontSize(20)
   for (const part of doc.splitTextToSize(heading, width)) {
     ensure(26); doc.text(part, margin, y); y += 26
   }
   y += 10
-  doc.setFont('helvetica', 'normal')
+  doc.setFont(font, 'normal')
   doc.setFontSize(11.5)
   for (const line of lines) {
     for (const part of doc.splitTextToSize(line, width)) {
@@ -65,7 +76,11 @@ async function buildXlsx({ heading, lines }) {
       ? line.split('|').map((cell) => cell.trim()).filter((cell, i, all) => cell || (i > 0 && i < all.length - 1))
       : [line]
     maxCols = Math.max(maxCols, cells.length)
-    sheet.addRow(cells)
+    sheet.addRow(cells.map((cell) => {
+      if (/^=[A-Z0-9_(),:.*+\/-]+$/i.test(cell)) return { formula: cell.slice(1) }
+      if (/^-?\d+(\.\d+)?$/.test(cell)) return Number(cell)
+      return cell
+    }))
   }
   for (let col = 1; col <= maxCols; col += 1) {
     let widest = 12
@@ -272,7 +287,7 @@ export async function officePreviewHtml({ ext, filename, buffer }) {
       if (rows.length >= 200) return
       const cells = []
       row.eachCell({ includeEmpty: true }, (cell) => {
-        if (cells.length < 20) cells.push(String(cell.value ?? ''))
+        if (cells.length < 20) cells.push(cell.value && typeof cell.value === 'object' ? String(cell.value.result ?? cell.value.formula ?? cell.value.text ?? '') : String(cell.value ?? ''))
       })
       rows.push(cells)
     })
@@ -288,7 +303,7 @@ export async function officePreviewHtml({ ext, filename, buffer }) {
     const sections = []
     for (const [index, name] of slideNames.entries()) {
       const xml = await zip.files[name].async('string')
-      const texts = [...xml.matchAll(/<a:t>([^<]*)<\/a:t>/g)].map((m) => m[1])
+      const texts = [...xml.matchAll(/<a:t>([^<]*)<\/a:t>/g)].map((m) => m[1].replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&apos;/g, "'"))
       sections.push(`<section class="slide"><h2>Slide ${index + 1}</h2>${texts.map((t) => `<p>${escapeHtml(t)}</p>`).join('')}</section>`)
     }
     return previewPage(filename, `<h1>${escapeHtml(filename)}</h1>${sections.join('')}`)

@@ -755,7 +755,7 @@ async function extract(page, kind, arg = {}) {
       // owner's behalf (consent is consequential). Candidates are
       // scoped to the banner container first so a bare "Close"
       // elsewhere on the page (or a Read more) is never clicked.
-      const safe = /^(?:reject(?:\s+(?:all|cookies?))?|decline(?:\s+all)?|only\s+necessary|necessary\s+only|essential\s+only|(?:close|dismiss|hide|collapse)(?:\s+(?:the|this|that))?(?:\s+[\w-]+){0,3}?\s*(?:banner|popup|dialog|overlay|message|appeal|fundrais\w*|support|cookie)?|close|dismiss|no\s+thanks|not\s+now|maybe\s+later|continue\s+(?:reading|without(?:\s+accepting)?)|×|✕)$/i
+      const safe = /^(?:reject(?:\s+(?:all|cookies?|additional\s+cookies?|non-essential\s+cookies?))?|decline(?:\s+all)?|only\s+necessary|necessary\s+only|essential\s+only|(?:close|dismiss|hide|collapse)(?:\s+(?:the|this|that))?(?:\s+[\w-]+){0,3}?\s*(?:banner|popup|dialog|overlay|message|appeal|fundrais\w*|support|cookie)?|close|dismiss|no\s+thanks|not\s+now|maybe\s+later|continue\s+(?:reading|without(?:\s+accepting)?)|×|✕)$/i
       const unsafe = /accept|agree|allow\s+all|sign\s*in|log\s*in|subscribe|buy|checkout|submit|read more/i
       const rank=(label)=>(/reject|decline|only necessary|necessary only/i.test(label)?2:/close|dismiss/i.test(label)?1:0)
       const pickFrom=(roots)=>roots
@@ -769,7 +769,7 @@ async function extract(page, kind, arg = {}) {
         // Banner detected but its controls live outside the matched
         // container: only unambiguous reject/decline/banner-close
         // labels outside header/nav/footer may be used.
-        const strong=/^(?:reject(?:\s+(?:all|cookies?))?|decline(?:\s+all)?|only\s+necessary|necessary\s+only|essential\s+only|(?:close|dismiss|collapse|hide)\s+(?:the\s+)?(?:banner|popup|dialog|cookie\w*|consent\w*|fundrais\w*|support\w*|appeal)|no\s+thanks|not\s+now|maybe\s+later)$/i
+        const strong=/^(?:reject(?:\s+(?:all|cookies?|additional\s+cookies?|non-essential\s+cookies?))?|decline(?:\s+all)?|only\s+necessary|necessary\s+only|essential\s+only|(?:close|dismiss|collapse|hide)\s+(?:the\s+)?(?:banner|popup|dialog|cookie\w*|consent\w*|fundrais\w*|support\w*|appeal)|no\s+thanks|not\s+now|maybe\s+later)$/i
         pick=[...document.querySelectorAll('button, a[href], [role="button"]')]
           .filter((el)=>visible(el) && !el.closest('header, nav, [role="navigation"]'))
           .map((el)=>({el,label:labelOf(el).trim()}))
@@ -1651,6 +1651,24 @@ export function productIdentityScore(term, title) {
   const coreWithoutCategory = core.filter((x) => !PRODUCT_CATEGORIES.has(x))
   if (coreWithoutCategory.length) core = coreWithoutCategory
   const titleSet = new Set(t)
+  // Spec identity is hard: 65W USB-C is not a 20W or USB-A charger,
+  // and a cable is not a charger. Generic overlap must never crown
+  // a different-spec listing as the same product (EX-08).
+  const specRe = /^(\d+(?:\.\d+)?)(w|mah|gb|tb|hz|mp|inch|in)$/
+  for (const token of q) {
+    const m = specRe.exec(token)
+    if (m && !titleSet.has(token)) return 0
+    if (m && t.some((x) => { const n = specRe.exec(x); return n && n[2] === m[2] && n[1] !== m[1] })) return 0
+  }
+  const usbType = (tokens) => {
+    const joined = tokens.join(' ')
+    if (/\busb c\b|\btype c\b/.test(joined)) return 'c'
+    if (/\busb a\b|\btype a\b/.test(joined)) return 'a'
+    return ''
+  }
+  const wantedUsb = usbType(q)
+  if (wantedUsb && usbType(t) !== wantedUsb) return 0
+  if (q.includes('charger') && t.includes('cable') && !t.includes('charger') && !t.includes('adapter')) return 0
   const corePresent = core.filter((x) => titleSet.has(x) ||
     t.join('').includes(x) ||
     x.split(/(?<=\D)(?=\d)|(?<=\d)(?=\D)/).every((part) => titleSet.has(part)))
@@ -1913,16 +1931,16 @@ export function parseDocsSyntaxFromText(textValue, term) {
     for (const line of lines.slice(syntaxAt + 1, syntaxAt + 12)) {
       if (/^#{0,3}\s*(parameters|return value|description|examples?|specifications|browser compatibility)$/i.test(line)) break
       if (line.includes('(') && line.length < 500) section.push(line)
-      if (section.length >= 3) break
+      if (section.length >= 4) break
     }
     syntax = [...new Set(section)].join(' ')
   }
   if (!syntax && leaf) {
     const esc = leaf.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-    const found = [...text.matchAll(new RegExp(`\\b${esc}\\s*\\(([^)]{1,200})\\)`, 'g'))]
-      .map((m) => `${leaf}(${m[1].trim()})`)
+    const found = [...text.matchAll(new RegExp(`((?:[A-Za-z_$][\\w$]*\\.)*)\\b${esc}\\s*\\(([^)]{1,200})\\)`, 'g'))]
+      .map((m) => `${m[1] || ''}${leaf}(${m[2].trim()})`)
       .filter((x) => !/\b(?:if|while|for|return)\b/.test(x))
-    syntax = [...new Set(found)].slice(0, 2).join(' ')
+    syntax = [...new Set(found)].slice(0, 4).join(' ')
   }
   let returnValue = ''
   const retAt = lines.findIndex((x) => /^#{0,3}\s*return value$/i.test(x))
@@ -1967,24 +1985,36 @@ export function parseDocsParametersFromText(textValue, names = []) {
   return out
 }
 export function cleanDocsSyntax(value, term) {
-  const leaf = String(term || '').split('.').pop()
+  const qualified = String(term || '').trim()
+  const leaf = qualified.split('.').pop()
   if (!leaf) return clean(value)
+  const owner = qualified.slice(0, Math.max(0, qualified.length - leaf.length - 1))
   const esc = leaf.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-  const found = [...String(value || '').matchAll(new RegExp(`(\\bnew\\s+)?\\b${esc}\\s*\\(([^()]{0,200})\\)`, 'g'))]
-    .map((m) => ({ full: `${m[1] ? 'new ' : ''}${leaf}(${m[2].trim()})`, params: m[2].trim() }))
+  // Verbatim rule (EX-07): quote the syntax exactly as the page shows
+  // it. MDN writes bare `reduce(callbackFn)` and
+  // `replaceAll(pattern, replacement)` but qualified
+  // `Promise.allSettled(iterable)` — never invent a prefix the page
+  // did not show, and never strip one it did. An observed prefix is
+  // kept only when it is the term's own owner chain (Promise,
+  // Array.prototype); any other receiver (arr.reduce(...)) is
+  // example code, not the Syntax section.
+  const found = [...String(value || '').matchAll(new RegExp(`(\\bnew\\s+)?((?:[A-Za-z_$][\\w$]*\\.)*)\\b${esc}\\s*\\(([^()]{0,200})\\)`, 'g'))]
+    .map((m) => ({ prefix: (m[2] || '').replace(/\.$/, ''), full: `${m[1] ? 'new ' : ''}${m[2] || ''}${leaf}(${m[3].trim()})`, params: m[3].trim() }))
+    .filter(({ prefix }) => !prefix || prefix === owner)
     // Signature params are identifiers/options, never example code:
     // reject arrows, statements, and nested-call example fragments.
     .filter(({ full, params }) => {
       if (params && !/^[A-Za-z_$][\w$,\s.\[\]=]*$/.test(params)) return false
       if (/=>|;/.test(params)) return false
       const names = params.split(',').map((x) => x.trim().replace(/[\[\]]/g, '').replace(/\s*=.*$/, '')).filter(Boolean)
-      const known = /^(?:callbackFn|thisArg|iterable|options|element|index|array|value|key|initialValue|accumulator|currentValue|currentIndex|separator|limit|start|end|depth|source|target|object|properties|descriptor|prototype|name|message|cause|searchValue|fromIndex|position|replacement|pattern|flags|locale|locales|digit|radix|exponent|base|function|context|event|listener|type|selector|attributeName|node|child|parent|text|data|url|method|headers|body|signal|timeout|delay|duration|count|length|size|capacity|seed|input|output|result|error|reason|promise|executor|resolve|reject)$/
+      const known = /^(?:callbackFn|thisArg|iterable|options|element|index|array|value|key|initialValue|accumulator|currentValue|currentIndex|separator|limit|start|end|depth|source|target|object|properties|descriptor|prototype|name|message|cause|searchValue|fromIndex|position|replacement|pattern|flags|locale|locales|digit|radix|exponent|base|function|context|event|listener|type|selector|attributeName|node|child|parent|text|data|url|method|headers|body|signal|timeout|delay|duration|count|length|size|capacity|seed|input|output|result|error|reason|promise|executor|resolve|reject|replacerFunction|substr|newSubstr|searchString|compareFn|mapFn|predicate|onFulfilled|onRejected|arrayLike|entries|iterator|algorithm|arguments|character|codePoint|date|digits|encoding|entry|factor|fillValue|fractionDigits|handler|indexOrKey|keyOrIndex|matcher|max|min|needle|newValue|offset|oldValue|operand|path|prefix|receiver|reducer|regex|remainder|startIndex|endIndex|string|substring|suffix|symbol|threshold|values|initial|init|transformFn|asyncCallback|baseURI|eventType|sourceObject|targetObject|objectOrArray)$/
+      const isSignatureName = (x) => known.test(x) || /(?:Function|Fn|Callback|Handler)$/.test(x)
       // Example variables (kvArray, myMap, pairs) are not signatures
       // unless the form is a constructor call with known/empty params.
-      return names.every((x) => known.test(x)) || (/^new\s/.test(full) && names.length <= 2 && names.every((x) => !/^(?:kvArray|myMap|pairs|arr|array1|items1)$/.test(x)))
+      return names.every(isSignatureName) || (/^new\s/.test(full) && names.length <= 2 && names.every((x) => !/^(?:kvArray|myMap|pairs|arr|array1|items1)$/.test(x)))
     })
   const unique = [...new Set(found.map((x) => x.full))]
-  return unique.slice(0, 3).join(' ')
+  return unique.slice(0, 4).join('\n')
 }
 export function oneSentence(value) {
   const text = clean(value)
@@ -2065,7 +2095,7 @@ export function renderDocsReport(goal, term, target, result = {}) {
   const values = {
     explanation: result.explanation ? `Explanation: ${oneSentence(result.explanation)}` : '',
     final_page: `Page title: ${clean(result.title)} (${target})`,
-    syntax: result.syntax ? `Syntax: ${result.syntax}` : '',
+    syntax: result.syntax ? `Syntax:\n${String(result.syntax).split('\n').map((x) => x.trim()).filter(Boolean).join('\n')}` : '',
     callback_parameters: callbackLine,
     parameter_meanings: params.length
       ? `Parameter meanings:\n${params.slice(0, 6).map((x) => `${x.name}: ${oneSentence(x.description)}`).join('\n')}` : '',
@@ -2108,7 +2138,7 @@ export function renderPriceReport(goal, topic, card, result = {}) {
   for (const field of ordered) {
     if (!(field.key in values) || field.key === 'verdict') continue
     if (values[field.key]) lines.push(values[field.key])
-    else { lines.push(`${field.label}: not shown on the ${topic} page, so it is not claimed.`); missing.push(field.label.toLowerCase()) }
+    else { lines.push(`${field.label}: not shown on the ${topic} page, so it is not claimed.`); if (!card || !['seller','availability'].includes(field.key)) missing.push(field.label.toLowerCase()) }
   }
   if (card?.source) lines.push(`Price evidence: ${card.source}.`)
   if (!lines.length && card) lines.push(values.listing_title, values.price, values.url)
@@ -3555,7 +3585,30 @@ async function runDeterministicStepInner({ step, session, onProgress = async () 
       return { ...done(answer, steps), observation, elapsedMs: Date.now() - started }
     }
     if (plan.topic === 'youtube') {
-      await go(deterministicSearchUrl(plan), `Searching YouTube for ${plan.term}`, { skipPageExtract: true, navigateOptions: { contentWaitMs: 4000 } })
+      const visibleType = /\btype\b[^.]*\bsearch box\b/i.test(plan.goal || '')
+      const firstChannel = /\bfirst channel result\b/i.test(plan.goal || '')
+      let typedVisibly = false
+      if (visibleType && session.page?.locator && session.page?.keyboard) {
+        try {
+          await go('https://www.youtube.com/', 'Opening YouTube live', { skipPageExtract: true, navigateOptions: { contentWaitMs: 4000 } })
+          await extract(session.page, 'dismissBanner').catch(() => ({}))
+          const input = session.page.locator('input[name="search_query"], input#search').first()
+          const box = await input.boundingBox().catch(() => null)
+          if (box && session.page.mouse?.move) {
+            await session.page.mouse.move(box.x + box.width / 2, box.y + box.height / 2, { steps: 12 }).catch(() => {})
+            await session.page.mouse.click(box.x + box.width / 2, box.y + box.height / 2).catch(() => {})
+          } else await input.click().catch(() => {})
+          await session.page.keyboard.type(plan.term, { delay: 90 })
+          await abortableDelay(600, signal, control)
+          await session.page.keyboard.press('Enter')
+          await abortableDelay(1500, signal, control)
+          typedVisibly = true
+          steps.push(`Typed "${plan.term}" into the YouTube search box visibly`)
+        } catch { typedVisibly = false }
+      }
+      if (!typedVisibly) {
+        await go(deterministicSearchUrl(plan), `Searching YouTube for ${plan.term}`, { skipPageExtract: true, navigateOptions: { contentWaitMs: 4000 } })
+      }
       await extract(session.page, 'dismissBanner').catch(() => ({}))
       let found = normalizeYouTubeObservation(await extract(session.page, 'youtube').catch(() => ({})))
       // First-attempt reliability: channel cards lazy-render after
@@ -3581,7 +3634,7 @@ async function runDeterministicStepInner({ step, session, onProgress = async () 
         // cards are still rendering — keep reading (EX-01/03).
         if (attempt >= 1 && found.videos.length) break
       }
-      let channel=selectYouTubeChannel(found.channels, plan.term)
+      let channel=firstChannel && found.channels.length ? found.channels[0] : selectYouTubeChannel(found.channels, plan.term)
       const fieldKeys = new Set((plan.fields || []).map((f) => f.key))
       const wantsChannel = plan.actions?.includes('open_channel') || fieldKeys.has('subscriber_count') ||
         /\b(?:open (?:the )?channel|subscriber|most viewed|popular|latest videos?)\b/i.test(plan.goal)
@@ -3659,7 +3712,21 @@ async function runDeterministicStepInner({ step, session, onProgress = async () 
       if (directChannelObs && norm(channel.href) === norm(`https://www.youtube.com/@${clean(plan.term).replace(/[^A-Za-z0-9._-]/g, '')}`)) {
         channelObs = directChannelObs
       } else {
-        await go(channel.href, `Opening the ${channel.name || plan.term} channel`, { skipPageExtract: true, navigateOptions: { contentWaitMs: 4000 } })
+        let clickedVisibly = false
+        if (firstChannel && session.page?.locator) {
+          try {
+            const link = session.page.locator(`a[href*="${new URL(channel.href).pathname}"]`).first()
+            const box = await link.boundingBox().catch(() => null)
+            if (box && session.page.mouse?.move) {
+              await session.page.mouse.move(box.x + Math.min(80, box.width / 2), box.y + box.height / 2, { steps: 12 }).catch(() => {})
+              await session.page.mouse.click(box.x + Math.min(80, box.width / 2), box.y + box.height / 2)
+              await abortableDelay(1500, signal, control)
+              clickedVisibly = true
+              steps.push('Clicked the first channel result visibly')
+            }
+          } catch { clickedVisibly = false }
+        }
+        if (!clickedVisibly) await go(channel.href, `Opening the ${channel.name || plan.term} channel`, { skipPageExtract: true, navigateOptions: { contentWaitMs: 4000 } })
         channelObs = normalizeYouTubeObservation(await extract(session.page, 'youtube').catch(() => ({})))
       }
       for (let attempt=0; attempt<4 && !channelObs.header?.subscribers && !channelObs.videos.length; attempt+=1) {
@@ -4026,7 +4093,7 @@ async function runDeterministicStepInner({ step, session, onProgress = async () 
         // DOM may surface only the first signature form; merge every
         // signature form visible in the visited page text (thisArg).
         const parsed=parseDocsSyntaxFromText(result.text, plan.term)
-        const merged=[...new Set(`${result.syntax} ${parsed.syntax}`.split(/(?<=\))\s+(?=[A-Za-z_$][\w$]*\()/).map(x=>x.trim()).filter(Boolean))]
+        const merged=[...new Set(`${result.syntax} ${parsed.syntax}`.split(/(?<=\))\s+(?=(?:new\s+)?[A-Za-z_$][\w$.]*\()/).map(x=>x.trim()).filter(Boolean))]
         result={...result, syntax:merged.join(' '), returnValue:result.returnValue||parsed.returnValue}
       }
       if(!result.syntax && result.text){
@@ -4040,7 +4107,7 @@ async function runDeterministicStepInner({ step, session, onProgress = async () 
         try{
           const raw=await go(`${target.replace(/\/$/,'')}/index.json`,`Reading the MDN document data for ${plan.term}`, { navigateOptions: { contentWaitMs: 3000 } })
           const parsed=parseDocsSyntaxFromText(raw.text||'', plan.term)
-          const merged=[...new Set(`${result.syntax||''} ${parsed.syntax}`.split(/(?<=\))\s+(?=[A-Za-z_$][\w$]*\()/).map(x=>x.trim()).filter(Boolean))]
+          const merged=[...new Set(`${result.syntax||''} ${parsed.syntax}`.split(/(?<=\))\s+(?=(?:new\s+)?[A-Za-z_$][\w$.]*\()/).map(x=>x.trim()).filter(Boolean))]
           const syntaxNames=[...new Set((merged.join(' ').match(/\(([^)]*)\)/g)||[]).flatMap((g)=>g.slice(1,-1).split(',').map((x)=>x.trim().replace(/\s*=.*$/,'')).filter((x)=>/^[A-Za-z_$][\w$]*$/.test(x))))]
           const indexParams=parseDocsParametersFromText(raw.text||'', [...syntaxNames,'iterable','callbackFn','thisArg','element','index','array'])
           const indexExample=parseDocsExampleFromText(raw.text||'')
@@ -4164,6 +4231,7 @@ async function runDeterministicStepInner({ step, session, onProgress = async () 
           bannerDismissed:lastBannerDismissed}
       }
       let sawWall=false
+      const stopOnBotCheck=/stop[^.]{0,80}(?:bot check|captcha)|(?:bot check|captcha)[^.]{0,80}(?:stop|take over)/i.test(plan.goal||'')
       const roadsTried=[]
       const metadataCandidates=[]
       const productHrefs=[]
@@ -4171,7 +4239,7 @@ async function runDeterministicStepInner({ step, session, onProgress = async () 
       const wallPartial=()=>({ ...partial(`${plan.topic} showed a bot check/CAPTCHA on its search roads, and alternate same-shop roads (${[...new Set(roadsTried)].join('; ') || 'alternate search, search-engine product locate'}) could not verify a price either. Please take over in the live view to clear it — no price is guessed for ${plan.topic}.\n${ledgerMissing()}`,steps), takeover:true, reason:'bot_check' })
       await go(deterministicSearchUrl(plan), `Searching ${plan.topic} for ${plan.term}`)
       let {result,card,score,queryApplied,bannerPresent,bannerDismissed}=await readPrice()
-      if(result.wall) { sawWall=true; roadsTried.push(`${plan.topic} main search bot check`) }
+      if(result.wall) { sawWall=true; roadsTried.push(`${plan.topic} main search bot check`); if(stopOnBotCheck) return wallPartial() }
       if((!card || score<0.34) && !result.wall && !queryApplied){
         // Query lost (redirected generic / empty search box):
         // re-apply once through the shop's own search box, else
@@ -4200,6 +4268,7 @@ async function runDeterministicStepInner({ step, session, onProgress = async () 
           ;({result,card,score,queryApplied,bannerPresent,bannerDismissed}=await readPrice())
         }
       }
+      if(stopOnBotCheck && sawWall) return wallPartial()
       if(!card || score<0.34){
         for(const url of alternateSearchUrls(plan)){
           await go(url,`Trying another ${plan.topic} search road for ${plan.term}`).catch(()=>{})
@@ -4306,7 +4375,7 @@ async function runDeterministicStepInner({ step, session, onProgress = async () 
           if(card && score>=0.34) card={...card,source:card.source||`verified from same-shop (${SHOP_DOMAINS[plan.topic]}) product metadata variant`}
         }
       }
-      if((!card || score<0.34) && metadataCandidates.length){
+      if((!card || score<0.34) && metadataCandidates.length && !stopOnBotCheck){
         card=metadataCandidates.sort((a,b)=>priceScore(b.title)-priceScore(a.title))[0]
         score=priceScore(card.title)
         result={...result,title:card.title,url:card.href,wall:false}
@@ -4339,7 +4408,7 @@ async function runDeterministicStepInner({ step, session, onProgress = async () 
       if (listingUrl && norm(result.url || '') !== norm(listingUrl)) {
         await go(listingUrl, `Opening the verified ${plan.topic} listing for evidence`).catch(() => {})
         const bound = await extract(session.page, 'price').catch(() => ({}))
-        priceScreenshotBound = !bound.wall && ((bound.cards || []).some((c) =>
+        priceScreenshotBound = !bound.wall && bound.bannerPresent !== true && ((bound.cards || []).some((c) =>
           norm(c.title) === norm(card.title) && norm(c.price) === norm(card.price)) ||
           norm(bound.structured?.title || '') === norm(card.title) ||
           // Card verified live on the shop's own search page (no
@@ -4351,7 +4420,7 @@ async function runDeterministicStepInner({ step, session, onProgress = async () 
           card = { ...card, source: `verified from same-shop (${SHOP_DOMAINS[plan.topic]}) search metadata; direct listing page was bot-walled` }
         }
       } else {
-        priceScreenshotBound = true
+        priceScreenshotBound = bannerPresent !== true
       }
       const rendered=renderPriceReport(plan.goal, plan.topic, card, result)
       const answer=`${plan.topic}:\n${rendered.lines.join('\n')}\nNothing was bought or added to a cart.`

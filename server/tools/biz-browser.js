@@ -950,14 +950,16 @@ async function executeAgentTask({ input, userId, database, signal, onProgress, j
         return result
       }
       let stepResult = await runStepOnce()
-      // Combined-prompt completeness: an unverified requested part is
+      // Completeness: an unverified requested part (single-step too —
+      // EX-01/03/05 are single-step and one late render must not settle
+      // as partial) is
       // retried once from its start URL before it may be reported
       // partial. This is the MrBeast-latest recovery road — a first
       // attempt that lands on home shelves / sibling channel / empty
       // Videos tab must not silently omit the latest titles while
       // the Guardian part completes. Takeover/bot-check and Stop are
       // never retried.
-      if (taskSteps.length > 1 && stepResult.state !== 'done' && !stepResult.takeover &&
+      if (stepResult.state !== 'done' && !stepResult.takeover &&
           !control.stopped && !combinedSignal?.aborted) {
         await sendProgress({
           stage: 'biz_browser', lane: 'browser', ...streamMeta, agent_state: 'agent',
@@ -1033,6 +1035,9 @@ async function executeAgentTask({ input, userId, database, signal, onProgress, j
       })
       result = stepResult
       throwIfStopped(combinedSignal, control)
+      // EX-08: owner said stop on bot check — preserve that page for
+      // takeover; never navigate away to the next site.
+      if (stepResult.takeover && /stop[^.]{0,80}(?:bot check|captcha)|(?:bot check|captcha)[^.]{0,80}(?:stop|take over)/i.test(step.goal || input.goal || '')) break
     }
     if (taskSteps.length > 1) {
       const anyPartial = stepResults.some((s) => !s.verified)

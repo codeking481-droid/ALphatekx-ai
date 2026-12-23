@@ -20,7 +20,7 @@ import { createHash } from 'node:crypto'
 import { getTool } from '../tools/registry.js'
 import { buildOfficeArtifact, OFFICE_EXTENSIONS } from '../files/office-artifacts.js'
 
-const CREATE = /\b(?:create|make|build|generate|produce|write|give me)\b/i
+const CREATE = /\b(?:create|make|build|generate|produce|write|give me|export|turn this into|convert)\b/i
 const ARTIFACT_WORD = /\b(?:artifact|artefact|report|page|document|file|deck|presentation|spreadsheet|slides|pdf|excel|powerpoint)\b/i
 const FILENAME = /([\w][\w.-]*\.(?:html?|md|markdown|txt|json|csv|css|js|pdf|xlsx|pptx|docx))\b/i
 const isOffice = (ext) => OFFICE_EXTENSIONS.includes(ext)
@@ -162,7 +162,7 @@ export function parseArtifactRequest(message) {
   const formatExt = /\bpdf\b/i.test(text) ? 'pdf'
     : /\b(?:xlsx|excel|spreadsheet)\b/i.test(text) ? 'xlsx'
       : /\b(?:pptx|powerpoint|deck|slides|presentation)\b/i.test(text) ? 'pptx'
-        : /\b(?:docx|word document)\b/i.test(text) ? 'docx' : null
+        : /\b(?:docx|word\s+(?:document|doc|file|versions?))\b/i.test(text) ? 'docx' : null
   if (formatExt && (/\bartifact\b/i.test(text) || title || heading || requiredLines.length ||
       /\b(?:report|document|spreadsheet|deck|slides|presentation|open|download|file)\b/i.test(text))) {
     const researched = /\bresearch\s+([^.,;]+?)(?:,|\band\b|$)/i.exec(text)?.[1]?.trim() || null
@@ -170,11 +170,25 @@ export function parseArtifactRequest(message) {
     const topic = /\b(?:about|for)\s+([^.,;]+)/i.exec(text)?.[1]?.trim() ||
       (compared && !/^(?:them|it|those|these)$/i.test(compared) ? compared : researched) || null
     const officeTitle = title || heading || (topic ? `${topic}` : 'Artifact')
+    const columns = /\bcolumns?\s+([A-Za-z][A-Za-z0-9 ,/&-]{2,80}?)(?=\s+(?:and|with|plus)\b|\.|$)/i.exec(text)?.[1]
+      ?.split(/\s*(?:,|\/|\band\b)\s*/).map((c) => c.trim()).filter(Boolean) || []
+    const slideTitles = /\bslides?\s+titled\s+(.+?)(?:\.|$)/i.exec(text)?.[1]
+      ?.split(/\s*(?:,|\/|\band\b)\s*/).map((c) => c.trim()).filter(Boolean) || []
+    const extraLines = []
+    if (columns.length) {
+      extraLines.push(columns.join(' | '))
+      if (/\btotal\b/i.test(text)) {
+        const amountCol = Math.max(0, columns.findIndex((c) => /amount|price|cost|total/i.test(c)))
+        const letter = String.fromCharCode(65 + amountCol)
+        extraLines.push([...columns.map((c, i) => i === amountCol ? `=SUM(${letter}4:${letter}100)` : i === 0 ? 'Total' : '')].join(' | '))
+      }
+    }
+    if (slideTitles.length) extraLines.push(...slideTitles)
     return {
       kind: 'office_file', ext: formatExt,
       filename: `${slugify(officeTitle, 'artifact')}.${formatExt}`,
       title: officeTitle, heading: heading || title || officeTitle,
-      lines: requiredLines, topic,
+      lines: [...requiredLines, ...extraLines], topic,
       compare: /\bcompare\b/i.test(text) ? (topic || compared) : null,
     }
   }
@@ -317,6 +331,19 @@ export function parseArtifactRequests(message) {
     if (!distinct.some((d) => d[1].toLowerCase() === m[1].toLowerCase())) distinct.push(m)
   }
   if (distinct.length < 2) {
+    // Multi-format versions: "PDF and Word versions" creates BOTH,
+    // never silently drops the second format.
+    const formats = [...new Set([
+      /\bpdf\b/i.test(text) ? 'pdf' : null,
+      /\b(?:xlsx|excel|spreadsheet)\b/i.test(text) ? 'xlsx' : null,
+      /\b(?:pptx|powerpoint)\b/i.test(text) ? 'pptx' : null,
+      /\b(?:docx|word\s+(?:document|doc|file|versions?))\b/i.test(text) ? 'docx' : null,
+    ].filter(Boolean))]
+    if (formats.length >= 2 && !FILENAME.test(text)) {
+      const names = { pdf: 'PDF', xlsx: 'Excel spreadsheet', pptx: 'PowerPoint deck', docx: 'Word document' }
+      const rest = text.replace(/^.*?\bversions?\b\s*(?:of\s+)?/i, '')
+      return formats.map((ext) => parseArtifactRequest(`Create a ${names[ext]} ${rest}`)).filter(Boolean)
+    }
     const single = parseArtifactRequest(text)
     return single ? [single] : []
   }

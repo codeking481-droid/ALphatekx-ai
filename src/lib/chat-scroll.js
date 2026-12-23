@@ -30,8 +30,10 @@ export function isNearBottom(metrics, threshold = NEAR_BOTTOM_PX) {
  *   unpinned stays unpinned so the user is never yanked.
  */
 export function nextPinnedState({ pinned, metrics, lastScrollTop }) {
-  if (isNearBottom(metrics)) return true;
+  // Moving up unpins immediately, even within the near-bottom band:
+  // a short scroll-up to read must never be yanked back (EX-10).
   if (metrics.scrollTop < lastScrollTop - 1) return false;
+  if (isNearBottom(metrics)) return true;
   return pinned;
 }
 

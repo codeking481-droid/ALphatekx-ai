@@ -796,7 +796,9 @@ export async function processChatRequest({
     compositeDeliverables.length >= 2 &&
     compositeDeliverables.some((deliverable) => deliverable.kind.endsWith('_file') || deliverable.kind === 'file'),
   )
-  if (imageGenerationRequest && !imageMcpTool && !explicitToolRequest.tools.length) {
+  const compositeLike = [/\b(?:research|search|compare|investigate)\b/i, /\b(?:report|file|document|spreadsheet|presentation)\b/i, /\b(?:email|gmail|send)\b/i]
+    .filter((re) => re.test(intentMessage)).length >= 2
+  if (imageGenerationRequest && !imageMcpTool && !explicitToolRequest.tools.length && !compositeLike) {
     return persistRecentHistoryReply({
       userId,
       requestId,
@@ -1509,7 +1511,7 @@ export async function processChatRequest({
       ? connectedToolContext.connected.gmail
         ? 'Gmail app password is connected for sending, but Biz cannot search or read Gmail with it. Connect Gmail with Google in Connections, then I can search your business messages and tell you what they say. No email data was accessed.'
         : getUnavailableConnectorReply('gmail')
-      : gmailIntent && !connectedToolContext.connected.gmail
+      : gmailIntent && !connectedToolContext.connected.gmail && !compositeChain
         ? getUnavailableConnectorReply('gmail')
       : calendarIntent && !connectedToolContext.connected.calendar
         ? getUnavailableConnectorReply('calendar')
