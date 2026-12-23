@@ -146,8 +146,8 @@ test('takeover typing repairs only the missing suffix when first keys go nowhere
   const page = {
     evaluate: async (fn, arg) => {
       const src = String(fn)
-      if (src.includes('wasActive') || src.includes('candidates')) return { focused: true, wasActive: true, before: value, x: 10, y: 10 }
-      if (arg !== undefined) { value += arg; return true }
+      if (src.includes('wasActive') || src.includes('candidates')) return { focused: true, wasActive: true, before: value, selectionStart: value.length, selectionEnd: value.length, x: 10, y: 10 }
+      if (arg !== undefined) { value = arg; return true }
       return value
     },
     mouse: { click: async () => {} },
@@ -234,9 +234,9 @@ test('handback drains queued owner typing before Biz resumes', async () => {
       if (src.includes('selectNodeContents')) { selected = true; return true }
       if (src.includes('__bizTakeoverEditable = editable')) return true
       if (src.includes('wasActive') || src.includes('candidates')) {
-        return { focused: true, wasActive: true, before: value, x: 100, y: 260 }
+        return { focused: true, wasActive: true, before: value, selectionStart: selected ? 0 : value.length, selectionEnd: value.length, x: 100, y: 260 }
       }
-      if (arg !== undefined) { value += arg; return true }
+      if (arg !== undefined) { value = arg; return true }
       return value
     },
     mouse: { click: async () => {}, move: async () => {}, wheel: async () => {} },
@@ -259,4 +259,44 @@ test('handback drains queued owner typing before Biz resumes', async () => {
   assert.equal(await gate, true)
   assert.equal(value, 'Call me when you arrive.')
   assert.equal(control.takeoverQueue.length, 0)
+})
+
+test('takeover select-all then type repairs to exact value when keyboard events do not land', async () => {
+  let value = 'Leave at the gate.'
+  const page = {
+    viewportSize: () => ({ width: 900, height: 700 }),
+    evaluate: async (fn, arg) => {
+      const src = String(fn)
+      if (src.includes('wasActive') || src.includes('candidates')) {
+        return { focused: true, wasActive: true, before: value, tagName: 'TEXTAREA', selectionStart: 0, selectionEnd: value.length, x: 100, y: 260 }
+      }
+      if (arg !== undefined) { value = arg; return true }
+      return value
+    },
+    mouse: { click: async () => {} },
+    keyboard: { type: async () => {}, press: async () => {} },
+  }
+  const result = await executeTakeoverInput(page, { kind: 'type', text: 'Call me when you arrive.' })
+  assert.equal(value, 'Call me when you arrive.', 'exact replacement, not old text, not appended')
+  assert.equal(result.typed, true)
+})
+
+test('takeover backspace on selected text repairs to exact value when key does not land', async () => {
+  let value = 'Leave at the gate.'
+  const page = {
+    viewportSize: () => ({ width: 900, height: 700 }),
+    evaluate: async (fn, arg) => {
+      const src = String(fn)
+      if (src.includes('wasActive') || src.includes('candidates')) {
+        return { focused: true, wasActive: true, before: value, tagName: 'TEXTAREA', selectionStart: 0, selectionEnd: value.length, x: 100, y: 260 }
+      }
+      if (arg !== undefined) { value = arg; return true }
+      return value
+    },
+    mouse: { click: async () => {} },
+    keyboard: { type: async () => {}, press: async () => {} },
+  }
+  const result = await executeTakeoverInput(page, { kind: 'key', key: 'Backspace' })
+  assert.equal(value, '')
+  assert.equal(result.expected, '')
 })

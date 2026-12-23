@@ -217,13 +217,17 @@ export default function LiveVideo({
 }) {
   const { shellRef, expanded, toggleExpanded } = useExpandableBrowser();
   const canvasRef = useRef(null);
+  const typeInputRef = useRef(null);
   const socketRef = useRef(null);
   const controlOutboxRef = useRef([]);
   const pointerRef = useRef(null);
   const [redirectText, setRedirectText] = useState("");
+  const redirectTextRef = useRef("");
   const [localMode, setLocalMode] = useState(null);
   const [stopping, setStopping] = useState(false);
   const mode = localMode || agentState;
+  const modeRef = useRef(mode);
+  modeRef.current = mode;
   const sendControl = useCallback((action, extra = {}) => {
     const payload = JSON.stringify({ type: "control", action, ...extra });
     const socket = socketRef.current;
@@ -236,6 +240,79 @@ export default function LiveVideo({
     if (controlOutboxRef.current.length < 200) controlOutboxRef.current.push(payload);
     return false;
   }, []);
+  // Takeover typing must register however the text arrives: real
+  // keystrokes, paste, autofill, or synthetic DOM events (automation
+  // fill sets the value + dispatches input/change, which React's
+  // controlled-input value tracker can swallow so onChange never
+  // fires — EX-13 proof 2026-12-23: Select all worked, typing into
+  // the box never reached the page). One diff against a ref, fed by
+  // native input/change listeners AND onChange, deduped by the ref.
+  const sendTakeoverTextDiff = useCallback((next) => {
+    const value = String(next ?? "");
+    if (modeRef.current !== "takeover") {
+      redirectTextRef.current = value;
+      return;
+    }
+    for (const item of takeoverTypeDiff(redirectTextRef.current, value)) {
+      sendControl(item.action, "text" in item ? { text: item.text } : { key: item.key });
+    }
+    redirectTextRef.current = value;
+  }, [sendControl]);
+  const clearTypeBox = useCallback(() => {
+    redirectTextRef.current = "";
+    setRedirectText("");
+    if (typeInputRef.current) typeInputRef.current.value = "";
+  }, []);
+  // Fresh takeover = fresh type box, so the first diff is the whole
+  // text the owner types, never a diff against stale redirect text.
+  useEffect(() => {
+    if (mode === "takeover") clearTypeBox();
+  }, [mode, clearTypeBox]);
+  useEffect(() => {
+    const input = typeInputRef.current;
+    if (!input) return undefined;
+    const onNativeInput = () => {
+      sendTakeoverTextDiff(input.value);
+      setRedirectText(input.value);
+    };
+    input.addEventListener("input", onNativeInput);
+    input.addEventListener("change", onNativeInput);
+    return () => {
+      input.removeEventListener("input", onNativeInput);
+      input.removeEventListener("change", onNativeInput);
+    };
+  });
+  // Canvas/body/button keyboard during takeover: native listener so
+  // synthetic keydown dispatched on the canvas (non-bubbling) and
+  // real keys after clicking Select all (focus on the button) both
+  // reach the page. Typing in the type box is handled by its diff.
+  useEffect(() => {
+    if (typeof document === "undefined") return undefined;
+    const onKeyDown = (event) => {
+      if (modeRef.current !== "takeover" || event.__bizTakeoverHandled) return;
+      const target = event.target;
+      if (target === typeInputRef.current) return;
+      const tag = target?.tagName || "";
+      if (["INPUT", "TEXTAREA", "SELECT"].includes(tag) || target?.isContentEditable) return;
+      const onCanvasOrBody = target === canvasRef.current || target === document.body;
+      const keys = ["Enter", "Tab", "Escape", "Backspace", "ArrowDown", "ArrowUp", "PageDown", "PageUp", "Home", "End"];
+      if ((event.ctrlKey || event.metaKey) && String(event.key).toLowerCase() === "a") {
+        event.__bizTakeoverHandled = true;
+        event.preventDefault();
+        sendControl("takeover_key", { key: event.metaKey ? "Meta+A" : "Control+A" });
+      } else if (keys.includes(event.key) && (onCanvasOrBody || event.key === "Backspace")) {
+        event.__bizTakeoverHandled = true;
+        event.preventDefault();
+        sendControl("takeover_key", { key: event.key });
+      } else if (event.key?.length === 1 && !event.metaKey && !event.ctrlKey && !event.altKey) {
+        event.__bizTakeoverHandled = true;
+        event.preventDefault();
+        sendControl("takeover_type", { text: event.key });
+      }
+    };
+    document.addEventListener("keydown", onKeyDown, true);
+    return () => document.removeEventListener("keydown", onKeyDown, true);
+  }, [sendControl]);
   useEffect(() => {
     setLocalMode(null);
     controlOutboxRef.current = [];
@@ -563,19 +640,8 @@ export default function LiveVideo({
           const point = mapContainClick(event.clientX, event.clientY, event.currentTarget.getBoundingClientRect()) || { x: 0.5, y: 0.5 };
           sendControl("takeover_scroll", { dx: Math.round(event.deltaX), dy: Math.round(event.deltaY), ...point });
         } : undefined,
-        onKeyDown: mode === "takeover" ? (event) => {
-          const keys = ["Enter", "Tab", "Escape", "Backspace", "ArrowDown", "ArrowUp", "PageDown", "PageUp", "Home", "End"];
-          if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "a") {
-            event.preventDefault();
-            sendControl("takeover_key", { key: event.metaKey ? "Meta+A" : "Control+A" });
-          } else if (keys.includes(event.key)) {
-            event.preventDefault();
-            sendControl("takeover_key", { key: event.key });
-          } else if (event.key.length === 1 && !event.metaKey && !event.ctrlKey && !event.altKey) {
-            event.preventDefault();
-            sendControl("takeover_type", { text: event.key });
-          }
-        } : undefined,
+        // Keyboard handled by the native document listener above so
+        // synthetic/non-bubbling keydown on the canvas also lands.
         onPointerDown: mode === "takeover" ? (event) => {
           event.currentTarget.focus?.();
           const point = mapContainClick(event.clientX, event.clientY, event.currentTarget.getBoundingClientRect());
@@ -678,14 +744,13 @@ export default function LiveVideo({
           }, label))),
       h("div", { className: "flex gap-2" },
         h("input", {
+          ref: typeInputRef,
           value: redirectText,
           onChange: (event) => {
             const next = event.target.value;
-            if (mode === "takeover") {
-              for (const item of takeoverTypeDiff(redirectText, next)) {
-                sendControl(item.action, "text" in item ? { text: item.text } : { key: item.key });
-              }
-            }
+            // Native input listener normally already sent this diff;
+            // ref dedupe makes this fallback a no-op then.
+            sendTakeoverTextDiff(next);
             setRedirectText(next);
           },
           placeholder: mode === "takeover" ? "Type into the page…" : "Redirect Biz… e.g. open the pricing page instead",
@@ -695,12 +760,12 @@ export default function LiveVideo({
             if (event.key !== "Enter") return;
             if (mode === "takeover") {
               sendControl("takeover_key", { key: "Enter" });
-              setRedirectText("");
+              clearTypeBox();
               return;
             }
             if (!redirectText.trim()) return;
             sendControl("redirect", { text: redirectText.trim() });
-            setRedirectText("");
+            clearTypeBox();
             if (mode !== "takeover") setLocalMode("agent");
           },
         }),
@@ -729,12 +794,12 @@ export default function LiveVideo({
           onClick: () => {
             if (mode === "takeover") {
               sendControl("takeover_key", { key: "Enter" });
-              setRedirectText("");
+              clearTypeBox();
               return;
             }
             if (!redirectText.trim()) return;
             sendControl("redirect", { text: redirectText.trim() });
-            setRedirectText("");
+            clearTypeBox();
             if (mode !== "takeover") setLocalMode("agent");
           },
         }, mode === "takeover" ? "Enter ⏎" : "Redirect"),

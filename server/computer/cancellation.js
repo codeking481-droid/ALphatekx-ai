@@ -162,6 +162,10 @@ async function focusEditableField(page) {
       return {
         focused: document.activeElement === el, wasActive,
         before: valueOf(el),
+        tagName: el.tagName || '',
+        isContentEditable: Boolean(el.isContentEditable),
+        selectionStart: typeof el.selectionStart === 'number' ? el.selectionStart : null,
+        selectionEnd: typeof el.selectionEnd === 'number' ? el.selectionEnd : null,
         x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2),
       }
     }
@@ -245,14 +249,50 @@ async function insertEditableText(page, text) {
     } else {
       const proto = target.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype
       const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set
-      const next = `${target.value || ''}${insert}`
+      // Replace the current selection (select-all then type must
+      // replace, never append after the old text).
+      const current = target.value || ''
+      const start = typeof target.selectionStart === 'number' ? target.selectionStart : current.length
+      const end = typeof target.selectionEnd === 'number' ? target.selectionEnd : start
+      const next = `${current.slice(0, start)}${insert}${current.slice(end)}`
       if (setter) setter.call(target, next); else target.value = next
-      try { target.setSelectionRange?.(next.length, next.length) } catch {}
+      try { target.setSelectionRange?.(start + insert.length, start + insert.length) } catch {}
     }
     target.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: insert }))
     target.dispatchEvent(new Event('change', { bubbles: true }))
     return true
   }, text).catch(() => false)
+}
+
+// Set the owner-clicked/active field to an exact value. Last-resort
+// repair when real keyboard events did not land (synthetic-event
+// proof 2026-12-23): the owner's edit must end exact, not missing
+// or appended after the old text.
+async function setEditableValue(page, value) {
+  return page.evaluate?.((next) => {
+    const editable = (el) => Boolean(el && (
+      el.isContentEditable || el.tagName === 'TEXTAREA' ||
+      (el.tagName === 'INPUT' && /^(?:text|search|email|url|tel|number|password|)$/i.test(el.type || 'text'))))
+    const remembered = window.__bizTakeoverEditable
+    const target = editable(document.activeElement)
+      ? document.activeElement
+      : remembered?.isConnected && editable(remembered) ? remembered : null
+    if (!target) return false
+    target.scrollIntoView({ block: 'center' })
+    target.focus()
+    window.__bizTakeoverEditable = target
+    if (target.isContentEditable) {
+      target.textContent = next
+    } else {
+      const proto = target.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype
+      const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set
+      if (setter) setter.call(target, next); else target.value = next
+      try { target.setSelectionRange?.(next.length, next.length) } catch {}
+    }
+    target.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: next }))
+    target.dispatchEvent(new Event('change', { bubbles: true }))
+    return true
+  }, value).catch(() => false)
 }
 
 async function rememberClickedEditable(page) {
@@ -309,49 +349,35 @@ export async function executeTakeoverInput(page, item, showCursor = async () => 
     await rememberClickedEditable(page)
   } else if (item.kind === 'type') {
     // Typing must visibly land in the page field (owner proof: text
-    // typed during takeover never appeared in YouTube's search box).
+    // typed during takeover never appeared in YouTube's search box;
+    // EX-13 proof: select-all then type never changed the field).
     // Focus, click the field for real when it was not already active,
-    // type at a visible pace, then VERIFY the field value and repair
-    // only the missing suffix — never duplicate, never go nowhere.
-    const focus = await focusEditableField(page)
+    // type at a visible pace, then VERIFY the exact expected value
+    // (selection replaced, not appended) and repair to exact when
+    // keyboard events did not land — never duplicate, never nowhere.
+    let focus = await focusEditableField(page)
     if (!focus.wasActive && Number.isFinite(focus.x) && Number.isFinite(focus.y) && page.mouse?.click) {
       await showCursor(page, focus.x, focus.y).catch(() => {})
       await page.mouse.click(focus.x, focus.y).catch(() => {})
-      await focusEditableField(page)
+      focus = await focusEditableField(page)
     }
-    await page.keyboard.type(item.text, { delay: 35 })
+    const before = typeof focus.before === 'string' ? focus.before : ''
+    const selStart = Number.isFinite(focus.selectionStart) ? focus.selectionStart : before.length
+    const selEnd = Number.isFinite(focus.selectionEnd) ? focus.selectionEnd : selStart
+    const expected = `${before.slice(0, selStart)}${item.text}${before.slice(selEnd)}`
+    await page.keyboard.type(item.text, { delay: 35 }).catch(() => {})
     let value = await editableFieldValue(page)
-    if (value !== null && !value.includes(item.text)) {
-      // Missing suffix only: longest prefix of the text already shown.
-      let shown = 0
-      for (let n = item.text.length; n > 0; n -= 1) {
-        if (value.endsWith(item.text.slice(0, n))) { shown = n; break }
-      }
-      const missing = item.text.slice(shown)
-      if (missing) {
-        const refocus = await focusEditableField(page)
-        if (Number.isFinite(refocus.x) && Number.isFinite(refocus.y) && page.mouse?.click) {
-          await page.mouse.click(refocus.x, refocus.y).catch(() => {})
-          await focusEditableField(page)
-        }
-        if (typeof page.keyboard.insertText === 'function') {
-          await page.keyboard.insertText(missing).catch(() => {})
-        } else {
-          await page.keyboard.type(missing, { delay: 35 }).catch(() => {})
-        }
+    if (value !== null && value !== expected) {
+      if (typeof page.keyboard.insertText === 'function' && value === before) {
+        await page.keyboard.insertText(item.text).catch(() => {})
         value = await editableFieldValue(page)
-        if (value !== null && !value.includes(item.text)) {
-          let shown2 = 0
-          for (let n = item.text.length; n > 0; n -= 1) {
-            if (value.endsWith(item.text.slice(0, n))) { shown2 = n; break }
-          }
-          const stillMissing = item.text.slice(shown2)
-          if (stillMissing) await insertEditableText(page, stillMissing)
-          value = await editableFieldValue(page)
-        }
+      }
+      if (value !== null && value !== expected) {
+        await setEditableValue(page, expected)
+        value = await editableFieldValue(page)
       }
     }
-    return { typed: value === null ? null : value.includes(item.text), value }
+    return { typed: value === null ? null : value === expected, value, expected }
   } else if (item.kind === 'key') {
     // Enter/Backspace act on the field the owner was typing in; if
     // focus was lost to a re-render, restore it first so Enter really
@@ -365,18 +391,40 @@ export async function executeTakeoverInput(page, item, showCursor = async () => 
       if (!(await selectEditableText(page))) await page.keyboard.press(item.key)
       return { selected: true }
     }
+    let expected = null
     if (item.key === 'Enter' || item.key === 'Backspace') {
-      const focus = await focusEditableField(page)
+      let focus = await focusEditableField(page)
       if (!focus.wasActive && Number.isFinite(focus.x) && Number.isFinite(focus.y) && page.mouse?.click) {
         await page.mouse.click(focus.x, focus.y).catch(() => {})
-        await focusEditableField(page)
+        focus = await focusEditableField(page)
+      }
+      const before = typeof focus.before === 'string' ? focus.before : ''
+      const selStart = Number.isFinite(focus.selectionStart) ? focus.selectionStart : before.length
+      const selEnd = Number.isFinite(focus.selectionEnd) ? focus.selectionEnd : selStart
+      if (item.key === 'Backspace') {
+        const count = Math.max(1, Math.min(500, Number(item.count) || 1))
+        expected = selEnd > selStart
+          ? `${before.slice(0, selStart)}${before.slice(selEnd)}`
+          : `${before.slice(0, Math.max(0, selStart - count))}${before.slice(selEnd)}`
+      } else if (focus.tagName === 'TEXTAREA' || focus.isContentEditable) {
+        // Enter in a textarea inserts a newline; in an input it may
+        // submit, so only textarea/contenteditable gets exact repair.
+        expected = `${before.slice(0, selStart)}\n${before.slice(selEnd)}`
       }
     }
     const repeats = item.key === 'Backspace'
       ? Math.max(1, Math.min(500, Number(item.count) || 1))
       : 1
     for (let index = 0; index < repeats; index += 1) {
-      await page.keyboard.press(item.key)
+      await page.keyboard.press(item.key).catch(() => {})
+    }
+    if (expected !== null) {
+      let value = await editableFieldValue(page)
+      if (value !== null && value !== expected) {
+        await setEditableValue(page, expected)
+        value = await editableFieldValue(page)
+      }
+      return { key: item.key, value, expected }
     }
   } else if (item.kind === 'scroll') {
     await page.mouse.move(Math.round((item.x ?? 0.5) * width), Math.round((item.y ?? 0.5) * height)).catch(() => {})

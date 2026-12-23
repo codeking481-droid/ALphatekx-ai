@@ -54,3 +54,12 @@ test('terminal progress clears stale approval card and local mode yields to serv
   assert.match(live, /Select all/)
   assert.match(live, /Control\+A/)
 })
+
+test('takeover typing catches synthetic DOM events React controlled input can swallow', async () => {
+  const live = await readFile(new URL('./LiveVideo.js', import.meta.url), 'utf8')
+  assert.match(live, /addEventListener\("input", onNativeInput\)/)
+  assert.match(live, /addEventListener\("change", onNativeInput\)/)
+  assert.match(live, /sendTakeoverTextDiff/)
+  assert.match(live, /document\.addEventListener\("keydown", onKeyDown, true\)/)
+  assert.match(live, /redirectTextRef/)
+})

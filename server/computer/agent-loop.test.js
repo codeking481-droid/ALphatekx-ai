@@ -512,11 +512,15 @@ function fakeFormPage() {
         return {
           focused: Boolean(state.focused), wasActive: Boolean(state.focused),
           before: state.focused?.value || '',
+          tagName: state.focused?.tag?.toUpperCase() || '',
+          selectionStart: state.selected === state.focused ? 0 : (state.focused?.value || '').length,
+          selectionEnd: (state.focused?.value || '').length,
           x: state.focused?.x ?? null, y: state.focused?.y ?? null,
         }
       }
       if (typeof arg === 'string') {
-        if (state.focused) state.focused.value += arg
+        // setEditableValue exact repair sets; insert repair appends.
+        if (state.focused) state.focused.value = src.includes('data: next') ? arg : state.focused.value + arg
         return true
       }
       if (src.includes('editable(document.activeElement)')) return state.focused?.value || ''
