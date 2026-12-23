@@ -10,12 +10,13 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..")
 test("Biz entry point links the favicon, Apple icon, and web app manifest", async () => {
   const html = await readFile(path.join(root, "index.html"), "utf8");
   assert.match(html, /rel="icon" href="\/favicon\.ico"/);
+  assert.match(html, /rel="icon" href="\/favicon\.png"/);
   assert.match(html, /rel="icon" href="\/favicon\.svg"/);
   assert.match(html, /rel="apple-touch-icon" href="\/apple-touch-icon\.png"/);
   assert.match(html, /rel="manifest" href="\/manifest\.webmanifest"/);
 });
 
-test("Biz favicon and install icons have valid formats, sizes, and emerald-on-charcoal pixels", async () => {
+test("Biz favicon and install icons have valid formats, sizes, and mint character on cream pixels", async () => {
   const manifest = JSON.parse(await readFile(path.join(root, "public", "manifest.webmanifest"), "utf8"));
   assert.equal(manifest.name, "Biz — AI assistant");
   assert.equal(manifest.short_name, "Biz");
@@ -35,12 +36,12 @@ test("Biz favicon and install icons have valid formats, sizes, and emerald-on-ch
     for (let y = 0; y < size; y += 1) {
       for (let x = 0; x < size; x += 1) {
         const color = Jimp.intToRGBA(image.getPixelColor(x, y));
-        if (color.g > color.r * 1.4 && color.g > color.b * 1.05) emeraldPixels += 1;
+        if (color.g > color.r * 1.03 && color.g >= color.b) emeraldPixels += 1;
       }
     }
-    assert.ok(emeraldPixels > size * size * 0.02, `${file} should visibly contain the emerald Biz mark`);
+    assert.ok(emeraldPixels > size * size * 0.02, `${file} should visibly contain the mint Biz character`);
     const background = Jimp.intToRGBA(image.getPixelColor(0, 0));
-    assert.ok(background.r < 30 && background.g < 35 && background.b < 30, `${file} should use the charcoal theme`);
+    assert.ok(background.r > 220 && background.g > 210 && background.b > 200, `${file} should use the cream character theme`);
   }
 
   const ico = await readFile(path.join(root, "public", "favicon.ico"));

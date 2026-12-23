@@ -213,6 +213,8 @@ export default function GuestChat() {
   const [messages, setMessages] = useState(() => loadGuestSession()?.messages || [])
   const [draft, setDraft] = useState('')
   const [busy, setBusy] = useState(false)
+  const [guestSuccessPulse, setGuestSuccessPulse] = useState(false)
+  const wasGuestBusyRef = useRef(false)
   const [progress, setProgress] = useState('')
   const [browserProgress, setBrowserProgress] = useState(null)
   const [activeGuestJobId, setActiveGuestJobId] = useState(null)
@@ -407,13 +409,24 @@ export default function GuestChat() {
     }
   }
 
+  useEffect(() => {
+    if (wasGuestBusyRef.current && !busy && messages.some((m) => m.role === 'assistant' && m.content && !m.failed)) {
+      setGuestSuccessPulse(true)
+      const timer = window.setTimeout(() => setGuestSuccessPulse(false), 1800)
+      wasGuestBusyRef.current = busy
+      return () => window.clearTimeout(timer)
+    }
+    wasGuestBusyRef.current = busy
+    return undefined
+  }, [busy, messages])
+
   return (
     <main className="biz-shell flex h-[100dvh] flex-col overflow-hidden bg-background text-foreground">
       <header className="z-10 shrink-0 border-b border-border bg-background/95 pt-[env(safe-area-inset-top)] backdrop-blur">
         <div className="mx-auto flex max-w-5xl items-center justify-between gap-3 px-4 py-3 sm:px-6">
           <a href="/" aria-label="Biz home" className="flex items-center gap-2.5">
-            <BizAnimatedAvatar variant="typing" active={busy} className="h-10 w-10 rounded-full ring-1 ring-primary/50" />
-            <Brand compact />
+            <BizAnimatedAvatar variant="typing" active={busy} state={guestSuccessPulse ? "success" : undefined} className="h-11 w-11" />
+            <span className="font-heading text-[24px] font-bold leading-none tracking-[-0.03em]">Biz</span>
             <span className="text-sm text-muted-foreground">· {busy ? 'Biz is typing…' : 'Guest test'}</span>
           </a>
           <nav aria-label="About Biz" className="flex items-center gap-3.5 text-[13px] font-medium text-muted-foreground sm:gap-4">
@@ -442,7 +455,7 @@ export default function GuestChat() {
           {messages.length === 0 ? (
             <div className="my-auto text-center">
               <div className="biz-hero biz-hero--guest" aria-hidden="true">
-                <BizAnimatedAvatar variant="hero" active={busy} className="biz-hero__img" />
+                <BizAnimatedAvatar variant="hero" active={busy} state={guestSuccessPulse ? "success" : undefined} className="biz-hero__img" />
                 <span className="biz-hero__glow" />
               </div>
               <h1 className="font-heading text-[clamp(24px,min(7.4vw,4.4dvh),48px)] font-semibold leading-[1.12] tracking-[-0.03em] text-foreground">Try Biz without signing in</h1>

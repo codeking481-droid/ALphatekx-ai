@@ -31,7 +31,7 @@ export default function TopBar({ onMenu, pendingApprovals = 0 }) {
         <span className="font-heading text-[27px] font-bold leading-none tracking-[-0.03em] text-foreground">Biz</span>
       </button>
       <span className="hidden min-w-0 items-center gap-2.5 lg:flex" aria-hidden="true">
-        <BizAnimatedAvatar variant="typing" className="h-10 w-10 rounded-full ring-1 ring-primary/50" />
+        <BizAnimatedAvatar variant="typing" className="h-11 w-11" />
         <span className="text-[13px] font-medium tracking-[-0.01em] text-muted-foreground">Biz is here</span>
       </span>
 

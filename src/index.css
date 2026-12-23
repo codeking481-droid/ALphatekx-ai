@@ -559,3 +559,53 @@ button, a, summary { -webkit-tap-highlight-color: transparent; }
 .biz-chip-row::-webkit-scrollbar{display:none}
 select{max-width:100%}
 img,video{max-width:100%}
+
+/* ---- Biz character 3: mint spirit, leaf cap, phone glow ---- */
+.biz-brand-mark{display:inline-grid;place-items:center;overflow:hidden;border-radius:28%;background:#f6f0e8;box-shadow:inset 0 0 0 1px hsl(var(--border))}
+.biz-brand-mark img{width:112%;height:112%;max-width:none;object-fit:contain;transform:translateY(4%)}
+.biz-character{position:relative;display:block;flex:0 0 auto;aspect-ratio:1/1;overflow:visible;pointer-events:none}
+.biz-character__stage{position:absolute;inset:0;display:block;transform-origin:50% 88%;animation:biz-char-breathe 4.8s ease-in-out infinite;will-change:transform}
+.biz-character__layer{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;opacity:0;transform:scale(.985);transition:opacity 260ms ease,transform 260ms ease;pointer-events:none;user-select:none}
+.biz-character__layer.is-current{opacity:1;transform:scale(1)}
+.biz-character__cap{position:absolute;left:47%;top:-1%;width:52%;height:auto;object-fit:contain;transform-origin:18% 92%;animation:biz-cap-bounce 4.8s ease-in-out infinite;pointer-events:none;user-select:none}
+.biz-character--thinking .biz-character__cap,.biz-character--working .biz-character__cap{left:43%;top:-2%;width:42%}
+.biz-character--success .biz-character__cap,.biz-character--done .biz-character__cap{left:45%;top:-2%;width:44%}
+.biz-character--loading .biz-character__cap{left:44%;top:-2%;width:44%}
+.biz-character__eyelid{position:absolute;top:43%;width:13%;height:8%;border-radius:50%;background:linear-gradient(180deg,#cdeed8,#a9dcc0);box-shadow:inset 0 -2px 3px rgb(20 80 55/.18);transform:scaleY(.04);transform-origin:center;opacity:0;animation:biz-char-blink 5.4s ease-in-out infinite}
+.biz-character__eyelid--left{left:31%}.biz-character__eyelid--right{left:60%;animation-delay:.06s}
+.biz-character--thinking .biz-character__eyelid,.biz-character--working .biz-character__eyelid,.biz-character--success .biz-character__eyelid,.biz-character--done .biz-character__eyelid,.biz-character--loading .biz-character__eyelid{display:none}
+.biz-character__phone{position:absolute;right:1%;bottom:7%;width:17%;height:27%;border-radius:18%/12%;background:linear-gradient(160deg,#173b2b,#0b2419);box-shadow:0 0 0 1px rgb(255 255 255/.35) inset,0 6px 16px rgb(11 61 42/.28),0 0 18px rgb(52 211 153/.45);transform:rotate(7deg);animation:biz-phone-glow 2.6s ease-in-out infinite}
+.biz-character__phone::before{content:"";position:absolute;inset:9% 10%;border-radius:12%/8%;background:linear-gradient(160deg,#eafff3,#b9f4d2)}
+.biz-character__phone i{position:absolute;left:24%;height:7%;border-radius:99px;background:#159a67;opacity:.75}
+.biz-character__phone i:nth-child(1){top:28%;width:52%}.biz-character__phone i:nth-child(2){top:45%;width:38%}.biz-character__phone i:nth-child(3){top:62%;width:46%}
+.biz-character__spark{position:absolute;width:7%;height:7%;opacity:0;background:#34d399;clip-path:polygon(50% 0,62% 38%,100% 50%,62% 62%,50% 100%,38% 62%,0 50%,38% 38%)}
+.biz-character__spark--one{right:8%;top:12%}.biz-character__spark--two{left:4%;top:24%;width:5%;height:5%}
+.biz-character--thinking .biz-character__stage,.biz-character--working .biz-character__stage{animation:biz-char-think 2.8s ease-in-out infinite}
+.biz-character--typing .biz-character__stage{animation:biz-char-typing 1.15s ease-in-out infinite}
+.biz-character--success .biz-character__stage,.biz-character--done .biz-character__stage,.biz-character--happy .biz-character__stage{animation:biz-char-success 1.5s ease-in-out infinite}
+.biz-character--success .biz-character__spark,.biz-character--done .biz-character__spark{animation:biz-char-spark 1.5s ease-in-out infinite}
+.biz-character--success .biz-character__spark--two,.biz-character--done .biz-character__spark--two{animation-delay:.35s}
+.biz-character--loading .biz-character__stage{animation:biz-char-loading 3.6s ease-in-out infinite}
+.biz-character--avatar .biz-character__phone{right:-3%;bottom:2%;width:20%;height:31%}
+.biz-presence-avatar{background:transparent;box-shadow:none;border-radius:0}
+.biz-hero{height:clamp(92px,14dvh,148px);width:clamp(92px,14dvh,148px);opacity:1}
+.biz-hero--guest{height:clamp(88px,13dvh,136px);width:clamp(88px,13dvh,136px);opacity:1}
+.biz-hero__img{width:100%;height:100%;object-fit:contain;filter:none;-webkit-mask-image:none;mask-image:none}
+.biz-hero__glow{display:none}
+@keyframes biz-char-breathe{0%,100%{transform:scale(1) translateY(0)}50%{transform:scale(1.018,1.028) translateY(-1.2%)}}
+@keyframes biz-cap-bounce{0%,100%{transform:rotate(0deg) translateY(0)}45%{transform:rotate(-4deg) translateY(-3%)}62%{transform:rotate(3deg) translateY(1%)}}
+@keyframes biz-char-blink{0%,94%,100%{opacity:0;transform:scaleY(.04)}96%,98%{opacity:1;transform:scaleY(1)}}
+@keyframes biz-phone-glow{0%,100%{box-shadow:0 0 0 1px rgb(255 255 255/.35) inset,0 6px 16px rgb(11 61 42/.24),0 0 10px rgb(52 211 153/.28);transform:rotate(7deg) translateY(0)}50%{box-shadow:0 0 0 1px rgb(255 255 255/.5) inset,0 8px 18px rgb(11 61 42/.28),0 0 24px rgb(52 211 153/.62);transform:rotate(5deg) translateY(-3%)}}
+@keyframes biz-char-think{0%,100%{transform:rotate(-1.6deg) translateY(0)}50%{transform:rotate(1.6deg) translateY(-1.5%)}}
+@keyframes biz-char-typing{0%,100%{transform:translateY(0) scale(1)}35%{transform:translateY(-2.4%) scale(1.015,.985)}70%{transform:translateY(.8%) scale(.99,1.015)}}
+@keyframes biz-char-success{0%,100%{transform:translateY(0) rotate(0)}35%{transform:translateY(-5%) rotate(-2deg)}65%{transform:translateY(-1%) rotate(2deg)}}
+@keyframes biz-char-loading{0%,100%{transform:scale(1) rotate(-1deg)}50%{transform:scale(1.025) rotate(1deg)}}
+@keyframes biz-char-spark{0%,100%{opacity:0;transform:scale(.4) rotate(0)}45%{opacity:1;transform:scale(1) rotate(35deg)}}
+.biz-character--still .biz-character__stage,.biz-character--still .biz-character__cap,.biz-character--still .biz-character__eyelid,.biz-character--still .biz-character__phone,.biz-character--still .biz-character__spark{animation:none!important}
+.biz-character--still .biz-character__eyelid{opacity:0}
+@media (prefers-reduced-motion:reduce){
+ .biz-character__stage,.biz-character__cap,.biz-character__eyelid,.biz-character__phone,.biz-character__spark{animation:none!important}
+ .biz-character__eyelid{opacity:0}
+ .biz-character__layer{transition:none}
+}
+@media (max-width:480px){.biz-hero{height:clamp(84px,12dvh,116px);width:clamp(84px,12dvh,116px)}.biz-hero--guest{height:clamp(80px,11dvh,108px);width:clamp(80px,11dvh,108px)}}

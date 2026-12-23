@@ -17,7 +17,7 @@ test('premium restraint: green is an accent, not every icon', () => {
 
 test('premium home: avatar and cards restrained, one-screen clamps kept', () => {
   const css = read('./index.css')
-  assert.match(css, /\.biz-hero \{[^}]*height: clamp\(84px, 21\.5dvh, 232px\)/s)
+  assert.match(css, /\.biz-hero\{height:clamp\(92px,14dvh,148px\)/)
   assert.match(css, /\.biz-greeting \{[^}]*clamp\(24px, min\(8\.2vw, 4\.9dvh\), 40px\)/s)
   assert.match(css, /\.biz-card \{[^}]*min-height: clamp\(98px, 16\.5dvh, 164px\)/s)
   assert.match(css, /\.dark \.biz-glass \{[^}]*border-color: rgb\(255 255 255 \/ 0\.09\)/s)

@@ -2,19 +2,14 @@ import React from "react";
 import { cn } from "@/lib/utils";
 
 /**
- * The exact Biz mark from the approved mockups: a solid emerald disc with a
- * bold dark "B". Rendered as SVG so it stays crisp at every size and never
- * depends on a hotlinked asset.
+ * Biz character 3 (mint spirit, leaf cap) is the brand mark everywhere.
+ * Fixed square box + object-contain: no crop, no layout shift, any size.
  */
 export function BrandMark({ className = "h-9 w-9" }) {
   return (
-    <svg viewBox="0 0 48 48" fill="none" aria-hidden="true" className={cn("shrink-0", className)}>
-      <circle cx="24" cy="24" r="23" fill="#00c853" />
-      <path
-        d="M17.5 13.5h8.1a6.1 6.1 0 0 1 2.5 11.7 6.7 6.7 0 0 1-2.1 12.3h-8.5v-24Zm4.7 4.1v5.9h3.2a3 3 0 1 0 0-5.9h-3.2Zm0 10v5.8h3.6a2.9 2.9 0 1 0 0-5.8h-3.6Z"
-        fill="#04120b"
-      />
-    </svg>
+    <span aria-hidden="true" className={cn("biz-brand-mark shrink-0", className)}>
+      <img src="/images/biz-face.webp?char3-v1" alt="" width="96" height="96" draggable="false" />
+    </span>
   );
 }
 

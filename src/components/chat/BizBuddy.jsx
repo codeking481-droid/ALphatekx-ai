@@ -1,5 +1,6 @@
 import React from "react";
 import "./BizBuddy.css";
+import BizCharacter from "./BizCharacter";
 
 const STATUS_LABELS = {
   idle: "Biz is ready",
@@ -30,13 +31,7 @@ export default function BizBuddy({ state = "idle", size = "compact", showBrandPi
         className={`biz-buddy-avatar-frame${hero ? " biz-buddy-avatar-frame--hero" : ""}${isTyping ? " is-typing" : ""}${isThinking ? " is-thinking" : ""}`}
         data-state={state}
       >
-        <span className="biz-buddy-character" aria-hidden="true">
-          <img className="biz-buddy-avatar" src="/images/biz-avatar.png" alt="" />
-          <span className="biz-buddy-eyelids">
-            <i />
-            <i />
-          </span>
-        </span>
+        <BizCharacter state={state === "done" ? "success" : state} variant={hero ? "hero" : "avatar"} className="biz-buddy-character" />
         {isTyping && (
           <span className="biz-buddy-wave" aria-hidden="true">
             <i />

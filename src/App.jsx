@@ -8,6 +8,7 @@ import PageNotFound from './lib/PageNotFound';
 import { AuthProvider, useAuth } from '@/lib/AuthContext';
 import ScrollToTop from './components/ScrollToTop';
 import ErrorBoundary from '@/components/ErrorBoundary';
+import BizCharacter from '@/components/chat/BizCharacter';
 import ProtectedRoute from '@/components/ProtectedRoute';
 import AppShell from '@/components/layout/AppShell';
 import { applyTheme, getAccent, getDesign, getTheme } from '@/lib/theme';
@@ -42,8 +43,9 @@ const About = lazy(() => import('@/pages/Legal').then((m) => ({ default: m.About
 const ExamPack = lazy(() => import('@/pages/ExamPack'));
 
 const PageFallback = () => (
-  <div className="flex min-h-[40dvh] items-center justify-center" aria-label="Loading">
-    <div className="h-7 w-7 animate-spin rounded-full border-4 border-border border-t-primary" />
+  <div className="flex min-h-[40dvh] flex-col items-center justify-center gap-2" role="status" aria-label="Loading Biz">
+    <BizCharacter state="loading" variant="hero" className="h-24 w-24" />
+    <span className="text-sm text-muted-foreground">Biz is getting ready…</span>
   </div>
 );
 
@@ -125,8 +127,9 @@ const AuthenticatedApp = () => {
   // Show loading spinner while checking app public settings or auth
   if (isLoadingAuth) {
     return (
-      <div className="fixed inset-0 flex items-center justify-center">
-        <div className="w-8 h-8 border-4 border-border border-t-primary rounded-full animate-spin"></div>
+      <div className="fixed inset-0 flex flex-col items-center justify-center gap-2 bg-background" role="status" aria-label="Loading Biz">
+        <BizCharacter state="loading" variant="hero" className="h-28 w-28" />
+        <span className="text-sm text-muted-foreground">Biz is getting ready…</span>
       </div>
     );
   }

@@ -22,10 +22,10 @@
   height: 2.5rem;
   overflow: hidden;
   flex: 0 0 auto;
-  border: 1px solid hsl(var(--biz-accent-border));
+  border: 0;
   border-radius: 0.85rem;
-  background: hsl(var(--card));
-  box-shadow: 0 0.25rem 1rem hsl(var(--primary) / 0.14);
+  background: transparent;
+  box-shadow: none;
   transition: box-shadow 0.35s ease, border-color 0.35s ease;
 }
 
@@ -44,8 +44,8 @@
   --biz-eye-top: 32.5%;
   --biz-eye-width: 4.7%;
   --biz-eye-height: 6%;
-  width: min(11.25rem, 42vw);
-  height: min(7.5rem, 28vw);
+  width: min(9rem, 42vw);
+  height: min(9rem, 42vw);
   border-radius: 1.5rem;
   box-shadow: 0 0.75rem 2.5rem hsl(var(--primary) / 0.18);
 }
@@ -64,7 +64,7 @@
   height: 100%;
   object-fit: cover;
   object-position: center;
-  filter: hue-rotate(var(--biz-avatar-hue-rotation, 0deg));
+  filter: none;
 }
 
 .biz-buddy-avatar-frame.is-typing .biz-buddy-character {
@@ -149,9 +149,9 @@
   display: inline-flex;
   gap: 0.14rem;
   padding: 0.25rem 0.35rem;
-  border: 1px solid hsl(var(--biz-accent-border));
+  border: 0;
   border-radius: 999px;
-  background: hsl(var(--card));
+  background: transparent;
 }
 
 .biz-buddy-dots i {
@@ -171,7 +171,7 @@
 }
 
 .biz-buddy-pill {
-  border: 1px solid hsl(var(--biz-accent-border));
+  border: 0;
   border-radius: 999px;
   background: hsl(var(--biz-accent-soft) / 0.55);
   padding: 0.2rem 0.75rem;
