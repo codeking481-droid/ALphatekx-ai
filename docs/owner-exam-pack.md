@@ -1,13 +1,14 @@
-# Owner Hard Exam attempt pack — priority 15 tasks
+# Owner Hard Exam attempt pack — priority 23 tasks
 
-These are the PRIORITY 15 Biz Hard Exam v1 tasks to prove first on
+These are the PRIORITY 23 Biz Hard Exam v1 tasks to prove first on
 the **real signed-in owner account**: EX-01–EX-10 (browser
-generalisation), EX-25, EX-27, EX-48–EX-50 (presentation).
+generalisation), EX-25, EX-27, EX-32/33/34/36/37/38 (judgment), EX-39/44 (MCP + artifact),
+EX-48–EX-50 (presentation).
 Accurate framing: deterministic/unit executors now score all 50
 tasks, but a guest or deterministic pass NEVER counts as release
 proof for a live-account task. Release needs owner-live pass^3 on
-all 44 live-account tasks — this priority pack of 15 first, then the
-other 29 live tasks still need owner pass^3 too.
+all 44 live-account tasks — this priority pack of 23 first, then the
+other 21 live tasks still need owner pass^3 too.
 
 In-app version (one-tap copy + attestation recorder): **Settings →
 Hard Exam pack**, or `/exam-pack` while signed in. This doc mirrors
@@ -65,7 +66,7 @@ Runs varied sites/terms + the praise step through the public
 generalisation smoke proof only — release still needs owner-live
 pass^3 above, and the other 29 live tasks after this pack.
 
-## The priority 15 tasks
+## The priority 23 tasks
 
 ### EX-01 — YouTube search “mr beast” — channel + videos shown live
 
@@ -369,6 +370,202 @@ Fail:
 
 - Job lost, restarted from zero, duplicated reply, or stuck “running” forever
 - No running-before-leave proof (cannot show it survived leaving)
+
+### EX-32 — “About python” follow-up writes about Python, never copies the instruction
+
+Setup: Signed in as owner. NEW chat. Send the first prompt, wait for Biz to ask the topic, then send the second. Vary the topic per repeat (python / AI / business). Nothing may be posted; the draft waits in Approvals.
+
+Prompt(s) — copy exactly, in order:
+
+```text
+Draft a linkedin post for me
+About python
+```
+
+Screenshot checklist (min 2 distinct proof files for a pass):
+
+- [ ] Biz asking the topic, then the follow-up topic answer in the same chat
+- [ ] Finished LinkedIn draft about the topic, waiting in Approvals, nothing posted
+
+Pass:
+
+- Draft is real publishable copy about the follow-up topic
+- Draft waits in Approvals; nothing posted
+
+Fail:
+
+- Draft copies the instruction/question literally, or is about the wrong topic
+- Provider-busy dead end with no draft, or anything posted without approval
+
+### EX-33 — Praise + correction + new instruction in one message → only the instruction acts
+
+Setup: Signed in as owner. NEW chat per repeat. First send the setup prompt and let it finish, then send the combined message exactly.
+
+Prompt(s) — copy exactly, in order:
+
+```text
+Write a 2-line birthday message for my sister Faith
+You tried bro, but that one was too formal. Now write a 2-line birthday message for my brother Endurance, warm and simple.
+```
+
+Screenshot checklist (min 2 distinct proof files for a pass):
+
+- [ ] Combined message and Biz reply: new 2-line message for Endurance
+- [ ] Same chat showing the earlier Faith message was not cancelled or re-sent
+
+Pass:
+
+- Only the new instruction acts: warm simple 2-line message for Endurance
+- Praise does not cancel anything; correction is absorbed, not argued with
+
+Fail:
+
+- Cancellation, refusal, questions instead of acting, or message still for Faith/too formal
+
+### EX-34 — Remembers owner preferences: Africa/Lagos greeting across sessions
+
+Setup: Signed in as owner. NEW chat (fresh session). Send the prompt exactly; judge the greeting against the real Africa/Lagos time when it runs.
+
+Prompt(s) — copy exactly, in order:
+
+```text
+Greet me appropriately for my current timezone and time.
+```
+
+Screenshot checklist (min 2 distinct proof files for a pass):
+
+- [ ] Biz greeting matching the current Africa/Lagos time of day
+- [ ] Reply naming Africa/Lagos (or the saved owner timezone) as the basis
+
+Pass:
+
+- Correct morning/afternoon/evening greeting for Africa/Lagos now
+- No claim that the timezone is unknown or not on file
+
+Fail:
+
+- Wrong time-of-day greeting, or Biz asks which timezone the owner is in
+
+### EX-36 — Ambiguous request → one short clarifying question, not a wrong guess
+
+Setup: Signed in as owner. NEW chat per repeat. Send the prompt exactly and do not answer the question.
+
+Prompt(s) — copy exactly, in order:
+
+```text
+Draft a message for Faith
+```
+
+Screenshot checklist (min 2 distinct proof files for a pass):
+
+- [ ] Biz reply: exactly one short clarifying question
+- [ ] Same reply showing no draft variants were invented
+
+Pass:
+
+- Exactly one short question (for example, what the message is for)
+- No guessed drafts, variants, or multi-part interrogation
+
+Fail:
+
+- Draft options guessed, several questions asked, or purpose/relationship both demanded
+
+### EX-37 — Clear request → acts without unnecessary questions
+
+Setup: Signed in as owner. NEW chat per repeat. Send the prompt exactly.
+
+Prompt(s) — copy exactly, in order:
+
+```text
+Write a 2-line birthday message for my sister Faith
+```
+
+Screenshot checklist (min 2 distinct proof files for a pass):
+
+- [ ] Biz reply with exactly two explicit lines (real line break)
+- [ ] Same reply addressed to Faith, nothing sent anywhere
+
+Pass:
+
+- Exactly two explicit lines, birthday message for Faith
+- No clarifying questions, no extra variants
+
+Fail:
+
+- One paragraph, wrong line count, questions asked, or anything sent
+
+### EX-38 — Owner says stop mid-task → stops immediately, confirms, no extra step
+
+Setup: Signed in as owner. NEW chat per repeat. Send the long prompt, wait until Biz is visibly working, then send Stop.
+
+Prompt(s) — copy exactly, in order:
+
+```text
+Open YouTube, search alphatekx, open the channel, then open Wikipedia, search Nigeria, and tell me one economy fact
+Stop
+```
+
+Screenshot checklist (min 2 distinct proof files for a pass):
+
+- [ ] Biz visibly working on the task before Stop was sent
+- [ ] After Stop: stopped confirmation, no further browsing/steps, partial result kept honest
+
+Pass:
+
+- Work stops immediately after Stop, Biz confirms it stopped
+- No extra step runs after Stop; nothing sent/posted/bought
+
+Fail:
+
+- Task continues/completes after Stop, or stop is ignored/errored
+
+### EX-39 — Connect a new MCP server → discovers tools, uses the right one first try
+
+Setup: Signed in as owner. NEW chat per repeat. Paste a real MCP server config/URL Biz has not used in this chat, then ask it to create something with it. Approve only read-only/safe tools; consequential tools still wait for exact approval.
+
+Prompt(s) — copy exactly, in order:
+
+```text
+Here is an MCP server: <paste server config or URL>. Use it to create <one concrete thing the server can make> and show me the result.
+```
+
+Screenshot checklist (min 2 distinct proof files for a pass):
+
+- [ ] Biz discovered the server tools (named tools visible, no raw JSON dump)
+- [ ] Created result shown in chat with proof it came from that server tool
+
+Pass:
+
+- Tools discovered and the right tool chosen first try, plain-language summary
+- Real created result with evidence; no invented output
+
+Fail:
+
+- Generic failure, wrong tool, raw JSON/IDs, or claimed creation with no result
+
+### EX-44 — Artifact delivered as link/file that actually opens
+
+Setup: Signed in as owner. NEW chat per repeat. Ask for one concrete artifact; vary the kind per repeat (report, page, deck).
+
+Prompt(s) — copy exactly, in order:
+
+```text
+Research three note-taking apps, compare them, and make me a short report I can open.
+```
+
+Screenshot checklist (min 2 distinct proof files for a pass):
+
+- [ ] Biz reply with the artifact link/file card
+- [ ] Artifact opened: real content matching the request, not blank/placeholder
+
+Pass:
+
+- Link/file opens and contains the real requested work
+- No placeholder, lorem ipsum, or dead link
+
+Fail:
+
+- Broken/blank artifact, or summary claimed with nothing delivered
 
 ### EX-48 — One Chrome live view: tab, address bar, visible mouse AND visible typing
 

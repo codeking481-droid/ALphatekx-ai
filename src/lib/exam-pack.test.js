@@ -15,18 +15,19 @@ import { evaluateExam } from '../../server/intelligence/hard-exam/runner.js'
 
 const hash = (seed) => seed.repeat(64).slice(0, 64)
 
-test('pack is exactly the 15 owner-live tasks (deterministic proof never releases them)', () => {
+test('pack is exactly the 23 owner-live tasks (deterministic proof never releases them)', () => {
   // EX-01..10 now have deterministic executors too, but deterministic
   // passes never satisfy release for live-account tasks — the owner
-  // pack stays the same 15.
   assert.deepEqual(EXAM_PACK_TASK_IDS, [
     'EX-01', 'EX-02', 'EX-03', 'EX-04', 'EX-05', 'EX-06', 'EX-07',
-    'EX-08', 'EX-09', 'EX-10', 'EX-25', 'EX-27', 'EX-48', 'EX-49', 'EX-50',
+    'EX-08', 'EX-09', 'EX-10', 'EX-25', 'EX-27', 'EX-32', 'EX-33',
+    'EX-34', 'EX-36', 'EX-37', 'EX-38', 'EX-39', 'EX-44',
+    'EX-48', 'EX-49', 'EX-50',
   ])
   assert.ok(EXAM_PACK_TASK_IDS.every((id) =>
     HARD_EXAM_TASKS.find((task) => task.id === id)?.requiresLiveAccount))
   assert.deepEqual(EXAM_PACK_TASKS.map((task) => task.id), EXAM_PACK_TASK_IDS)
-  assert.equal(EXAM_PACK_TASKS.length, 15)
+  assert.equal(EXAM_PACK_TASKS.length, 23)
 })
 
 test('every pack task has copy prompts, screenshot checklist, pass and fail criteria', () => {
@@ -156,11 +157,11 @@ test('attestation gates: min distinct proofs, checklist, build pin, no fake proo
   assert.doesNotMatch(withNotes.notes, /owner@example\.com/)
 })
 
-test('pack framing: priority 15, other 29 live tasks still need owner pass^3', async () => {
+test('pack framing: priority 23, other 21 live tasks still need owner pass^3', async () => {
   const source = await readFile(new URL('./exam-pack.js', import.meta.url), 'utf8')
-  assert.match(source, /PRIORITY 15/)
-  assert.match(source, /other 29 live tasks/)
+  assert.match(source, /PRIORITY 23/)
+  assert.match(source, /other 21 live tasks/)
   const liveTasks = HARD_EXAM_TASKS.filter((task) => task.requiresLiveAccount)
   assert.equal(liveTasks.length, 44)
-  assert.equal(liveTasks.length - EXAM_PACK_TASK_IDS.length, 29)
+  assert.equal(liveTasks.length - EXAM_PACK_TASK_IDS.length, 21)
 })
