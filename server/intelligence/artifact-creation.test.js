@@ -153,3 +153,27 @@ test('EX-39 report scrub removes only connection contradictions', () => {
   assert.doesNotMatch(scrubbed, /could not apply or verify that configuration/)
   assert.match(scrubbed, /verified the tool definitions/)
 })
+
+test('EX-44 one prompt creates ALL exact files, no template, direct preview href', async () => {
+  const store = []
+  const message = 'Create three separate downloadable artifacts: ex44-alpha.html with heading "EX44 Alpha" and paragraph "Artifact preview works.", ex44-beta.md with heading "# EX44 Beta" containing "Status: verified", and ex44-gamma.txt containing exactly one line: EX44 Gamma'
+  const result = await runArtifactRequest({ userId: 'u1', message, getToolImpl: fakeFileTool(store) })
+  assert.equal(result.verified, true)
+  assert.equal(store.length, 3)
+  assert.match(store[0].path, /\/ex44-alpha\.html$/)
+  assert.match(store[0].content, /<h1>EX44 Alpha<\/h1>/)
+  assert.match(store[0].content, /<p>Artifact preview works\.<\/p>/)
+  assert.doesNotMatch(store[0].content, /What you get|How it works|Welcome|ex44 alpha/)
+  assert.match(store[1].path, /\/ex44-beta\.md$/)
+  assert.match(store[1].content, /^# EX44 Beta$/m)
+  assert.match(store[1].content, /^Status: verified$/m)
+  assert.doesNotMatch(store[1].content, /EX44 Alpha|EX44 Gamma/)
+  assert.match(store[2].path, /\/ex44-gamma\.txt$/)
+  assert.equal(store[2].content.trim(), 'EX44 Gamma')
+  for (const name of ['ex44-alpha.html', 'ex44-beta.md', 'ex44-gamma.txt']) {
+    assert.match(result.reply, new RegExp(`Download ${name.replace('.', '\\.')}`))
+  }
+  // Preview hrefs are direct API URLs, never bare /preview/<uuid> routes.
+  assert.equal((result.reply.match(/\/api\/workspace\/files\/preview\?path=/g) || []).length, 3)
+  assert.doesNotMatch(result.reply, /\]\(\/preview\//)
+})

@@ -76,7 +76,7 @@ export function parseArtifactRequest(message) {
     const h1 = /<h1[^>]*>([^<]{1,200})<\/h1>/i.exec(text)
     if (h1 && !/exactly/i.test(text)) heading = h1[1].trim()
   }
-  const sentence = quoted(text, '(?:sentence|line|text)')
+  const sentence = quoted(text, '(?:sentence|paragraph|line|text)')
   // Every quoted segment after containing/include/with is a required
   // verbatim line (e.g. containing "Status: verified").
   const requiredLines = []
@@ -87,6 +87,10 @@ export function parseArtifactRequest(message) {
       if (line && line !== title && cleanHeading(line) !== heading && line !== filename &&
           !requiredLines.includes(line)) requiredLines.push(line)
     }
+  }
+  for (const m of text.matchAll(/\b(?:paragraph|sentence|line|text)\s*(?:is|:)?\s*['"“]([^'"”]{1,300})['"”]/gi)) {
+    const line = m[1].trim()
+    if (line && !requiredLines.includes(line)) requiredLines.push(line)
   }
   if (sentence && !requiredLines.includes(sentence)) requiredLines.push(sentence)
 
@@ -230,11 +234,12 @@ ${required}
 function namedFileContent(request) {
   const { ext, heading, title, lines } = request
   if (ext === 'html' || ext === 'htm') {
-    return htmlContent({
-      title: title || heading || request.filename,
-      heading: heading || title || request.filename,
-      topic: heading || title || request.filename, lines,
-    })
+    // Named file = exact specification only. No template sections,
+    // no invented welcome copy: heading + specified lines, nothing else.
+    const head = heading || title || request.filename.replace(/\.[^.]+$/, '').replace(/[-_]+/g, ' ')
+    const body = [`<h1>${escapeHtml(head)}</h1>`,
+      ...lines.map((line) => `<p>${escapeHtml(line)}</p>`)].join('\n')
+    return `<!doctype html>\n<html lang="en">\n<head>\n<meta charset="utf-8">\n<meta name="viewport" content="width=device-width, initial-scale=1">\n<title>${escapeHtml(head)}</title>\n</head>\n<body>\n${body}\n</body>\n</html>\n`
   }
   if (ext === 'md' || ext === 'markdown') {
     const out = []
@@ -254,9 +259,35 @@ function namedFileContent(request) {
   return `${out.join('\n')}\n`
 }
 
-export async function runArtifactRequest({ userId, message, getToolImpl = getTool }) {
-  const request = parseArtifactRequest(message)
-  if (!request) return null
+export function parseArtifactRequests(message) {
+  const text = String(message || '').trim()
+  if (!text || !CREATE.test(text)) return []
+  const matches = [...text.matchAll(new RegExp(FILENAME.source, 'gi'))]
+  const distinct = []
+  for (const m of matches) {
+    if (!distinct.some((d) => d[1].toLowerCase() === m[1].toLowerCase())) distinct.push(m)
+  }
+  if (distinct.length < 2) {
+    const single = parseArtifactRequest(text)
+    return single ? [single] : []
+  }
+  // One prompt, many files: each filename owns the text up to the next
+  // filename, so heading/lines/content never bleed across files.
+  const requests = []
+  for (let i = 0; i < distinct.length; i += 1) {
+    const start = distinct[i].index
+    const end = i + 1 < distinct.length ? distinct[i + 1].index : text.length
+    let segment = text.slice(start, end).trim()
+    segment = segment.replace(/[\s,;]*(?:\band\b|\d+[.)])?\s*$/i, '').trim()
+    const parsed = parseArtifactRequest(`Create an artifact named ${segment}`)
+    if (parsed) requests.push(parsed)
+  }
+  return requests
+}
+
+async function writeArtifact({ userId, request, getToolImpl }) {
+  const fileTool = getToolImpl('file_write')
+  if (!fileTool) return null
   let filename; let content
   if (request.kind === 'exact_file') {
     filename = request.filename
@@ -278,18 +309,43 @@ export async function runArtifactRequest({ userId, message, getToolImpl = getToo
   const path = request.filename
     ? `artifacts/${hash}/${filename}`
     : `artifacts/${filename.replace(/(\.[^.]+)$/, `-${hash}$1`)}`
-  const fileTool = getToolImpl('file_write')
-  if (!fileTool) return null
   const artifact = await fileTool.execute({ input: { path, content }, userId })
-  if (!artifact?.url || !artifact?.sha256) {
+  if (!artifact?.url || !artifact?.sha256) return { filename, verified: false, request }
+  // Preview href is always the direct API preview URL (works copied /
+  // opened directly), never a bare /preview/<id> app route.
+  const previewable = /\.(?:html?|md|markdown|txt|json|csv)$/i.test(filename)
+  const previewUrl = artifact.previewUrl ||
+    (previewable ? `/api/workspace/files/preview?path=${encodeURIComponent(path)}` : null)
+  return { filename, verified: true, artifact: { ...artifact, previewUrl }, request }
+}
+
+export async function runArtifactRequest({ userId, message, getToolImpl = getTool }) {
+  const requests = parseArtifactRequests(message)
+  if (!requests.length) return null
+  const results = []
+  for (const request of requests) {
+    const result = await writeArtifact({ userId, request, getToolImpl })
+    if (!result) return null
+    results.push(result)
+  }
+  const failed = results.filter((r) => !r.verified)
+  const lines = results.filter((r) => r.verified).map((r) => {
+    const preview = r.artifact.previewUrl ? ` · [Preview in Biz](${r.artifact.previewUrl})` : ''
+    return `- **${r.filename}** — [Download ${r.filename}](${r.artifact.url})${preview} · Proof: ${r.artifact.bytes} bytes, SHA-256 \`${r.artifact.sha256.slice(0, 12)}…\``
+  })
+  if (failed.length) {
     return {
-      reply: `I prepared **${filename}** but the file could not be verified as saved, so I will not claim it is ready. Send the request again and I will retry the save.`,
-      verified: false, request,
+      reply: `${lines.length ? `Created:\n\n${lines.join('\n')}\n\n` : ''}I prepared ${failed.map((r) => `**${r.filename}**`).join(', ')} but the save could not be verified, so I will not claim ${failed.length === 1 ? 'it is' : 'they are'} ready. Send the request again and I will retry.`,
+      verified: false, artifacts: results, request: requests[0],
     }
   }
-  const preview = artifact.previewUrl ? ` · [Preview in Biz](${artifact.previewUrl})` : ''
   return {
-    reply: `Done — created your artifact **${filename}**.\n\n[Download ${filename}](${artifact.url})${preview} · Proof: ${artifact.bytes} bytes, SHA-256 \`${artifact.sha256.slice(0, 12)}…\``,
-    verified: true, artifact, request,
+    reply: results.length === 1
+      ? `Done — created your artifact **${results[0].filename}**.\n\n${lines[0].replace(/^- /, '')}`
+      : `Done — created ${results.length} artifacts:\n\n${lines.join('\n')}`,
+    verified: true,
+    artifact: results[0].artifact,
+    artifacts: results,
+    request: requests.length === 1 ? requests[0] : { kind: 'multi_artifact', count: requests.length },
   }
 }
