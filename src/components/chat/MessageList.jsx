@@ -10,6 +10,7 @@ export default function MessageList({
   showAds = false,
   ageConfirmed18 = null,
   onConfirmAge,
+  onOptOutAds,
   hiddenMessageId = null,
   onApprovalDecision,
   onApprovalEdit,
@@ -52,6 +53,7 @@ export default function MessageList({
               ageConfirmed18={ageConfirmed18}
               suppressed={wantsExactOnlyReply(latestUserBeforeAnswer?.content || "") || Boolean(message.presentation || message.screenshot)}
               onConfirmAge={onConfirmAge}
+              onOptOut={onOptOutAds}
             />
           )}
         </React.Fragment>

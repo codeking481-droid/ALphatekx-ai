@@ -328,3 +328,18 @@ test('agent roster migration is additive, user-scoped and approval-gated', async
   assert.match(migration, /REFERENCES "user"\("id"\) ON DELETE CASCADE/)
   assert.doesNotMatch(migration, /\bDROP\s+(?:TABLE|COLUMN)|\bDELETE\s+FROM|\bTRUNCATE\b/i)
 })
+
+test('free-first ads migration: account opt-out, flat packages, sensible house ads', async () => {
+  const migration = await readFile(new URL('./043_free_first_ads.sql', import.meta.url), 'utf8')
+  assert.match(migration, /"adsOptOutAt"/)
+  assert.match(migration, /pricing_model IN \('cpc','cpm','flat'\)/)
+  assert.match(migration, /sponsor_package/)
+  assert.match(migration, /duration_days/)
+  // Alphatekx no longer loops into Biz chat; each house ad matches its context.
+  assert.match(migration, /alphatekx-ai\.pages\.dev\/about#contact/)
+  assert.match(migration, /ARRAY\['business'\]/)
+  assert.match(migration, /ARRAY\['education'\]/)
+  assert.match(migration, /ARRAY\['beauty'\]/)
+  assert.match(migration, /no free trial/i)
+  assert.doesNotMatch(migration, /\bDROP\s+(?:TABLE|COLUMN)|\bDELETE\s+FROM|\bTRUNCATE\b/i)
+})

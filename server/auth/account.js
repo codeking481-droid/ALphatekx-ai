@@ -26,6 +26,7 @@ export async function getAccountState(userId, database = pool) {
     `SELECT u.id, u.name, u.email, u."emailVerified" AS "emailVerified", u.role,
             u."authGrandfatheredAt" AS "authGrandfatheredAt",
             u."ageConfirmed18At" AS "ageConfirmed18At",
+            u."adsOptOutAt" AS "adsOptOutAt",
             COALESCE(p.plan, 'free') AS plan,
             (g.user_id IS NOT NULL) AS "hasAdminGrant"
        FROM "user" u
@@ -46,7 +47,9 @@ export function accountAccess(user) {
     verificationRequired: !emailVerified && !grandfathered,
     verificationPrompt: !emailVerified,
     ageConfirmed18: Boolean(user?.ageConfirmed18At),
-    plan: user?.plan === 'pro' ? 'pro' : 'free',
+    // Biz is free for everyone; adsOptOut is a free choice, not a plan.
+    adsOptOut: Boolean(user?.adsOptOutAt),
+    plan: 'free',
     isAdmin: isAdminUser(user),
   }
 }
@@ -62,6 +65,7 @@ export function publicAccountStatus(user) {
       emailVerified: access.emailVerified,
       authGrandfatheredAt: user.authGrandfatheredAt || null,
       ageConfirmed18At: user.ageConfirmed18At || null,
+      adsOptOutAt: user.adsOptOutAt || null,
     } : null,
     ...access,
     authMethod: 'google',

@@ -285,10 +285,11 @@ export const api = {
     signInSocial: ({ provider, callbackURL }) => request('/api/auth/sign-in/social', { method: 'POST', body: { provider, callbackURL } }),
     accountStatus: () => request('/api/account/status'),
     confirmAge18: () => request('/api/account/age-confirmation', { method: 'POST', body: { confirmed18: true } }),
+    setAdsOptOut: (optOut) => request('/api/account/ads-preference', { method: 'POST', body: { optOut: Boolean(optOut) } }),
   },
   ads: {
-    serve: ({ answerKey, contextHint, sensitive }) => request('/api/ads/serve', { method: 'POST', body: { answerKey, contextHint, sensitive } }),
-    guestServe: ({ answerKey, contextHint, sensitive, ageConfirmed18 }) => request('/api/ads/guest/serve', { method: 'POST', credentials: 'omit', body: { answerKey, contextHint, sensitive, ageConfirmed18 } }),
+    serve: ({ answerKey, contextHint, sensitive, adsOptOut }) => request('/api/ads/serve', { method: 'POST', body: { answerKey, contextHint, sensitive, adsOptOut: Boolean(adsOptOut) } }),
+    guestServe: ({ answerKey, contextHint, sensitive, ageConfirmed18, adsOptOut }) => request('/api/ads/guest/serve', { method: 'POST', credentials: 'omit', body: { answerKey, contextHint, sensitive, ageConfirmed18, adsOptOut: Boolean(adsOptOut) } }),
     advertiser: () => request('/api/ads/advertiser'),
     createCampaign: (input) => request('/api/ads/campaigns', { method: 'POST', body: input }),
     setCampaignStatus: (id, status) => request(`/api/ads/campaigns/${encodeURIComponent(id)}/status`, { method: 'PATCH', body: { status } }),

@@ -11,7 +11,7 @@ export const AuthProvider = ({ children }) => {
   const [isLoadingAuth, setIsLoadingAuth] = useState(!uiPreview);
   const [authError, setAuthError] = useState(null);
   const [authChecked, setAuthChecked] = useState(uiPreview);
-  const [accountStatus, setAccountStatus] = useState(uiPreview ? { emailVerified: true, verificationRequired: false, ageConfirmed18: true, plan: 'free' } : null);
+  const [accountStatus, setAccountStatus] = useState(uiPreview ? { emailVerified: true, verificationRequired: false, ageConfirmed18: true, adsOptOut: false, plan: 'free' } : null);
 
   const checkUserAuth = useCallback(async () => {
     setIsLoadingAuth(true)

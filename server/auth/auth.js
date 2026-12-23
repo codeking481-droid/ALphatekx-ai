@@ -31,6 +31,7 @@ export const auth = betterAuth({
       role: { type: 'string', required: false, defaultValue: 'user', input: false },
       authGrandfatheredAt: { type: 'date', required: false, input: false },
       ageConfirmed18At: { type: 'date', required: false, input: false },
+      adsOptOutAt: { type: 'date', required: false, input: false },
     },
   },
   account: {

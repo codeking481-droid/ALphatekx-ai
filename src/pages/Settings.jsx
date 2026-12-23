@@ -17,6 +17,8 @@ import {
   setTheme,
 } from "@/lib/theme";
 import { getBizBuddyEnabled, setBizBuddyEnabled } from "@/lib/biz-buddy";
+import { getAdsOptOut, setAdsOptOut } from "@/lib/ads-preference";
+import { useAuth } from "@/lib/AuthContext";
 import {
   disableBizPush,
   enableBizPush,
@@ -73,6 +75,10 @@ export default function Settings() {
   const [keyError, setKeyError] = useState("");
   const [keyNotice, setKeyNotice] = useState("");
   const [plan, setPlan] = useState({ plan: "free", hasOwnKey: false });
+  const { accountStatus, checkUserAuth } = useAuth();
+  const [adsOptOut, setAdsOptOutState] = useState(getAdsOptOut);
+  const [adsBusy, setAdsBusy] = useState(false);
+  const [adsError, setAdsError] = useState("");
   const [aiProviders, setAiProviders] = useState([]);
   const [providerStatus, setProviderStatus] = useState({});
   const [providerTestBusy, setProviderTestBusy] = useState("");
@@ -130,6 +136,30 @@ export default function Settings() {
       window.clearInterval(timer);
     };
   }, [pairingId]);
+
+  useEffect(() => {
+    if (!accountStatus) return;
+    const optedOut = Boolean(accountStatus.adsOptOut) || getAdsOptOut();
+    setAdsOptOutState(optedOut);
+    if (optedOut) setAdsOptOut(true);
+  }, [accountStatus]);
+
+  const changeAdsOptOut = async (nextOptOut) => {
+    setAdsBusy(true);
+    setAdsError("");
+    setAdsOptOutState(nextOptOut);
+    setAdsOptOut(nextOptOut);
+    try {
+      await api.auth.setAdsOptOut(nextOptOut);
+      await checkUserAuth();
+    } catch {
+      // Local choice already applies on this device; be honest that the
+      // account copy did not save yet.
+      setAdsError("Saved on this device, but your account copy couldn't be saved yet. It will still apply here.");
+    } finally {
+      setAdsBusy(false);
+    }
+  };
 
   useEffect(() => {
     api.auth
@@ -1464,15 +1494,35 @@ export default function Settings() {
         </div>
       </Section>
 
-      <Section title="Plan" description="No payment is collected.">
+      <Section title="Biz is free" description="Supported by sponsors. No premium, no paid tier.">
         <div className="max-w-xl rounded-xl border border-border/70 bg-card/60 p-4">
-          <p className="text-sm font-semibold capitalize">{plan.plan || "Free"} plan</p>
+          <p className="text-sm font-semibold">Free for everyone</p>
           <p className="mt-2 text-xs leading-relaxed text-muted-foreground">
-            {plan.plan === "pro"
-              ? "Pro is intended to use Biz's configured provider without ads. The plan flag is a placeholder; billing is not enabled yet."
-              : "Free Biz may show exactly one clearly sponsored card below the latest answer. Premium shows no ads, and ads never influence answers."}
+            Biz has no premium plan and nothing is locked behind payment. At most one clearly sponsored card below
+            the latest answer helps support Biz — shown only if you confirmed you are 18 or older, never on
+            sensitive topics, and ads never influence answers.
           </p>
-          <p className="mt-2 text-[11px] text-muted-foreground">
+          <div className="mt-4 flex items-center justify-between gap-4 border-t border-border/60 pt-4">
+            <div>
+              <p className="text-[13.5px] font-medium text-foreground">Sponsored cards {adsOptOut ? "off" : "on"}</p>
+              <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">
+                Turning ads off is free. Your choice is remembered on this device and your account.
+              </p>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={!adsOptOut}
+              aria-label="Sponsored cards"
+              disabled={adsBusy}
+              onClick={() => changeAdsOptOut(!adsOptOut)}
+              className={`relative h-6 w-11 shrink-0 rounded-full transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background disabled:opacity-50 ${!adsOptOut ? "bg-primary" : "bg-muted"}`}
+            >
+              <span className={`absolute top-1 h-4 w-4 rounded-full bg-background shadow transition-transform ${!adsOptOut ? "translate-x-6" : "translate-x-1"}`} />
+            </button>
+          </div>
+          {adsError && <p role="alert" className="mt-2 text-xs text-destructive">{adsError}</p>}
+          <p className="mt-3 text-[11px] text-muted-foreground">
             {plan.hasOwnKey ? "A personal API key is active for AI requests." : "No personal API key is active."}
           </p>
         </div>
@@ -1483,7 +1533,10 @@ export default function Settings() {
           {[
             { to: "/connections", label: "Connections", hint: "Apps and MCP servers" },
             { to: "/memory", label: "Memory", hint: "What Biz remembers" },
-            { to: "/advertise", label: "Advertise on Biz", hint: "One sponsored card" },
+            { to: "/advertise", label: "Advertise on Biz", hint: "Founding sponsor packages" },
+            { to: "/about", label: "About & Contact", hint: "What Biz is" },
+            { to: "/privacy", label: "Privacy", hint: "Your data and ads" },
+            { to: "/terms", label: "Terms", hint: "Rules for using Biz" },
             { to: "/exam-pack", label: "Hard Exam pack", hint: "Release-gate proof" },
           ].map(({ to, label, hint }) => (
             <Link

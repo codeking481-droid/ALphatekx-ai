@@ -34,6 +34,7 @@ import PairComputer from '@/pages/PairComputer';
 import GuestChat from '@/pages/GuestChat';
 import VerifyEmail from '@/pages/VerifyEmail';
 import Advertise from '@/pages/Advertise';
+import { About, Privacy, Terms } from '@/pages/Legal';
 import ExamPack from '@/pages/ExamPack';
 
 applyTheme(getTheme(), getAccent(), getDesign());
@@ -141,6 +142,10 @@ const AuthenticatedApp = () => {
       <Route path="/reset-password" element={<ResetPassword />} />
       <Route path="/mfa" element={<Mfa />} />
       <Route path="/verify-email" element={<VerifyEmail />} />
+      <Route path="/privacy" element={<Privacy />} />
+      <Route path="/terms" element={<Terms />} />
+      <Route path="/about" element={<About />} />
+      <Route path="/advertise" element={<Advertise />} />
       <Route path="/pair/:code" element={<PairComputer />} />
 
       <Route
@@ -160,7 +165,6 @@ const AuthenticatedApp = () => {
           <Route path="/projects" element={<Projects />} />
           <Route path="/automations" element={<Automations />} />
           <Route path="/agents" element={<Agents />} />
-          <Route path="/advertise" element={<Advertise />} />
           <Route path="/exam-pack" element={<ExamPack />} />
         </Route>
       </Route>

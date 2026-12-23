@@ -5,7 +5,7 @@ import { readFile } from 'node:fs/promises'
 const pageSource = await readFile(new URL('./Settings.jsx', import.meta.url), 'utf8')
 
 test('Settings has no duplicate section links', () => {
-  for (const route of ['/connections', '/memory', '/advertise', '/exam-pack', '/skills']) {
+  for (const route of ['/connections', '/memory', '/advertise', '/about', '/privacy', '/terms', '/exam-pack', '/skills']) {
     const links = pageSource.split(`"${route}"`).length - 1
     assert.equal(links, 1, `${route} linked ${links} times`)
   }

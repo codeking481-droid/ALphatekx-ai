@@ -1,6 +1,9 @@
 import { createHash, createHmac, randomUUID, timingSafeEqual } from 'node:crypto'
 import { pool } from '../db/pool.js'
 import { config } from '../config.js'
+import { sponsorPackage } from './packages.js'
+
+export { SPONSOR_PACKAGES, sponsorPackage } from './packages.js'
 
 export const AD_CONTEXT_CATEGORIES = new Set([
   'general','business','technology','education','beauty','health_wellness',
@@ -47,22 +50,39 @@ export function normalizeContextHint(value) {
   return AD_CONTEXT_CATEGORIES.has(value) ? value : 'general'
 }
 
-export function adEligibility({ plan, ageConfirmed18 = false, sensitive = false, guest = false } = {}) {
-  // Allowlist, never denylist: ads are free/guest only. A premium variant
-  // or an unknown/missing plan must suppress, never fall through to
-  // eligible because it is not literally 'pro'.
-  if (plan !== 'free') {
-    return {
-      eligible: false,
-      reason: /^(?:pro|premium|paid)$/i.test(String(plan || '')) ? 'premium_no_ads' : 'plan_unknown_no_ads',
-    }
-  }
+export function adEligibility({ ageConfirmed18 = false, sensitive = false, adsOptOut = false, guest = false } = {}) {
+  // Biz is free for everyone: there is no premium/paid plan gate and no
+  // paid "no ads" tier. The only suppressions are the viewer's own free
+  // opt-out, a sensitive topic, and unconfirmed 18+ age.
+  if (adsOptOut === true) return { eligible: false, reason: 'ads_opted_out' }
   if (sensitive) return { eligible: false, reason: 'sensitive_topic_no_ads' }
   if (ageConfirmed18 !== true) return { eligible: false, reason: 'age_confirmation_required' }
-  return { eligible: true, reason: guest ? 'guest_free' : 'free_plan' }
+  return { eligible: true, reason: guest ? 'guest_free' : 'free_for_everyone' }
+}
+
+const BLOCKED_CAMPAIGN_PATTERNS = [
+  [/\b(casino|betting|bet now|gambl|lottery|jackpot|odds boost)\b/i, 'Gambling and betting offers are not accepted.'],
+  [/\b(adult|porn|erotic|escort|hookup|dating app)\b/i, 'Adult and dating offers are not accepted.'],
+  [/\b(crypto|forex|get rich|guaranteed income|passive income guaranteed|mlm|binary options)\b/i, 'Crypto, forex, MLM, and guaranteed-income schemes are not accepted.'],
+  [/\b(payday loan|debt relief|credit repair|instant loan|no credit check)\b/i, 'Loans, debt relief, and credit repair offers are not accepted.'],
+  [/\b(cure|miracle|weight loss|fat burner|detox|before and after)\b/i, 'Health cures and weight-loss claims are not accepted.'],
+  [/\b(alcohol|whisky|vodka|beer|tobacco|cigarette|vape|vaping)\b/i, 'Alcohol, tobacco, and vaping offers are not accepted.'],
+  [/\b(gun|firearm|weapon|ammunition)\b/i, 'Weapons offers are not accepted.'],
+  [/\b(vote for|election campaign|political campaign)\b/i, 'Political campaigning is not accepted.'],
+]
+
+export function campaignBlockReason(text = '') {
+  const value = String(text || '')
+  for (const [pattern, reason] of BLOCKED_CAMPAIGN_PATTERNS) {
+    if (pattern.test(value)) return reason
+  }
+  return null
 }
 
 export function chargeMicros(campaign, event) {
+  // Flat founding packages are paid once, manually confirmed; serving
+  // and clicks never add per-event charges.
+  if (campaign?.pricing_model === 'flat' || campaign?.pricingModel === 'flat') return 0
   const bid = Math.max(0, Math.floor(Number(campaign?.bid_micros ?? campaign?.bidMicros ?? 0)))
   if (campaign?.pricing_model === 'cpm' || campaign?.pricingModel === 'cpm') {
     return event === 'impression' ? Math.floor(bid / 1000) : 0
@@ -106,11 +126,12 @@ export function validateCampaignInput(input = {}) {
   const description = text(input.description, 180)
   const ctaLabel = text(input.ctaLabel || 'Learn more', 32)
   const destinationUrl = text(input.destinationUrl, 500)
-  const pricingModel = input.pricingModel === 'cpm' ? 'cpm' : 'cpc'
-  const bidMicros = Math.floor(Number(input.bidMicros || 0))
-  const budgetMicros = Math.floor(Number(input.budgetMicros || 0))
+  // Founding sponsors buy a flat package at an enquiry/test price. The
+  // package is the pricing truth: clients cannot set their own bid,
+  // budget, or duration, and no reach or clicks are promised.
+  const pkg = sponsorPackage(text(input.packageId, 64))
   const categories = [...new Set((Array.isArray(input.contextCategories) ? input.contextCategories : ['general'])
-    .map(normalizeContextHint))].slice(0, 5)
+    .map(normalizeContextHint))].slice(0, pkg?.maxCategories || 1)
   let url
   try { url = new URL(destinationUrl) } catch { url = null }
   const errors = []
@@ -119,12 +140,23 @@ export function validateCampaignInput(input = {}) {
   if (!headline) errors.push('Headline is required.')
   if (!description) errors.push('Description is required.')
   if (!url || url.protocol !== 'https:') errors.push('Destination must be a secure https:// URL.')
-  if (!Number.isFinite(bidMicros) || bidMicros < 0 || bidMicros > 1_000_000_000) errors.push('Bid is invalid.')
-  if (!Number.isFinite(budgetMicros) || budgetMicros <= 0 || budgetMicros > 1_000_000_000_000) errors.push('Budget must be greater than zero.')
+  if (!pkg) errors.push('Choose a founding sponsor package.')
+  const blocked = campaignBlockReason(`${businessName} ${headline} ${description} ${ctaLabel}`)
+  if (blocked) errors.push(blocked)
   return {
     ok: errors.length === 0,
     errors,
-    value: { businessName, contactEmail, headline, description, ctaLabel, destinationUrl: url?.toString() || destinationUrl, pricingModel, bidMicros, budgetMicros, categories },
+    value: {
+      businessName, contactEmail, headline, description, ctaLabel,
+      destinationUrl: url?.toString() || destinationUrl,
+      pricingModel: 'flat',
+      packageId: pkg?.id || null,
+      packageName: pkg?.name || null,
+      durationDays: pkg?.days || null,
+      bidMicros: (pkg?.priority || 0) * 1000,
+      budgetMicros: (pkg?.priceDollars || 0) * 1_000_000,
+      categories,
+    },
   }
 }
 
@@ -134,11 +166,11 @@ export async function serveSponsoredAd({
   answerKey,
   contextHint = 'general',
   sensitive = false,
-  plan,
+  adsOptOut = false,
   ageConfirmed18 = false,
   guest = false,
 } = {}) {
-  const eligibility = adEligibility({ plan, ageConfirmed18, sensitive, guest })
+  const eligibility = adEligibility({ ageConfirmed18, sensitive, adsOptOut, guest })
   if (!eligibility.eligible) return { ad: null, reason: eligibility.reason }
   const category = normalizeContextHint(contextHint)
   const viewerHash = hashAdValue(viewerKey)
@@ -174,7 +206,7 @@ export async function serveSponsoredAd({
         AND c.payment_status IN ('paid','house')
         AND (c.starts_at IS NULL OR c.starts_at <= now())
         AND (c.ends_at IS NULL OR c.ends_at > now())
-        AND c.spent_micros < c.budget_micros
+        AND (c.pricing_model = 'flat' OR c.spent_micros < c.budget_micros)
         AND ($1 = ANY(c.context_categories) OR 'general' = ANY(c.context_categories))
       ORDER BY CASE WHEN $1 = ANY(c.context_categories) AND $1 <> 'general' THEN 0 ELSE 1 END,
                c.bid_micros DESC, c.created_at ASC
@@ -219,8 +251,8 @@ export async function serveSponsoredAd({
           ctaLabel: campaign.cta_label,
           clickUrl: `/api/ads/click/${encodeURIComponent(token)}`,
           why: category === 'general'
-            ? 'Shown to free Biz users. Ads never change Biz answers.'
-            : `Shown for ${category.replace('_', ' ')} context to free Biz users. Ads never change Biz answers.`,
+            ? 'Biz is free for everyone; sponsored cards help support it. Ads never change Biz answers.'
+            : `Shown for ${category.replace('_', ' ')} context. Biz is free for everyone; sponsored cards help support it and never change answers.`,
           house: Boolean(campaign.is_house),
         },
         reason: eligibility.reason,

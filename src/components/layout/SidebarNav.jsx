@@ -105,6 +105,12 @@ export default function SidebarNav({ onNavigate, onClose, pendingApprovals = 0 }
       </nav>
 
       <div className="biz-sidebar-foot shrink-0 px-3.5 pb-[clamp(0.65rem,1.8dvh,1.1rem)] pt-2.5">
+        <nav aria-label="About Biz" className="mb-2.5 flex flex-wrap gap-x-3.5 gap-y-1 px-1 text-[12px] font-medium text-muted-foreground">
+          <Link to="/about" onClick={onNavigate} className="hover:text-foreground">About &amp; Contact</Link>
+          <Link to="/advertise" onClick={onNavigate} className="hover:text-foreground">Advertise</Link>
+          <Link to="/privacy" onClick={onNavigate} className="hover:text-foreground">Privacy</Link>
+          <Link to="/terms" onClick={onNavigate} className="hover:text-foreground">Terms</Link>
+        </nav>
         <Link
           to="/settings"
           onClick={onNavigate}

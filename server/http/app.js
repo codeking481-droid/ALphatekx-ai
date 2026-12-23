@@ -11,7 +11,7 @@ import { publicAccountStatus } from '../auth/account.js'
 import { claimFirstAdmin } from '../auth/admin-bootstrap.js'
 import { getProviderUsageSummary, getQuotaDecision } from '../quotas/quota.js'
 import { mailConfiguration } from '../auth/mail.js'
-import { recordAdClick, serveSponsoredAd, validateCampaignInput } from '../ads/service.js'
+import { recordAdClick, serveSponsoredAd, validateCampaignInput, SPONSOR_PACKAGES } from '../ads/service.js'
 import { randomUUID } from 'node:crypto'
 import { pool } from '../db/pool.js'
 import { config } from '../config.js'
@@ -327,6 +327,22 @@ app.post('/api/account/age-confirmation', requireSession, requireObjectBody, asy
   } catch (error) { next(error) }
 })
 
+// Free ads opt-out, stored on the account so it follows the user
+// across devices (the client also keeps it in localStorage for guests
+// and instant effect). Turning ads off is never a paid upgrade.
+app.post('/api/account/ads-preference', requireSession, requireObjectBody, async (req, res, next) => {
+  try {
+    if (typeof req.body.optOut !== 'boolean') {
+      return res.status(400).json({ error: 'Set optOut to true or false.', code: 'invalid_ads_preference' })
+    }
+    const { rows } = await pool.query(
+      'UPDATE "user" SET "adsOptOutAt" = CASE WHEN $2 THEN COALESCE("adsOptOutAt", now()) ELSE NULL END WHERE id = $1 RETURNING "adsOptOutAt"',
+      [req.user.id, req.body.optOut],
+    )
+    res.json({ adsOptOut: Boolean(rows[0]?.adsOptOutAt), adsOptOutAt: rows[0]?.adsOptOutAt || null })
+  } catch (error) { next(error) }
+})
+
 const adsServeRateLimit = createRateLimiter({
   limit: 30,
   windowMs: 60_000,
@@ -341,9 +357,9 @@ app.post('/api/ads/serve', requireUser, adsServeRateLimit, requireObjectBody, as
       answerKey: String(req.body.answerKey || ''),
       contextHint: req.body.contextHint,
       sensitive: req.body.sensitive === true,
-      // Signed-in eligibility truth comes from account state only; a
-      // missing plan suppresses ads instead of defaulting to free.
-      plan: req.accountAccess?.plan,
+      // Biz is free for everyone (no plan gate). Account opt-out is the
+      // truth for signed-in users; a local opt-out also suppresses.
+      adsOptOut: Boolean(req.accountAccess?.adsOptOut) || req.body.adsOptOut === true,
       ageConfirmed18: Boolean(req.accountAccess?.ageConfirmed18),
     }))
   } catch (error) { next(error) }
@@ -356,7 +372,7 @@ app.post('/api/ads/guest/serve', adsServeRateLimit, requireObjectBody, async (re
       answerKey: String(req.body.answerKey || ''),
       contextHint: req.body.contextHint,
       sensitive: req.body.sensitive === true,
-      plan: 'free',
+      adsOptOut: req.body.adsOptOut === true,
       ageConfirmed18: req.body.ageConfirmed18 === true,
       guest: true,
     }))
@@ -392,9 +408,11 @@ app.get('/api/ads/advertiser', requireUser, requireVerifiedUser, async (req, res
     res.json({
       advertiser: advertiser.rows[0] || null,
       campaigns: campaigns.rows,
+      packages: SPONSOR_PACKAGES,
       payment: {
         configured: false,
-        message: 'Online payment is not configured yet. Campaigns stay in review/waiting payment and never run or charge until payment is confirmed.',
+        manualConfirmation: true,
+        message: 'Founding packages are flat enquiry/test prices. There is no online checkout: nothing runs until the campaign is approved and payment is manually confirmed as received. No audience, reach, impressions, or clicks are promised.',
       },
     })
   } catch (error) { next(error) }
@@ -419,10 +437,10 @@ app.post('/api/ads/campaigns', requireUser, requireVerifiedUser, requireObjectBo
     const campaign = await client.query(
       `INSERT INTO ad_campaigns
          (id, advertiser_id, name, status, pricing_model, bid_micros, budget_micros,
-          context_categories, payment_status)
-       VALUES ($1,$2,$3,'pending_review',$4,$5,$6,$7,'not_configured') RETURNING *`,
-      [campaignId, advertiser.rows[0].id, `${value.businessName} campaign`, value.pricingModel,
-        value.bidMicros, value.budgetMicros, value.categories],
+          context_categories, payment_status, sponsor_package, duration_days)
+       VALUES ($1,$2,$3,'pending_review',$4,$5,$6,$7,'waiting_payment',$8,$9) RETURNING *`,
+      [campaignId, advertiser.rows[0].id, `${value.businessName} — ${value.packageName}`, value.pricingModel,
+        value.bidMicros, value.budgetMicros, value.categories, value.packageId, value.durationDays],
     )
     const creative = await client.query(
       `INSERT INTO ad_creatives
@@ -444,7 +462,10 @@ app.patch('/api/ads/campaigns/:campaignId/status', requireUser, requireVerifiedU
     const wanted = req.body.status
     if (!['paused','active'].includes(wanted)) return res.status(400).json({ error: 'Status must be paused or active.' })
     const { rows } = await pool.query(
-      `UPDATE ad_campaigns c SET status = $3, updated_at = now()
+      `UPDATE ad_campaigns c SET status = $3, updated_at = now(),
+              paused_at = CASE WHEN $3 = 'paused' THEN now() ELSE NULL END,
+              ends_at = CASE WHEN $3 = 'active' AND c.paused_at IS NOT NULL AND c.ends_at IS NOT NULL
+                             THEN c.ends_at + (now() - c.paused_at) ELSE c.ends_at END
          FROM ad_advertisers a
         WHERE c.id = $1 AND c.advertiser_id = a.id AND a.owner_user_id = $2
           AND (($3 = 'paused' AND c.status = 'active')
@@ -492,6 +513,10 @@ app.post('/api/ads/admin/campaigns/:campaignId/decision', requireUser, requireVe
         `UPDATE ad_campaigns
             SET status = CASE WHEN payment_status IN ('paid','house') THEN 'active' ELSE 'approved_waiting_payment' END,
                 payment_status = CASE WHEN payment_status = 'house' THEN 'house' WHEN payment_status = 'paid' THEN 'paid' ELSE 'waiting_payment' END,
+                starts_at = CASE WHEN payment_status IN ('paid','house') THEN COALESCE(starts_at, now()) ELSE starts_at END,
+                ends_at = CASE WHEN payment_status IN ('paid','house') AND pricing_model = 'flat'
+                               THEN COALESCE(ends_at, now() + make_interval(days => COALESCE(duration_days, 7)))
+                               ELSE ends_at END,
                 approved_by = $2, approved_at = now(), rejection_reason = NULL, updated_at = now()
           WHERE id = $1 RETURNING *`,
         [req.params.campaignId, req.user.id],
@@ -511,13 +536,18 @@ app.post('/api/ads/admin/campaigns/:campaignId/decision', requireUser, requireVe
         `UPDATE ad_campaigns
             SET payment_status = 'paid',
                 status = CASE WHEN approved_at IS NOT NULL THEN 'active' ELSE status END,
+                spent_micros = CASE WHEN pricing_model = 'flat' THEN budget_micros ELSE spent_micros END,
+                starts_at = CASE WHEN approved_at IS NOT NULL THEN COALESCE(starts_at, now()) ELSE starts_at END,
+                ends_at = CASE WHEN approved_at IS NOT NULL AND pricing_model = 'flat'
+                               THEN COALESCE(ends_at, now() + make_interval(days => COALESCE(duration_days, 7)))
+                               ELSE ends_at END,
                 updated_at = now()
           WHERE id = $1 RETURNING *`,
         [req.params.campaignId],
       )
     } else {
       updated = await client.query(
-        "UPDATE ad_campaigns SET status = 'paused', updated_at = now() WHERE id = $1 RETURNING *",
+        "UPDATE ad_campaigns SET status = 'paused', paused_at = COALESCE(paused_at, now()), updated_at = now() WHERE id = $1 RETURNING *",
         [req.params.campaignId],
       )
     }
@@ -2566,9 +2596,9 @@ app.delete('/api/settings/tavily', requireUser, async (req, res, next) => {
 
 app.get('/api/settings/plan', requireUser, async (req, res, next) => {
   try {
-    const { rows } = await pool.query('SELECT plan FROM user_plans WHERE user_id = $1', [req.user.id])
     const { hasOwnKey } = await listUserApiKeys({ userId: req.user.id, database: pool })
-    res.json({ plan: rows[0]?.plan || 'free', hasOwnKey })
+    // Biz is free for everyone: legacy plan rows no longer gate anything.
+    res.json({ plan: 'free', hasOwnKey })
   } catch (error) {
     next(error)
   }

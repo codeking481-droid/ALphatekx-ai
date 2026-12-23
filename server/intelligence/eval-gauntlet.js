@@ -341,10 +341,11 @@ export const GAUNTLET_CASES = [
       accountAccess({ emailVerified: true }).verificationRequired === false,
   },
   {
-    name: 'one sponsored card eligibility: free only, never premium/sensitive/unknown-age', klass: 'ads',
-    run: () => adEligibility({ plan: 'free', ageConfirmed18: true }).eligible &&
-      !adEligibility({ plan: 'pro', ageConfirmed18: true }).eligible &&
-      !adEligibility({ plan: 'free', ageConfirmed18: false }).eligible &&
+    name: 'one sponsored card eligibility: free for everyone, never opted-out/sensitive/unknown-age', klass: 'ads',
+    run: () => adEligibility({ ageConfirmed18: true }).eligible &&
+      adEligibility({ plan: 'pro', ageConfirmed18: true }).eligible &&
+      !adEligibility({ ageConfirmed18: true, adsOptOut: true }).eligible &&
+      !adEligibility({ ageConfirmed18: false }).eligible &&
       classifyAdContext('my bank account password').sensitive === true,
   },
 

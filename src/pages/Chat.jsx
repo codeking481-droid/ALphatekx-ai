@@ -16,6 +16,7 @@ import { api, boundedPoll } from "@/api/client";
 import { watchJobStream } from "@/api/job-stream";
 import { useAuth } from "@/lib/AuthContext";
 import { isUiPreview } from "@/lib/ui-preview";
+import { getAdsOptOut, setAdsOptOut, useAdsOptOut } from "@/lib/ads-preference";
 import { typeReply } from "@/lib/reply-typewriter";
 import { isScrollUpGesture, nextPinnedState, shouldShowJump } from "@/lib/chat-scroll";
 import { shouldClearBrowserProgress, terminalJobResponse } from "@/lib/job-result";
@@ -108,14 +109,27 @@ export default function Chat() {
   }, []);
 
   const bizWorking = Boolean(activeJobId || sending);
-  // Sponsored eligibility truth is the signed-in account status alone:
-  // unknown (still loading / failed) suppresses ads and the age prompt;
-  // only a known free plan may show the card, premium never does.
-  const showAds = !isUiPreview() && accountStatus?.plan === "free";
+  // Biz is free for everyone: no plan gate. Sponsored cards show only
+  // when account truth is known and neither the account nor this
+  // device has opted out (opting out is free and persistent).
+  const localAdsOptOut = useAdsOptOut();
+  const showAds = !isUiPreview() && Boolean(accountStatus) && !accountStatus.adsOptOut && !localAdsOptOut;
   const confirmAge18 = useCallback(async () => {
     await api.auth.confirmAge18();
     await checkUserAuth();
   }, [checkUserAuth]);
+  const optOutAds = useCallback(async () => {
+    setAdsOptOut(true);
+    await api.auth.setAdsOptOut(true).catch(() => {});
+    await checkUserAuth().catch(() => {});
+  }, [checkUserAuth]);
+  // A device opt-out made as a guest follows the user into their
+  // account; an account opt-out is mirrored onto this device.
+  useEffect(() => {
+    if (!accountStatus) return;
+    if (accountStatus.adsOptOut) setAdsOptOut(true);
+    else if (getAdsOptOut()) void api.auth.setAdsOptOut(true).then(() => checkUserAuth()).catch(() => {});
+  }, [accountStatus, checkUserAuth]);
 
   useEffect(() => {
     if (!limitRetryAt) return undefined;
@@ -1113,6 +1127,7 @@ export default function Chat() {
                   showAds={showAds && !bizWorking}
                   ageConfirmed18={accountStatus ? Boolean(accountStatus.ageConfirmed18) : null}
                   onConfirmAge={confirmAge18}
+                  onOptOutAds={optOutAds}
                   hiddenMessageId={clarificationQuestions.length ? latestAssistant.id : null}
                   onApprovalDecision={handleApprovalDecision}
                   onApprovalEdit={handleApprovalEdit}

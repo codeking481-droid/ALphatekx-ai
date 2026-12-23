@@ -1,28 +1,33 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
-  adEligibility, chargeMicros, classifyAdContext, hashAdValue,
+  adEligibility, campaignBlockReason, chargeMicros, classifyAdContext, hashAdValue,
   recordAdClick, serveSponsoredAd, signAdToken, validateCampaignInput, verifyAdToken,
+  SPONSOR_PACKAGES,
 } from './service.js'
+import { SPONSOR_PACKAGES as CLIENT_PACKAGES } from '../../src/lib/sponsor-packages.js'
 
-test('ads eligibility: free/guest only, premium/sensitive/unknown-age suppressed', () => {
-  assert.equal(adEligibility({ plan: 'free', ageConfirmed18: true }).eligible, true)
-  assert.equal(adEligibility({ plan: 'free', ageConfirmed18: true, guest: true }).eligible, true)
-  assert.equal(adEligibility({ plan: 'pro', ageConfirmed18: true }).reason, 'premium_no_ads')
-  assert.equal(adEligibility({ plan: 'free', ageConfirmed18: true, sensitive: true }).reason, 'sensitive_topic_no_ads')
-  assert.equal(adEligibility({ plan: 'free', ageConfirmed18: false }).reason, 'age_confirmation_required')
-  // Allowlist truth: premium variants and unknown/missing plans suppress,
-  // never fall through to eligible; age must be exactly confirmed.
-  for (const plan of ['premium', 'paid', 'PRO']) {
-    assert.equal(adEligibility({ plan, ageConfirmed18: true }).reason, 'premium_no_ads', plan)
+test('ads eligibility: free for everyone, no plan gate; opt-out/sensitive/unknown-age suppressed', () => {
+  assert.equal(adEligibility({ ageConfirmed18: true }).eligible, true)
+  assert.equal(adEligibility({ ageConfirmed18: true, guest: true }).eligible, true)
+  // No premium/paid gate: a legacy plan value changes nothing either way.
+  for (const plan of ['free', 'pro', 'premium', 'paid', 'unknown', '', null, undefined]) {
+    assert.equal(adEligibility({ plan, ageConfirmed18: true }).eligible, true, String(plan))
   }
-  for (const plan of ['unknown', '', null, undefined]) {
-    assert.equal(adEligibility({ plan, ageConfirmed18: true }).eligible, false, String(plan))
-    assert.equal(adEligibility({ plan, ageConfirmed18: true }).reason, 'plan_unknown_no_ads', String(plan))
-  }
-  assert.equal(adEligibility({ ageConfirmed18: true }).eligible, false)
-  assert.equal(adEligibility({ plan: 'free', ageConfirmed18: 'yes' }).reason, 'age_confirmation_required')
-  assert.equal(adEligibility({ plan: 'pro', ageConfirmed18: true, guest: true }).eligible, false)
+  assert.equal(adEligibility({ ageConfirmed18: true, adsOptOut: true }).reason, 'ads_opted_out')
+  assert.equal(adEligibility({ ageConfirmed18: true, sensitive: true }).reason, 'sensitive_topic_no_ads')
+  assert.equal(adEligibility({ ageConfirmed18: false }).reason, 'age_confirmation_required')
+  assert.equal(adEligibility({ ageConfirmed18: 'yes' }).reason, 'age_confirmation_required')
+})
+
+test('founding packages are flat test prices and client/server copies match', () => {
+  assert.deepEqual(
+    SPONSOR_PACKAGES.map(({ id, priceDollars, days }) => ({ id, priceDollars, days })),
+    CLIENT_PACKAGES.map(({ id, priceDollars, days }) => ({ id, priceDollars, days })),
+  )
+  for (const pkg of SPONSOR_PACKAGES) assert.ok(pkg.priceDollars > 0 && pkg.days > 0)
+  assert.equal(chargeMicros({ pricing_model: 'flat', bid_micros: 100_000 }, 'impression'), 0)
+  assert.equal(chargeMicros({ pricing_model: 'flat', bid_micros: 100_000 }, 'click'), 0)
 })
 
 test('context classification is coarse and sensitive topics suppress ads', () => {
@@ -39,19 +44,33 @@ test('CPC charges clicks only and CPM charges impressions only', () => {
   assert.equal(chargeMicros({ pricing_model: 'cpm', bid_micros: 5_000_000 }, 'click'), 0)
 })
 
-test('campaign validation requires https destination and real budget', () => {
-  assert.equal(validateCampaignInput({
+test('campaign validation requires a flat package, https destination, and clean category', () => {
+  const base = {
     businessName: 'Shop', contactEmail: 'a@shop.com', headline: 'Hi', description: 'There',
-    destinationUrl: 'http://shop.com', budgetMicros: 1000,
-  }).ok, false)
-  assert.equal(validateCampaignInput({
-    businessName: 'Shop', contactEmail: 'a@shop.com', headline: 'Hi', description: 'There',
-    destinationUrl: 'https://shop.com', budgetMicros: 0,
-  }).ok, false)
-  assert.equal(validateCampaignInput({
-    businessName: 'Shop', contactEmail: 'a@shop.com', headline: 'Hi', description: 'There',
-    destinationUrl: 'https://shop.com', budgetMicros: 1000, contextCategories: ['business', 'nope'],
-  }).ok, true)
+    destinationUrl: 'https://shop.com', packageId: 'founding-test',
+  }
+  assert.equal(validateCampaignInput({ ...base, destinationUrl: 'http://shop.com' }).ok, false)
+  assert.equal(validateCampaignInput({ ...base, packageId: 'made-up' }).ok, false)
+  assert.equal(validateCampaignInput({ ...base, packageId: undefined }).ok, false)
+  const ok = validateCampaignInput({ ...base, contextCategories: ['business', 'nope', 'education'] })
+  assert.equal(ok.ok, true)
+  assert.equal(ok.value.pricingModel, 'flat')
+  assert.equal(ok.value.budgetMicros, 10_000_000)
+  assert.equal(ok.value.durationDays, 7)
+  // Test package allows one category; extra categories are dropped.
+  assert.deepEqual(ok.value.categories, ['business'])
+  const partner = validateCampaignInput({ ...base, packageId: 'founding-partner', contextCategories: ['business', 'education', 'travel'] })
+  assert.deepEqual(partner.value.categories, ['business', 'education'])
+  assert.equal(partner.value.budgetMicros, 50_000_000)
+  // Client-supplied bid/budget cannot override package pricing.
+  const rigged = validateCampaignInput({ ...base, bidMicros: 1, budgetMicros: 1 })
+  assert.equal(rigged.value.budgetMicros, 10_000_000)
+  // Blocklist screening.
+  for (const headline of ['Casino bonus tonight', 'Guaranteed income with crypto', 'Miracle weight loss cure', 'Instant loan, no credit check']) {
+    assert.equal(validateCampaignInput({ ...base, headline }).ok, false, headline)
+    assert.ok(campaignBlockReason(headline), headline)
+  }
+  assert.equal(campaignBlockReason('Clean websites for growing businesses'), null)
 })
 
 test('click tokens are signed, expiring, and tamper-evident', () => {
@@ -104,12 +123,12 @@ function fakeDb() {
 test('serve creates one sponsored impression per answer and click charges once', async () => {
   const db = fakeDb()
   const first = await serveSponsoredAd({
-    database: db, viewerKey: 'user:1', answerKey: 'answer-1', contextHint: 'education', plan: 'free', ageConfirmed18: true,
+    database: db, viewerKey: 'user:1', answerKey: 'answer-1', contextHint: 'education', ageConfirmed18: true,
   })
   assert.equal(first.ad.label, 'Sponsored')
   assert.equal(first.ad.advertiserName, 'Alpha Study')
   const second = await serveSponsoredAd({
-    database: db, viewerKey: 'user:1', answerKey: 'answer-1', contextHint: 'education', plan: 'free', ageConfirmed18: true,
+    database: db, viewerKey: 'user:1', answerKey: 'answer-1', contextHint: 'education', ageConfirmed18: true,
   })
   assert.equal(second.ad, null)
   assert.equal(second.reason, 'already_served_for_answer')
@@ -128,11 +147,10 @@ test('serve creates one sponsored impression per answer and click charges once',
   assert.equal(hashAdValue(token), db.state.impressions[0].token_hash)
 })
 
-test('premium and sensitive serve calls never touch campaigns', async () => {
+test('opted-out and sensitive serve calls never touch campaigns', async () => {
   const db = fakeDb()
-  assert.equal((await serveSponsoredAd({ database: db, viewerKey: 'u', answerKey: 'a', plan: 'pro', ageConfirmed18: true })).ad, null)
-  assert.equal((await serveSponsoredAd({ database: db, viewerKey: 'u', answerKey: 'b', plan: 'free', sensitive: true, ageConfirmed18: true })).ad, null)
-  assert.equal((await serveSponsoredAd({ database: db, viewerKey: 'u', answerKey: 'c', ageConfirmed18: true })).reason, 'plan_unknown_no_ads')
-  assert.equal((await serveSponsoredAd({ database: db, viewerKey: 'u', answerKey: 'd', plan: 'premium', ageConfirmed18: true })).reason, 'premium_no_ads')
+  assert.equal((await serveSponsoredAd({ database: db, viewerKey: 'u', answerKey: 'a', adsOptOut: true, ageConfirmed18: true })).reason, 'ads_opted_out')
+  assert.equal((await serveSponsoredAd({ database: db, viewerKey: 'u', answerKey: 'b', sensitive: true, ageConfirmed18: true })).ad, null)
+  assert.equal((await serveSponsoredAd({ database: db, viewerKey: 'u', answerKey: 'c', ageConfirmed18: false })).reason, 'age_confirmation_required')
   assert.equal(db.state.impressions.length, 0)
 })

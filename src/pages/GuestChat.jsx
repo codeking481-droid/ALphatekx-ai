@@ -417,7 +417,13 @@ export default function GuestChat() {
             <Brand compact />
             <span className="text-sm text-muted-foreground">· {busy ? 'Biz is typing…' : 'Guest test'}</span>
           </a>
-          <a href="/login" className="text-sm font-medium text-primary hover:underline">Sign in</a>
+          <nav aria-label="About Biz" className="flex items-center gap-3.5 text-[13px] font-medium text-muted-foreground sm:gap-4">
+            <a href="/about" className="hidden hover:text-foreground sm:inline">About</a>
+            <a href="/advertise" className="hidden hover:text-foreground sm:inline">Advertise</a>
+            <a href="/privacy" className="hidden hover:text-foreground md:inline">Privacy</a>
+            <a href="/terms" className="hidden hover:text-foreground md:inline">Terms</a>
+            <a href="/login" className="text-sm font-medium text-primary hover:underline">Sign in</a>
+          </nav>
         </div>
       </header>
 
