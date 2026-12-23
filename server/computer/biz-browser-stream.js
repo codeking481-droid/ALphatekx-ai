@@ -352,7 +352,7 @@ const CONTROL_ACTIONS = new Set([
   'stop', 'redirect', 'takeover', 'handback', 'approve', 'reject',
   'takeover_click', 'takeover_type', 'takeover_key', 'takeover_scroll', 'takeover_drag',
 ])
-const CONTROL_KEYS = new Set(['Enter', 'Tab', 'Escape', 'Backspace', 'ArrowDown', 'ArrowUp', 'PageDown', 'PageUp', 'Home', 'End'])
+const CONTROL_KEYS = new Set(['Enter', 'Tab', 'Escape', 'Backspace', 'ArrowDown', 'ArrowUp', 'PageDown', 'PageUp', 'Home', 'End', 'Control+A', 'Meta+A'])
 
 export function sanitizeControlMessage(message) {
   if (!message || message.type !== 'control' || !CONTROL_ACTIONS.has(message.action)) return null

@@ -220,7 +220,7 @@ export function createBrowserTaskQueue({ maxConcurrent = 1, maxWaiting = 8 } = {
       limit = Math.max(1, value)
       pump()
     },
-    acquire(signal) {
+    acquire(signal, { onWait } = {}) {
       if (signal?.aborted) return Promise.reject(signal.reason || new Error('Biz Browser was cancelled.'))
       // Bounded queue: beyond the cap, fail honestly instead of piling
       // unbounded work onto the small shared VM.
@@ -244,7 +244,16 @@ export function createBrowserTaskQueue({ maxConcurrent = 1, maxWaiting = 8 } = {
             resolve(release)
           }
         }
+        const willWait = active >= limit || waiters.some((item) => !item.settled)
         waiters.push(waiter)
+        if (willWait && typeof onWait === 'function') {
+          // Position includes this waiter; progress is best-effort
+          // and must never break queueing.
+          try {
+            const notice = onWait(waiters.filter((item) => !item.settled).length)
+            notice?.catch?.(() => {})
+          } catch { /* progress only */ }
+        }
         pump()
       })
     },

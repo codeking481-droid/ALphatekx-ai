@@ -1167,6 +1167,7 @@ export async function openBizBrowserAgentSession({
   resolveHost = lookup,
   control = null,
   onProgress = async () => {},
+  onQueueWait = null,
   ephemeral = true,
   startContentWaitMs = BIZ_BROWSER_CONTENT_WAIT_MS,
 } = {}) {
@@ -1177,7 +1178,7 @@ export async function openBizBrowserAgentSession({
   // lease as plain browse for their whole life (released on close),
   // so parallel jobs cannot launch two Chromiums on the small VM.
   browserTaskQueue.setMaxConcurrent(getBizBrowserLimits().maxConcurrent)
-  const releaseQueueLease = await browserTaskQueue.acquire(signal)
+  const releaseQueueLease = await browserTaskQueue.acquire(signal, { onWait: onQueueWait })
   let browser
   let context
   try {

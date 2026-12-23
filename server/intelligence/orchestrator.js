@@ -4718,6 +4718,11 @@ function renderBizBrowserResult(result, request = '') {
     const verdict = priceVerdict(result.step_results)
     return `${lines.join('\n\n')}${verdict ? `\n\n${verdict}` : ''}\n\n${allVerified ? 'All steps complete and verified on the pages shown live.' : 'Some steps could not be verified live; the answers above say exactly what was seen.'}\n\n${screenshotProof}`
   }
+  if (result.terminal || result.agent?.terminal || result.agent?.state === 'needs_user') {
+    // Owner rejection / approval timeout is a clean terminal stop,
+    // not a partial browse and never a reason to retry the form.
+    return `${String(result.agent?.answer || result.text || 'Biz stopped there and submitted nothing.').trim()}\n\nFinal page: [${result.title || result.url}](${result.url}).\n\n${screenshotProof}`
+  }
   if (result.partial || result.verified_page === false || result.agent?.verified === false) {
     const cards = buildBrowserPresentation(result, null)?.results || []
     // Cards below carry titles/thumbnails/views — the reply text stays a

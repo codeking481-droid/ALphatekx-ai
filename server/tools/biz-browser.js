@@ -453,7 +453,10 @@ export function registerBizBrowserTool(options = {}) {
     requiresApproval: false,
     requiresApprovalForInput: async ({ input }) => bizBrowserRequiresApproval(input),
     retrySafe: false,
-    timeoutMs: 300_000,
+    // Queue wait + owner approval/takeover time are part of a
+    // browser task: a second chat queued behind a form pause must
+    // not die on the old 300s clock before it can even open.
+    timeoutMs: 600_000,
     describeAction: (input) => {
       const action = input.action || 'open'
       if (action === 'task') return `${input.goal} — on ${input.url || input.topic}. Watch live; stop, redirect, or take over anytime.`
@@ -822,6 +825,13 @@ async function executeAgentTask({ input, userId, database, signal, onProgress, j
     signal: combinedSignal,
     control,
     onProgress: (progress) => sendProgress({ stage: 'biz_browser', lane: 'browser', ...streamMeta, ...progress }),
+    onQueueWait: (position) => sendProgress({
+      stage: 'biz_browser', lane: 'browser', ...streamMeta,
+      agent_state: 'queued',
+      message: 'Another Biz browser task is finishing first. This task is queued and will open automatically — nothing is lost.',
+      current_action: position > 1 ? `Queued for Biz Browser (${position} ahead)` : 'Queued for Biz Browser',
+      steps: ['Queued for Biz Browser'],
+    }),
     launchBrowser: options.launchBrowser,
     resolveHost: options.resolveHost,
     ephemeral: !bizBrowserRequiresApproval(input),
@@ -957,9 +967,13 @@ async function executeAgentTask({ input, userId, database, signal, onProgress, j
       // partial. This is the MrBeast-latest recovery road — a first
       // attempt that lands on home shelves / sibling channel / empty
       // Videos tab must not silently omit the latest titles while
-      // the Guardian part completes. Takeover/bot-check and Stop are
-      // never retried.
-      if (stepResult.state !== 'done' && !stepResult.takeover &&
+      // the Guardian part completes. Owner decisions are terminal:
+      // needs_user (rejected approval, approval timeout, ask-user,
+      // bot-check takeover), stopped and deadline results are NEVER
+      // retried. Retrying a rejected form refilled it, paused again
+      // behind a stale local UI mode, and burned the tool timeout.
+      if (['partial', 'unverified_done', 'max_steps', 'planner_failed'].includes(stepResult.state) &&
+          !stepResult.terminal && !stepResult.takeover &&
           !control.stopped && !combinedSignal?.aborted) {
         await sendProgress({
           stage: 'biz_browser', lane: 'browser', ...streamMeta, agent_state: 'agent',
@@ -995,11 +1009,13 @@ async function executeAgentTask({ input, userId, database, signal, onProgress, j
       // text may belong to another channel (531M header vs 80.4K leak).
       // Report completeness: planner "done" text must not omit
       // requested fields (banner/action/section/story/usability).
-      stepResult = { ...stepResult, answer: completeBrowserReport({
-        goal: step.goal, answer: stepResult.answer,
-        history: stepResult.history || [], steps: stepResult.steps || [],
-        observation: stepObservation, verified: stepResult.verified === true,
-      }) }
+      if (!stepResult.terminal && stepResult.state !== 'needs_user') {
+        stepResult = { ...stepResult, answer: completeBrowserReport({
+          goal: step.goal, answer: stepResult.answer,
+          history: stepResult.history || [], steps: stepResult.steps || [],
+          observation: stepObservation, verified: stepResult.verified === true,
+        }) }
+      }
       await gateSession(session)
       throwIfStopped(combinedSignal, control)
       const captured = await raceCancellation(() => captureBoundScreenshot(session.page, stepResult.answer, () => session.screenshot()), combinedSignal, control)
@@ -1025,11 +1041,16 @@ async function executeAgentTask({ input, userId, database, signal, onProgress, j
       })
       await sendProgress({
         stage: 'biz_browser', lane: 'browser', ...streamMeta,
-        agent_state: 'agent',
-        message: `Step ${index + 1} of ${taskSteps.length} done: ${stepObservation.title || step.topic || stepUrl}`,
+        agent_state: stepResult.terminal || stepResult.state === 'needs_user' ? stepResult.state : 'agent',
+        pending_action: null,
+        message: stepResult.terminal || stepResult.state === 'needs_user'
+          ? stepResult.answer
+          : `Step ${index + 1} of ${taskSteps.length} done: ${stepObservation.title || step.topic || stepUrl}`,
         current_url: stepObservation.url || stepUrl,
         current_title: stepObservation.title || '',
-        current_action: `Step ${index + 1} of ${taskSteps.length} verified live`,
+        current_action: stepResult.terminal || stepResult.state === 'needs_user'
+          ? 'Stopped — nothing submitted'
+          : `Step ${index + 1} of ${taskSteps.length} verified live`,
         ...(stepScreenshot ? { screenshot: `data:image/jpeg;base64,${stepScreenshot.toString('base64')}` } : {}),
         steps: stepResult.steps || [],
       })
@@ -1044,7 +1065,9 @@ async function executeAgentTask({ input, userId, database, signal, onProgress, j
       result = {
         ...result,
         ...(stepResults.some((s) => s.takeover) ? { takeover_needed: true } : {}),
-        state: anyPartial ? 'partial' : 'done',
+        state: result.terminal || result.state === 'needs_user'
+          ? result.state
+          : anyPartial ? 'partial' : 'done',
         verified: !anyPartial,
         answer: stepResults.map((s, i) =>
           `${i + 1}. ${s.topic} — page: ${s.title || s.url}\n${String(s.answer || '').trim().replace(/^\d+\.\s+(?=[^\n]{0,120}—\s*page:)/i, '') || 'No verified answer was returned for this step.'}`,
@@ -1137,10 +1160,15 @@ async function executeAgentTask({ input, userId, database, signal, onProgress, j
           : `Task ended (${result.state.replaceAll('_', ' ')}): ${result.answer}`,
       ...streamMeta,
       agent_state: result.state,
+      pending_action: null,
       ...(screenshotMeaningful ? { screenshot: `data:image/jpeg;base64,${screenshot.toString('base64')}` } : {}),
       current_url: observation.url,
       current_title: observation.title || '',
-      current_action: result.state === 'done' ? 'Verified live' : 'Finished with partial evidence',
+      current_action: result.state === 'done'
+        ? 'Verified live'
+        : result.terminal || result.state === 'needs_user'
+          ? 'Stopped — nothing submitted'
+          : 'Finished with partial evidence',
       steps: result.steps,
     })
     // A saved-recipe replay can finish before the owner's viewer has
@@ -1157,7 +1185,9 @@ async function executeAgentTask({ input, userId, database, signal, onProgress, j
     }
     await gateSession(session)
     throwIfStopped(combinedSignal, control)
-    const partial = !fallbackVerifiedLive && (result.state === 'partial' || result.verified === false)
+    const partial = !fallbackVerifiedLive && !result.terminal &&
+      result.state !== 'needs_user' &&
+      (result.state === 'partial' || result.verified === false)
     return {
       lane: 'playwright',
       title: observation.title || result.fallbackTitle || new URL(observation.url).hostname,
@@ -1175,6 +1205,8 @@ async function executeAgentTask({ input, userId, database, signal, onProgress, j
       free_evidence: evidence.evidence,
       steps: result.steps,
       partial,
+      ...(result.terminal ? { terminal: true } : {}),
+      ...(result.ownerDecision ? { owner_decision: result.ownerDecision } : {}),
       ...(result.takeover_needed || result.takeover ? { takeover_needed: true } : {}),
       verified_page: !partial,
       ...(Array.isArray(result.stepResults) ? {
@@ -1190,6 +1222,8 @@ async function executeAgentTask({ input, userId, database, signal, onProgress, j
         steps_taken: result.stepsTaken,
         elapsed_ms: result.elapsedMs,
         answer: result.answer,
+        ...(result.terminal ? { terminal: true } : {}),
+        ...(result.ownerDecision ? { owner_decision: result.ownerDecision } : {}),
         ...(result.fallbackRoad ? { fallback_road: result.fallbackRoad } : {}),
         ...(result.recipe ? { recipe: result.recipe } : {}),
       },

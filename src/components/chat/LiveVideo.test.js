@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
-import { mapContainClick, takeoverTypeDiff } from './LiveVideo.js'
+import { mapContainClick, mergeBizBrowserProgress, takeoverTypeDiff } from './LiveVideo.js'
 
 test('expanded takeover click maps through contain-fit bars exactly', () => {
   // Square expanded shell, 1280x800 page: bars top/bottom.
@@ -40,4 +40,17 @@ test('takeover typing streams appends and backspaces immediately', () => {
   assert.deepEqual(takeoverTypeDiff('hel', 'hell'), [{ action: 'takeover_type', text: 'l' }])
   assert.deepEqual(takeoverTypeDiff('hell', 'hel'), [{ action: 'takeover_key', key: 'Backspace' }])
   assert.deepEqual(takeoverTypeDiff('', 'hi'), [{ action: 'takeover_type', text: 'hi' }])
+})
+
+test('terminal progress clears stale approval card and local mode yields to server state', async () => {
+  const merged = mergeBizBrowserProgress(
+    { agent_state: 'paused_approval', pending_action: { action: 'click', label: 'Submit order' } },
+    { agent_state: 'needs_user', pending_action: null },
+  )
+  assert.equal(merged.agent_state, 'needs_user')
+  assert.equal(merged.pending_action, null)
+  const live = await readFile(new URL('./LiveVideo.js', import.meta.url), 'utf8')
+  assert.match(live, /previousAgentStateRef/)
+  assert.match(live, /Select all/)
+  assert.match(live, /Control\+A/)
 })

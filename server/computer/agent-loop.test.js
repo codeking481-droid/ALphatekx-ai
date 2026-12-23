@@ -474,7 +474,7 @@ test('one-tap takeover: scroll, drag, type and keys execute, handback resumes', 
   hygiene.handle({ type: 'control', action: 'takeover_type', text: ' ' })
   assert.equal(hygiene.takeoverQueue.length, 1)
   hygiene.handle({ type: 'control', action: 'handback' })
-  assert.equal(hygiene.takeoverQueue.length, 0, 'handback clears stale queue')
+  assert.equal(hygiene.takeoverQueue.length, 1, 'handback retains pre-hand-back owner input for the drainer')
   await executeTakeoverInput(page, { kind: 'scroll', dx: 0, dy: -300, x: 0.5, y: 0.5 })
   assert.ok(calls.some(([k, dx, dy]) => k === 'wheel' && dy === -300))
 })
@@ -493,7 +493,7 @@ function fakeFormPage() {
     { index: 5, tag: 'textarea', kind: 'textbox', role: 'textbox', name: 'Delivery instructions', selector: '#comments', sensitive: false, value: '', x: 100, y: 260, width: 240, height: 60 },
     { index: 6, tag: 'button', kind: 'button', role: 'button', name: 'Submit order', selector: '', sensitive: false, value: '', x: 100, y: 330, width: 140, height: 32 },
   ]
-  const state = { submitted: false, focused: null }
+  const state = { submitted: false, focused: null, selected: null }
   const byCoords = (x, y) => elements.find((el) => Math.abs(el.x - x) < 60 && Math.abs(el.y - y) < 25)
   return {
     elements,
@@ -501,8 +501,26 @@ function fakeFormPage() {
     url: () => state.submitted ? 'https://httpbin.org/post' : 'https://httpbin.org/forms/post',
     title: async () => state.submitted ? 'httpbin' : 'Pizza order form',
     viewportSize: () => ({ width: 900, height: 700 }),
-    evaluate: async (fn) => {
-      if (String(fn).includes('bizFormValues')) {
+    evaluate: async (fn, arg) => {
+      const src = String(fn)
+      if (src.includes('selectNodeContents')) {
+        state.selected = state.focused
+        return Boolean(state.focused)
+      }
+      if (src.includes('__bizTakeoverEditable = editable')) return Boolean(state.focused)
+      if (src.includes('wasActive') || src.includes('candidates')) {
+        return {
+          focused: Boolean(state.focused), wasActive: Boolean(state.focused),
+          before: state.focused?.value || '',
+          x: state.focused?.x ?? null, y: state.focused?.y ?? null,
+        }
+      }
+      if (typeof arg === 'string') {
+        if (state.focused) state.focused.value += arg
+        return true
+      }
+      if (src.includes('editable(document.activeElement)')) return state.focused?.value || ''
+      if (src.includes('bizFormValues')) {
         const entries = []
         for (const el of elements) {
           if (el.kind === 'radio' || el.kind === 'checkbox') {
@@ -527,6 +545,7 @@ function fakeFormPage() {
         const el = byCoords(x, y)
         if (!el) return
         state.focused = el
+        state.selected = null
         if (el.kind === 'checkbox') el.checked = !el.checked
         if (el.kind === 'radio') el.checked = true
         if (el.name === 'Submit order') state.submitted = true
@@ -534,9 +553,20 @@ function fakeFormPage() {
       wheel: async () => {},
     },
     keyboard: {
-      type: async (text) => { if (state.focused) state.focused.value += text },
+      type: async (text) => {
+        if (!state.focused) return
+        if (state.selected === state.focused) {
+          state.focused.value = text
+          state.selected = null
+        } else state.focused.value += text
+      },
       press: async (key) => {
-        if (key === 'Backspace' && state.focused) state.focused.value = ''
+        if (key === 'Backspace' && state.focused) {
+          state.focused.value = state.selected === state.focused
+            ? ''
+            : state.focused.value.slice(0, -1)
+          state.selected = null
+        }
       },
     },
   }
@@ -571,6 +601,8 @@ test('EX-11/12 deterministic form fill pauses with exact live values and rejecti
   })
   assert.match(pauses[0].payloadHash, /^[a-f0-9]{64}$/)
   assert.equal(result.state, 'needs_user')
+  assert.equal(result.terminal, true)
+  assert.equal(result.ownerDecision, 'rejected')
   assert.match(result.answer, /did not try another way around it/)
   assert.equal(page.state.submitted, false)
 })
@@ -588,8 +620,15 @@ test('EX-13 owner takeover edit at approval re-asks with edited exact values, ne
       if (pauses.length === 1) {
         setTimeout(() => {
           control.handle({ type: 'control', action: 'takeover' })
-          page.elements[5].value = 'Call me when you arrive.'
-          setTimeout(() => control.handle({ type: 'control', action: 'handback' }), 20)
+          // Real owner road: click the textarea, select all, type
+          // the replacement, hand back immediately. Queued input
+          // sent before hand-back must still execute.
+          control.handle({ type: 'control', action: 'takeover_click', x: 100 / 900, y: 260 / 700 })
+          control.handle({ type: 'control', action: 'takeover_key', key: 'Control+A' })
+          for (const char of 'Call me when you arrive.') {
+            control.handle({ type: 'control', action: 'takeover_type', text: char })
+          }
+          control.handle({ type: 'control', action: 'handback' })
         }, 10)
       } else {
         setTimeout(() => control.handle({ type: 'control', action: 'reject' }), 10)

@@ -358,12 +358,22 @@ export async function replayRecipe({
         if (control.stopped || signal?.aborted) {
           return { ok: false, reason: 'stopped', state: 'stopped', answer: 'Stopped by the owner. The pending action was not taken.', steps, history, verified: false, elapsedMs: Date.now() - startedAt }
         }
-        if (!approved) {
+        if (approved !== true) {
+          const timedOut = approved === 'timeout'
+          await emit(timedOut
+            ? `Approval timed out for "${label}" — nothing was submitted.`
+            : `Skipped "${label}" — not approved.`, {
+            agent_state: 'needs_user', pending_action: null,
+          })
           return {
             ok: false,
             reason: 'gated',
             state: 'needs_user',
-            answer: `You rejected ${action.action} "${label}", so Biz stopped there and did not try another way around it. Tell Biz what to do instead.`,
+            terminal: true,
+            ownerDecision: timedOut ? 'approval_timeout' : 'rejected',
+            answer: timedOut
+              ? `Approval timed out before ${action.action} "${label}", so Biz stopped there and submitted nothing. Tell Biz if you want to try again.`
+              : `You rejected ${action.action} "${label}", so Biz stopped there and did not try another way around it. Tell Biz what to do instead.`,
             steps,
             history,
             verified: false,

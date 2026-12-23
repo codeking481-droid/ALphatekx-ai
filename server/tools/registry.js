@@ -226,7 +226,7 @@ export function registerTool(tool) {
     (tool.requiresApprovalForInput !== undefined && typeof tool.requiresApprovalForInput !== 'function') ||
     (tool.readOnly !== undefined && typeof tool.readOnly !== 'boolean') ||
     (tool.retrySafe !== undefined && typeof tool.retrySafe !== 'boolean') ||
-    (tool.timeoutMs !== undefined && (!Number.isInteger(tool.timeoutMs) || tool.timeoutMs < 1 || tool.timeoutMs > 300000)) ||
+    (tool.timeoutMs !== undefined && (!Number.isInteger(tool.timeoutMs) || tool.timeoutMs < 1 || tool.timeoutMs > 600000)) ||
     (tool.verifyResult !== undefined && typeof tool.verifyResult !== 'function') ||
     (tool.prepareApproval !== undefined && typeof tool.prepareApproval !== 'function') ||
     (tool.describeAction !== undefined && typeof tool.describeAction !== 'function') ||
@@ -304,7 +304,7 @@ export function withScopedTools(toolsForScope, operation) {
       permissions: Array.isArray(tool.permissions) && tool.permissions.length
         ? Object.freeze([...tool.permissions])
         : Object.freeze([requiresApproval ? 'tool:approved' : 'tool:read']),
-      timeoutMs: Number.isInteger(tool.timeoutMs) && tool.timeoutMs >= 1 && tool.timeoutMs <= 300000
+      timeoutMs: Number.isInteger(tool.timeoutMs) && tool.timeoutMs >= 1 && tool.timeoutMs <= 600000
         ? tool.timeoutMs
         : 30000,
     }))

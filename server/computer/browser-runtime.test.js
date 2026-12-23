@@ -121,3 +121,14 @@ test('guest ephemeral profile under bizbrowser root when egress layer configured
   assert.match(first, /^\/var\/lib\/biz-browser\/profiles\/[a-f0-9]{64}$/)
   assert.notEqual(first, second)
 })
+
+test('browser task queue reports waiting position for concurrent chats', async () => {
+  const queue = createBrowserTaskQueue({ maxConcurrent: 1 })
+  const release = await queue.acquire()
+  const positions = []
+  const waiting = queue.acquire(null, { onWait: (position) => positions.push(position) })
+  assert.deepEqual(positions, [1])
+  release()
+  const release2 = await waiting
+  release2()
+})

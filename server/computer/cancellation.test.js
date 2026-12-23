@@ -222,3 +222,41 @@ test('deterministic queued extracts pause during takeover until handback', async
   setTimeout(() => control.handle({ action: 'stop' }), 50)
   await run.catch(() => null)
 })
+
+test('handback drains queued owner typing before Biz resumes', async () => {
+  const control = createAgentControl()
+  let value = 'Leave at the gate.'
+  let selected = false
+  const page = {
+    viewportSize: () => ({ width: 900, height: 700 }),
+    evaluate: async (fn, arg) => {
+      const src = String(fn)
+      if (src.includes('selectNodeContents')) { selected = true; return true }
+      if (src.includes('__bizTakeoverEditable = editable')) return true
+      if (src.includes('wasActive') || src.includes('candidates')) {
+        return { focused: true, wasActive: true, before: value, x: 100, y: 260 }
+      }
+      if (arg !== undefined) { value += arg; return true }
+      return value
+    },
+    mouse: { click: async () => {}, move: async () => {}, wheel: async () => {} },
+    keyboard: {
+      type: async (text) => {
+        value = selected ? text : value + text
+        selected = false
+      },
+      press: async () => {},
+    },
+  }
+  control.handle({ type: 'control', action: 'takeover' })
+  const gate = waitWhileTakeover({ page, control })
+  control.handle({ type: 'control', action: 'takeover_click', x: 0.2, y: 0.4 })
+  control.handle({ type: 'control', action: 'takeover_key', key: 'Control+A' })
+  for (const char of 'Call me when you arrive.') {
+    control.handle({ type: 'control', action: 'takeover_type', text: char })
+  }
+  control.handle({ type: 'control', action: 'handback' })
+  assert.equal(await gate, true)
+  assert.equal(value, 'Call me when you arrive.')
+  assert.equal(control.takeoverQueue.length, 0)
+})

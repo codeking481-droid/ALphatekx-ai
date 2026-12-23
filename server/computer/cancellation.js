@@ -165,7 +165,19 @@ async function focusEditableField(page) {
         x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2),
       }
     }
-    if (editable(document.activeElement)) return describe(document.activeElement, true)
+    if (editable(document.activeElement)) {
+      window.__bizTakeoverEditable = document.activeElement
+      return describe(document.activeElement, true)
+    }
+    // The field the owner last clicked during takeover wins over a
+    // guessed search/first field. Focus it without a fresh click so
+    // an existing selection (select-all before retyping) survives.
+    const remembered = window.__bizTakeoverEditable
+    if (remembered?.isConnected && editable(remembered)) {
+      remembered.scrollIntoView({ block: 'center' })
+      remembered.focus()
+      return describe(remembered, true)
+    }
     const candidates = [...document.querySelectorAll('input, textarea, [contenteditable="true"]')]
       .filter(editable)
       .sort((a, b) => {
@@ -195,6 +207,8 @@ async function editableFieldValue(page) {
       (el.tagName === 'INPUT' && /^(?:text|search|email|url|tel|number|password|)$/i.test(el.type || 'text'))))
     const valueOf = (el) => el.isContentEditable ? (el.textContent || '') : (el.value || '')
     if (editable(document.activeElement)) return valueOf(document.activeElement)
+    const remembered = window.__bizTakeoverEditable
+    if (remembered?.isConnected && editable(remembered)) return valueOf(remembered)
     const values = [...document.querySelectorAll('input, textarea, [contenteditable="true"]')]
       .filter(editable).map(valueOf).filter(Boolean)
     return values.sort((a, b) => b.length - a.length)[0] || ''
@@ -214,9 +228,12 @@ async function insertEditableText(page, text) {
     const editable = (el) => Boolean(el && visible(el) && (
       el.isContentEditable || el.tagName === 'TEXTAREA' ||
       (el.tagName === 'INPUT' && /^(?:text|search|email|url|tel|number|password|)$/i.test(el.type || 'text'))))
+    const remembered = window.__bizTakeoverEditable
     const target = editable(document.activeElement)
       ? document.activeElement
-      : [...document.querySelectorAll('input, textarea, [contenteditable="true"]')].filter(editable)
+      : remembered?.isConnected && editable(remembered)
+        ? remembered
+        : [...document.querySelectorAll('input, textarea, [contenteditable="true"]')].filter(editable)
         .sort((a, b) => (/search|query/i.test(`${b.type} ${b.name} ${b.id} ${b.placeholder}`) ? 1 : 0) -
           (/search|query/i.test(`${a.type} ${a.name} ${a.id} ${a.placeholder}`) ? 1 : 0))[0]
     if (!target) return false
@@ -238,6 +255,46 @@ async function insertEditableText(page, text) {
   }, text).catch(() => false)
 }
 
+async function rememberClickedEditable(page) {
+  await page.evaluate?.(() => {
+    const el = document.activeElement
+    const editable = Boolean(el && (
+      el.isContentEditable || el.tagName === 'TEXTAREA' ||
+      (el.tagName === 'INPUT' && /^(?:text|search|email|url|tel|number|password|)$/i.test(el.type || 'text'))))
+    window.__bizTakeoverEditable = editable ? el : null
+    return editable
+  }).catch(() => {})
+}
+
+async function selectEditableText(page) {
+  const selected = await page.evaluate?.(() => {
+    const editable = (el) => Boolean(el && (
+      el.isContentEditable || el.tagName === 'TEXTAREA' ||
+      (el.tagName === 'INPUT' && /^(?:text|search|email|url|tel|number|password|)$/i.test(el.type || 'text'))))
+    const remembered = window.__bizTakeoverEditable
+    const target = editable(document.activeElement)
+      ? document.activeElement
+      : remembered?.isConnected && editable(remembered) ? remembered : null
+    if (!target) return false
+    target.scrollIntoView({ block: 'center' })
+    target.focus()
+    window.__bizTakeoverEditable = target
+    if (target.isContentEditable) {
+      const range = document.createRange()
+      range.selectNodeContents(target)
+      const selection = window.getSelection()
+      selection.removeAllRanges()
+      selection.addRange(range)
+    } else if (typeof target.select === 'function') {
+      target.select()
+    } else {
+      target.setSelectionRange?.(0, target.value?.length || 0)
+    }
+    return true
+  }).catch(() => false)
+  return selected === true
+}
+
 /** Execute one owner takeover input on the live page. Shared by the
  * agent loop, recipe replay and deterministic steps so one-tap
  * takeover behaves identically on every browse lane. */
@@ -249,6 +306,7 @@ export async function executeTakeoverInput(page, item, showCursor = async () => 
     const x = Math.round(item.x * width); const y = Math.round(item.y * height)
     await showCursor(page, x, y).catch(() => {})
     await page.mouse.click(x, y)
+    await rememberClickedEditable(page)
   } else if (item.kind === 'type') {
     // Typing must visibly land in the page field (owner proof: text
     // typed during takeover never appeared in YouTube's search box).
@@ -298,6 +356,15 @@ export async function executeTakeoverInput(page, item, showCursor = async () => 
     // Enter/Backspace act on the field the owner was typing in; if
     // focus was lost to a re-render, restore it first so Enter really
     // submits the visible search instead of doing nothing.
+    if (item.key === 'Control+A' || item.key === 'Meta+A') {
+      const focus = await focusEditableField(page)
+      if (!focus.wasActive && Number.isFinite(focus.x) && Number.isFinite(focus.y) && page.mouse?.click) {
+        await page.mouse.click(focus.x, focus.y).catch(() => {})
+        await rememberClickedEditable(page)
+      }
+      if (!(await selectEditableText(page))) await page.keyboard.press(item.key)
+      return { selected: true }
+    }
     if (item.key === 'Enter' || item.key === 'Backspace') {
       const focus = await focusEditableField(page)
       if (!focus.wasActive && Number.isFinite(focus.x) && Number.isFinite(focus.y) && page.mouse?.click) {
@@ -305,7 +372,12 @@ export async function executeTakeoverInput(page, item, showCursor = async () => 
         await focusEditableField(page)
       }
     }
-    await page.keyboard.press(item.key)
+    const repeats = item.key === 'Backspace'
+      ? Math.max(1, Math.min(500, Number(item.count) || 1))
+      : 1
+    for (let index = 0; index < repeats; index += 1) {
+      await page.keyboard.press(item.key)
+    }
   } else if (item.kind === 'scroll') {
     await page.mouse.move(Math.round((item.x ?? 0.5) * width), Math.round((item.y ?? 0.5) * height)).catch(() => {})
     await page.mouse.wheel(item.dx || 0, item.dy || 0)
@@ -329,26 +401,48 @@ export async function executeTakeoverInput(page, item, showCursor = async () => 
  * input queue between them or advance a step/final behind the owner.
  * The first gate drains owner input; later gates wait for hand-back. */
 export async function waitWhileTakeover({ page, control, signal = null, onProgress = async () => {}, showCursor }) {
-  if (!control || control.mode !== 'takeover') return false
+  const queuedInput = () => Boolean(page && control?.takeoverQueue?.length)
+  if (!control || (control.mode !== 'takeover' && !queuedInput())) return false
   registerTakeoverPage(control, page)
   if (control._takeoverDrain) {
     await control._takeoverDrain.catch(() => {})
     throwIfStopped(signal, control)
     // Another lane drained this takeover; if the owner took over
-    // again in the meantime, gate again, else report the freeze.
-    return control.mode === 'takeover'
+    // again (or pre-hand-back input is still queued), gate again,
+    // else report the freeze.
+    return control.mode === 'takeover' || queuedInput()
       ? waitWhileTakeover({ page, control, signal, onProgress, showCursor })
       : true
   }
   let release
   control._takeoverDrain = new Promise((resolve) => { release = resolve })
   try {
-    await onProgress({
-      message: 'You have control. Biz is paused — hand back when ready.',
-      agent_state: 'takeover', current_action: 'You have control',
-    }).catch(() => {})
-    while (control.mode === 'takeover' && !control.stopped && !signal?.aborted) {
-      const item = page ? control.takeoverQueue?.shift() : null
+    if (control.mode === 'takeover') {
+      await onProgress({
+        message: 'You have control. Biz is paused — hand back when ready.',
+        agent_state: 'takeover', current_action: 'You have control',
+      }).catch(() => {})
+    }
+    // Hand-back does not discard input already sent: finish the
+    // owner's queued clicks/keys first, then let Biz re-observe.
+    while ((control.mode === 'takeover' || queuedInput()) &&
+        !control.stopped && !signal?.aborted) {
+      let item = page ? control.takeoverQueue?.shift() : null
+      if (item?.kind === 'type') {
+        // The viewer streams one message per keystroke; coalesce a
+        // consecutive run so focus/verify runs once, not per letter.
+        while (control.takeoverQueue?.[0]?.kind === 'type' && item.text.length < 500) {
+          item = { ...item, text: item.text + control.takeoverQueue.shift().text }
+        }
+      } else if (item?.kind === 'key' && item.key === 'Backspace') {
+        let count = 1
+        while (control.takeoverQueue?.[0]?.kind === 'key' &&
+            control.takeoverQueue[0].key === 'Backspace' && count < 500) {
+          control.takeoverQueue.shift()
+          count += 1
+        }
+        item = { ...item, count }
+      }
       if (item) await executeTakeoverInput(page, item, showCursor).catch(() => {})
       else await abortableDelay(120, signal, control).catch(() => {})
     }

@@ -140,7 +140,7 @@ export const AGENT_CONTROL_TYPES = [
   'stop', 'redirect', 'takeover', 'handback', 'approve', 'reject',
   'takeover_click', 'takeover_type', 'takeover_key', 'takeover_scroll', 'takeover_drag',
 ]
-const ALLOWED_KEYS = new Set(['Enter', 'Tab', 'Escape', 'Backspace', 'ArrowDown', 'ArrowUp', 'PageDown', 'PageUp', 'Home', 'End'])
+const ALLOWED_KEYS = new Set(['Enter', 'Tab', 'Escape', 'Backspace', 'ArrowDown', 'ArrowUp', 'PageDown', 'PageUp', 'Home', 'End', 'Control+A', 'Meta+A'])
 const CONSEQUENTIAL_PATTERN = /\b(buy|pay|payment|checkout|place (?:an )?order|confirm order|submit|send|post|publish|delete|remove account|sign in|log ?in|password|upload|download|subscribe|book now|reserve|transfer|withdraw|approve|accept (?:terms|cookies)|agree)\b/i
 const MAX_ELEMENTS = 60
 const MAX_TEXT_EXCERPT = 2_600
@@ -225,8 +225,11 @@ export function createAgentControl() {
         if (!control.stopped && control.mode === 'takeover') {
           control.mode = 'agent'
           control.takeoverEpoch += 1
-          // Stale owner input must never replay on the next takeover.
-          control.takeoverQueue.length = 0
+          // Input sent BEFORE hand-back is owner intent, not stale
+          // input: the takeover drainer must finish executing it
+          // before Biz re-observes/re-asks. Clearing it here lost
+          // queued keyboard edits when hand-back followed typing.
+          // Stop/redirect still clear the queue immediately.
         }
       } else if (type === 'approve' || type === 'reject') {
         // The paused_approval progress emit happens before requestApproval
@@ -282,7 +285,10 @@ export function createAgentControl() {
         reason: action.reason || '',
       }
       return new Promise((resolve) => {
-        const timer = setTimeout(() => control._settleApproval(false), timeoutMs)
+        // Timeout is its own terminal outcome, distinct from an
+        // explicit owner rejection, so callers never retry/re-ask
+        // around either decision.
+        const timer = setTimeout(() => control._settleApproval('timeout'), timeoutMs)
         timer.unref?.()
         control._approvalResolve = (value) => {
           clearTimeout(timer)
@@ -881,7 +887,7 @@ export async function runAgentLoop({
   if (!page || typeof planner !== 'function') throw new Error('Biz Computer agent loop needs a page and a planner.')
   const cleanGoal = String(goal || '').trim().slice(0, 500)
   if (!cleanGoal) throw new Error('Biz Computer agent loop needs a goal.')
-  const startedAt = Date.now()
+  let startedAt = Date.now()
   const history = []
   const steps = []
   // Verified executed actions with element descriptors, for the browser
@@ -904,6 +910,7 @@ export async function runAgentLoop({
   const emit = async (message, extra = {}) => {
     // Progress never advances behind the owner's control.
     if (control.mode === 'takeover' && extra.agent_state !== 'takeover' && !control.stopped) {
+      const waitStartedAt = Date.now()
       await sharedGateTakeover({
         page, control, signal: combinedSignal, showCursor,
         onProgress: async (progress) => {
@@ -916,6 +923,9 @@ export async function runAgentLoop({
           } catch { /* progress is non-critical */ }
         },
       }).catch(() => {})
+      // Owner-held time is not agent work and must not burn the
+      // task deadline before Biz can re-ask after an edit.
+      startedAt += Date.now() - waitStartedAt
     }
     try {
       await onProgress({
@@ -935,12 +945,17 @@ export async function runAgentLoop({
   // One shared takeover gate: planner, web-search fallback, approval,
   // action sub-steps, progress and every finish freeze here until
   // hand-back; owner input executes through the single drainer.
-  const gateTakeover = () => sharedGateTakeover({
-    page, control, signal: combinedSignal, showCursor,
-    onProgress: (progress) => emit(progress.message, {
-      agent_state: progress.agent_state, current_action: progress.current_action,
-    }),
-  })
+  const gateTakeover = async () => {
+    const waitStartedAt = Date.now()
+    const froze = await sharedGateTakeover({
+      page, control, signal: combinedSignal, showCursor,
+      onProgress: (progress) => emit(progress.message, {
+        agent_state: progress.agent_state, current_action: progress.current_action,
+      }),
+    })
+    if (froze) startedAt += Date.now() - waitStartedAt
+    return froze
+  }
 
   for (let step = 1; step <= maxSteps; step += 1) {
     if (interrupted()) return finish('stopped', 'Stopped by the owner. No further action was taken.')
@@ -1157,7 +1172,9 @@ export async function runAgentLoop({
           },
         })
         const approvalSnapshot = takeoverSnapshot(control)
+        const approvalStartedAt = Date.now()
         const approved = await control.requestApproval(action, element, approvalTimeoutMs)
+        startedAt += Date.now() - approvalStartedAt
         if (interrupted()) return finish('stopped', 'Stopped by the owner. The pending action was not taken.')
         if (takeoverHappenedSince(control, approvalSnapshot) || control.mode === 'takeover') {
           // Owner took control while approval was pending (e.g. to edit a
@@ -1173,15 +1190,28 @@ export async function runAgentLoop({
           resumeAfterTakeover = true
           break
         }
-        if (!approved) {
-          // Owner said no: stop honestly. Replanning let the planner propose
-          // the same consequential outcome another way (Submit rejected ->
-          // press Enter -> another 120s approval wait, gauntlet 2026-12-16).
+        if (approved !== true) {
+          // Owner said no (or did not decide in time): stop honestly
+          // and terminally. Replanning/retrying let the same
+          // consequential outcome come back another way (Submit
+          // rejected -> press Enter, or the outer browser tool
+          // refilling the form and pausing again until its 300s
+          // timeout, EX-11/12 proof 2026-12-23).
+          const timedOut = approved === 'timeout'
           rejectedKeys.add(`${action.action}:${label}`)
-          history.push({ action: action.action, label, verified: false, note: 'owner rejected; task ended needs_user' })
-          steps.push(`Not taken (rejected): ${action.action} "${label}"`)
-          await emit(`Skipped "${label}" — not approved.`)
-          return finish('needs_user', `You rejected ${action.action} "${label}", so Biz stopped there and did not try another way around it. Tell Biz what to do instead.`)
+          history.push({ action: action.action, label, verified: false, note: timedOut ? 'approval timed out; task ended needs_user' : 'owner rejected; task ended needs_user' })
+          steps.push(`Not taken (${timedOut ? 'approval timed out' : 'rejected'}): ${action.action} "${label}"`)
+          await emit(timedOut
+            ? `Approval timed out for "${label}" — nothing was submitted.`
+            : `Skipped "${label}" — not approved.`, {
+            agent_state: 'needs_user', pending_action: null,
+          })
+          return finish('needs_user', timedOut
+            ? `Approval timed out before ${action.action} "${label}", so Biz stopped there and submitted nothing. Tell Biz if you want to try again.`
+            : `You rejected ${action.action} "${label}", so Biz stopped there and did not try another way around it. Tell Biz what to do instead.`, {
+            terminal: true,
+            ownerDecision: timedOut ? 'approval_timeout' : 'rejected',
+          })
         }
         const afterValues = await extractFormValues(page, observation, formValues)
         if (formPayloadHash(afterValues) === payloadHash) {
@@ -1285,6 +1315,8 @@ export async function runAgentLoop({
       initialUrl,
       redirected,
       doneExpectedText: extra.doneExpectedText || '',
+      ...(extra.terminal ? { terminal: true } : {}),
+      ...(extra.ownerDecision ? { ownerDecision: extra.ownerDecision } : {}),
       ...(extra.fallbackRoad ? { fallbackRoad: extra.fallbackRoad } : {}),
       ...(extra.wallKind ? { wallKind: extra.wallKind } : {}),
       ...(extra.fallbackResults ? { fallbackResults: extra.fallbackResults } : {}),

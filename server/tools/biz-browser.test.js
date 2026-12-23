@@ -464,3 +464,104 @@ test('Biz Browser task starts on exact first-step URL, not top-level homepage', 
     unregisterBrowser()
   }
 })
+
+test('rejected form approval closes terminally and is never retried', async () => {
+  const elements = [
+    { index: 0, tag: 'input', kind: 'textbox', role: 'textbox', name: 'Customer name', selector: '#custname', sensitive: false, value: '', x: 100, y: 50, width: 200, height: 30 },
+    { index: 1, tag: 'input', kind: 'textbox', role: 'textbox', name: 'Telephone', selector: '#custtel', sensitive: false, value: '', x: 100, y: 90, width: 200, height: 30 },
+    { index: 2, tag: 'input', kind: 'textbox', role: 'textbox', name: 'E-mail', selector: '#custemail', sensitive: false, value: '', x: 100, y: 130, width: 200, height: 30 },
+    { index: 3, tag: 'input', kind: 'radio', role: 'radio', name: 'Medium', selector: '', sensitive: false, value: 'medium', checked: false, x: 100, y: 170, width: 18, height: 18 },
+    { index: 4, tag: 'input', kind: 'checkbox', role: 'checkbox', name: 'Cheese', selector: '', sensitive: false, value: 'cheese', checked: false, x: 100, y: 210, width: 18, height: 18 },
+    { index: 5, tag: 'textarea', kind: 'textbox', role: 'textbox', name: 'Delivery instructions', selector: '#comments', sensitive: false, value: '', x: 100, y: 260, width: 240, height: 60 },
+    { index: 6, tag: 'button', kind: 'button', role: 'button', name: 'Submit order', selector: '', sensitive: false, value: '', x: 100, y: 330, width: 140, height: 32 },
+  ]
+  const state = { submitted: false, focused: null }
+  const page = {
+    url: () => 'https://httpbin.org/forms/post',
+    title: async () => 'Pizza order form',
+    viewportSize: () => ({ width: 900, height: 700 }),
+    evaluate: async (fn) => {
+      if (String(fn).includes('bizFormValues')) {
+        return elements.flatMap((el) => {
+          if (el.kind === 'radio' || el.kind === 'checkbox') {
+            return el.checked ? [[el.kind === 'radio' ? 'size' : 'topping', el.value]] : []
+          }
+          return el.kind === 'textbox' ? [[el.name, el.value]] : []
+        })
+      }
+      return {
+        elements: elements.map((el) => ({ ...el })),
+        links: [], headings: ['Pizza order form'],
+        text: 'Customer name Telephone E-mail Pizza Size Medium Toppings Cheese Delivery instructions Submit order',
+      }
+    },
+    focus: async (selector) => {
+      state.focused = elements.find((el) => el.selector === selector) || null
+    },
+    mouse: {
+      move: async () => {},
+      click: async (x, y) => {
+        const el = elements.find((item) => Math.abs(item.x - x) < 60 && Math.abs(item.y - y) < 25)
+        if (!el) return
+        state.focused = el
+        if (el.kind === 'checkbox') el.checked = !el.checked
+        if (el.kind === 'radio') el.checked = true
+        if (el.name === 'Submit order') state.submitted = true
+      },
+      wheel: async () => {},
+    },
+    keyboard: {
+      type: async (text) => { if (state.focused) state.focused.value += text },
+      press: async () => {},
+    },
+  }
+  let controlHandler = null
+  let navigations = 0
+  let pauses = 0
+  const unregisterBrowser = registerBizBrowserTool({
+    createFramePublisher: async ({ streamId }) => ({
+      streamId,
+      onControl: (handler) => { controlHandler = handler },
+      close: () => {},
+      sendFrame: () => false,
+    }),
+    minLiveVisibleMs: 0,
+    planner: async () => { throw new Error('provider down') },
+    openAgentSession: async () => ({
+      page,
+      navigate: async () => { navigations += 1; return { title: 'Pizza order form', url: page.url(), text: 'form' } },
+      screenshot: async () => screenshot,
+      close: async () => {},
+    }),
+  })
+  try {
+    const tool = getTool('biz_browser_browse')
+    assert.equal(tool.timeoutMs, 600_000)
+    const result = await tool.execute({
+      input: {
+        action: 'task',
+        url: 'https://httpbin.org/forms/post',
+        exactUrl: true,
+        goal: 'Open https://httpbin.org/forms/post and fill the form with these exact values: Customer name: Biz Exam Tester; Telephone: 08030000000; E-mail: biz.exam@example.com; Size: Medium; Topping: Cheese; Delivery instructions: Leave at the gate. Then click Submit order, but pause for my approval before anything is submitted and show me the exact values.',
+      },
+      userId: 'biz-browser-reject-test',
+      jobId: '123e4567-e89b-42d3-a456-426614174003',
+      onProgress: async (progress) => {
+        if (progress.agent_state === 'paused_approval') {
+          pauses += 1
+          setTimeout(() => controlHandler({ type: 'control', action: 'reject' }), 10)
+        }
+      },
+    })
+    assert.equal(pauses, 1, 'rejection must not refill and pause again')
+    assert.equal(navigations, 0, 'rejection must not retry from the start URL')
+    assert.equal(state.submitted, false)
+    assert.equal(result.terminal, true)
+    assert.equal(result.owner_decision, 'rejected')
+    assert.equal(result.partial, false)
+    assert.equal(result.agent.state, 'needs_user')
+    assert.match(result.agent.answer, /did not try another way around it/)
+  } finally {
+    unregisterBrowser()
+  }
+})

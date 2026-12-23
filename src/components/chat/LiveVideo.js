@@ -240,6 +240,17 @@ export default function LiveVideo({
     setLocalMode(null);
     controlOutboxRef.current = [];
   }, [streamId]);
+  // Optimistic local mode must yield to the server's next state.
+  // Keeping local "agent" after hand-back hid the re-approval card
+  // (mode stayed agent while agentState became paused_approval),
+  // and after Reject hid any later pause until timeout.
+  const previousAgentStateRef = useRef(agentState);
+  useEffect(() => {
+    if (previousAgentStateRef.current !== agentState) {
+      previousAgentStateRef.current = agentState;
+      setLocalMode(null);
+    }
+  }, [agentState]);
   const handleStop = useCallback(async () => {
     if (stopping) return;
     setStopping(true);
@@ -554,7 +565,10 @@ export default function LiveVideo({
         } : undefined,
         onKeyDown: mode === "takeover" ? (event) => {
           const keys = ["Enter", "Tab", "Escape", "Backspace", "ArrowDown", "ArrowUp", "PageDown", "PageUp", "Home", "End"];
-          if (keys.includes(event.key)) {
+          if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "a") {
+            event.preventDefault();
+            sendControl("takeover_key", { key: event.metaKey ? "Meta+A" : "Control+A" });
+          } else if (keys.includes(event.key)) {
             event.preventDefault();
             sendControl("takeover_key", { key: event.key });
           } else if (event.key.length === 1 && !event.metaKey && !event.ctrlKey && !event.altKey) {
@@ -655,7 +669,7 @@ export default function LiveVideo({
           ? "🟢 You have control — Biz is paused. Tap to click, swipe/scroll to scroll, type below."
           : "\u00a0"),
       mode === "takeover" && h("div", { className: "flex flex-wrap gap-1.5", "aria-label": "Keyboard keys" },
-        [["Enter", "Enter ⏎"], ["Tab", "Tab"], ["Backspace", "⌫"], ["ArrowUp", "↑"], ["ArrowDown", "↓"], ["PageUp", "PgUp"], ["PageDown", "PgDn"], ["Escape", "Esc"]].map(([key, label]) =>
+        [["Control+A", "Select all"], ["Enter", "Enter ⏎"], ["Tab", "Tab"], ["Backspace", "⌫"], ["ArrowUp", "↑"], ["ArrowDown", "↓"], ["PageUp", "PgUp"], ["PageDown", "PgDn"], ["Escape", "Esc"]].map(([key, label]) =>
           h("button", {
             key,
             type: "button",
