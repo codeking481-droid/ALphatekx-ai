@@ -119,8 +119,10 @@ export async function connectMcpServer({
   const secret = validateApiKey(apiKey)
   const safeHeaders = validateMcpHeaders(headers)
   const validatedUrl = await validateUrlImpl(url)
+  const existing = (await readMcpServers({ userId, database }))
+    .find((server) => server.transport !== 'stdio' && normalizeMcpUrl(server.url) === normalizeMcpUrl(validatedUrl.url.toString()))
   const credentials = {
-    serverId: randomUUID(),
+    serverId: existing?.serverId || randomUUID(),
     name: serverName,
     url: validatedUrl.url.toString(),
     apiKey: secret,
@@ -141,7 +143,9 @@ export async function connectMcpServer({
           apiKey: secret,
           headers: safeHeaders,
         })
+    const enabledByName = new Map((existing?.tools || []).map((tool) => [tool.name, tool.enabled]))
     credentials.tools = deduplicateMcpTools(discovery.tools || [])
+      .map((tool) => enabledByName.has(tool.name) ? { ...tool, enabled: enabledByName.get(tool.name) } : tool)
     credentials.resources = discovery.resources || []
     credentials.prompts = discovery.prompts || []
     credentials.protocolVersion = discovery.protocolVersion || null
@@ -149,7 +153,7 @@ export async function connectMcpServer({
     credentials.connectionStatus = 'connected'
     await enrichHealth({ userId, credentials, discovery })
     credentials.lastTestedAt = new Date().toISOString()
-    await storeNewMcpServer({ userId, credentials, database })
+    await (existing ? storeMcpServer({ userId, serverId: credentials.serverId, credentials, database }) : storeNewMcpServer({ userId, credentials, database }))
     await syncDiscoveredToolDefinitions(credentials, database)
     log('info', 'mcp.server.connected', {
       name: serverName,
@@ -161,7 +165,7 @@ export async function connectMcpServer({
   } catch (error) {
     credentials.lastError = safeMcpErrorMessage(error, secret, safeHeaders)
     credentials.lastTestedAt = new Date().toISOString()
-    await storeNewMcpServer({ userId, credentials, database })
+    await (existing ? storeMcpServer({ userId, serverId: credentials.serverId, credentials, database }) : storeNewMcpServer({ userId, credentials, database }))
     log('error', 'mcp.server.connect.failed', {
       name: serverName,
       code: error.code || null,
@@ -1002,6 +1006,10 @@ async function enrichHealth({userId, credentials, discovery}) {
     credentials.limits=live.limits || credentials.limits
     credentials.healthProbe={source:'live-status-tool',checkedAt:new Date().toISOString()}
   }
+}
+
+function normalizeMcpUrl(value) {
+  try { const url = new URL(value); url.hash=''; return url.toString().replace(/\/$/, '') } catch { return String(value || '') }
 }
 
 function publicServer(server, runnerStatus = { connected: false }) {

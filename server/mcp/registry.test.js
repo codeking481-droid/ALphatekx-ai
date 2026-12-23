@@ -171,6 +171,7 @@ test('MCP connection failure is saved with a sanitized Failed status', async () 
   let savedCredentials
   const database = {
     async query(sql, values) {
+      if (sql.includes('SELECT provider_id')) return { rows: [] }
       assert.match(sql, /INSERT INTO integration_accounts/)
       savedCredentials = JSON.parse(decryptCredential({
         value: values[2],
@@ -199,6 +200,7 @@ test('connecting an MCP server deduplicates aliases and saves friendly names in 
   const inserts = []
   const database = {
     async query(sql, values) {
+      if (sql.includes('SELECT provider_id')) return { rows: [] }
       if (sql.includes('INSERT INTO integration_accounts')) return { rowCount: 1, rows: [] }
       if (sql.includes('INSERT INTO tool_definitions')) {
         inserts.push({ sql, values })

@@ -71,6 +71,7 @@ import { createLocalConversationalResponse } from '../providers/fallback-chain.j
 import { detectMediaIntent, matchMediaToolsByIntent, matchToolsByIntent } from './tool-matcher.js'
 import { log } from '../observability/logger.js'
 import { getMcpToolPreferences } from '../mcp/tool-learning.js'
+import { parseMcpChatRequest, runMcpChatRequest } from '../mcp/chat-connect.js'
 import { getActivePluginContext } from '../plugins/service.js'
 import { classifyIntent } from './intent-router.js'
 import { detectCurrentUiFact } from './current-ui-facts.js'
@@ -237,6 +238,24 @@ export async function processChatRequest({
       auditDetails: { request_id: requestId, count: explicitMemory.length },
       progressMessage: 'Memory saved.',
     })
+  }
+  if (!attachments.length && parseMcpChatRequest(message)) {
+    const mcpResult = await runMcpChatRequest({
+      userId, message, database,
+      onProgress: async (item) => onProgress(item),
+    })
+    if (mcpResult) {
+      return persistRecentHistoryReply({
+        userId, requestId, conversationId,
+        projectId: context.projectId || projectId,
+        message, reply: mcpResult.reply, count: 0,
+        attachments, activeTask: context.activeTask,
+        database, signal, jobId, workerId,
+        auditEvent: 'conversation.mcp_chat_connect',
+        auditDetails: { request_id: requestId, server: mcpResult.server?.name, executed: mcpResult.executed, verified: Boolean(mcpResult.verified), tool: mcpResult.tool || null },
+        progressMessage: mcpResult.verified ? 'MCP report created and verified.' : 'MCP server checked.',
+      })
+    }
   }
   const memoryReply = isMemoryRecallQuestion(message)
     ? memoryRecallReply(message, context.memories)
@@ -1466,8 +1485,12 @@ export async function processChatRequest({
   const matchedDriveTools = matchRequestedMcpTools(intentMessage, driveTools)
   const driveToolIds = (matchedDriveTools.length ? matchedDriveTools : driveTools).map((tool) => tool.id)
   const unavailableConnector =
-    (gmailIntent || gmailReadIntent) && !connectedToolContext.connected.gmail
-      ? getUnavailableConnectorReply('gmail')
+    gmailReadIntent && !connectedToolContext.connected.gmailRead
+      ? connectedToolContext.connected.gmail
+        ? 'Gmail app password is connected for sending, but Biz cannot search or read Gmail with it. Connect Gmail with Google in Connections, then I can search your business messages and tell you what they say. No email data was accessed.'
+        : getUnavailableConnectorReply('gmail')
+      : gmailIntent && !connectedToolContext.connected.gmail
+        ? getUnavailableConnectorReply('gmail')
       : calendarIntent && !connectedToolContext.connected.calendar
         ? getUnavailableConnectorReply('calendar')
         : sheetsIntent && !connectedToolContext.connected.sheets
@@ -2525,8 +2548,18 @@ export async function processChatRequest({
   const mediaArtifacts = getMediaArtifactOutputs(planGraph, executionReport)
   const mediaArtifactReply = mediaIntent ? renderMcpMediaArtifacts(mediaArtifacts) : null
   const gmailConnectionReply = gmailReadIntent && executionReport?.tasks.some((task) =>
-    task.status === 'failed' && /Connect Gmail in Connections first/i.test(task.error || ''))
-    ? 'Gmail is not connected yet. Connect it in Connections, then I can use it. I can help draft the search details in the meantime. No email data was returned.'
+    task.status === 'failed' && /app password is connected for sending/i.test(task.error || ''))
+    ? 'Gmail app password is connected for sending, but Biz cannot search or read Gmail with it. Connect Gmail with Google in Connections, then I can search your business messages and tell you what they say. No email data was returned.'
+    : gmailReadIntent && executionReport?.tasks.some((task) =>
+      task.status === 'failed' && /Connect Gmail in Connections first/i.test(task.error || ''))
+      ? 'Gmail is not connected yet. Connect it in Connections, then I can use it. I can help draft the search details in the meantime. No email data was returned.'
+      : null
+  // A verified Gmail read already carries a deterministic, grounded
+  // summary (sender/subject/date/snippet). Return it directly instead
+  // of depending on a model synthesis pass that can fail, omit, or
+  // embellish real mail when provider lanes are down.
+  const gmailReadReply = gmailReadIntent && executionReport?.complete
+    ? renderGmailReadResult(planGraph, executionReport)
     : null
   const verifiedExternalAction = hasVerifiedExternalAction(executionReport)
   let reply = mcpTimeUnavailable
@@ -2534,7 +2567,7 @@ export async function processChatRequest({
     : bizBrowserReply ? bizBrowserReply
     : motionGenerationUnavailable
       ? motionGenerationFailureMessage
-    : codingEditReply || codingCreationReply || codingExplorationReply || compositeReply || compositeArtifactReply || mediaArtifactReply || motionGraphicsReply || imageMcpReply || workspaceFileReply || gmailConnectionReply || webSearchReply || scheduleUpdateReply || clarificationReply || (executionReport && !executionReport.complete
+    : codingEditReply || codingCreationReply || codingExplorationReply || compositeReply || compositeArtifactReply || mediaArtifactReply || motionGraphicsReply || imageMcpReply || workspaceFileReply || gmailReadReply || gmailConnectionReply || webSearchReply || scheduleUpdateReply || clarificationReply || (executionReport && !executionReport.complete
     ? renderIncompleteExecution(executionReport, planGraph, objective.requiresExternalAction && !verifiedExternalAction)
     : objective.requiresExternalAction && !verifiedExternalAction
       ? renderUnverifiedExternalAction(executionReport)
@@ -4391,6 +4424,21 @@ function renderMotionGraphicsResult(planGraph, executionReport) {
   ].filter(Boolean).join('\n\n')
 }
 
+export function renderGmailReadResult(planGraph, executionReport) {
+  const task = planGraph?.tasks.find((candidate) =>
+    candidate.requiredInputs.some((input) =>
+      input.kind === 'tool_output' && input.toolId === 'gmail_read'))
+  const result = task && executionReport?.tasks.find((item) => item.taskId === task.id)
+  if (result?.status !== 'verified') return null
+  const output = result.output
+  if (!output || !Array.isArray(output.items) || typeof output.summary !== 'string' || !output.summary.trim()) {
+    return null
+  }
+  return output.broadened
+    ? `${output.summary}\n\n(Nothing matched in the inbox, so Biz searched all mail.)`
+    : output.summary
+}
+
 function getFileWriteOutput(planGraph, executionReport) {
   const task = planGraph?.tasks.find((candidate) =>
     candidate.requiredInputs.some((input) =>
@@ -4523,6 +4571,7 @@ function renderVerifiedToolProof(planGraph, executionReport) {
   const specializedTools = new Set([
     'biz_browser_browse',
     'file_write',
+    'gmail_read',
     'motion_graphics_create',
     'web_search',
   ])

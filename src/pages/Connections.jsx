@@ -791,7 +791,7 @@ export default function Connections() {
 
       <section id="mcp-servers-list" className="mb-5 rounded-2xl border border-border/70 bg-card/60 p-4 sm:p-5">
         <h2 className="text-sm font-semibold">Developer · MCP servers</h2>
-        <p className="mt-1 text-xs text-muted-foreground">Extra tools from a server you run or trust.</p>
+        <p className="mt-1 text-xs text-muted-foreground">Paste an MCP URL in chat and Biz connects + builds with it — or add it here. Try DeepWiki: https://mcp.deepwiki.com/mcp</p>
         {(mcpError || mcpNotice) && (
           <p role={mcpError ? "alert" : "status"} className={`mt-3 text-xs ${mcpError ? "text-destructive" : "text-primary"}`}>
             {mcpError || mcpNotice}
