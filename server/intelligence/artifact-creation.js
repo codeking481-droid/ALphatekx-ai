@@ -387,7 +387,7 @@ export const NIGERIAN_FILM_DECADES = [
   },
 ]
 
-function nigerianFilmDecadeReportLines() {
+export function nigerianFilmDecadeReportLines() {
   const lines = [
     '## Executive summary', '',
     'The Nigerian film industry did not begin with one film. It moved through five big systems: colonial exhibition, state and mobile cinema, post-independence celluloid, the home-video boom that created modern Nollywood, and today’s mix of cinema, streaming and YouTube. Each system changed who could make films, what stories sold, how audiences watched, and who kept the money.',

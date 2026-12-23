@@ -58,6 +58,65 @@ const BODY_LABEL_RE = /(?:\band\s+|\bwith\s+|[,;.\n]\s*|\s)body\s*(?:is\s+|[:=]\
 const BODY_AFTER_SUBJECT_RE = /\bbody\s+([\s\S]+)$/i
 const SUBJECT_LABEL_RE = /\bsubject\b\s*(is\s+|[:=]\s*|[-—–]\s+)?/i
 
+// Email compose fountain: "draft an email to X about Y, compose the
+// subject and body, stop at approval" asks Biz to WRITE the slots,
+// not to ask what they should say. Composed subject/body are filled
+// deterministically here so the approval preview shows real copy
+// even when every provider lane is down. Dictated subject/body are
+// never rewritten.
+function emailPurpose(message, body) {
+  const text = String(message || '')
+  const about = /\b(?:about|regarding|concerning)\s+([^.,;]+?)(?:\s+(?:and\s+)?(?:compose|write|draft|create|prepare|stop|do not|don't|please)\b|[.,;]|$)/i.exec(text)
+  if (about && !/^(?:it|that|this)$/i.test(about[1].trim())) return cleanSlot(about[1])
+  const action = /\b(?:asking|telling|inviting|thanking|apologi[sz]ing|reminding|confirming|requesting)\b\s+([^.,;]+)/i.exec(text)
+  if (action) return cleanSlot(`${action[0].split(/\s+/)[0].toLowerCase()} ${action[1]}`)
+  if (body && !/\b(?:compose|write|draft|create|prepare)\b[\s\S]{0,40}\b(?:subject|body|email)\b/i.test(body)) {
+    return cleanSlot(body.replace(/^about\s+/i, ''))
+  }
+  return null
+}
+function titleCasePurpose(purpose) {
+  const clean = String(purpose || '').replace(/\s+/g, ' ').trim().replace(/[.!?]+$/, '')
+  if (!clean) return 'Message from Biz'
+  const titled = clean.charAt(0).toUpperCase() + clean.slice(1)
+  return titled.length > 80 ? `${titled.slice(0, 77).trimEnd()}…` : titled
+}
+function recipientName(to) {
+  const local = String(to || '').split('@')[0].replace(/[._+-]+/g, ' ').trim()
+  if (!local || /^(?:test|info|hello|contact|support|admin|sales|team|office)$/i.test(local)) return null
+  const first = local.split(/\s+/)[0]
+  return first.length >= 2 ? first.charAt(0).toUpperCase() + first.slice(1).toLowerCase() : null
+}
+export function composeEmailSlots({ to, purpose }) {
+  const cleanPurpose = String(purpose || '').replace(/\s+/g, ' ').trim().replace(/[.!?]+$/, '')
+  const subject = titleCasePurpose(cleanPurpose)
+  const name = recipientName(to)
+  const greeting = name ? `Hello ${name},` : 'Hello,'
+  const lower = cleanPurpose.toLowerCase()
+  let middle
+  if (/\bmeeting\b/.test(lower)) {
+    middle = `I am writing about ${cleanPurpose}. Please let me know if the time still works for you, or if we should move it. I want to make sure we are aligned before we meet.`
+  } else if (/\b(?:delay|delayed|late|apolog|sorry)\b/.test(lower)) {
+    middle = `I am writing about ${cleanPurpose}. I sincerely apologise for the inconvenience this may have caused. I am working on it and will update you as soon as there is progress. Thank you for your patience and understanding.`
+  } else if (/\b(?:follow[-\s]?up|reminder|reminding)\b/.test(lower)) {
+    middle = `I am following up on ${cleanPurpose.replace(/^follow[-\s]?up\s+(?:on\s+)?/i, '')}. Please let me know the current status when you have a moment, and tell me if you need anything from me to move it forward.`
+  } else if (/\b(?:invite|inviting|invitation)\b/.test(lower)) {
+    middle = `I would like to invite you regarding ${cleanPurpose.replace(/^inviting\s+/i, '')}. It would be great to have you there. Please let me know if you can make it.`
+  } else if (/\b(?:thank|thanking|appreciat)\b/.test(lower)) {
+    middle = `Thank you for ${cleanPurpose.replace(/^thanking\s+(?:you\s+)?(?:for\s+)?/i, '')}. I truly appreciate it, and I wanted to say so properly.`
+  } else if (/\b(?:invoice|payment|pay|quote|proposal|price)\b/.test(lower)) {
+    middle = `I am writing about ${cleanPurpose}. Please review it when you have a moment and let me know if you have any questions or if anything needs to be adjusted.`
+  } else if (/\b(?:job|application|role|position|cv|resume)\b/.test(lower)) {
+    middle = `I am writing about ${cleanPurpose}. I would welcome the opportunity to discuss it further and to share how my experience could be useful. Please let me know a convenient time to talk.`
+  } else {
+    middle = `I am writing about ${cleanPurpose}. Please let me know your thoughts when you have a moment, and tell me if you need anything else from me.`
+  }
+  return {
+    subject,
+    body: `${greeting}\n\n${middle}\n\nBest regards`,
+  }
+}
+
 export function parseGmailSendRequest(message) {
   if (typeof message !== 'string') return null
   const hasEmailWord = /\b(?:email|mail|gmail)\b/i.test(message)
@@ -166,12 +225,38 @@ export function parseGmailSendRequest(message) {
     explicitBody = false
   }
 
+  // Compose request: Biz writes missing/instruction slots itself.
+  const composeWording = /\b(?:compose|write|draft|create|prepare|generate)\b[\s\S]{0,60}\b(?:subject|body)\b|\b(?:subject|body)\b[\s\S]{0,40}\b(?:compose|write|draft|create|prepare|yourself)\b|\byou\s+(?:compose|write|draft)\b|\bwrite\s+it\s+yourself\b/i.test(message)
+  const approvalDraft = /\b(?:draft|write|compose|prepare)\b/i.test(message) &&
+    /\b(?:stop at approval|for approval|approval|do not send|don't send|draft only)\b/i.test(message)
+  const bodyIsInstruction = Boolean(body) && (!explicitBody ||
+    /\b(?:compose|write|draft|create|prepare)\b[\s\S]{0,50}\b(?:subject|body|email)\b/i.test(body) ||
+    /^about\s+/i.test(body))
+  const purpose = emailPurpose(message, body)
+  let composed = false
+  if ((composeWording || approvalDraft) && purpose && (bodyIsInstruction || !body || !explicitSubject)) {
+    const slots = composeEmailSlots({ to, purpose })
+    const subjectIsInstruction = /\b(?:compose|write|draft|create|prepare)\b[^.,;]{0,40}\bsubject\b/i.test(message) &&
+      !/\bsubject\s*(?:is\s+|[:=]\s*|[-—–]\s+)["“'‘]?\S/i.test(message)
+    if (!explicitSubject || subjectIsInstruction ||
+        /^(?:and|body|and body|subject|the subject)$/i.test(subject || '')) {
+      subject = slots.subject
+      explicitSubject = true
+    }
+    if (!explicitBody || bodyIsInstruction) {
+      body = slots.body
+      explicitBody = true
+    }
+    composed = true
+  }
+
   return {
     to,
     subject: subject || (body ? 'Message from Biz' : null),
     body: body || null,
     explicitSubject,
     explicitBody,
+    ...(composed ? { composed: true, purpose } : {}),
   }
 }
 

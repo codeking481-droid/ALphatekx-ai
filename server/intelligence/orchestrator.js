@@ -57,7 +57,7 @@ import { createWorkflowProposer } from '../workflows/proposer.js'
 import { parseGmailReadRequest, parseGmailSendRequest, isValidEmail } from '../tools/gmail.js'
 import { parseSheetsRequest } from '../tools/sheets.js'
 import { parseCalendarRequest } from '../tools/calendar.js'
-import { parseWebSearchRequest, renderWebSearchResults } from '../tools/web-search.js'
+import { executeWebSearch, parseWebSearchRequest, renderWebSearchResults } from '../tools/web-search.js'
 import { normalizeBizBrowserUrl } from '../computer/biz-browser.js'
 import { finalizeSharedControl } from '../computer/shared-control.js'
 import { parseNaturalBrowserRequest } from './browser-intent.js'
@@ -72,7 +72,14 @@ import { detectMediaIntent, matchMediaToolsByIntent, matchToolsByIntent } from '
 import { log } from '../observability/logger.js'
 import { getMcpToolPreferences } from '../mcp/tool-learning.js'
 import { parseMcpChatRequest, runMcpChatRequest } from '../mcp/chat-connect.js'
-import { parseArtifactRequest, runArtifactRequest } from './artifact-creation.js'
+import { nigerianFilmDecadeReportLines, parseArtifactRequest, runArtifactRequest } from './artifact-creation.js'
+import {
+  buildLongDecadeEssayFallback,
+  decadeEssayIsUsable,
+  parseLongDecadeEssay,
+  parseResearchQuoteBullets,
+  renderResearchQuoteBullets,
+} from './general-fountains.js'
 import {
   buildResearchChainPlan,
   createResearchChainObjective,
@@ -283,6 +290,76 @@ export async function processChatRequest({
         progressMessage: artifactResult.verified ? 'Artifact created and verified.' : 'Artifact save checked.',
       })
     }
+  }
+  // General fountain: research + quote + bullets is research, never
+  // a LinkedIn draft/skill. Source-backed quote and bullets are
+  // rendered deterministically from live search results.
+  const researchQuoteIntent = attachments.length ? null : parseResearchQuoteBullets(message)
+  if (researchQuoteIntent) {
+    await onProgress({ stage: 'researching', message: 'Biz is researching sources for your quote and bullets…' })
+    let reply
+    try {
+      const search = await executeWebSearch({
+        input: { query: researchQuoteIntent.query, max_results: Math.max(5, researchQuoteIntent.bulletCount) },
+        userId, database, signal,
+      })
+      reply = renderResearchQuoteBullets(researchQuoteIntent, search.results)
+    } catch (error) {
+      if (signal?.aborted) throw error
+      reply = renderResearchQuoteBullets(researchQuoteIntent, [])
+    }
+    return persistRecentHistoryReply({
+      userId, requestId, conversationId,
+      projectId: context.projectId || projectId,
+      message, reply, count: 0, attachments,
+      activeTask: context.activeTask, database, signal, jobId, workerId,
+      auditEvent: 'conversation.research_quote_bullets.answered',
+      auditDetails: { request_id: requestId, query: researchQuoteIntent.query },
+      progressMessage: 'Research quote and bullets prepared.',
+    })
+  }
+  // General fountain: long decade-by-decade essay. Provider first
+  // for a real long essay; deterministic decade-structured fallback
+  // (curated for Nigerian film) when lanes fail — never unavailable.
+  const decadeEssayIntent = attachments.length ? null : parseLongDecadeEssay(message)
+  if (decadeEssayIntent) {
+    await onProgress({ stage: 'writing', message: 'Biz is writing your decade-by-decade essay…' })
+    let reply = null
+    if (!decadeEssayIntent.nigerianFilm) {
+      try {
+        const completion = await generateBizCoreResponse({
+          registry,
+          provider: selectProvider(registry),
+          messages: [
+            { role: 'system', content: 'Write a long, detailed essay with a clear heading for each decade requested, an introduction and a conclusion. Be specific and accurate; do not invent dates or names you are unsure of. No preamble about providers or tools.' },
+            { role: 'user', content: message },
+          ],
+          userId, requestId, database, signal,
+          routeClass: 'conversation',
+          deadlineMs: 50_000,
+          maxTokens: 2200,
+          maxContextChars: 12_000,
+        })
+        if (decadeEssayIsUsable(completion?.reply, decadeEssayIntent)) reply = completion.reply.trim()
+      } catch (error) {
+        if (signal?.aborted) throw error
+      }
+    }
+    if (!reply) {
+      reply = buildLongDecadeEssayFallback(
+        decadeEssayIntent,
+        decadeEssayIntent.nigerianFilm ? nigerianFilmDecadeReportLines().join('\n') : null,
+      )
+    }
+    return persistRecentHistoryReply({
+      userId, requestId, conversationId,
+      projectId: context.projectId || projectId,
+      message, reply, count: 0, attachments,
+      activeTask: context.activeTask, database, signal, jobId, workerId,
+      auditEvent: 'conversation.decade_essay.answered',
+      auditDetails: { request_id: requestId, topic: decadeEssayIntent.topic, nigerian_film: decadeEssayIntent.nigerianFilm },
+      progressMessage: 'Decade-by-decade essay prepared.',
+    })
   }
   const memoryReply = isMemoryRecallQuestion(message)
     ? memoryRecallReply(message, context.memories)
@@ -2162,7 +2239,7 @@ export async function processChatRequest({
               fallbackUsed: false,
             }
         : gmailIntent?.to && gmailIntent.subject && gmailIntent.body &&
-            gmailIntent.explicitBody && !compositeChain && gmailToolAcceptsExactSlots()
+            (gmailIntent.explicitBody || gmailIntent.composed) && !compositeChain && gmailToolAcceptsExactSlots()
           ? {
               // Exact dictated recipient/subject/body: deterministic plan,
               // no planner rewrite can drift the approval preview.

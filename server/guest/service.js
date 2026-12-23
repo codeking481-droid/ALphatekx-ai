@@ -1,5 +1,14 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { buildArtifactFile, parseArtifactRequests } from '../intelligence/artifact-creation.js'
+import { buildArtifactFile, nigerianFilmDecadeReportLines, parseArtifactRequests } from '../intelligence/artifact-creation.js'
+import {
+  buildLongDecadeEssayFallback,
+  decadeEssayIsUsable,
+  parseLongDecadeEssay,
+  parseResearchQuoteBullets,
+  renderResearchQuoteBullets,
+} from '../intelligence/general-fountains.js'
+import { executeWebSearch } from '../tools/web-search.js'
+import { parseGmailSendRequest } from '../tools/gmail.js'
 import { browsePublicPage, normalizeBizBrowserUrl } from '../computer/biz-browser.js'
 import { extractExactUrls } from '../computer/site-resolution.js'
 import {
@@ -191,6 +200,68 @@ export function createGuestService({
             emailDraft: { ...researchChain.email, attachments: [report.name, image.name], status: 'awaiting_sign_in_approval' },
           },
         },
+      }
+    }
+    // General fountains (guest parity): research quote+bullets is
+    // never LinkedIn; decade essay never unavailable; composed
+    // email draft shows exact subject/body for sign-in approval.
+    const researchQuoteIntent = parseResearchQuoteBullets(cleanMessage)
+    if (researchQuoteIntent) {
+      progress('researching', 'Biz is researching sources for your quote and bullets…')
+      try {
+        const search = await executeWebSearch({
+          input: { query: researchQuoteIntent.query, max_results: Math.max(5, researchQuoteIntent.bulletCount) },
+          userId: 'anonymous', database, signal,
+        })
+        return { reply: renderResearchQuoteBullets(researchQuoteIntent, search.results), results: {} }
+      } catch (error) {
+        if (signal?.aborted) throw error
+        return { reply: renderResearchQuoteBullets(researchQuoteIntent, []), results: {} }
+      }
+    }
+    const decadeEssayIntent = parseLongDecadeEssay(cleanMessage)
+    if (decadeEssayIntent) {
+      progress('writing', 'Biz is writing your decade-by-decade essay…')
+      let reply = null
+      if (!decadeEssayIntent.nigerianFilm) {
+        try {
+          const completion = await generateBizCoreResponse({
+            registry,
+            provider: selectProvider(registry),
+            messages: [
+              { role: 'system', content: 'Write a long, detailed essay with a clear heading for each decade requested, an introduction and a conclusion. Be specific and accurate; do not invent dates or names you are unsure of.' },
+              { role: 'user', content: cleanMessage },
+            ],
+            userId: null, requestId, database, signal,
+            routeClass: 'conversation', deadlineMs: 50_000, maxTokens: 2200, maxContextChars: 12_000,
+          })
+          if (decadeEssayIsUsable(completion?.reply, decadeEssayIntent)) reply = completion.reply.trim()
+        } catch (error) {
+          if (signal?.aborted) throw error
+        }
+      }
+      return {
+        reply: reply || buildLongDecadeEssayFallback(
+          decadeEssayIntent,
+          decadeEssayIntent.nigerianFilm ? nigerianFilmDecadeReportLines().join('\n') : null,
+        ),
+        results: {},
+      }
+    }
+    const emailComposeIntent = parseGmailSendRequest(cleanMessage)
+    if (emailComposeIntent?.composed && emailComposeIntent.subject && emailComposeIntent.body) {
+      return {
+        reply: [
+          'Here is your email draft — composed and ready. Nothing has been sent.',
+          '',
+          ...(emailComposeIntent.to ? [`To: ${emailComposeIntent.to}`] : []),
+          `Subject: ${emailComposeIntent.subject}`,
+          '',
+          emailComposeIntent.body,
+          '',
+          'Sign in to Biz and connect Gmail, then Biz will put this exact email in Approvals and stop there until you approve.',
+        ].join('\n'),
+        results: { emailDraft: { ...emailComposeIntent, status: 'awaiting_sign_in_approval' } },
       }
     }
     const privateToolCategory = guestPrivateToolCategory(cleanMessage)
