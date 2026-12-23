@@ -121,6 +121,17 @@ export default function Chat() {
     wasBizWorkingRef.current = bizWorking;
     return undefined;
   }, [bizWorking, messages]);
+  // Presence lives in the top-centre header avatar (Muse-style), not a
+  // side row in the conversation.
+  useEffect(() => {
+    window.dispatchEvent(new CustomEvent("biz-presence", {
+      detail: bizWorking
+        ? { state: "typing", label: "Typing…" }
+        : bizSuccessPulse
+          ? { state: "success", label: "Done" }
+          : { state: "idle", label: "Ready" },
+    }));
+  }, [bizWorking, bizSuccessPulse]);
   // Biz is free for everyone: no plan gate. Sponsored cards show only
   // when account truth is known and neither the account nor this
   // device has opted out (opting out is free and persistent).
@@ -1069,7 +1080,6 @@ export default function Chat() {
             <div className={`mx-auto flex h-full min-h-0 w-full ${PAGE_WIDTH_CLASS} flex-col px-4 pb-3 pt-1 sm:px-8`}>
               <div className="flex min-h-0 flex-1 flex-col">
                 <ChatWelcome
-                  active={bizWorking}
                   userName={user?.full_name || user?.name || ""}
                   onPick={(prompt) => {
                     setValue(prompt);
@@ -1107,18 +1117,11 @@ export default function Chat() {
             className="biz-chat-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain"
           >
             <div className={`mx-auto w-full biz-scroll-room ${PAGE_WIDTH_CLASS} px-4 pt-5 sm:px-8 sm:pt-9`}>
-              <div className="biz-presence-row -mt-2 mb-7 py-3" role="status" aria-label={bizWorking ? "Biz is typing" : "Biz is here"}>
-                <BizTypingAvatar active={bizWorking} state={bizSuccessPulse ? "success" : undefined} className="biz-presence-avatar" />
-                <div className="min-w-0">
-                  <p className="text-[15px] font-semibold leading-tight text-foreground">Biz</p>
-                  <p className="truncate text-[13px] leading-tight text-muted-foreground">
-                    {bizWorking ? "Typing…" : bizSuccessPulse ? "Done" : "Ready"}
-                  </p>
+              {accountStatus?.verificationPrompt && accountStatus?.grandfathered && (
+                <div className="mb-5 flex justify-end">
+                  <a href="/login?verify=google" className="shrink-0 rounded-full border border-primary/35 px-3 py-1.5 text-xs font-semibold text-primary hover:bg-primary/10">Link Google</a>
                 </div>
-                {accountStatus?.verificationPrompt && accountStatus?.grandfathered && (
-                  <a href="/login?verify=google" className="ml-auto shrink-0 rounded-full border border-primary/35 px-3 py-1.5 text-xs font-semibold text-primary hover:bg-primary/10">Link Google</a>
-                )}
-              </div>
+              )}
               {loading ? (
                 <div className="flex flex-col items-center justify-center gap-2 py-16 text-muted-foreground" role="status" aria-label="Loading conversation">
                   <BizTypingAvatar state="loading" active={false} className="h-24 w-24" />

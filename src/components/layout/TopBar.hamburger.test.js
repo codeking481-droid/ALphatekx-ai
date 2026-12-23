@@ -8,7 +8,7 @@ const guest = await readFile(new URL('../../pages/GuestChat.jsx', import.meta.ur
 
 test('sidebar opener is the owner-approved colourful hamburger', () => {
   assert.match(topBar, /ColourfulHamburger/)
-  assert.match(topBar, /aria-label="Open menu"/)
+  assert.match(topBar, /Open menu/)
   assert.doesNotMatch(topBar, /<Brand \/>/)
   // lime top, yellow middle, magenta bottom, dark rounded square
   assert.match(brand, /#a3e635/)
@@ -22,4 +22,13 @@ test('guest chat persists session and resumes polling on return', () => {
   assert.match(guest, /pending: \{ jobId: submitted\.job_id, assistantId \}/)
   assert.match(guest, /pollGuestJob\(pending\.jobId, pending\.assistantId\)/)
   assert.match(guest, /you can leave this page/)
+})
+
+test('Muse-style header: centre avatar, no top clutter', () => {
+  assert.match(topBar, /biz-top-avatar/)
+  assert.match(topBar, /variant="hero"/)
+  assert.doesNotMatch(topBar, />\s*New chat/)
+  assert.doesNotMatch(topBar, /Bell/)
+  assert.doesNotMatch(topBar, /accountInitials/)
+  assert.doesNotMatch(topBar, />Biz</)
 })

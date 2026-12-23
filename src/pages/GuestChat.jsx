@@ -11,7 +11,6 @@ import {
   LoaderCircle,
 } from 'lucide-react'
 import { api, boundedPoll } from '@/api/client'
-import Brand from '@/components/Brand'
 import { TypingIndicator } from '@/components/chat/JobProgress'
 import BizAnimatedAvatar from '@/components/chat/BizAnimatedAvatar'
 import SponsoredCard from '@/components/chat/SponsoredCard'
@@ -422,24 +421,22 @@ export default function GuestChat() {
 
   return (
     <main className="biz-shell flex h-[100dvh] flex-col overflow-hidden bg-background text-foreground">
-      <header className="z-10 shrink-0 border-b border-border bg-background/95 pt-[env(safe-area-inset-top)] backdrop-blur">
-        <div className="mx-auto flex max-w-5xl items-center justify-between gap-3 px-4 py-3 sm:px-6">
-          <a href="/" aria-label="Biz home" className="flex items-center gap-2.5">
-            <BizAnimatedAvatar variant="typing" active={busy} state={guestSuccessPulse ? "success" : undefined} className="h-11 w-11" />
-            <span className="font-heading text-[24px] font-bold leading-none tracking-[-0.03em]">Biz</span>
-            <span className="text-sm text-muted-foreground">· {busy ? 'Biz is typing…' : 'Guest test'}</span>
-          </a>
-          <nav aria-label="About Biz" className="flex items-center gap-3.5 text-[13px] font-medium text-muted-foreground sm:gap-4">
-            <a href="/about" className="hidden hover:text-foreground sm:inline">About</a>
-            <a href="/advertise" className="hidden hover:text-foreground sm:inline">Advertise</a>
-            <a href="/privacy" className="hidden hover:text-foreground md:inline">Privacy</a>
-            <a href="/terms" className="hidden hover:text-foreground md:inline">Terms</a>
-            <a href="/login" className="text-sm font-medium text-primary hover:underline">Sign in</a>
-          </nav>
-        </div>
+      <header className="relative z-30 flex h-[calc(3.75rem+env(safe-area-inset-top))] shrink-0 items-start justify-between px-4 pt-[calc(0.65rem+env(safe-area-inset-top))] sm:px-6 lg:h-[4.25rem]">
+        <span aria-hidden="true" className="h-11 w-11 shrink-0" />
+        <a href="/" aria-label="Biz home" className="biz-top-avatar absolute left-1/2 top-[calc(0.35rem+env(safe-area-inset-top))] flex -translate-x-1/2 flex-col items-center rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+          <span className="biz-top-avatar__ring">
+            <BizAnimatedAvatar variant="hero" active={busy} state={guestSuccessPulse ? "success" : undefined} className="h-[76px] w-[76px] lg:h-[84px] lg:w-[84px]" />
+          </span>
+          {messages.length > 0 && (
+            <span role="status" className="-mt-3 rounded-full bg-[#2b2f36] px-3.5 py-1 text-[12px] font-medium leading-tight text-white shadow-[0_8px_24px_rgb(0_0_0/0.22)]">
+              {busy ? 'Typing…' : guestSuccessPulse ? 'Done' : 'Ready'}
+            </span>
+          )}
+        </a>
+        <a href="/login" className="flex h-11 shrink-0 items-center text-sm font-medium text-primary hover:underline">Sign in</a>
       </header>
 
-      <div className="relative flex min-h-0 flex-1 flex-col">
+      <div className="relative flex min-h-0 flex-1 flex-col pt-8 lg:pt-9">
       <div
         ref={scrollRef}
         onScroll={handleScroll}
@@ -454,10 +451,6 @@ export default function GuestChat() {
         <section className={`mx-auto flex min-h-full w-full max-w-3xl flex-col ${messages.length ? 'py-6' : 'py-4'}`}>
           {messages.length === 0 ? (
             <div className="my-auto text-center">
-              <div className="biz-hero biz-hero--guest" aria-hidden="true">
-                <BizAnimatedAvatar variant="hero" active={busy} state={guestSuccessPulse ? "success" : undefined} className="biz-hero__img" />
-                <span className="biz-hero__glow" />
-              </div>
               <h1 className="font-heading text-[clamp(24px,min(7.4vw,4.4dvh),48px)] font-semibold leading-[1.12] tracking-[-0.03em] text-foreground">Try Biz without signing in</h1>
               <p className="mx-auto mt-3 max-w-xl text-sm leading-6 text-muted-foreground sm:text-base">
                 Test chat, motion graphics, LinkedIn draft generation, and public browsing in an isolated guest session.
@@ -578,7 +571,7 @@ export default function GuestChat() {
           </form>
           <p className="mt-2 px-2 text-xs text-muted-foreground">{draft.length}/4000 · Enter to send</p>
           <p className="biz-footnote text-center text-[11px] leading-5 text-muted-foreground">
-            Guest requests are rate-limited. No posting, scheduling, account changes, or deployments are available here.
+            Guest requests are rate-limited. No posting, scheduling, account changes, or deployments are available here. <a href="/privacy" className="underline">Privacy</a> · <a href="/terms" className="underline">Terms</a> · <a href="/advertise" className="underline">Advertise</a>
           </p>
         </div>
       </div>

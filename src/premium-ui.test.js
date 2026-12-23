@@ -12,7 +12,7 @@ test('premium restraint: green is an accent, not every icon', () => {
   assert.match(shell, /w-\[272px\]/)
   const top = read('./components/layout/TopBar.jsx')
   assert.doesNotMatch(top, /#9fb3c8/) // pale blue-grey chip clashed with dark green
-  assert.match(top, /bg-\[#123528\]/)
+  assert.doesNotMatch(top, /accountInitials/)
 })
 
 test('premium home: avatar and cards restrained, one-screen clamps kept', () => {

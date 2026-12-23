@@ -600,3 +600,8 @@ img,video{max-width:100%}
  .biz-character__stage,.biz-character__phone-glow,.biz-character__thought i,.biz-character__spark{animation:none!important}
 }
 @media (max-width:480px){.biz-hero{height:clamp(118px,17dvh,148px);width:clamp(118px,17dvh,148px)}.biz-hero--guest{height:clamp(112px,16dvh,140px);width:clamp(112px,16dvh,140px)}}
+
+/* Muse-style header: animated Biz avatar top-centre, overlapping */
+.biz-top-avatar__ring{display:block;border-radius:50%;padding:3px;background:hsl(var(--background));box-shadow:0 10px 28px rgb(20 45 35/.18),0 0 0 1px hsl(var(--border))}
+.biz-top-avatar .biz-character--hero .biz-character__stage{border-radius:50%}
+.biz-welcome{padding-top:clamp(28px,5dvh,52px)}

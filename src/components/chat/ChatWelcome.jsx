@@ -1,6 +1,5 @@
 import React, { useEffect, useState } from "react";
 import { CalendarDays, Code2, Globe, Linkedin, Repeat, Search } from "lucide-react";
-import BizAnimatedAvatar from "./BizAnimatedAvatar";
 
 // Starter cards. Each one loads a
 // real prompt into the composer (the user can edit it, then send) — no dead
@@ -63,7 +62,7 @@ export function firstNameOf(name) {
   return first;
 }
 
-export default function ChatWelcome({ onPick, userName = "", active = false }) {
+export default function ChatWelcome({ onPick, userName = "" }) {
   const firstName = firstNameOf(userName);
   // Live greeting: recompute on a timer and whenever the page resumes,
   // anchored to server time so a stale overnight page or a wrong
@@ -99,10 +98,6 @@ export default function ChatWelcome({ onPick, userName = "", active = false }) {
 
   return (
     <div className="biz-welcome">
-      <div className="biz-hero" aria-hidden="true">
-        <BizAnimatedAvatar variant="hero" active={active} className="biz-hero__img" />
-      </div>
-
       <h1 className="biz-greeting font-heading text-foreground">
         {greeting}
         {firstName ? `, ${firstName}.` : "."}
