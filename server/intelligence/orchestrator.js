@@ -502,7 +502,11 @@ export async function processChatRequest({
   // returns null for consequential goals, which keep the approval road).
   // Composite requests (browser + LinkedIn/motion/schedule/watch) keep
   // the full planner road so no deliverable is dropped.
-  const compositeDeliverable = attachments.length > 0 ||
+  // Deterministic composite chain outranks fuzzy browser gating: a
+  // research->report->image->email job is never browser decomposition,
+  // site clarification, or provider-dependent (EX-25 live failure).
+  const earlyResearchChainIntent = parseResearchChainRequest(intentMessage)
+  const compositeDeliverable = Boolean(earlyResearchChainIntent) || attachments.length > 0 ||
     /\b(?:and|then)\s+(?:draft|write|create|post|schedule|publish|make|generate)\b[\s\S]{0,80}\b(?:linkedin|motion\s+graphic|animation|post|draft)\b/i.test(intentMessage) ||
     (!earlyBrowserIntent && (/\blinkedin\b[\s\S]{0,80}\b(?:draft|write|create|post|schedule|publish)\b/i.test(intentMessage) ||
     /\b(?:motion\s+graphic|animation|animate)\b/i.test(intentMessage))) ||
@@ -1468,7 +1472,7 @@ export async function processChatRequest({
     /\b(?:report|file|document|spreadsheet|presentation)\b/i.test(intentMessage),
     Boolean(imageGenerationRequest || selectedMediaTools.length),
   ].filter(Boolean).length
-  const researchChainIntent = parseResearchChainRequest(intentMessage)
+  const researchChainIntent = earlyResearchChainIntent
   const compositeChain = Boolean(
     researchChainIntent ||
     (gmailIntent?.to && gmailIntent.subject && gmailIntent.body && chainCategories >= 2),

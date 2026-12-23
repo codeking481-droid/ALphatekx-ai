@@ -481,8 +481,11 @@ export async function decomposeBrowserRequest({
  */
 export function looksLikeBrowserTask(message, deterministicIntent = null) {
   if (deterministicIntent) return true
-  const text = clean(message, 4000)
-  if (!text) return false
+  // An email recipient's domain is not a website to browse:
+  // owner@gmail.com must not make a report/email job "browser-shaped"
+  // merely because gmail is a known site name.
+  const text = clean(message, 4000).replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, ' ')
+  if (!text.trim()) return false
   // Normal question/lesson about a named app/site is conversation,
   // never browsing merely because the name is a known site.
   if (classifyConversation(text).route === 'direct') return false

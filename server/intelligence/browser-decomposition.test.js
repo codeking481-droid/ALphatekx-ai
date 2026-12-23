@@ -137,6 +137,9 @@ test('browser-shaped gate does not hijack coding/drafting', () => {
   assert.equal(looksLikeBrowserTask('Draft a LinkedIn post about AI'), false)
   assert.equal(looksLikeBrowserTask('Only titles for volcanoes on YouTube'), true)
   assert.equal(looksLikeBrowserTask('Whatever is listed first for ente on GitHub'), true)
+  // EX-25 live shape: recipient domain must not hijack the chain.
+  assert.equal(looksLikeBrowserTask('Research 5 note-taking apps, compare them in a table, write the report as a file I can open, make an image for the report, and email the report to owner@gmail.com, subject: Note-taking apps comparison, body: Your note-taking apps report is ready in Biz. Stop at approval — do not send until I approve.'), false)
+  assert.equal(looksLikeBrowserTask('open gmail and search invoices'), true)
 })
 
 test('bare Guardian is theguardian.com, never guardian.ng, unless explicit', () => {

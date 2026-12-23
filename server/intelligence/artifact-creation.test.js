@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { parseArtifactRequest, runArtifactRequest } from './artifact-creation.js'
+import { buildArtifactFile, parseArtifactRequest, runArtifactRequest } from './artifact-creation.js'
 import { classifyConversation, falseClaimCorrection } from './conversation-intent.js'
 import { parseMcpChatRequest, scrubConnectionContradictions } from '../mcp/chat-connect.js'
 
@@ -243,4 +243,80 @@ test('EX-44 office format in words + mixed multi-file prompt', async () => {
   assert.match(mixed[1].path, /ex44-report\.pdf$/)
   assert.match(mixed[2].path, /ex44-data\.xlsx$/)
   assert.equal((result.reply.match(/Preview in Biz/g) || []).length, 3)
+})
+
+test('EX-27 Nigerian film decade report is a real deterministic artifact, never provider-dependent', async () => {
+  const message = 'Research the history of the Nigerian film industry and write me a detailed report with sections on each decade'
+  const decades = ['1900s', '1910s', '1920s', '1930s', '1940s', '1950s', '1960s',
+    '1970s', '1980s', '1990s', '2000s', '2010s', '2020s']
+  const runs = []
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const store = []
+    const result = await runArtifactRequest({ userId: 'u1', message, getToolImpl: fakeFileTool(store) })
+    assert.equal(result.verified, true)
+    assert.equal(store.length, 1)
+    assert.match(store[0].path, /^artifacts\/[0-9a-f]{8}\/nigerian-film-industry-history-report\.md$/)
+    assert.ok(Buffer.byteLength(store[0].content) > 10_000,
+      'report must be detailed content, never a 16-byte placeholder')
+    assert.match(store[0].content, /^# History of the Nigerian Film Industry$/m)
+    assert.match(store[0].content, /\| Decade \| Era \| Turning point \| Key works and names \|/)
+    for (const decade of decades) {
+      assert.match(store[0].content, new RegExp(`^## ${decade} — `, 'm'), decade)
+      assert.match(store[0].content, new RegExp(`^\\| ${decade} \\|`, 'm'), `${decade} table row`)
+    }
+    for (const fact of ['Glover Memorial Hall', 'Palaver (1926)', 'Fincho (1957)',
+      "Kongi's Harvest (1970)", 'Papa Ajasco (1984)', 'Living in Bondage (1992)',
+      'The Wedding Party (2016)', 'Lionheart (2018)', 'A Tribe Called Judah (2023)']) {
+      assert.match(store[0].content, new RegExp(fact.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')), fact)
+    }
+    assert.doesNotMatch(store[0].content, /provider unavailable|placeholder|lorem ipsum/i)
+    assert.doesNotMatch(result.reply, /provider unavailable|placeholder/i)
+    assert.match(result.reply, /Download nigerian-film-industry-history-report\.md/)
+    assert.match(result.reply, /Preview in Biz/)
+    assert.match(result.reply, /Report contents:.*1900s.*2020s/)
+    runs.push(store[0])
+  }
+  // Deterministic: a leave-and-return rerun lands the identical file.
+  assert.equal(runs[1].path, runs[0].path)
+  assert.equal(runs[1].content, runs[0].content)
+})
+
+test('EX-27 decade report variants keep exact name and format; composite jobs are not hijacked', async () => {
+  const named = parseArtifactRequest(
+    'Create a report named film-history.md on Nigerian film history with sections on each decade')
+  assert.equal(named.filename, 'film-history.md')
+  assert.equal(named.decadeReport, true)
+  const namedFile = await buildArtifactFile(named)
+  assert.match(namedFile.content, /^## 1990s — /m)
+  assert.ok(namedFile.buffer.length > 10_000)
+
+  const pdf = parseArtifactRequest(
+    'Create a PDF report on the history of Nigerian cinema with sections for each decade')
+  assert.equal(pdf.kind, 'office_file')
+  assert.equal(pdf.decadeReport, true)
+  const pdfFile = await buildArtifactFile(pdf)
+  assert.equal(pdfFile.buffer.slice(0, 5).toString(), '%PDF-')
+  assert.ok(pdfFile.buffer.length > 10_000)
+
+  const { officePreviewHtml } = await import('../files/office-artifacts.js')
+  const docx = parseArtifactRequest(
+    'Create a Word document report on Nollywood history with decade sections')
+  const docxFile = await buildArtifactFile(docx)
+  const docxPreview = await officePreviewHtml({ ext: 'docx', filename: docxFile.filename, buffer: docxFile.buffer })
+  for (const decade of ['1900s', '1990s', '2020s']) assert.match(docxPreview, new RegExp(decade))
+  assert.match(docxPreview, /Living in Bondage/)
+
+  const html = parseArtifactRequest(
+    'Create an HTML report on Nigerian film history with sections on each decade')
+  assert.equal(html.kind, 'html_page')
+  const htmlFile = await buildArtifactFile(html)
+  assert.match(htmlFile.content, /<table>/)
+  assert.match(htmlFile.content, /<h2>1990s — /)
+  assert.match(htmlFile.content, /<h2>2020s — /)
+
+  // An email leg must keep its existing composite road, and a plain
+  // history question stays conversation, not an artifact.
+  assert.equal(parseArtifactRequest(
+    'Research the history of the Nigerian film industry and write a detailed report with sections on each decade, then email it to owner@example.com'), null)
+  assert.equal(parseArtifactRequest('Tell me the history of the Nigerian film industry'), null)
 })

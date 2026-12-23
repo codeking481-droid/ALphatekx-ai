@@ -217,3 +217,63 @@ test('stale not-verified lines never contradict headline+link or channel evidenc
   })
   assert.doesNotMatch(yt, /not verified|not shown/)
 })
+
+test('EX-05 first sentence never contradicted by Article not-verified line', () => {
+  const report = completeBrowserReport({
+    goal: 'open wikipedia search quantum computing, open the article, and quote its first sentence; report article, first sentence',
+    answer: 'First sentence (Quantum computing - Wikipedia; https://en.wikipedia.org/wiki/Quantum_computing): A quantum computer is a computer that represents and processes information using quantum states.',
+    observation: { title: 'Quantum computing - Wikipedia', url: 'https://en.wikipedia.org/wiki/Quantum_computing', text: 'x'.repeat(300), headings: ['Quantum computing'], links: [{text:'a'},{text:'b'},{text:'c'},{text:'d'}] },
+    verified: true,
+  })
+  assert.doesNotMatch(report, /Article: not shown|not verified from the final page evidence/)
+  assert.match(report, /A quantum computer is a computer/)
+})
+
+test('EX-10: channel + latest videos labels, no duplicate generic field or false not-shown', () => {
+  // Exact EX-10 prompt through intent canonicalisation.
+  const goal = 'search for mr beast, open the exact matching channel/result (channel name or handle exactly matching the entity; a qualified sibling channel is not a substitute), and report subscriber count and the first five latest video titles from the channel Videos tab in Latest order; the channel and its latest videos, channel'
+  assert.deepEqual(requestedReportFields(goal).map((f) => f.key),
+    ['subscriber_count', 'channel', 'video_titles'])
+  const observation = { title: 'MrBeast - YouTube', url: 'https://www.youtube.com/@MrBeast/videos', text: 'x'.repeat(400), headings: ['MrBeast'], links: [{ text: 'Videos' }] }
+  for (const answer of [
+    'Channel: MrBeast (https://www.youtube.com/@MrBeast).\nSubscriber count: 531M subscribers.\nLatest videos (Videos tab, Latest order):\n1. Alpha\n2. Bravo',
+    'Channel: MrBeast (https://www.youtube.com/@MrBeast).\nSubscriber count: 531M subscribers.\nVisible videos:\n1. Alpha\n2. Bravo',
+    'Channel: MrBeast\n531M subscribers\nLatest videos:\n1. Alpha\n2. Bravo',
+    'Channel: MrBeast\nSubscribers: 531M\nNewest uploads:\n1. Alpha\n2. Bravo',
+  ]) {
+    const report = completeBrowserReport({ goal, answer, observation })
+    assert.doesNotMatch(report, /not shown|not verified|Its latest videos:/, report)
+    assert.match(report, /Channel: MrBeast/)
+    assert.match(report, /Subscriber count: 531M subscribers/)
+  }
+  // Search-results fallback: titles present but unheaded, no subs seen.
+  const fallback = completeBrowserReport({ goal, observation,
+    answer: 'YouTube results for mr beast (no exact channel was shown, so no channel was substituted):\nChannel: MrBeast\n1. Alpha\n2. Bravo' })
+  assert.match(fallback, /Video titles:\n1\. Alpha/)
+  assert.doesNotMatch(fallback, /Its latest videos:|Video titles: not shown/)
+  assert.match(fallback, /Subscriber count: not shown/)
+})
+
+test('summary labels: bare/prose subscriber + channel evidence gets its label, never contradicted', () => {
+  const goal = 'show me the channel and its latest videos, report subscribers'
+  assert.deepEqual(requestedReportFields(goal).map((f) => f.key).sort(),
+    ['channel', 'subscriber_count', 'video_titles'])
+  const prose = completeBrowserReport({ goal,
+    answer: 'MrBeast has 531M subscribers. His latest videos are Alpha and Bravo.',
+    observation: { title: 'MrBeast - YouTube', url: 'https://www.youtube.com/@MrBeast/videos', text: 'x'.repeat(400), headings: [], links: [], structuredFields: { channel: 'MrBeast', subscriber_count: '531M subscribers' } } })
+  assert.match(prose, /Channel: MrBeast/)
+  assert.match(prose, /Subscriber count: 531M subscribers/)
+  assert.doesNotMatch(prose, /not shown|not verified/)
+  // Honest caveats already in the answer are not duplicated under a
+  // second, wrong label.
+  const caveated = completeBrowserReport({
+    goal: 'report subscriber count and first five latest video titles',
+    answer: 'Channel: MrBeast.\nSubscriber count was not visible in the channel header, so it is not claimed.\nLatest videos: the Videos tab Latest order could not be verified, so no latest titles are claimed.',
+    observation: { text: 'x'.repeat(300) } })
+  assert.doesNotMatch(caveated, /Video titles: not shown|Subscriber count: not shown/)
+  // General phrasings canonicalise to the same labelled fields.
+  for (const phrasing of ['tell me subs and newest uploads', 'report subscribers and latest uploads']) {
+    assert.deepEqual(requestedReportFields(phrasing).map((f) => f.key).sort(),
+      ['subscriber_count', 'video_titles'], phrasing)
+  }
+})

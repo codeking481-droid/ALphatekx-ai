@@ -78,9 +78,9 @@ export const CANONICAL_FIELDS = [
   ['date', 'Date shown', /\b(?:date shown|date on the page|what date|publication date|published date|date\/time|exact date)\b|\bdate\b/i],
   ['url', 'URL', /\b(?:exact\s+)?(?:repository\s+|listing\s+|article\s+|page\s+|mdn\s+)?url\b|\burls?\b/i],
   ['first_sentence', 'Opening sentence', /\b(?:opening|first|lead)\s+sentence\b|\bquote the (?:opening|first)\b/i],
-  ['subscriber_count', 'Subscriber count', /\bsubscriber count\b|\bhow many subscribers\b/i],
+  ['subscriber_count', 'Subscriber count', /\bsubscriber count\b|\bhow many subscribers\b|\b(?:subscribers|subs)\b(?!\s+(?:banner|popup|button|prompt))/i],
   ['channel', 'Channel', /\bchannel name\b/i],
-  ['video_titles', 'Video titles', /\b(?:first\s+\w+\s+)?(?:video\s+)?titles?\b/i],
+  ['video_titles', 'Video titles', /\b(?:latest|newest|recent)\s+(?:videos?|uploads?|video\s+titles?)\b|\bvideo\s+titles?\b|\bfirst\s+\w+\s+titles?\b/i],
 ]
 
 const NUMBER_WORDS = { one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10 }
@@ -92,6 +92,13 @@ export function requestedCountBefore(goal, nounPattern) {
 
 function canonicalKeyForLabel(label) {
   const text = clean(label)
+  // Bare list labels ("the channel", "its latest videos", "subs")
+  // are the same fields as their canonical phrasings — never a
+  // duplicate generic field with its own "not shown" line.
+  if (/^(?:the\s+|its\s+|his\s+|her\s+|their\s+)?channel(?:\s+name)?$/i.test(text)) return 'channel'
+  if (/^(?:the\s+|its\s+|his\s+|her\s+|their\s+)?(?:latest|newest|recent)\s+(?:videos?|uploads?|titles?)$/i.test(text)) return 'video_titles'
+  if (/^(?:subscriber count|subscribers?|subs)$/i.test(text)) return 'subscriber_count'
+  if (/^video titles?$/i.test(text)) return 'video_titles'
   for (const [key, , pattern] of CANONICAL_FIELDS) {
     if (pattern.test(text)) return key
   }
@@ -133,7 +140,7 @@ export function requestedReportFields(goal) {
     // A bare "titles" mention is only a field when titles are the
     // deliverable, not in "titles only" web-search format contracts
     // or "page title" (already final_page).
-    if (key === 'video_titles' && !/\bvideo/i.test(text)) continue
+    if (key === 'video_titles' && !/\b(?:video|uploads?|latest|newest|recent)\b/i.test(text)) continue
     if (key === 'url' && fields.some((f) => f.key === 'final_page' || f.key === 'story_url')) {
       // Still a distinct field when a repository/listing/article URL
       // is asked alongside a final page; keep it, rendering dedupes.
@@ -160,7 +167,7 @@ export function requestedReportFields(goal) {
     if (label.length < 3 || label.length > 60 || /[()]/.test(label)) continue
     if (/\b(?:do not|don't|never|no login|buy|submit|base every|live page)\b/i.test(label)) continue
     if (/bot check|captcha|take over|no price is guessed|visible evidence|count or fact|never substitute/i.test(label)) continue
-    if (/^(?:only|what|how|where|when|why|exactly|in order|each|as displayed|as shown|say|tell|state|note|channel|evidence|stop)\b/i.test(label)) continue
+    if (/^(?:only|what|how|where|when|why|exactly|in order|each|as displayed|as shown|say|tell|state|note|evidence|stop)\b/i.test(label)) continue
     // Scope/source constraints on a field are not fields themselves:
     // "from the Videos tab only", "not Shorts", "in Latest order",
     // "first 5 results" each became a "not shown / not verified"
@@ -169,7 +176,15 @@ export function requestedReportFields(goal) {
     if (/\bonly$/i.test(label) || /\b(?:videos? tab|latest order|popular order|as (?:the )?source)\b/i.test(label)) continue
     if (/^(?:first|top)\s+(?:\d{1,2}|one|two|three|four|five|six|seven|eight|nine|ten)\s+(?:results?|videos?|titles?)\b/i.test(label) &&
         fields.some((f) => f.key === 'video_titles' || f.key === 'headlines')) continue
-    if (canonicalKeyForLabel(label)) continue
+    const canonical = canonicalKeyForLabel(label)
+    if (canonical) {
+      // The list named a canonical field the goal scan may not have
+      // fired on ("show me the channel and its latest videos"):
+      // add it under its canonical label, never as a generic field.
+      const cf = CANONICAL_FIELDS.find(([k]) => k === canonical)
+      if (cf) add(cf[0], cf[1])
+      continue
+    }
     if (fields.some((f) => norm(f.label).includes(norm(label)) || norm(label).includes(norm(f.label)))) continue
     add(`field:${norm(label)}`, label[0].toUpperCase() + label.slice(1))
   }
@@ -240,9 +255,15 @@ function fieldCovered(field, base) {
     case 'usability': return /page usable:|no usability issues|usability issues|usable: yes|no banner blocked/i.test(text)
     case 'action': return /action taken:|dismissed|clicked|scrolled/i.test(text)
     case 'first_sentence': return /from the article|first sentence|opening sentence/i.test(text) && text.length > 80
-    case 'subscriber_count': return /subscriber count:\s*[\d]/i.test(text)
+    case 'subscriber_count': return /subscriber count:\s*[\d]/i.test(text) ||
+      /\b(?:subscribers?|subs)\s*[:\-]\s*[\d]/i.test(text) ||
+      /\d[\d.,]*\s*(?:[kmb]|million|billion|thousand)?\s+subscribers\b/i.test(text) ||
+      /subscriber count (?:was|is) not (?:visible|shown|verified)/i.test(text)
     case 'channel': return /(?:^|\n)(?:page summary:\s*)?channel:\s*\S/i.test(text)
-    case 'video_titles': return /most viewed video/i.test(text) || (/(?:latest|visible) videos|video titles|youtube results/i.test(text) && /^\s*1\.\s+\S/m.test(text))
+    case 'video_titles': return /most viewed video/i.test(text) ||
+      (/latest videos:[^\n]*(?:could not be verified|not verified|not claimed)/i.test(text) && !/^\s*1\.\s+\S/m.test(text)) ||
+      (/(?:latest|visible|newest|recent)\s+(?:videos?|uploads?)|video titles|youtube results|^\s*videos?\s*:/im.test(text) && /^\s*1\.\s+\S/m.test(text)) ||
+      /\b(?:latest|newest|recent)\s+(?:videos?|uploads?)\s+(?:are|is|include)\s+\S/i.test(text)
     default: {
       // "article"/"page" generic field beside a quoted first
       // sentence + article URL is already covered — never append
@@ -272,14 +293,39 @@ export function completeBrowserReport({ goal, answer, history = [], steps = [], 
     return String(answer || '').split('\n').map((line) => line.trim())
       .filter((line) => /^\d+\.\s+.+/.test(line)).join('\n')
   }
-  const base = String(answer || '').split('\n').map((line) => line.trim()).filter(Boolean).join('\n')
+  let base = String(answer || '').split('\n').map((line) => line.trim()).filter(Boolean).join('\n')
   const rawFields = requestedReportFields(goal)
   const fields = []
   for (const field of rawFields) {
     const key = canonicalKeyForLabel(field.label) || field.key
-    if (!fields.some((f) => f.key === key)) fields.push({ ...field, key })
+    // A canonicalised field renders under its canonical label
+    // ("Subscriber count", "Video titles"), never the raw list
+    // phrasing ("its latest videos", "subs").
+    const label = CANONICAL_FIELDS.find(([k]) => k === key)?.[1] || field.label
+    if (!fields.some((f) => f.key === key)) fields.push({ ...field, key, label })
   }
   if (!fields.length) return base
+  // Summary-label normalisation: evidence already in the answer
+  // under a bare or alternate label gets its canonical label in
+  // place, instead of a contradictory "not shown" addition below.
+  if (fields.some((f) => f.key === 'subscriber_count')) {
+    base = base.split('\n').map((line) => {
+      const bare = /^(\d[\d.,]*\s*(?:[KMB]|million|billion|thousand)?)\s+subscribers\.?$/i.exec(line)
+      if (bare) return `Subscriber count: ${bare[1].trim()} subscribers.`
+      const alt = /^(?:subscribers?|subs)\s*[:\-]\s*(\d[\d.,]*\s*(?:[KMB]|million|billion|thousand)?)(?:\s+subscribers)?\.?$/i.exec(line)
+      if (alt) return `Subscriber count: ${alt[1].trim()} subscribers.`
+      return line
+    }).join('\n')
+  }
+  if (fields.some((f) => f.key === 'video_titles') &&
+      !/(?:latest|visible|newest|recent)\s+(?:videos?|uploads?)|video titles|^\s*videos?\s*:/im.test(base)) {
+    const baseLines = base.split('\n')
+    const firstTitle = baseLines.findIndex((line) => /^\s*1\.\s+\S/.test(line))
+    if (firstTitle >= 0) {
+      baseLines.splice(firstTitle, 0, 'Video titles:')
+      base = baseLines.join('\n')
+    }
+  }
   const lines = evidenceLines({ history, steps, observation })
   const corpus = norm(`${base}\n${lines.join('\n')}\n${observation.text || ''}`)
   const structured = observation.structuredFields || observation.fields || {}
@@ -293,8 +339,15 @@ export function completeBrowserReport({ goal, answer, history = [], steps = [], 
       article_section: ['article_section', 'sectionName', 'section_name'],
       standfirst: ['standfirst', 'dek', 'subheading'],
       channel: ['channel', 'channel_name'],
+      subscriber_count: ['subscriber_count', 'subscribers', 'subscriberCount'],
+      video_titles: ['video_titles', 'latest_videos', 'titles'],
     }[field.key] || [field.key, norm(field.label).replace(/[^a-z0-9]+/g, '_')]
-    for (const key of aliases) if (structured[key] != null && clean(structured[key])) return clean(structured[key])
+    for (const key of aliases) {
+      if (structured[key] == null) continue
+      const value = String(structured[key]).trim()
+      if (value) return value.includes('\n')
+        ? value.split('\n').map(clean).filter(Boolean).join('\n') : clean(value)
+    }
     if (field.key === 'headline' && clean(observation.h1)) return clean(observation.h1)
     if (field.key === 'standfirst' && clean(observation.standfirst)) return clean(observation.standfirst)
     if (field.key === 'byline' && clean(observation.byline || observation.author)) return clean(observation.byline || observation.author)
@@ -357,13 +410,37 @@ export function completeBrowserReport({ goal, answer, history = [], steps = [], 
     ...(observation.links || []).map((l) => l.text || l.title)]
     .map(clean).filter((t) => t.length >= 25 && t.length <= 220 && !nonStory.test(t) &&
       !/^(home|world|news|sport|business|sign in|menu|search|cookie|privacy)\b/i.test(t))[0]
+  // Label present (or an honest caveat under that label) is what
+  // completes a summary field. A value merely mentioned in prose
+  // still needs its label line; it must never draw "not shown".
+  const labelPresent = (field) => {
+    if (field.key === 'subscriber_count') {
+      return /subscriber count:\s*[\d]/i.test(effectiveBase) ||
+        /subscriber count (?:was|is) not (?:visible|shown|verified)/i.test(effectiveBase)
+    }
+    if (field.key === 'channel') return /(?:^|\n)(?:page summary:\s*)?channel:\s*\S/i.test(effectiveBase)
+    return fieldCovered(field, effectiveBase)
+  }
   const additions = []
   for (const field of fields) {
     const value = structuredValue(field)
-    if (fieldCovered(field, effectiveBase) || (value && norm(effectiveBase).includes(norm(value)))) continue
+    if (labelPresent(field)) continue
+    if (value && norm(effectiveBase).includes(norm(value)) &&
+        !['channel', 'subscriber_count'].includes(field.key)) continue
+    if (fieldCovered(field, effectiveBase) &&
+        !['channel', 'subscriber_count'].includes(field.key)) continue
     if (value != null && clean(value)) {
-      additions.push(`${field.label}: ${clean(value)}`)
+      additions.push(field.key === 'video_titles'
+        ? `${field.label}:\n${value}` : `${field.label}: ${clean(value)}`)
       continue
+    }
+    if (field.key === 'subscriber_count') {
+      const count = /(\d[\d.,]*\s*(?:[KMB]|million|billion|thousand)?)\s+subscribers\b/i.exec(effectiveBase)?.[1] ||
+        /\b(?:subscribers?|subs)\s*[:\-]\s*(\d[\d.,]*\s*(?:[KMB]|million|billion|thousand)?)/i.exec(effectiveBase)?.[1]
+      if (count) {
+        additions.push(`Subscriber count: ${count.trim()} subscribers.`)
+        continue
+      }
     }
     if (field.key === 'banner') {
       if (dismiss) additions.push(`Banner/popup: appeared and Biz dismissed it by clicking "${dismiss.label}".`)

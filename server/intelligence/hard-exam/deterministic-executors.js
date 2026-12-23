@@ -166,8 +166,9 @@ export const DETERMINISTIC_EXAM_SPECS = {
     ],
   },
   'EX-27': {
-    scope: 'fake-DB owner path: real submit/claim/heartbeat/worker SQL, zero owner polling while away, exactly-once completed return, duplicate submit deduped; plus leaving-chat restore, idempotent submit, stream terminal/resume and guest-disconnect mechanisms. Closing the real app and returning on the owner phone/account is owner-live proof',
+    scope: 'fake-DB owner path: real submit/claim/heartbeat/worker SQL, zero owner polling while away, exactly-once completed return, duplicate submit deduped; plus leaving-chat restore, idempotent submit, stream terminal/resume and guest-disconnect mechanisms; the exact Nigerian-film prompt deterministically creates a detailed decade-by-decade report artifact (1900s-2020s table and sections, identical rerun), never a provider-unavailable reply or tiny placeholder. Closing the real app and returning on the owner phone/account is owner-live proof',
     checks: [
+      check('server/intelligence/artifact-creation.test.js', 'EX-27 Nigerian film decade report|EX-27 decade report variants', 2),
       check('server/jobs/worker.test.js', 'owner leave-chat EX-27'),
       check('src/pages/Chat.no-timeout.test.js', 'leaving chat restores the active job without duplicating'),
       check('server/jobs/service.test.js', 'idempotent chat submit returns the original job'),
