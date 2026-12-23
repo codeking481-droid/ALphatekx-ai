@@ -5,6 +5,7 @@ import { isBrowserRefusalReply, parseNaturalBrowserRequest } from './browser-int
 const cases = [
   // Owner screenshot bug + variants
   ['open youtube search mr beast', 'task', 'youtube', /search for mr beast/],
+  ['open youtube search mr beast and show me the channel and its latest videos', 'task', 'youtube', /first five latest video titles/],
   ['Open YouTube and search for MrBeast', 'task', 'youtube', /search for MrBeast/],
   ['abeg open youtube make you search mr beast', 'task', 'youtube', /mr beast/],
   ['search mr beast on youtube', 'task', 'youtube', /search for mr beast/],

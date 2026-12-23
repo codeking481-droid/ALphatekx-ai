@@ -948,59 +948,21 @@ test('real-user flow EX-25 chain: research 5 apps, report file, image, email sto
       completionConditions: [`${toolId} step complete.`],
       toolInput,
     })
-    const registry = createMockRegistry((payload) => {
-      const system = payload.messages[0]?.content || ''
-      if (system.includes('ObjectiveSpec')) {
-        return {
-          text: JSON.stringify({
-            goal: 'Research 5 note-taking apps, write a report file, make an image, email it after approval.',
-            deliverables: ['Report file', 'Image', 'Email approval'],
-            resources: ['web_search', 'file_write', 'mcp:image:generate_image', 'gmail_send'],
-            scopeConstraints: [],
-            timeConstraints: [],
-            instructions: [],
-            successCriteria: ['Report and image delivered; email stops at approval.'],
-            missingInformation: [],
-            ambiguities: [],
-            assumptions: [],
-            riskClassification: 'high',
-            planningRequired: true,
-            requiresExternalAction: true,
-          }),
-          model: 'mock-model',
-        }
-      }
-      if (system.includes('Create a PlanGraph')) {
-        return {
-          text: JSON.stringify({
-            tasks: [
-              toolTask('research-apps', 'web_search', { query: 'best note-taking apps compared', max_results: 5 }),
-              toolTask('write-report', 'file_write',
-                { path: 'note-taking-apps-report.md', content: reportTable }, ['research-apps']),
-              toolTask('make-image', 'mcp:image:generate_image',
-                { prompt: 'Cover image for a note-taking apps comparison report' }, ['write-report']),
-              toolTask('email-report', 'gmail_send', {
-                to: 'owner@example.com',
-                subject: 'Note-taking apps comparison',
-                body: 'Your note-taking apps report is ready in Biz.',
-              }, ['make-image']),
-            ],
-          }),
-          model: 'mock-model',
-        }
-      }
-      return { text: 'Chain synthesis should not replace the approval reply.', model: 'mock-model' }
+    let providerCalls = 0
+    const registry = createMockRegistry(() => {
+      providerCalls += 1
+      throw new Error('AI service unavailable: provider down')
     })
-
     const result = await processChatRequest({
       userId: 'user-1',
       conversationId: 'conv-1',
-      message: 'Research 5 note-taking apps, compare them in a table, write the report as a file I can open, make an image for the report, and email the report to owner@example.com, subject: Note-taking apps comparison, body: Your note-taking apps report is ready in Biz. Stop at approval, do not send until I approve.',
+      message: 'Research 5 note-taking apps, compare them in a table, write the report as a file I can open, make an image for the report, and email the report to owner@example.com, subject: Note-taking apps comparison, body: Your note-taking apps report is ready in Biz. Stop at approval — do not send until I approve.',
       database,
       registry,
       skillResolver: async () => [],
     })
 
+    assert.equal(providerCalls, 0, 'deterministic chain must bypass provider objective/planner/clarification')
     // Chain executed in order; email parked at approval, handler idle.
     assert.equal(result.execution.status, 'awaiting_approval')
     assert.deepEqual(
@@ -1063,6 +1025,40 @@ test('real-user flow EX-25 chain: research 5 apps, report file, image, email sto
     unregisterFileWrite()
     unregisterSearch()
     unregisterWebSearch = registerWebSearchTool()
+    await rm(workspaceDir, { recursive: true, force: true })
+  }
+})
+
+
+test('real-user flow EX-27 exact prompt: decade report artifact bypasses provider unavailable', async () => {
+  const workspaceDir = await mkdtemp(path.join(os.tmpdir(), 'biz-ex27-'))
+  const unregisterFileWrite = registerFileWriteTool({ workspaceDir })
+  let providerCalls = 0
+  try {
+    const result = await processChatRequest({
+      userId: 'user-1',
+      conversationId: 'conv-1',
+      message: 'Research the history of the Nigerian film industry and write me a detailed report with sections on each decade',
+      database: createFlowDatabase(),
+      registry: createMockRegistry(() => {
+        providerCalls += 1
+        throw new Error('AI service unavailable: provider down')
+      }),
+      skillResolver: async () => [],
+    })
+    assert.equal(providerCalls, 0)
+    assert.match(result.reply, /nigerian-film-industry-history-report\.md/)
+    assert.match(result.reply, /1900s.*2020s/s)
+    assert.doesNotMatch(result.reply, /unavailable|clarif/i)
+    const [userDir] = await readdir(path.join(workspaceDir, 'users'))
+    const artifactDir = path.join(workspaceDir, 'users', userDir, 'artifacts')
+    const [hashDir] = await readdir(artifactDir)
+    const report = await readFile(path.join(artifactDir, hashDir, 'nigerian-film-industry-history-report.md'), 'utf8')
+    for (const decade of ['1900s','1910s','1920s','1930s','1940s','1950s','1960s','1970s','1980s','1990s','2000s','2010s','2020s']) {
+      assert.match(report, new RegExp(`## ${decade}`))
+    }
+  } finally {
+    unregisterFileWrite()
     await rm(workspaceDir, { recursive: true, force: true })
   }
 })

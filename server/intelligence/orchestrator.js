@@ -75,6 +75,7 @@ import { parseMcpChatRequest, runMcpChatRequest } from '../mcp/chat-connect.js'
 import { parseArtifactRequest, runArtifactRequest } from './artifact-creation.js'
 import {
   buildResearchChainPlan,
+  createResearchChainObjective,
   evaluateResearchChainLedger,
   parseResearchChainRequest,
   renderResearchChainReply,
@@ -1136,7 +1137,7 @@ export async function processChatRequest({
     now,
     defaultSameText: linkedinPostIntent?.kind === 'post',
   })
-  if (automationIntent?.series) scheduleIntent = null
+  if (automationIntent?.series || earlyResearchChainIntent) scheduleIntent = null
   const scheduleCorrection = continuingLinkedInTask &&
     context.activeTask.status === 'awaiting_approval' &&
     isLinkedInScheduleCorrection(message) &&
@@ -1196,7 +1197,8 @@ export async function processChatRequest({
   const requestedSkill = requestedSkillName
     ? findSkillByName(requestedSkillName, availableSkills)
     : null
-  const selectedSkill = codingExploration || codingCreation || codingEdit
+  const selectedSkill = earlyResearchChainIntent ? null // deterministic EX-25 chain: no fuzzy skill/provider clarification
+    : codingExploration || codingCreation || codingEdit
     ? null // deterministic coder road: no fuzzy skill hijack
     : bizBrowserIntent
     ? null // browser-only/multi-site parity with guest: no skill hijack, even a named/history skill
@@ -1349,7 +1351,18 @@ export async function processChatRequest({
       requestId, kind: directIntent.kind, reason: directIntent.reason,
     })
   }
-  const understanding = scheduleCorrection
+  const understanding = earlyResearchChainIntent
+    ? {
+        // EX-25 fountain: exact deterministic slots bypass provider
+        // objective + clarification entirely; planner is deterministic too.
+        objective: createResearchChainObjective(earlyResearchChainIntent),
+        provider,
+        model: provider.model,
+        usage: null,
+        fallbackUsed: false,
+        objectiveFallback: false,
+      }
+    : scheduleCorrection
     ? {
         objective: createLinkedInPostObjective({ hasText: true, exactText: true }),
         provider,

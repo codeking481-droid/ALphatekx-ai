@@ -21,6 +21,7 @@
 //    unverified in the ledger.
 import { parseGmailSendRequest } from '../tools/gmail.js'
 import { NOTE_APPS } from './artifact-creation.js'
+import { parseObjectiveSpec } from './objective.js'
 
 
 const WORD_COUNTS = { two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10 }
@@ -55,6 +56,30 @@ export function parseResearchChainRequest(message) {
     reportPath: `${topic.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'research'}-report.md`,
     imagePrompt: `Cover image for a report comparing ${count} ${topic}: clean, modern, no text`,
   }
+}
+
+/**
+ * Host-owned objective for a fully specified chain. Constructing it
+ * locally is the fountain fix: provider outage or a model-proposed
+ * clarification can never block research/report/image/email-approval
+ * when every slot was already supplied deterministically.
+ */
+export function createResearchChainObjective(intent) {
+  return parseObjectiveSpec(JSON.stringify({
+    goal: `Research ${intent.count} ${intent.topic}, compare them in a table, write the report file, make its image, and prepare the exact email for approval.`,
+    deliverables: ['Research sources', 'Openable comparison report file', 'Report image', 'Exact email approval'],
+    resources: ['web_search', 'file_write', 'image generation', 'gmail_send'],
+    scopeConstraints: ['Stop at email approval; do not send until the owner approves.'],
+    timeConstraints: [],
+    instructions: ['Run research, report, image, then email approval in that order.', 'Degrade only a missing connector leg; never drop the whole chain.'],
+    successCriteria: ['Report and image are verified deliverables.', 'Email approval shows the exact recipient, subject, body and attachments.'],
+    missingInformation: [],
+    ambiguities: [],
+    assumptions: [],
+    riskClassification: 'high',
+    planningRequired: true,
+    requiresExternalAction: true,
+  }))
 }
 
 export function buildResearchReportContent(intent) {

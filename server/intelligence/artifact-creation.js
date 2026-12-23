@@ -658,7 +658,14 @@ export async function runArtifactRequest({ userId, message, getToolImpl = getToo
   if (!requests.length) return null
   const results = []
   for (const request of requests) {
-    const result = await writeArtifact({ userId, request, getToolImpl })
+    let result
+    try {
+      result = await writeArtifact({ userId, request, getToolImpl })
+    } catch {
+      // Deterministic artifact lane must never surface as provider
+      // unavailable: a save failure is an honest unverified artifact.
+      result = { filename: request.filename || 'artifact', verified: false, request }
+    }
     if (!result) return null
     results.push(result)
   }
