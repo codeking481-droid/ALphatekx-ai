@@ -82,7 +82,7 @@ export default function SponsoredCard({
             type="button"
             aria-label="Close sponsored card"
             onClick={() => { rememberDismissed(ad.id); setDismissed(true); }}
-            className="rounded-md p-1 text-muted-foreground transition hover:bg-accent hover:text-foreground"
+            className="-mr-2 -mt-2 grid h-10 w-10 shrink-0 place-items-center rounded-full text-muted-foreground transition hover:bg-accent hover:text-foreground"
           >
             <X className="h-4 w-4" />
           </button>
@@ -100,7 +100,7 @@ export default function SponsoredCard({
           {ad.ctaLabel} <ExternalLink className="h-3.5 w-3.5" />
         </a>
         <span className="text-xs text-muted-foreground">{ad.why}</span>
-        <a href="/advertise" className="text-xs font-medium text-primary hover:underline">Advertise on Biz</a>
+        <a href="/advertise" className="py-1.5 text-xs font-medium text-primary hover:underline">Advertise on Biz</a>
       </div>
     </aside>
   );

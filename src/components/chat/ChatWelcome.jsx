@@ -119,8 +119,8 @@ export default function ChatWelcome({ onPick, userName = "" }) {
               <Icon strokeWidth={1.9} aria-hidden="true" />
             </span>
             <span className="min-w-0 flex-1 text-left">
-              <span className="block truncate text-sm font-medium text-foreground">{label}</span>
-              <span className="block truncate text-xs text-muted-foreground">{hint}</span>
+              <span className="block text-[13px] font-medium leading-snug text-foreground sm:text-sm">{label}</span>
+              <span className="biz-template-hint block text-xs leading-snug text-muted-foreground">{hint}</span>
             </span>
           </button>
         ))}

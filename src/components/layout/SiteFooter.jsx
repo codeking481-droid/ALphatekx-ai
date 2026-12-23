@@ -18,7 +18,7 @@ export default function SiteFooter({ className = "" }) {
         <span>Free for everyone. Sponsored cards help support Biz.</span>
         <nav aria-label="About Biz" className="ml-auto flex flex-wrap gap-x-4 gap-y-1">
           {SITE_LINKS.map(({ to, label }) => (
-            <Link key={to} to={to} className="font-medium text-primary hover:underline">{label}</Link>
+            <Link key={to} to={to} className="inline-block py-1.5 font-medium text-primary hover:underline">{label}</Link>
           ))}
         </nav>
       </div>

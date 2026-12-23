@@ -653,7 +653,7 @@ export default function Agents() {
             className="h-10 w-full rounded-full border border-border bg-background/60 pl-9 pr-3 text-[13.5px] outline-none placeholder:text-muted-foreground focus:border-[#1E7A4F]/60"
           />
         </label>
-        <div className="biz-chip-row flex min-w-0 flex-1 gap-1.5 overflow-x-auto pb-0.5" role="group" aria-label="Filter agents">
+        <div className="flex min-w-0 flex-1 flex-wrap gap-1.5 pb-0.5" role="group" aria-label="Filter agents">
           {AGENT_FILTERS.map((item) => (
             <button
               key={item.id}
@@ -673,7 +673,7 @@ export default function Agents() {
         </div>
       </div>
 
-      <div className="mt-2 grid min-h-[160px] sm:mt-3.5 flex-1 gap-4 lg:min-h-0 lg:grid-cols-[minmax(320px,0.95fr)_minmax(0,1.05fr)]">
+      <div className="mt-2 grid min-h-[132px] sm:min-h-[160px] sm:mt-3.5 flex-1 gap-4 lg:min-h-0 lg:grid-cols-[minmax(320px,0.95fr)_minmax(0,1.05fr)]">
         <section aria-label="Agent roster" className="min-h-0 overflow-y-auto pr-0.5">
           {loading ? (
             <div className="space-y-2" aria-label="Loading agents">

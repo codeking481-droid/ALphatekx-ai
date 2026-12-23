@@ -553,7 +553,7 @@ button, a, summary { -webkit-tap-highlight-color: transparent; }
 /* Responsive hardening: any device, no clipped cards/chips/selects */
 .biz-cards{width:100%;min-width:0}
 .biz-template{min-width:0;width:100%}
-@media(max-width:480px){.biz-cards{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:480px){.biz-cards{grid-template-columns:repeat(2,minmax(0,1fr))}.biz-template-hint{display:none}}
 .biz-hero__img{object-fit:contain}
 .biz-chip-row{scrollbar-width:none;-webkit-overflow-scrolling:touch;mask-image:linear-gradient(to right,black 92%,transparent)}
 .biz-chip-row::-webkit-scrollbar{display:none}

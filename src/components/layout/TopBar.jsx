@@ -63,7 +63,7 @@ export default function TopBar({ onMenu, pendingApprovals = 0 }) {
         {inConversation && (
           <span
             role="status"
-            className="-mt-3 rounded-full bg-[#2b2f36] px-3.5 py-1 text-[12px] font-medium leading-tight text-white shadow-[0_8px_24px_rgb(0_0_0/0.22)]"
+            className="relative z-10 -mt-2 rounded-full bg-[#2b2f36] px-3.5 py-1 text-[12px] font-medium leading-tight text-white shadow-[0_8px_24px_rgb(0_0_0/0.22)]"
           >
             {presence.label}
           </span>

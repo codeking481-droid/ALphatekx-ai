@@ -14,8 +14,8 @@ export default function PublicPage({ title, description, children }) {
             <Brand />
           </Link>
           <nav aria-label="Biz" className="flex items-center gap-4 text-sm font-medium">
-            <Link to="/try-biz" className="text-muted-foreground hover:text-foreground">Try guest Biz</Link>
-            <Link to="/login" className="text-primary hover:underline">Sign in</Link>
+            <Link to="/try-biz" className="py-2 text-muted-foreground hover:text-foreground">Try guest Biz</Link>
+            <Link to="/login" className="py-2 text-primary hover:underline">Sign in</Link>
           </nav>
         </div>
       </header>

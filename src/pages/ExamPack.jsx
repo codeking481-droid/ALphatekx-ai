@@ -264,7 +264,7 @@ export default function ExamPack() {
         <AttestationRecorder />
         {EXAM_PACK_TASKS.map((task) => (
           <section key={task.id} className="rounded-2xl border border-border bg-card p-4 sm:p-5">
-            <h2 className="text-base font-semibold text-foreground">{task.id} — {task.title}</h2>
+            <h2 className="break-words text-base font-semibold text-foreground">{task.id} — {task.title}</h2>
             <p className="mt-1 text-sm leading-6 text-muted-foreground">{task.setup}</p>
             <div className="mt-3 space-y-2">
               {task.prompts.map((prompt, index) => (

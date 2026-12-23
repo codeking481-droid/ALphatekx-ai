@@ -428,7 +428,7 @@ export default function GuestChat() {
             <BizAnimatedAvatar variant="hero" active={busy} state={guestSuccessPulse ? "success" : undefined} className="h-[76px] w-[76px] lg:h-[84px] lg:w-[84px]" />
           </span>
           {messages.length > 0 && (
-            <span role="status" className="-mt-3 rounded-full bg-[#2b2f36] px-3.5 py-1 text-[12px] font-medium leading-tight text-white shadow-[0_8px_24px_rgb(0_0_0/0.22)]">
+            <span role="status" className="relative z-10 -mt-2 rounded-full bg-[#2b2f36] px-3.5 py-1 text-[12px] font-medium leading-tight text-white shadow-[0_8px_24px_rgb(0_0_0/0.22)]">
               {bizPresence({ working: busy, done: guestSuccessPulse }).label}
             </span>
           )}

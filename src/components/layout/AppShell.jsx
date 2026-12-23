@@ -52,12 +52,12 @@ export default function AppShell() {
         {uiPreview && (
           <div
             role="status"
-            className="shrink-0 border-b border-primary/10 bg-primary/[0.05] px-4 py-2 text-center text-[11px] leading-relaxed text-muted-foreground"
+            className="shrink-0 border-b border-primary/10 bg-primary/[0.05] px-4 pb-2 pt-9 text-center text-[11px] leading-relaxed text-muted-foreground"
           >
             UI preview only. Connect the local API to use chat and account features.
           </div>
         )}
-        <main className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden pt-8 lg:pt-9">
+        <main className={`min-h-0 flex-1 overflow-y-auto overflow-x-hidden ${uiPreview ? "pt-2" : "pt-8 lg:pt-9"}`}>
           <Outlet />
         </main>
       </div>

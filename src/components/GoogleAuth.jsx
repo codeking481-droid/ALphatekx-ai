@@ -41,12 +41,12 @@ export default function GoogleAuth({ mode = "login" }) {
         {isRegister ? "Already have Biz? " : "New to Biz? "}
         <Link
           to={(isRegister ? "/login" : "/register") + (returnTo !== "/" ? `?returnTo=${encodeURIComponent(returnTo)}` : "")}
-          className="font-medium text-primary hover:underline"
+          className="inline-block py-1 font-medium text-primary hover:underline"
         >
           {isRegister ? "Continue with Google" : "Create account with Google"}
         </Link>
         {" · "}
-        <Link to="/try-biz" className="font-medium text-primary hover:underline">Try guest Biz</Link>
+        <Link to="/try-biz" className="inline-block py-1 font-medium text-primary hover:underline">Try guest Biz</Link>
       </>}
     >
       {verificationRequired && (

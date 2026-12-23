@@ -32,10 +32,10 @@ export default function AuthLayout({ icon: Icon, title, subtitle, footer, childr
           {footer && <div className="mt-6 text-center text-sm text-muted-foreground">{footer}</div>}
         </section>
         <nav aria-label="About Biz" className="mt-5 flex flex-wrap justify-center gap-x-4 gap-y-1 text-[12.5px] font-medium text-muted-foreground">
-          <Link to="/about" className="hover:text-foreground">About &amp; Contact</Link>
-          <Link to="/advertise" className="hover:text-foreground">Advertise</Link>
-          <Link to="/privacy" className="hover:text-foreground">Privacy</Link>
-          <Link to="/terms" className="hover:text-foreground">Terms</Link>
+          <Link to="/about" className="inline-block py-1 hover:text-foreground">About &amp; Contact</Link>
+          <Link to="/advertise" className="inline-block py-1 hover:text-foreground">Advertise</Link>
+          <Link to="/privacy" className="inline-block py-1 hover:text-foreground">Privacy</Link>
+          <Link to="/terms" className="inline-block py-1 hover:text-foreground">Terms</Link>
         </nav>
         <p className="mt-2 text-center text-[12px] text-muted-foreground">Biz is free for everyone. Sponsored cards help support it.</p>
       </div>
