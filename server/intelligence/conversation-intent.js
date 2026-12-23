@@ -9,6 +9,7 @@
 // conversation context instead of a generic site clarification.
 
 import { detectCurrentUiFact } from './current-ui-facts.js'
+import { deterministicSmallTalkReply } from './smalltalk.js'
 
 const EXPLICIT_BROWSE = /\b(?:use\s+(?:your|biz(?:'s)?|the)\s+browser|browser\s+only|in\s+(?:your|biz(?:'s)?|the)\s+browser|browse\s+(?:to|for|the\s+web)|search\s+(?:the\s+web|online|google|youtube|wikipedia|github|mdn|duckduckgo|bing)|google\s+(?:it|this|for)|look\s+(?:it\s+)?up\s+online|open\s+(?:the\s+)?(?:website|site|page|link|url|youtube|wikipedia|github|mdn|whatsapp|guardian|jumia|konga)|go\s+to\s+(?:the\s+)?(?:website|site|youtube|wikipedia|github|mdn|whatsapp|guardian|jumia|konga)|visit\s+(?:the\s+)?(?:website|site|youtube|wikipedia|github|mdn|guardian)|check\s+(?:online|the\s+website|the\s+site|youtube|wikipedia|github|mdn|jumia|konga))\b/i
 const URL_PRESENT = /\bhttps?:\/\/[^\s]+/i
@@ -188,7 +189,14 @@ export function falseClaimCorrection(text) {
   }
   return null
 }
-function deterministicJudgment(text, { timezone = null, preferenceFacts = [], now = null } = {}) {
+function deterministicJudgment(text, { timezone = null, preferenceFacts = [], now = null, pidgin = false } = {}) {
+  const smallTalk = deterministicSmallTalkReply(text, { pidgin })
+  if (smallTalk) {
+    return {
+      route: 'direct', kind: 'greeting', reason: 'smalltalk_deterministic_no_provider', lesson: false,
+      deterministicReply: smallTalk,
+    }
+  }
   const facts = (Array.isArray(preferenceFacts) ? preferenceFacts : []).map(String)
   if (timezonePreferenceRequest(text)) {
     const zone = ownerTimezone(timezone, facts)
@@ -272,9 +280,9 @@ export function classifyConversation(message, { history = [], timezone = null, p
   const pidgin = PIDGIN.test(text) || EXPLICIT_PIDGIN.test(text) ||
     (!topicSwitch && history.some((item) => EXPLICIT_PIDGIN.test(String(item?.content || ''))))
   const hasHistory = Array.isArray(history) && history.some((item) => item?.content)
-  const judgment = deterministicJudgment(text, { timezone, preferenceFacts, now })
-  if (judgment) return { ...judgment, pidgin }
   if (isQuizAnswer(text, history)) return { route: 'direct', kind: 'quiz_answer', reason: 'quiz_answer_marking', lesson: true, pidgin }
+  const judgment = deterministicJudgment(text, { timezone, preferenceFacts, now, pidgin })
+  if (judgment) return { ...judgment, pidgin }
   // "MDN map explain" is a lesson request, not an order to open MDN.
   // Explicit open/search/browse/syntax/report wording still browses.
   if (DIRECT_DOCS_EXPLAIN.test(text)) {
@@ -437,7 +445,7 @@ export async function answerDirectConversation({ generate, messages, classificat
     const reply = stripQuizAnswerSpoiler(plainMathsText(shaped), classification)
     const exactLinesOk = !classification?.exactLines ||
       reply.split(/\n+/).filter(Boolean).length === classification.exactLines
-    const unavailable = !reply || !exactLinesOk || /AI service unavailable|AI generation is unavailable|no configured AI provider/i.test(reply) || last?.provider?.id === 'local-fallback'
+    const unavailable = !reply || !exactLinesOk || /AI service unavailable|AI generation is unavailable|no configured AI provider/i.test(reply)
     if (!unavailable && (!wantsPidgin || looksPidgin(reply) || attempt === 2)) {
       if (cacheKey && reply.length >= 40) {
         if (DIRECT_CACHE.size >= 200) DIRECT_CACHE.delete(DIRECT_CACHE.keys().next().value)
@@ -450,6 +458,9 @@ export async function answerDirectConversation({ generate, messages, classificat
     // Pidgin mismatches may retry inside the budget.
     if (Date.now() - startedAt > 25_000) break
   }
+  const lastUser = [...messages].reverse().find((item) => item.role === 'user')?.content || ''
+  const smallTalk = deterministicSmallTalkReply(lastUser, { pidgin: wantsPidgin })
+  if (smallTalk) return { reply: smallTalk, attempts: 3, deterministic: true, recoveredFailure: true }
   return { ...(last || {}), reply: wantsPidgin
     ? 'Abeg bro, my brain lane just shake small. Send am again now, I go answer am direct for Pidgin — no wahala.'
     : 'My brain lane just shook for a moment. Send it again now and I will answer directly.',

@@ -4,6 +4,7 @@ import { invokeModel } from '../intelligence/model-invocation.js'
 import { isMotionGraphicsRequest } from '../intelligence/motion-graphics-intent.js'
 import { BIZ_IDENTITY_REPLY, isBizIdentityQuestion } from '../intelligence/identity.js'
 import { extractLinkedInTopic } from '../intelligence/linkedin-post-intent.js'
+import { deterministicSmallTalkReply } from '../intelligence/smalltalk.js'
 import { budgetMessages, createProviderHealth, estimateChars, providerHealth } from './provider-health.js'
 import {
   classifyProviderRoute,
@@ -164,48 +165,8 @@ export const localFallbackProvider = {
   },
 }
 
-export function createLocalConversationalResponse(message, { languageStyle = 'professional', preferredName = null } = {}) {
-  const normalized = String(message || '').trim().replace(/\s+/g, ' ').replace(/[.!?]+$/, '').toLowerCase()
-  if (!normalized) return null
-  if (languageStyle === 'pidgin') {
-    if (/^(?:hi|hello|hey|good morning|good afternoon|good evening)(?: there)?$/i.test(normalized)) {
-      return 'Hi, I dey here, ready to help. Wetin you want make I do?'
-    }
-    if (/^(?:are you mad|are you angry|you mad)$/i.test(normalized)) return 'No, I no mad. I dey here, ready to help. Wetin we go work on?'
-    if (/^(?:are you smart|you smart)$/i.test(normalized)) return 'Yes, I try my best. I fit use all your connected tools. Wetin you want make I do?'
-    if (/^(?:are you okay|are you ok|are you fine|are you well|how are you|how are you doing|how do you do|how(?:\'s| is) it going)$/i.test(normalized)) {
-      return 'I dey okay, ready to help. Wetin you want make I do?'
-    }
-    if (/^(?:help|help me|can you help me)$/i.test(normalized)) {
-      return 'I dey here to help with writing, research, files, coding, and your connected tools. Wetin you need?'
-    }
-  }
-  if (/^(?:hi|hello|hey|good morning|good afternoon|good evening)(?: there)?$/i.test(normalized)) {
-    const rawName = typeof preferredName === 'string' ? preferredName.trim().split(/\s+/)[0].replace(/^[^\p{L}]+|[^\p{L}'-]+$/gu, '') : ''
-    const name = ['good','great','hello','hi','hey','user','guest','admin','test','biz','google','unknown'].includes(rawName.toLowerCase()) ? '' : rawName
-    return `Hello${name ? ` ${name}` : ''}, how can I help you today?`
-  }
-  if (/^(?:are you mad|are you angry|you mad)$/i.test(normalized)) {
-    return 'No, I am not angry. I am here and ready to help. What should we work on?'
-  }
-  if (/^(?:are you smart|you smart)$/i.test(normalized)) {
-    return 'I will do my best and use the tools connected to your account. What would you like me to do?'
-  }
-  if (/^(?:are you okay|are you ok|are you fine|are you well|how are you|how are you doing|how do you do|how(?:'s| is) it going)$/i.test(normalized)) {
-    return 'I am doing well and ready to help. What would you like me to do?'
-  }
-  if (/^(?:help|help me|can you help me)$/i.test(normalized)) {
-    return 'I can help with writing, research, files, coding, and your connected tools. What do you need?'
-  }
-  // Praise/feedback is conversation, never a cancel/stop command
-  // (owner: "You tried" -> "Task cancelled"). Only an explicit
-  // stop/cancel control stops work.
-  if (/^(?:you tried|nice(?: one| work| job)?|good (?:job|work)|well done|great(?: job| work)?|perfect|excellent|amazing|thank you|thanks|thank you so much|i love it|love it|that'?s (?:good|great|perfect|nice)|e make sense|na so|correct|exactly|wow)(?: bro| man| my guy)?$/i.test(normalized)) {
-    return languageStyle === 'pidgin'
-      ? 'Thank you! I dey here — wetin you want make I do next?'
-      : 'Thank you! What would you like me to do next?'
-  }
-  return null
+export function createLocalConversationalResponse(message, options = {}) {
+  return deterministicSmallTalkReply(message, options)
 }
 
 export function formatFallbackTrace(trace) {
@@ -750,6 +711,8 @@ async function runHedgedLanes({ lanes, messages, options, providerOptions, healt
 
 function localFailureResponse(messages, trace) {
   const userMessage = [...messages].reverse().find((message) => message.role === 'user')?.content || ''
+  const smallTalk = deterministicSmallTalkReply(userMessage)
+  if (smallTalk) return smallTalk
   const failures = trace.filter((item) => item.status === 'failed')
   const reason = failures
     .map((item) => item.upstreamStatus ? `${item.name} HTTP ${item.upstreamStatus}` : `${item.name} ${item.code || 'request failed'}`)
