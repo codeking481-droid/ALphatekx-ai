@@ -345,7 +345,7 @@ export const GAUNTLET_CASES = [
     run: () => adEligibility({ ageConfirmed18: true }).eligible &&
       adEligibility({ plan: 'pro', ageConfirmed18: true }).eligible &&
       !adEligibility({ ageConfirmed18: true, adsOptOut: true }).eligible &&
-      !adEligibility({ ageConfirmed18: false }).eligible &&
+      adEligibility({}).eligible &&
       classifyAdContext('my bank account password').sensitive === true,
   },
 

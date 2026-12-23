@@ -218,7 +218,6 @@ export default function GuestChat() {
   const [activeGuestJobId, setActiveGuestJobId] = useState(null)
   const sessionRef = useRef(loadGuestSession() || {})
   const pollRef = useRef(null)
-  const [ageConfirmed18, setAgeConfirmed18] = useState(() => { try { return localStorage.getItem('biz-age-18') === 'yes' } catch { return false } })
   const scrollRef = useRef(null)
   const inputRef = useRef(null)
   // Scroll-stability: follow only while pinned to the bottom; scrolling
@@ -517,11 +516,6 @@ export default function GuestChat() {
                     contextText={`${priorUser?.content || ''}\n${latest.content || ''}`}
                     guest
                     suppressed={wantsExactOnlyReply(priorUser?.content || '')}
-                    ageConfirmed18={ageConfirmed18}
-                    onConfirmAge={async () => {
-                      try { localStorage.setItem('biz-age-18', 'yes') } catch {}
-                      setAgeConfirmed18(true)
-                    }}
                   />
                 )
               })()}

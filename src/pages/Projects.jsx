@@ -32,7 +32,7 @@ export default function Projects() {
       return;
     }
     const result = await api.projects.get(projectId);
-    setDetails(result);
+    setDetails(result ? { ...result, tasks: result.tasks || [], jobs: result.jobs || [], memories: result.memories || [], skillsUsed: result.skillsUsed || [] } : result);
   }, [selectedId]);
 
   useEffect(() => {
@@ -59,7 +59,7 @@ export default function Projects() {
     if (!selectedId) return () => { active = false; };
     api.projects.get(selectedId)
       .then((result) => {
-        if (active) setDetails(result);
+        if (active) setDetails(result ? { ...result, tasks: result.tasks || [], jobs: result.jobs || [], memories: result.memories || [], skillsUsed: result.skillsUsed || [] } : result);
       })
       .catch((requestError) => {
         if (active) setError(requestError.message || "Project details couldn't be loaded.");

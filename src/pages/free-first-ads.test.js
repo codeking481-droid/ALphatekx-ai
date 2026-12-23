@@ -18,13 +18,16 @@ test('no premium/no-ads upsell language anywhere in the ads surfaces', () => {
     assert.doesNotMatch(source, /premium shows no ads|upgrade.*no ads|pay.*remove ads|pro plan|without ads\. the plan/i)
   }
   assert.match(settings, /Free for everyone/)
-  assert.match(card, /Biz is free for everyone/)
+  assert.match(card, /never asks whether to see ads/)
   assert.match(legal, /no premium plan/i)
 })
 
-test('ads opt-out is persistent: card, settings toggle, account sync', () => {
-  assert.match(card, /Turn off ads/)
-  assert.match(card, /setAdsOptOut\(true\)/)
+test('ads box never asks; X after 20s hides that ad for the session; settings opt-out persists', () => {
+  assert.doesNotMatch(card, /I am 18 or older|Turn off ads|ageConfirmed18/)
+  assert.match(card, /SPONSORED_CLOSE_DELAY_MS = 20_000/)
+  assert.match(card, /canClose &&/)
+  assert.match(card, /sessionStorage/)
+  assert.match(card, /rememberDismissed\(ad\.id\)/)
   assert.match(settings, /role="switch"/)
   assert.match(settings, /api\.auth\.setAdsOptOut/)
   assert.match(chat, /accountStatus\.adsOptOut/)

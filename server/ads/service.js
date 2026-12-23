@@ -50,13 +50,13 @@ export function normalizeContextHint(value) {
   return AD_CONTEXT_CATEGORIES.has(value) ? value : 'general'
 }
 
-export function adEligibility({ ageConfirmed18 = false, sensitive = false, adsOptOut = false, guest = false } = {}) {
-  // Biz is free for everyone: there is no premium/paid plan gate and no
-  // paid "no ads" tier. The only suppressions are the viewer's own free
-  // opt-out, a sensitive topic, and unconfirmed 18+ age.
+export function adEligibility({ sensitive = false, adsOptOut = false, guest = false } = {}) {
+  // Biz is free for everyone: no premium gate and Biz never asks
+  // whether to see ads. The box simply appears below a completed
+  // answer (Terms require users to be 18+). Only suppressions: the
+  // viewer's free Settings opt-out and sensitive topics.
   if (adsOptOut === true) return { eligible: false, reason: 'ads_opted_out' }
   if (sensitive) return { eligible: false, reason: 'sensitive_topic_no_ads' }
-  if (ageConfirmed18 !== true) return { eligible: false, reason: 'age_confirmation_required' }
   return { eligible: true, reason: guest ? 'guest_free' : 'free_for_everyone' }
 }
 
@@ -167,10 +167,9 @@ export async function serveSponsoredAd({
   contextHint = 'general',
   sensitive = false,
   adsOptOut = false,
-  ageConfirmed18 = false,
   guest = false,
 } = {}) {
-  const eligibility = adEligibility({ ageConfirmed18, sensitive, adsOptOut, guest })
+  const eligibility = adEligibility({ sensitive, adsOptOut, guest })
   if (!eligibility.eligible) return { ad: null, reason: eligibility.reason }
   const category = normalizeContextHint(contextHint)
   const viewerHash = hashAdValue(viewerKey)

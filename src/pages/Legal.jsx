@@ -38,8 +38,7 @@ export function Privacy() {
       <LegalSection title="Account and sign-in">
         <p>
           Full accounts sign in with Google. We store your name, email address, and whether Google verified that
-          email, plus account settings such as your 18+ confirmation for sponsored cards and your ads opt-out
-          choice. Guest Biz is separate: it does not read account data, and guest activity is temporary.
+          email, plus account settings such as your ads opt-out choice. Guest Biz is separate: it does not read account data, and guest activity is temporary.
         </p>
       </LegalSection>
       <LegalSection title="Conversations, files, and memory">
@@ -56,8 +55,8 @@ export function Privacy() {
           At most <strong>one clearly labelled sponsored card</strong> can appear, below a completed answer. It is
           fetched after the answer exists, so it can never change what Biz said. Only a coarse context category and
           a sensitive-topic flag leave your browser for ad serving — never the conversation text. Ads are suppressed
-          on sensitive topics, shown only after you confirm you are 18 or older, and never shown if you have turned
-          ads off. For counting, we store a hashed viewer identifier, the category, and whether the card was
+          on sensitive topics and never shown if you have turned ads off in Settings. A close button appears on
+          the card after 20 seconds; closing it hides that ad for the rest of your browser session. For counting, we store a hashed viewer identifier, the category, and whether the card was
           clicked; sponsors receive <strong>aggregate counts only</strong>.
         </p>
         <p>
@@ -151,7 +150,7 @@ export function About() {
       <LegalSection title="Free, supported by sponsors">
         <p>
           There is no premium plan and no paid “no ads” tier. At most one sponsored card appears below a completed
-          answer, only for confirmed 18+ viewers, never on sensitive topics, and never influencing the answer.
+          answer, never on sensitive topics, and never influencing the answer.
           Turning ads off is free in Settings and is remembered on your device and account. Businesses can support
           Biz as founding sponsors on <Link to="/advertise">Advertise on Biz</Link>.
         </p>

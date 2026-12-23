@@ -7,17 +7,15 @@ import {
 } from './service.js'
 import { SPONSOR_PACKAGES as CLIENT_PACKAGES } from '../../src/lib/sponsor-packages.js'
 
-test('ads eligibility: free for everyone, no plan gate; opt-out/sensitive/unknown-age suppressed', () => {
-  assert.equal(adEligibility({ ageConfirmed18: true }).eligible, true)
-  assert.equal(adEligibility({ ageConfirmed18: true, guest: true }).eligible, true)
+test('ads eligibility: free for everyone, no plan gate, never asks; opt-out/sensitive suppressed', () => {
+  assert.equal(adEligibility({}).eligible, true)
+  assert.equal(adEligibility({ guest: true }).eligible, true)
   // No premium/paid gate: a legacy plan value changes nothing either way.
   for (const plan of ['free', 'pro', 'premium', 'paid', 'unknown', '', null, undefined]) {
-    assert.equal(adEligibility({ plan, ageConfirmed18: true }).eligible, true, String(plan))
+    assert.equal(adEligibility({ plan }).eligible, true, String(plan))
   }
-  assert.equal(adEligibility({ ageConfirmed18: true, adsOptOut: true }).reason, 'ads_opted_out')
-  assert.equal(adEligibility({ ageConfirmed18: true, sensitive: true }).reason, 'sensitive_topic_no_ads')
-  assert.equal(adEligibility({ ageConfirmed18: false }).reason, 'age_confirmation_required')
-  assert.equal(adEligibility({ ageConfirmed18: 'yes' }).reason, 'age_confirmation_required')
+  assert.equal(adEligibility({ adsOptOut: true }).reason, 'ads_opted_out')
+  assert.equal(adEligibility({ sensitive: true }).reason, 'sensitive_topic_no_ads')
 })
 
 test('founding packages are flat test prices and client/server copies match', () => {
@@ -123,12 +121,12 @@ function fakeDb() {
 test('serve creates one sponsored impression per answer and click charges once', async () => {
   const db = fakeDb()
   const first = await serveSponsoredAd({
-    database: db, viewerKey: 'user:1', answerKey: 'answer-1', contextHint: 'education', ageConfirmed18: true,
+    database: db, viewerKey: 'user:1', answerKey: 'answer-1', contextHint: 'education',
   })
   assert.equal(first.ad.label, 'Sponsored')
   assert.equal(first.ad.advertiserName, 'Alpha Study')
   const second = await serveSponsoredAd({
-    database: db, viewerKey: 'user:1', answerKey: 'answer-1', contextHint: 'education', ageConfirmed18: true,
+    database: db, viewerKey: 'user:1', answerKey: 'answer-1', contextHint: 'education',
   })
   assert.equal(second.ad, null)
   assert.equal(second.reason, 'already_served_for_answer')
@@ -149,8 +147,7 @@ test('serve creates one sponsored impression per answer and click charges once',
 
 test('opted-out and sensitive serve calls never touch campaigns', async () => {
   const db = fakeDb()
-  assert.equal((await serveSponsoredAd({ database: db, viewerKey: 'u', answerKey: 'a', adsOptOut: true, ageConfirmed18: true })).reason, 'ads_opted_out')
-  assert.equal((await serveSponsoredAd({ database: db, viewerKey: 'u', answerKey: 'b', sensitive: true, ageConfirmed18: true })).ad, null)
-  assert.equal((await serveSponsoredAd({ database: db, viewerKey: 'u', answerKey: 'c', ageConfirmed18: false })).reason, 'age_confirmation_required')
+  assert.equal((await serveSponsoredAd({ database: db, viewerKey: 'u', answerKey: 'a', adsOptOut: true })).reason, 'ads_opted_out')
+  assert.equal((await serveSponsoredAd({ database: db, viewerKey: 'u', answerKey: 'b', sensitive: true })).ad, null)
   assert.equal(db.state.impressions.length, 0)
 })

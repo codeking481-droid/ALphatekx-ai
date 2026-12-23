@@ -226,8 +226,8 @@ export default function Advertise() {
                   <p className="mt-2 text-xs text-muted-foreground">
                     {campaign.sponsor_package
                       ? `${SPONSOR_PACKAGES.find((pkg) => pkg.id === campaign.sponsor_package)?.name || campaign.sponsor_package} · ${money(campaign.budget_micros)} flat · ${campaign.duration_days || "—"} days`
-                      : `${campaign.pricing_model.toUpperCase()} · budget ${money(campaign.budget_micros)}`}
-                    {" "}· {campaign.impressions} impressions · {campaign.clicks} clicks (aggregate only) · payment {campaign.payment_status.replaceAll("_", " ")}
+                      : `${String(campaign.pricing_model || "flat").toUpperCase()} · budget ${money(campaign.budget_micros)}`}
+                    {" "}· {campaign.impressions} impressions · {campaign.clicks} clicks (aggregate only) · payment {String(campaign.payment_status || "pending").replaceAll("_", " ")}
                     {campaign.ends_at ? ` · runs until ${new Date(campaign.ends_at).toLocaleDateString()}` : ""}
                   </p>
                 </article>
@@ -251,7 +251,7 @@ export default function Advertise() {
                 <p className="mt-1 text-sm text-muted-foreground">{campaign.description}</p>
                 <p className="mt-1 break-all text-xs text-muted-foreground">
                   {campaign.destination_url} · {campaign.sponsor_package || campaign.pricing_model} · {money(campaign.budget_micros)}
-                  {" "}· {STATUS_LABELS[campaign.status] || campaign.status} · payment {campaign.payment_status.replaceAll("_", " ")}
+                  {" "}· {STATUS_LABELS[campaign.status] || campaign.status} · payment {String(campaign.payment_status || "pending").replaceAll("_", " ")}
                   {" "}· {campaign.impressions} impressions · {campaign.clicks} clicks · {campaign.contact_email}
                 </p>
                 <div className="mt-3 flex flex-wrap gap-2">

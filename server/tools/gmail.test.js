@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { decryptCredential, encryptCredential } from '../integrations/credential-vault.js'
 import { getTool, registerTool } from './registry.js'
-import { registerGmailTools, sendGmail, readGmail, isValidEmail, parseGmailSendRequest } from './gmail.js'
+import { registerGmailTools, sendGmail, readGmail, isValidEmail, parseGmailSendRequest, parseGmailReadRequest, summarizeGmailItems, GMAIL_BUSINESS_QUERY } from './gmail.js'
 import { blockRecentGmailDuplicate, recordGmailSend } from './gmail-duplicate.js'
 
 test('gmail_send validates recipient and requires approval', () => {
@@ -387,4 +387,86 @@ test('email parser never takes the recipient or body from control copy', () => {
   // Pure reads are not send intent.
   assert.equal(parseGmailSendRequest('Read my last email'), null)
   assert.equal(parseGmailSendRequest('Check my inbox'), null)
+})
+
+
+test('business messages ask becomes a real Gmail business search + summary intent', () => {
+  for (const ask of [
+    'Look for business messages and tell me what they say',
+    'Check my Gmail for business messages, tell me what they say',
+    'Search my inbox for business emails and summarize them',
+  ]) {
+    const parsed = parseGmailReadRequest(ask)
+    assert.ok(parsed, ask)
+    assert.equal(parsed.query, GMAIL_BUSINESS_QUERY, ask)
+    assert.equal(parsed.topic, 'business', ask)
+    assert.equal(parsed.summarize, true, ask)
+    assert.equal(parsed.maxResults, 20, ask)
+  }
+  assert.match(parseGmailReadRequest('Check my unread emails').query, /is:unread/)
+  assert.match(parseGmailReadRequest('Search Gmail about invoice from Ada').query, /invoice/)
+  // WhatsApp-style asks are not claimed as Gmail.
+  assert.equal(parseGmailReadRequest('Check my messages'), null)
+  const summary = summarizeGmailItems([
+    { from: 'Ada <ada@shop.com>', subject: 'Invoice ready', date: 'Tue, 23 Dec 2026', snippet: 'Please pay the invoice.', unread: true },
+  ], { topic: 'business' })
+  assert.match(summary, /Found 1 business message.*1 unread/)
+  assert.match(summary, /Ada — "Invoice ready".*Please pay the invoice\./)
+})
+
+test('gmail_read business search returns summary, broadens once, never sends (mock OAuth)', async () => {
+  const now = Date.parse('2026-12-23T06:00:00.000Z')
+  const access = encryptCredential('mock-access')
+  const refresh = encryptCredential('mock-refresh')
+  const database = {
+    async query(sql) {
+      if (sql.includes('FROM oauth_tokens')) return { rows: [{
+        user_id: 'u1', service: 'gmail',
+        access_token_encrypted: access.value,
+        refresh_token_encrypted: refresh.value,
+        expires_at: new Date(now + 3_600_000),
+        scope: 'https://www.googleapis.com/auth/gmail.readonly',
+        status: 'connected',
+      }] }
+      return { rows: [] }
+    },
+  }
+  const listQueries = []
+  class OAuth2 { setCredentials(credentials) { this.credentials = credentials } }
+  const googleClient = {
+    auth: { OAuth2 },
+    gmail: () => ({ users: { messages: {
+      list: async ({ q }) => {
+        listQueries.push(q)
+        // First (in:inbox) search empty -> broadened retry finds mail.
+        return { data: { messages: q.includes('in:inbox') ? [] : [{ id: 'm1' }, { id: 'bad' }] } }
+      },
+      get: async ({ id }) => {
+        if (id === 'bad') throw new Error('gone')
+        return { data: {
+          threadId: 't1', labelIds: ['INBOX', 'UNREAD'],
+          snippet: 'We want a website for our shop. Password: hunter2',
+          payload: { headers: [
+            { name: 'From', value: 'Client <client@shop.com>' },
+            { name: 'Subject', value: 'Website order' },
+            { name: 'Date', value: 'Tue, 23 Dec 2026 05:00:00 +0100' },
+          ] },
+        } }
+      },
+      send: async () => assert.fail('read must never send'),
+    } } }),
+  }
+  const intent = parseGmailReadRequest('Look for business messages and tell me what they say')
+  const result = await readGmail({
+    userId: 'u1',
+    input: { query: intent.query, topic: intent.topic, max_results: intent.maxResults },
+    database, googleClient, env: {}, now: () => now,
+    callImpl: async () => assert.fail('OAuth Gmail must not call Pipedream.'),
+  })
+  assert.equal(listQueries.length, 2)
+  assert.equal(result.broadened, true)
+  assert.equal(result.items.length, 1)
+  assert.match(result.summary, /Found 1 business message/)
+  assert.match(result.summary, /Website order/)
+  assert.doesNotMatch(result.summary, /hunter2/)
 })

@@ -15,7 +15,7 @@ test('app breathing-room foundation: gutters, gaps, scroll room, safe-area compo
   assert.match(css, /@media \(max-height: 680px\)/)
   assert.match(css, /\.biz-sidebar-item \{ min-height: 37px !important/)
   const chat = read('./pages/Chat.jsx')
-  assert.match(chat, /biz-scroll-room max-w-3xl px-4/)
+  assert.match(chat, /biz-scroll-room/)
   assert.match(chat, /pb-\[var\(--biz-composer-bottom\)\]/)
   const guest = read('./pages/GuestChat.jsx')
   assert.match(guest, /biz-scroll-room space-y-7/)

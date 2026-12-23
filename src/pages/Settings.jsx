@@ -235,7 +235,7 @@ export default function Settings() {
 
   useEffect(() => {
     api.settings.coder()
-      .then(setCoderStatus)
+      .then((status) => setCoderStatus({ github: { configured: false, account: null, key_suffix: null, ...(status?.github || {}) }, cloudflare: { configured: false, account_id: null, key_suffix: null, ...(status?.cloudflare || {}) } }))
       .catch((requestError) => setCoderError(requestError.message || "Coder connection status couldn't be loaded."));
   }, []);
 
@@ -1118,12 +1118,12 @@ export default function Settings() {
               <div>
                 <p className="text-[13px] font-medium">GitHub</p>
                 <p className="mt-1 text-[11px] text-muted-foreground">
-                  {coderStatus.github.configured
-                    ? `Connected as ${coderStatus.github.account || "account"} · token ending in ${coderStatus.github.key_suffix}`
+                  {coderStatus.github?.configured
+                    ? `Connected as ${coderStatus.github?.account || "account"} · token ending in ${coderStatus.github?.key_suffix}`
                     : "Not connected"}
                 </p>
               </div>
-              {coderStatus.github.configured && (
+              {coderStatus.github?.configured && (
                 <button
                   type="button"
                   disabled={Boolean(coderBusy)}
@@ -1165,12 +1165,12 @@ export default function Settings() {
               <div>
                 <p className="text-[13px] font-medium">Cloudflare Pages</p>
                 <p className="mt-1 text-[11px] text-muted-foreground">
-                  {coderStatus.cloudflare.configured
-                    ? `Connected · account ${coderStatus.cloudflare.account_id} · token ending in ${coderStatus.cloudflare.key_suffix}`
+                  {coderStatus.cloudflare?.configured
+                    ? `Connected · account ${coderStatus.cloudflare?.account_id} · token ending in ${coderStatus.cloudflare?.key_suffix}`
                     : "Not connected"}
                 </p>
               </div>
-              {coderStatus.cloudflare.configured && (
+              {coderStatus.cloudflare?.configured && (
                 <button
                   type="button"
                   disabled={Boolean(coderBusy)}

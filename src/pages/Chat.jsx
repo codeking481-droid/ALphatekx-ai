@@ -114,15 +114,6 @@ export default function Chat() {
   // device has opted out (opting out is free and persistent).
   const localAdsOptOut = useAdsOptOut();
   const showAds = !isUiPreview() && Boolean(accountStatus) && !accountStatus.adsOptOut && !localAdsOptOut;
-  const confirmAge18 = useCallback(async () => {
-    await api.auth.confirmAge18();
-    await checkUserAuth();
-  }, [checkUserAuth]);
-  const optOutAds = useCallback(async () => {
-    setAdsOptOut(true);
-    await api.auth.setAdsOptOut(true).catch(() => {});
-    await checkUserAuth().catch(() => {});
-  }, [checkUserAuth]);
   // A device opt-out made as a guest follows the user into their
   // account; an account opt-out is mirrored onto this device.
   useEffect(() => {
@@ -1125,9 +1116,6 @@ export default function Chat() {
                   messages={messages}
                   thinking={false}
                   showAds={showAds && !bizWorking}
-                  ageConfirmed18={accountStatus ? Boolean(accountStatus.ageConfirmed18) : null}
-                  onConfirmAge={confirmAge18}
-                  onOptOutAds={optOutAds}
                   hiddenMessageId={clarificationQuestions.length ? latestAssistant.id : null}
                   onApprovalDecision={handleApprovalDecision}
                   onApprovalEdit={handleApprovalEdit}

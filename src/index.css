@@ -549,3 +549,13 @@ button, a, summary { -webkit-tap-highlight-color: transparent; }
 .biz-presence-row{min-height:0}
 .biz-presence-avatar{width:2.5rem;height:2.5rem}
 @media(min-width:640px){.biz-presence-avatar{width:2.75rem;height:2.75rem}.biz-presence-row{min-height:0}}
+
+/* Responsive hardening: any device, no clipped cards/chips/selects */
+.biz-cards{width:100%;min-width:0}
+.biz-template{min-width:0;width:100%}
+@media(max-width:480px){.biz-cards{grid-template-columns:repeat(2,minmax(0,1fr))}}
+.biz-hero__img{object-fit:contain}
+.biz-chip-row{scrollbar-width:none;-webkit-overflow-scrolling:touch;mask-image:linear-gradient(to right,black 92%,transparent)}
+.biz-chip-row::-webkit-scrollbar{display:none}
+select{max-width:100%}
+img,video{max-width:100%}

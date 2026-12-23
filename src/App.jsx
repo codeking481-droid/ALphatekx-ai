@@ -1,4 +1,4 @@
-import React, { useEffect, useRef } from "react";
+import React, { Suspense, lazy, useEffect, useRef } from "react";
 import { Toaster } from "@/components/ui/toaster"
 import { useToast } from "@/components/ui/use-toast";
 import { QueryClientProvider } from '@tanstack/react-query'
@@ -7,6 +7,7 @@ import { BrowserRouter as Router, Route, Routes, Navigate, useLocation } from 'r
 import PageNotFound from './lib/PageNotFound';
 import { AuthProvider, useAuth } from '@/lib/AuthContext';
 import ScrollToTop from './components/ScrollToTop';
+import ErrorBoundary from '@/components/ErrorBoundary';
 import ProtectedRoute from '@/components/ProtectedRoute';
 import AppShell from '@/components/layout/AppShell';
 import { applyTheme, getAccent, getDesign, getTheme } from '@/lib/theme';
@@ -14,28 +15,37 @@ import { ComputerAgentProvider } from '@/components/computer/ComputerAgentContex
 import { api } from '@/api/client';
 import { notifyBizTask } from '@/lib/biz-notifications';
 
-// Add page imports here
-import Login from '@/pages/Login';
-import Register from '@/pages/Register';
-import ForgotPassword from '@/pages/ForgotPassword';
-import ResetPassword from '@/pages/ResetPassword';
-import Mfa from '@/pages/Mfa';
+// Chat is the home surface and loads immediately; every other page is
+// code-split so first load stays light and clean.
 import Chat from '@/pages/Chat';
-import History from '@/pages/History';
-import Settings from '@/pages/Settings';
-import Connections from '@/pages/Connections';
-import Approvals from '@/pages/Approvals';
-import Skills from '@/pages/Skills';
-import Memory from '@/pages/Memory';
-import Projects from '@/pages/Projects';
-import Automations from '@/pages/Automations';
-import Agents from '@/pages/Agents';
-import PairComputer from '@/pages/PairComputer';
-import GuestChat from '@/pages/GuestChat';
-import VerifyEmail from '@/pages/VerifyEmail';
-import Advertise from '@/pages/Advertise';
-import { About, Privacy, Terms } from '@/pages/Legal';
-import ExamPack from '@/pages/ExamPack';
+const Login = lazy(() => import('@/pages/Login'));
+const Register = lazy(() => import('@/pages/Register'));
+const ForgotPassword = lazy(() => import('@/pages/ForgotPassword'));
+const ResetPassword = lazy(() => import('@/pages/ResetPassword'));
+const Mfa = lazy(() => import('@/pages/Mfa'));
+const History = lazy(() => import('@/pages/History'));
+const Settings = lazy(() => import('@/pages/Settings'));
+const Connections = lazy(() => import('@/pages/Connections'));
+const Approvals = lazy(() => import('@/pages/Approvals'));
+const Skills = lazy(() => import('@/pages/Skills'));
+const Memory = lazy(() => import('@/pages/Memory'));
+const Projects = lazy(() => import('@/pages/Projects'));
+const Automations = lazy(() => import('@/pages/Automations'));
+const Agents = lazy(() => import('@/pages/Agents'));
+const PairComputer = lazy(() => import('@/pages/PairComputer'));
+const GuestChat = lazy(() => import('@/pages/GuestChat'));
+const VerifyEmail = lazy(() => import('@/pages/VerifyEmail'));
+const Advertise = lazy(() => import('@/pages/Advertise'));
+const Privacy = lazy(() => import('@/pages/Legal').then((m) => ({ default: m.Privacy })));
+const Terms = lazy(() => import('@/pages/Legal').then((m) => ({ default: m.Terms })));
+const About = lazy(() => import('@/pages/Legal').then((m) => ({ default: m.About })));
+const ExamPack = lazy(() => import('@/pages/ExamPack'));
+
+const PageFallback = () => (
+  <div className="flex min-h-[40dvh] items-center justify-center" aria-label="Loading">
+    <div className="h-7 w-7 animate-spin rounded-full border-4 border-border border-t-primary" />
+  </div>
+);
 
 applyTheme(getTheme(), getAccent(), getDesign());
 
@@ -135,6 +145,8 @@ const AuthenticatedApp = () => {
 
   // Render the main app
   return (
+    <ErrorBoundary>
+    <Suspense fallback={<PageFallback />}>
     <Routes>
       <Route path="/login" element={<Login />} />
       <Route path="/register" element={<Register />} />
@@ -171,12 +183,14 @@ const AuthenticatedApp = () => {
 
       <Route path="*" element={<PageNotFound />} />
     </Routes>
+    </Suspense>
+    </ErrorBoundary>
   );
 };
 
 function AppRouteSwitch() {
   const location = useLocation();
-  if (location.pathname === '/try-biz') return <GuestChat />;
+  if (location.pathname === '/try-biz') return <ErrorBoundary><Suspense fallback={<PageFallback />}><GuestChat /></Suspense></ErrorBoundary>;
   return (
     <AuthProvider>
       <ComputerAgentProvider>

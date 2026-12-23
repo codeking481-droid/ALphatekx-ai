@@ -468,10 +468,19 @@ export async function processChatRequest({
   // explicit browse/current-info/action routes are excluded by the
   // classifier. This runs before connected-tool/browser machinery so
   // normal chat can never dead-end in a site clarification.
-  const conversationClassification = classifyConversation(intentMessage, { history: context.messages || [] })
+  const judgmentOptions = {
+    history: context.messages || [],
+    timezone: timezone || context.timezonePreference || 'Africa/Lagos',
+    preferenceFacts: context.preferenceFacts || [],
+  }
+  const rawClassification = classifyConversation(message, judgmentOptions)
+  const judgmentKinds = ['preference_recall', 'greeting', 'clarify', 'writing_exact_lines', 'writing']
+  const conversationClassification = judgmentKinds.includes(rawClassification.kind)
+    ? rawClassification
+    : classifyConversation(intentMessage, judgmentOptions)
   const lessonFollowupDirect = conversationClassification.route === 'direct' &&
     (conversationClassification.topicSwitch ||
-      ['lesson_followup', 'followup', 'quiz_answer'].includes(conversationClassification.kind))
+      ['lesson_followup', 'followup', 'quiz_answer', ...judgmentKinds].includes(conversationClassification.kind))
   const directConversation = attachments.length || codingExploration || codingCreation || codingEdit ||
       (!lessonFollowupDirect && (context.pendingQuestion || earlyBrowserIntent || compositeDeliverable))
     ? null
@@ -483,7 +492,7 @@ export async function processChatRequest({
     const directMessages = [
         { role: 'system', content: `${BIZ_IDENTITY_SYSTEM_PROMPT}\n${conversationSystemPrompt({ classification: directConversation, languageStyle: context.languageStyle })}` },
         ...historyMessages,
-        { role: 'user', content: intentMessage },
+        { role: 'user', content: judgmentKinds.includes(directConversation.kind) ? message : intentMessage },
       ]
     const completion = await answerDirectConversation({
       classification: directConversation,
@@ -1976,6 +1985,18 @@ export async function processChatRequest({
       : scheduleCorrection
       ? {
           planGraph: createLinkedInScheduleUpdatePlan(context.activeTask, scheduleIntent),
+          provider: activeProvider,
+          model: activeProvider.model,
+          fallbackUsed: false,
+        }
+      : linkedinDeterministicPlanReady(linkedinPostIntent, { compositeChain, attachments })
+      ? {
+          // Known single-tool job: deterministic plan, no planner
+          // model call. The planner burning a free lane (and failing
+          // "lanes busy" before the writer even ran, EX-32) is the
+          // fountain; ensureCompleteLinkedInDrafts fills the real
+          // draft text into this plan before any approval exists.
+          planGraph: createLinkedInPostPlan(linkedinPostIntent, scheduleIntent),
           provider: activeProvider,
           model: activeProvider.model,
           fallbackUsed: false,
@@ -4074,14 +4095,14 @@ function createGmailReadPlan(intent) {
         toolId: 'gmail_read',
       }],
       dependencies: [],
-      expectedOutput: 'Email metadata returned by the connected Gmail provider.',
+      expectedOutput: 'A clear summary of what the matching Gmail messages say: sender, subject, date, unread state and snippet for each, grounded only in returned metadata. If none match, say so plainly.',
       acceptanceCriteria: ['Email data is returned by Google OAuth or an enabled Pipedream tool.'],
       riskClassification: 'low',
       requiredCapability: 'tool_execution',
       specialistRole: 'execution',
       maxAttempts: 1,
       completionConditions: ['The connected provider returns real email metadata.'],
-      toolInput: { query: intent.query },
+      toolInput: { query: intent.query, topic: intent.topic || '', max_results: intent.maxResults || 10 },
     }],
   }, { allowedToolIds: ['gmail_read'], requiresExternalAction: true })
 }
@@ -4969,6 +4990,68 @@ function buildClarificationAcknowledgement(answers) {
     }
     return `You chose "${/^something else$/i.test(option) ? value : option}", and I applied that answer to the task.`
   }).join(' ')
+}
+
+export function linkedinDeterministicPlanReady(linkedinPostIntent, { compositeChain = false, attachments = [] } = {}) {
+  if (compositeChain || (Array.isArray(attachments) && attachments.length > 0)) return false
+  if (linkedinPostIntent?.kind === 'post') return Boolean(linkedinPostIntent.text?.trim())
+  if (linkedinPostIntent?.kind === 'compose') {
+    return Boolean(linkedinPostIntent.topic?.trim() || linkedinPostIntent.sourceText?.trim())
+  }
+  return false
+}
+
+export function createLinkedInPostPlan(linkedinPostIntent, scheduleIntent = null) {
+  const compose = linkedinPostIntent?.kind === 'compose'
+  const topic = compose ? (linkedinPostIntent.topic || 'the supplied draft') : null
+  const toolInput = {
+    // Compose placeholder only: ensureCompleteLinkedInDrafts replaces
+    // it with the generated draft before execution/approval, and the
+    // tool quality gate rejects this echo shape if it ever leaked.
+    text: compose ? `Draft about ${topic}` : linkedinPostIntent.text,
+  }
+  if (['scheduled', 'recurring'].includes(scheduleIntent?.mode) &&
+    typeof scheduleIntent.scheduledAt === 'string' &&
+    typeof scheduleIntent.timezone === 'string') {
+    toolInput.schedule = {
+      mode: scheduleIntent.mode,
+      scheduledAt: scheduleIntent.scheduledAt,
+      timezone: scheduleIntent.timezone,
+      ...(scheduleIntent.mode === 'recurring' ? Object.fromEntries(
+        ['count', 'intervalMinutes', 'sameText']
+          .filter((key) => scheduleIntent[key] !== undefined)
+          .map((key) => [key, scheduleIntent[key]]),
+      ) : {}),
+    }
+  }
+  return validatePlanGraph({
+    tasks: [{
+      id: 'linkedin-post',
+      description: compose
+        ? `Write a LinkedIn post about ${topic} and submit the exact draft for approval. Nothing posts without approval.`
+        : 'Submit the exact supplied LinkedIn post text for approval. Nothing posts without approval.',
+      type: 'tool',
+      requiredInputs: [{
+        kind: 'tool_output',
+        description: 'A pending approval containing the exact LinkedIn draft text.',
+        toolId: 'linkedin_post',
+      }],
+      dependencies: [],
+      expectedOutput: 'A pending approval with the finished LinkedIn draft.',
+      acceptanceCriteria: ['The approval contains a complete on-topic draft, never the topic phrase or instruction echo.'],
+      riskClassification: 'medium',
+      requiredCapability: 'tool_execution',
+      specialistRole: 'execution',
+      maxAttempts: 1,
+      completionConditions: ['The LinkedIn draft is waiting in Approvals.'],
+      toolInput,
+    }],
+  }, {
+    allowedToolIds: ['linkedin_post'],
+    // Plan-stage placeholder allowance: writer replaces text and the
+    // tool quality gate re-checks before any approval/execution.
+    toolContext: compose ? { linkedinPostTopic: topic } : {},
+  })
 }
 
 function createLinkedInScheduleUpdatePlan(activeTask, scheduleIntent) {

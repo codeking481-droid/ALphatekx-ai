@@ -1200,7 +1200,10 @@ app.get('/api/oauth/google/start', requireUser, async (req, res, next) => {
     res.redirect(302, url)
   } catch (error) {
     if (error.status === 503 && /Google OAuth not configured/.test(error.message)) {
-      return res.status(503).json({ error: 'Google OAuth not configured.' })
+      const destination = new URL('/connections', config.webOrigin)
+      destination.searchParams.set('oauth_error', 'not_configured')
+      destination.searchParams.set('service', String(req.query.service || 'gmail'))
+      return res.redirect(302, destination.toString())
     }
     if (error.status === 400) return res.status(400).json({ error: error.message })
     next(error)

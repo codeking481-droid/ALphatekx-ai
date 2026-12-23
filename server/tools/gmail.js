@@ -171,15 +171,72 @@ export function parseGmailSendRequest(message) {
   }
 }
 
+export const GMAIL_BUSINESS_QUERY =
+  'in:inbox {business invoice payment client customer order proposal contract quote meeting partnership}'
+
 export function parseGmailReadRequest(message) {
   if (typeof message !== 'string' || parseGmailSendRequest(message)) return null
-  if (!/\b(?:gmail|emails?|inbox)\b/i.test(message)) return null
-  const explicitRead = /\b(?:read|check|show|list|search|find|summari[sz]e|fetch|retrieve|view|get)\b/i.test(message)
-  const clearQuestion = /\b(?:what(?:'s| is)?|latest|recent|unread|new)\b[\s\S]{0,40}\b(?:gmail|emails?|inbox)\b/i.test(message)
-  if (explicitRead || clearQuestion) {
-    return { query: '' }
+  const text = message.trim()
+  const mailWord = /\b(?:gmail|emails?|inbox|messages?)\b/i.test(text)
+  if (!mailWord) return null
+  const explicitRead = /\b(?:read|check|show|list|search|find|look|summari[sz]e|fetch|retrieve|view|get|tell me)\b/i.test(text)
+  const clearQuestion = /\b(?:what(?:'s| is)?|latest|recent|unread|new|any)\b[\s\S]{0,60}\b(?:gmail|emails?|inbox|messages?)\b/i.test(text)
+  // "look for business messages, tell me what they say" is a Gmail
+  // search even without the word Gmail/email.
+  const businessMessages = /\bbusiness\b[\s\S]{0,40}\bmessages?\b|\bmessages?\b[\s\S]{0,40}\bbusiness\b/i.test(text)
+  if (!explicitRead && !clearQuestion && !businessMessages) return null
+  // A bare "messages" ask with no mail/business context could be
+  // WhatsApp etc. — only claim it when Gmail/email/inbox/business is named.
+  if (!/\b(?:gmail|emails?|inbox|business)\b/i.test(text)) return null
+
+  const parts = []
+  let topic = ''
+  const quoted = /["“]([^"”]{2,120})["”]/.exec(text)
+  const fromMatch = /\bfrom\s+([\w@. -]{2,60}?)(?:\s+(?:about|and tell|tell me|please)\b|[?.!,]|$)/i.exec(text)
+  const aboutMatch = /\babout\s+([\w -]{2,60}?)(?:\s+(?:and tell|tell me|in (?:my )?(?:gmail|inbox|email))\b|[?.!,]|$)/i.exec(text)
+  if (businessMessages || /\bbusiness\b/i.test(text)) {
+    parts.push(GMAIL_BUSINESS_QUERY)
+    topic = 'business'
+  } else if (quoted) {
+    topic = quoted[1].trim()
+    parts.push(`"${topic.replace(/"/g, '')}"`)
+  } else if (aboutMatch && !/^(?:it|them|that|this)$/i.test(aboutMatch[1].trim())) {
+    topic = aboutMatch[1].trim()
+    parts.push(topic)
   }
-  return null
+  if (fromMatch && !/^(?:my|the|me)\b/i.test(fromMatch[1].trim())) {
+    parts.push(`from:${fromMatch[1].trim().replace(/\s+/g, '')}`)
+  }
+  if (/\bunread\b/i.test(text)) parts.push('is:unread')
+  if (/\b(?:today|this morning)\b/i.test(text)) parts.push('newer_than:1d')
+  else if (/\b(?:latest|recent|new)\b/i.test(text) && !businessMessages) parts.push('newer_than:30d')
+  return {
+    query: parts.join(' ').trim(),
+    topic,
+    summarize: /\b(?:summari[sz]e|what (?:do|did) (?:they|it) say|tell me what|what'?s in)\b/i.test(text) || topic === 'business',
+    maxResults: topic === 'business' ? 20 : 10,
+  }
+}
+
+export function summarizeGmailItems(items = [], { topic = '' } = {}) {
+  const list = Array.isArray(items) ? items : []
+  if (!list.length) {
+    return topic
+      ? `No ${topic} messages found in Gmail.`
+      : 'No matching messages found in Gmail.'
+  }
+  const unread = list.filter((item) => item.unread).length
+  const lines = list.map((item) => {
+    const from = String(item.from || 'Unknown sender').replace(/<[^>]*>/g, '').trim() || 'Unknown sender'
+    const subject = String(item.subject || '(no subject)').trim()
+    const snippet = String(item.snippet || '').replace(/\s+/g, ' ').trim()
+    const date = String(item.date || '').trim()
+    return `- ${item.unread ? '[Unread] ' : ''}${from} — "${subject}"${date ? ` (${date})` : ''}${snippet ? `: ${snippet}` : ''}`
+  })
+  return [
+    `Found ${list.length} ${topic ? `${topic} ` : ''}message${list.length === 1 ? '' : 's'} in Gmail${unread ? ` (${unread} unread)` : ''}. What they say:`,
+    ...lines,
+  ].join('\n')
 }
 
 export function registerGmailTools() {
@@ -225,6 +282,7 @@ export function registerGmailTools() {
         type: 'object',
         properties: {
           query: { type: 'string', maxLength: 500 },
+          topic: { type: 'string', maxLength: 80 },
           max_results: { type: 'integer', minimum: 1, maximum: 50, default: 10 },
         },
         additionalProperties: false,
@@ -357,13 +415,22 @@ export async function readGmail({
   })
   if (gmail) {
     try {
-      const response = await gmail.users.messages.list({
+      const maxResults = input?.max_results || 10
+      let query = input?.query || ''
+      let response = await gmail.users.messages.list({
         userId: 'me',
-        ...(input?.query ? { q: input.query } : {}),
-        maxResults: input?.max_results || 10,
+        ...(query ? { q: query } : {}),
+        maxResults,
       })
-      const messages = (response?.data?.messages || []).slice(0, input?.max_results || 10)
-      const items = await Promise.all(messages.map(async ({ id }) => {
+      let broadened = false
+      if (query && !(response?.data?.messages || []).length && query.includes('in:inbox')) {
+        // One honest broadening: search all mail, not only the inbox.
+        query = query.replace(/\bin:inbox\b/g, '').replace(/\s+/g, ' ').trim()
+        response = await gmail.users.messages.list({ userId: 'me', q: query, maxResults })
+        broadened = true
+      }
+      const messages = (response?.data?.messages || []).slice(0, maxResults)
+      const settled = await Promise.allSettled(messages.map(async ({ id }) => {
         if (typeof id !== 'string' || !id) return null
         const result = await gmail.users.messages.get({
           userId: 'me',
@@ -385,7 +452,15 @@ export async function readGmail({
           snippet: sanitizeGmailSnippet(result?.data?.snippet || ''),
         }
       }))
-      return { items: items.filter(Boolean) }
+      const items = settled
+        .filter((entry) => entry.status === 'fulfilled' && entry.value)
+        .map((entry) => entry.value)
+      return {
+        items,
+        query,
+        broadened,
+        summary: summarizeGmailItems(items, { topic: input?.topic || '' }),
+      }
     } catch (error) {
       if (error?.code === 'GOOGLE_RECONNECT_REQUIRED') throw error
       throw new Error('Gmail read failed via Google OAuth. Next step: check the Gmail connection and permissions in Connections.')
@@ -406,7 +481,8 @@ export async function readGmail({
         max_results: input?.max_results || 10,
       },
     })
-    return normalizeGmailRead(response)
+    const normalized = normalizeGmailRead(response)
+    return { ...normalized, query: input?.query || '', summary: summarizeGmailItems(normalized.items, { topic: input?.topic || '' }) }
   } catch (error) {
     throw new Error(`Gmail read failed. Next step: check the Pipedream Gmail connection in Connections. ${error.message || ''}`.trim())
   }

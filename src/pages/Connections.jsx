@@ -222,6 +222,12 @@ export default function Connections() {
         description: `${GOOGLE_SERVICES.find((item) => item.id === service)?.name || "Google"} was not connected.`,
         variant: "destructive",
       });
+    } else if (errorResult === "not_configured") {
+      toast({
+        title: "Google connect is not set up yet.",
+        description: "Biz needs its Google sign-in keys configured before Gmail can connect.",
+        variant: "destructive",
+      });
     } else if (errorResult === "failed") {
       toast({
         title: "Google authorization failed.",
