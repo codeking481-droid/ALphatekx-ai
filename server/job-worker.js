@@ -78,7 +78,7 @@ const worker = createJobWorker({
   checkGuestLease,
   withUserContext: ({ userId, database }, operation) => withUserMcpTools(
     { userId, database },
-    operation,
+    () => operation(providerRegistry),
   ),
 })
 let stopping = false
