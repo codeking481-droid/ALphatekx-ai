@@ -34,6 +34,7 @@ import {
 } from '../projects/service.js'
 import { audit } from '../observability/audit.js'
 import { log } from '../observability/logger.js'
+import { sanitizeControlMessage } from '../computer/biz-browser-stream.js'
 import { requestContext } from '../observability/request-context.js'
 import { approvalLifecycle, decideApproval, deleteResolvedApproval, editPendingApproval, reissueExpiredApproval } from '../tools/executor.js'
 import { getTool, getAllTools, parseApprovalDescription } from '../tools/registry.js'
@@ -1029,6 +1030,36 @@ app.get('/api/computer/live/:streamId', optionalLiveViewer, async (req, res, nex
       screencastActive: Boolean(stream.frame),
       lastFrameAt: stream.timestamp || null,
     })
+  } catch (error) {
+    next(error)
+  }
+})
+
+// HTTP control fallback for the live view: the Pages proxy does not
+// deliver the viewer WebSocket upgrade, so Approve/Reject/Apply-edits
+// sent only over that socket never reached the worker (EX-13 live
+// proof 2026-12-24: 3/3 approval timeouts). Same auth/ownership as
+// the frame endpoint; the sanitized control is forwarded to the
+// producer and acked, so the card can retry until delivered.
+app.post('/api/computer/live/:streamId/control', optionalLiveViewer, async (req, res, next) => {
+  try {
+    if (!isUuid(req.params.streamId)) return res.status(400).json({ error: 'The live video stream ID is invalid.' })
+    if (!isUuid(req.query.jobId)) return res.status(400).json({ error: 'The chat job ID is invalid.' })
+    const control = sanitizeControlMessage(req.body)
+    if (!control) return res.status(400).json({ error: 'That live-view control is not valid.' })
+    const streamServer = app.get('bizBrowserStreamServer')
+    const stream = streamServer?.getFrame(req.params.streamId)
+    if (!stream || stream.jobId !== req.query.jobId) {
+      return res.status(404).json({ error: 'Live video stream not found.' })
+    }
+    if (!(await liveStreamOwnedByRequest(req, stream))) {
+      return res.status(404).json({ error: 'Live video stream not found.' })
+    }
+    const delivered = streamServer.sendControl(req.params.streamId, control)
+    if (!delivered) {
+      return res.status(409).json({ error: 'The Biz Browser session is no longer connected, so that control was not delivered.', delivered: false })
+    }
+    return res.status(202).json({ delivered: true, action: control.action })
   } catch (error) {
     next(error)
   }

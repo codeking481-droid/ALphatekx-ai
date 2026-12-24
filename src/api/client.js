@@ -487,6 +487,30 @@ export const api = {
       const frame = await response.blob()
       return frame.size ? frame : null
     },
+    // HTTP control fallback: the Pages proxy does not deliver the
+    // viewer WebSocket upgrade, so critical live controls (approve /
+    // reject / apply edits / stop / takeover) also POST here and the
+    // API forwards them to the worker producer with an ack.
+    liveControl: async (streamId, jobId, control, guestToken = null) => {
+      const response = await fetch(
+        `${API_BASE_URL}/api/computer/live/${encodeURIComponent(streamId)}/control?jobId=${encodeURIComponent(jobId || '')}`,
+        {
+          method: 'POST',
+          credentials: 'include',
+          headers: {
+            'content-type': 'application/json',
+            ...(guestToken ? { 'x-guest-token': guestToken } : {}),
+          },
+          body: JSON.stringify(control),
+          signal: withRequestTimeout(null, 10_000),
+        },
+      )
+      const data = await response.json().catch(() => ({}))
+      if (!response.ok || data.delivered !== true) {
+        throw new Error(data.error || `Live control was not delivered (HTTP ${response.status}).`)
+      }
+      return data
+    },
     bizComputer: {
       health: () => request('/api/computer/health'),
       status: () => request('/api/biz-computer/status'),

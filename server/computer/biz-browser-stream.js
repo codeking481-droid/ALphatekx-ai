@@ -112,6 +112,9 @@ export function attachBizBrowserStreamServer(server, {
 
     webSocketServer.handleUpgrade(request, socket, head, (connection) => {
       stream.viewers.add(connection)
+      log('info', 'computer.biz_browser_stream.viewer_connected', {
+        streamId, jobId: stream.jobId, viewerCount: stream.viewers.size,
+      })
       // Owner control channel (interrupt/redirect/takeover/approve): the
       // authenticated viewer sends small JSON control messages; they are
       // validated and forwarded to the producer in the worker, where the
@@ -125,10 +128,13 @@ export function attachBizBrowserStreamServer(server, {
           return
         }
         const control = sanitizeControlMessage(message)
-        if (!control) return
-        if (stream.producer.readyState === WebSocket.OPEN) {
-          stream.producer.send(JSON.stringify(control))
+        if (!control) {
+          log('warn', 'computer.biz_browser_stream.control_dropped', {
+            streamId, jobId: stream.jobId, reason: 'invalid_control',
+          })
+          return
         }
+        forwardControl(stream, control, 'viewer_websocket')
       })
       connection.on('close', () => {
         stream.viewers.delete(connection)
@@ -147,6 +153,28 @@ export function attachBizBrowserStreamServer(server, {
       }
       publishViewerCount(stream)
     })
+  }
+
+  // One forwarding road for viewer-WebSocket controls AND the HTTP
+  // control fallback. The Pages function proxy does not deliver the
+  // viewer WebSocket upgrade to this API (it lands on the HTTP status
+  // route), so frames poll and socket controls queued forever —
+  // Apply edits / Approve / Reject never reached the worker and the
+  // approval timed out (EX-13 live proof 2026-12-24, 3/3). Critical
+  // controls therefore also travel over plain HTTP with an ack.
+  function forwardControl(stream, control, via) {
+    if (!stream || stream.producer.readyState !== WebSocket.OPEN) {
+      log('warn', 'computer.biz_browser_stream.control_dropped', {
+        streamId: stream?.id || null, jobId: stream?.jobId || null,
+        action: control?.action || null, via, reason: 'producer_not_open',
+      })
+      return false
+    }
+    stream.producer.send(JSON.stringify(control))
+    log('info', 'computer.biz_browser_stream.control_forwarded', {
+      streamId: stream.id, jobId: stream.jobId, action: control.action, via,
+    })
+    return true
   }
 
   function publishFrame(streamId, frame) {
@@ -193,6 +221,11 @@ export function attachBizBrowserStreamServer(server, {
     },
     getActiveStreamCount() {
       return streams.size
+    },
+    sendControl(streamId, control) {
+      const stream = streams.get(streamId)
+      if (!stream) return false
+      return forwardControl(stream, control, 'http_fallback')
     },
   }
 }
@@ -284,6 +317,9 @@ export async function createBizBrowserFramePublisher({
         return
       }
       if (message?.type !== 'control') return
+      log('info', 'computer.biz_browser_stream.control_received', {
+        streamId, jobId, action: message.action || null,
+      })
       for (const listener of controlListeners) {
         try { listener(message) } catch { /* control listener errors never kill the stream */ }
       }

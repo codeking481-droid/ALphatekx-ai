@@ -194,3 +194,70 @@ test('late-joining viewer immediately receives the latest frame', async () => {
     await new Promise((resolve) => server.close(resolve))
   }
 })
+
+// EX-13 live proof 2026-12-24: viewer WebSocket upgrade never arrived
+// through the Pages proxy, so Apply edits queued in the page and the
+// approval timed out 3/3. Critical controls must also be deliverable
+// over HTTP (sendControl) and viewer-socket controls must forward.
+test('edit_form_values forwards via viewer socket and HTTP sendControl', async () => {
+  const server = createServer()
+  const streamServer = attachBizBrowserStreamServer(server, {
+    secret,
+    allowedOrigins: ['https://biz.test'],
+    authorizeViewer: async () => 'user-1',
+  })
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  const apiUrl = `http://127.0.0.1:${server.address().port}`
+  let publisher
+  let viewer
+  try {
+    publisher = await createBizBrowserFramePublisher({
+      userId: 'user-1', jobId: 'job-1', secret,
+      streamId: '123e4567-e89b-42d3-a456-426614174003', apiUrl,
+    })
+    await new Promise((resolve) => {
+      const check = setInterval(() => {
+        if (publisher.connected) { clearInterval(check); resolve() }
+      }, 10)
+    })
+    const received = []
+    publisher.onControl((message) => received.push(message))
+    const hash = 'a'.repeat(64)
+    // HTTP fallback road (what the card uses when the socket is dead).
+    assert.equal(streamServer.sendControl(publisher.streamId, {
+      type: 'control', action: 'edit_form_values',
+      values: { 'field-6': 'Call me when you arrive.' }, payloadHash: hash,
+    }), true)
+    assert.equal(streamServer.sendControl('123e4567-e89b-42d3-a456-426614174099', {
+      type: 'control', action: 'reject', payloadHash: hash,
+    }), false, 'unknown stream is an honest not-delivered')
+    // Viewer socket road.
+    const viewerUrl = new URL(`/api/computer/live/${publisher.streamId}?role=viewer&jobId=job-1`, apiUrl)
+    viewerUrl.protocol = 'ws:'
+    viewer = new WebSocket(viewerUrl, {
+      origin: 'https://biz.test',
+      headers: { cookie: 'biz_session=valid' },
+    })
+    await once(viewer, 'open')
+    viewer.send(JSON.stringify({
+      type: 'control', action: 'reject', payloadHash: hash,
+    }))
+    await new Promise((resolve, reject) => {
+      const deadline = setTimeout(() => reject(new Error('controls not forwarded')), 2_000)
+      const check = setInterval(() => {
+        if (received.length >= 2) {
+          clearTimeout(deadline); clearInterval(check); resolve()
+        }
+      }, 10)
+    })
+    assert.equal(received[0].action, 'edit_form_values')
+    assert.equal(received[0].values['field-6'], 'Call me when you arrive.')
+    assert.equal(received[1].action, 'reject')
+  } finally {
+    publisher?.close()
+    viewer?.close()
+    streamServer.close()
+    await new Promise((resolve) => server.close(resolve))
+  }
+})

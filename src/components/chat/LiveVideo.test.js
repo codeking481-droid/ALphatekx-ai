@@ -80,5 +80,12 @@ test('approval card exact values are editable, dirty locks approve, takeover sta
   assert.match(live, /disabled: dirty \|\| applyingEdits/)
   assert.match(live, /Take over below to edit on the page itself/)
   assert.match(live, /aria-label.*Edit \$\{field\.label\}/)
+  // EX-13 2026-12-24: socket-only controls died behind the Pages
+  // proxy; critical controls must also POST with ack/retry, and
+  // synthetic fill must register via native listeners.
+  assert.match(live, /liveControl\(streamId, jobId, control, guestToken\)/)
+  assert.match(live, /"approve", "reject", "edit_form_values"/)
+  assert.match(live, /bindEditField/)
+  assert.match(live, /element\.addEventListener\("input", update\)/)
 })
 

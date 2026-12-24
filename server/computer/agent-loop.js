@@ -472,10 +472,18 @@ export function createAgentControl() {
         const payloadHash = typeof message.payloadHash === 'string' ? message.payloadHash : null
         const values = message.values && typeof message.values === 'object' ? message.values : {}
         control._earlyDecision = null
+        log('info', 'computer.agent_control.edit_received', {
+          awaitingApproval: Boolean(control._approvalResolve),
+          hashMatch: !payloadHash || !control._approvalPayloadHash ||
+            payloadHash === control._approvalPayloadHash,
+          fields: Object.keys(values).length,
+        })
         if (control._approvalResolve) {
           if (!payloadHash || !control._approvalPayloadHash ||
               payloadHash === control._approvalPayloadHash) {
             control._settleApproval({ edited: true, values, payloadHash })
+          } else {
+            log('warn', 'computer.agent_control.edit_dropped_stale_hash', {})
           }
         } else {
           control._earlyEdit = { values, payloadHash, at: Date.now() }
@@ -487,10 +495,18 @@ export function createAgentControl() {
         // Hash-bound when the card sends one: a decision tapped for the
         // pre-edit values must never decide the edited re-pause.
         const payloadHash = typeof message.payloadHash === 'string' ? message.payloadHash : null
+        log('info', 'computer.agent_control.decision_received', {
+          decision: type,
+          awaitingApproval: Boolean(control._approvalResolve),
+          hashMatch: !payloadHash || !control._approvalPayloadHash ||
+            payloadHash === control._approvalPayloadHash,
+        })
         if (control._approvalResolve) {
           if (!payloadHash || !control._approvalPayloadHash ||
               payloadHash === control._approvalPayloadHash) {
             control._settleApproval(type === 'approve')
+          } else {
+            log('warn', 'computer.agent_control.decision_dropped_stale_hash', { decision: type })
           }
         } else {
           control._earlyDecision = { value: type === 'approve', payloadHash, at: Date.now() }

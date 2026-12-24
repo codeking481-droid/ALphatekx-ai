@@ -260,6 +260,16 @@ export default function LiveVideo({
   // Editable exact-values: local edits keyed by field key, reset on
   // every new pause (pauseId changes even if values end up identical).
   const [formEdits, setFormEdits] = useState({});
+  const setFormEditRef = useRef((_key, _value) => {});
+  setFormEditRef.current = (key, value) =>
+    setFormEdits((current) => (current[key] === value ? current : { ...current, [key]: value }));
+  const bindEditField = useCallback((field) => (element) => {
+    if (!element || element.__bizEditBound) return;
+    element.__bizEditBound = true;
+    const update = () => setFormEditRef.current(field.key, element.value);
+    element.addEventListener("input", update);
+    element.addEventListener("change", update);
+  }, []);
   const [applyingEdits, setApplyingEdits] = useState(false);
   const pauseKey = pendingAction?.pauseId || pendingAction?.payloadHash || "";
   const pauseKeyRef = useRef("");
@@ -277,17 +287,37 @@ export default function LiveVideo({
   const modeRef = useRef(mode);
   modeRef.current = mode;
   const sendControl = useCallback((action, extra = {}) => {
-    const payload = JSON.stringify({ type: "control", action, ...extra });
+    const control = { type: "control", action, ...extra };
+    const payload = JSON.stringify(control);
     const socket = socketRef.current;
     if (socket && socket.readyState === WebSocket.OPEN) {
       socket.send(payload);
-      return true;
+    } else if (controlOutboxRef.current.length < 200) {
+      // Never lose a takeover/handback/type tap while connecting:
+      // queue it and flush in order when the socket opens.
+      controlOutboxRef.current.push(payload);
     }
-    // Never lose a takeover/handback/type tap while connecting:
-    // queue it and flush in order when the socket opens.
-    if (controlOutboxRef.current.length < 200) controlOutboxRef.current.push(payload);
-    return false;
-  }, []);
+    // Critical controls ALSO travel over HTTP with ack + retry: the
+    // Pages proxy does not deliver the viewer WebSocket upgrade, so
+    // socket-only Approve/Reject/Apply-edits queued forever and the
+    // approval timed out (EX-13 live proof 2026-12-24, 3/3). These
+    // actions are hash-bound/idempotent, so a duplicate delivery
+    // after a socket success cannot decide a later pause.
+    const critical = ["approve", "reject", "edit_form_values", "stop", "takeover", "handback"];
+    if (critical.includes(action) && streamId && jobId) {
+      void (async () => {
+        for (let attempt = 0; attempt < 6; attempt += 1) {
+          try {
+            await api.computer.liveControl(streamId, jobId, control, guestToken);
+            return;
+          } catch {
+            await new Promise((resolve) => setTimeout(resolve, 1_000));
+          }
+        }
+      })();
+    }
+    return true;
+  }, [guestToken, jobId, streamId]);
   // Takeover typing must register however the text arrives: real
   // keystrokes, paste, autofill, or synthetic DOM events (automation
   // fill sets the value + dispatches input/change, which React's
@@ -783,6 +813,7 @@ export default function LiveVideo({
                 return h("div", { key: field.key, className: "flex items-start gap-2" },
                   label,
                   h("select", {
+                    ref: bindEditField(field),
                     value: current ? current.value : valueOf(field),
                     "aria-label": `Edit ${field.label}`,
                     className: inputClass,
@@ -796,6 +827,7 @@ export default function LiveVideo({
                 return h("div", { key: field.key, className: "flex items-start gap-2" },
                   label,
                   h("textarea", {
+                    ref: bindEditField(field),
                     value: valueOf(field),
                     rows: 2,
                     "aria-label": `Edit ${field.label}`,
@@ -806,6 +838,7 @@ export default function LiveVideo({
               return h("div", { key: field.key, className: "flex items-start gap-2" },
                 label,
                 h("input", {
+                  ref: bindEditField(field),
                   type: ["email", "tel", "date", "number", "url", "search", "time"].includes(field.kind)
                     ? field.kind : "text",
                   value: valueOf(field),
