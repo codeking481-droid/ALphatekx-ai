@@ -657,7 +657,7 @@ export default function GuestChat() {
           </form>
           <p className="mt-2 px-2 text-xs text-muted-foreground">{draft.length}/4000 · Enter to send</p>
           <p className="biz-footnote text-center text-[11px] leading-5 text-muted-foreground">
-            Guest requests are rate-limited. No posting, scheduling, account changes, or deployments are available here. <a href="/privacy" className="underline">Privacy</a> · <a href="/terms" className="underline">Terms</a> · <a href="/advertise" className="underline">Advertise</a>
+            <span className="font-semibold text-foreground/80">Powered by Alphatekx</span> · Guest requests are rate-limited. No posting, scheduling, account changes, or deployments are available here. <a href="/privacy" className="underline">Privacy</a> · <a href="/terms" className="underline">Terms</a> · <a href="/advertise" className="underline">Advertise</a>
           </p>
         </div>
       </div>

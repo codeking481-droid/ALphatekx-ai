@@ -15,32 +15,38 @@ import { applyTheme, getAccent, getDesign, getTheme } from '@/lib/theme';
 import { ComputerAgentProvider } from '@/components/computer/ComputerAgentContext';
 import { api } from '@/api/client';
 import { notifyBizTask } from '@/lib/biz-notifications';
+import ConnectionStatus from '@/components/ConnectionStatus';
+import { clearChunkReloadGuard, loadWithRetry } from '@/lib/resilience';
+
+// Every page chunk retries before it can fail: a deploy retiring an
+// old chunk must never strand a signed-in tester on a dead page.
+const lazyPage = (importer) => lazy(() => loadWithRetry(importer));
 
 // Chat is the home surface and loads immediately; every other page is
 // code-split so first load stays light and clean.
 import Chat from '@/pages/Chat';
-const Login = lazy(() => import('@/pages/Login'));
-const Register = lazy(() => import('@/pages/Register'));
-const ForgotPassword = lazy(() => import('@/pages/ForgotPassword'));
-const ResetPassword = lazy(() => import('@/pages/ResetPassword'));
-const Mfa = lazy(() => import('@/pages/Mfa'));
-const History = lazy(() => import('@/pages/History'));
-const Settings = lazy(() => import('@/pages/Settings'));
-const Connections = lazy(() => import('@/pages/Connections'));
-const Approvals = lazy(() => import('@/pages/Approvals'));
-const Skills = lazy(() => import('@/pages/Skills'));
-const Memory = lazy(() => import('@/pages/Memory'));
-const Projects = lazy(() => import('@/pages/Projects'));
-const Automations = lazy(() => import('@/pages/Automations'));
-const Agents = lazy(() => import('@/pages/Agents'));
-const PairComputer = lazy(() => import('@/pages/PairComputer'));
-const GuestChat = lazy(() => import('@/pages/GuestChat'));
-const VerifyEmail = lazy(() => import('@/pages/VerifyEmail'));
-const Advertise = lazy(() => import('@/pages/Advertise'));
-const Privacy = lazy(() => import('@/pages/Legal').then((m) => ({ default: m.Privacy })));
-const Terms = lazy(() => import('@/pages/Legal').then((m) => ({ default: m.Terms })));
-const About = lazy(() => import('@/pages/Legal').then((m) => ({ default: m.About })));
-const ExamPack = lazy(() => import('@/pages/ExamPack'));
+const Login = lazyPage(() => import('@/pages/Login'));
+const Register = lazyPage(() => import('@/pages/Register'));
+const ForgotPassword = lazyPage(() => import('@/pages/ForgotPassword'));
+const ResetPassword = lazyPage(() => import('@/pages/ResetPassword'));
+const Mfa = lazyPage(() => import('@/pages/Mfa'));
+const History = lazyPage(() => import('@/pages/History'));
+const Settings = lazyPage(() => import('@/pages/Settings'));
+const Connections = lazyPage(() => import('@/pages/Connections'));
+const Approvals = lazyPage(() => import('@/pages/Approvals'));
+const Skills = lazyPage(() => import('@/pages/Skills'));
+const Memory = lazyPage(() => import('@/pages/Memory'));
+const Projects = lazyPage(() => import('@/pages/Projects'));
+const Automations = lazyPage(() => import('@/pages/Automations'));
+const Agents = lazyPage(() => import('@/pages/Agents'));
+const PairComputer = lazyPage(() => import('@/pages/PairComputer'));
+const GuestChat = lazyPage(() => import('@/pages/GuestChat'));
+const VerifyEmail = lazyPage(() => import('@/pages/VerifyEmail'));
+const Advertise = lazyPage(() => import('@/pages/Advertise'));
+const Privacy = lazyPage(() => import('@/pages/Legal').then((m) => ({ default: m.Privacy })));
+const Terms = lazyPage(() => import('@/pages/Legal').then((m) => ({ default: m.Terms })));
+const About = lazyPage(() => import('@/pages/Legal').then((m) => ({ default: m.About })));
+const ExamPack = lazyPage(() => import('@/pages/ExamPack'));
 
 const PageFallback = () => (
   <div className="flex min-h-[40dvh] flex-col items-center justify-center gap-2" role="status" aria-label="Loading Biz">
@@ -53,6 +59,7 @@ applyTheme(getTheme(), getAccent(), getDesign());
 
 const AuthenticatedApp = () => {
   const { isLoadingAuth, authError, checkAppState, isAuthenticated } = useAuth();
+  const location = useLocation();
   const { toast } = useToast();
   const notifiedJobIds = useRef(new Set());
 
@@ -148,7 +155,7 @@ const AuthenticatedApp = () => {
 
   // Render the main app
   return (
-    <ErrorBoundary>
+    <ErrorBoundary resetKey={location.pathname}>
     <Suspense fallback={<PageFallback />}>
     <Routes>
       <Route path="/login" element={<Login />} />
@@ -192,8 +199,9 @@ const AuthenticatedApp = () => {
 };
 
 function AppRouteSwitch() {
+  useEffect(() => { const t = window.setTimeout(clearChunkReloadGuard, 30_000); return () => window.clearTimeout(t); }, []);
   const location = useLocation();
-  if (location.pathname === '/try-biz') return <ErrorBoundary><Suspense fallback={<PageFallback />}><GuestChat /></Suspense></ErrorBoundary>;
+  if (location.pathname === '/try-biz') return <ErrorBoundary resetKey={location.pathname}><Suspense fallback={<PageFallback />}><GuestChat /></Suspense></ErrorBoundary>;
   return (
     <AuthProvider>
       <ComputerAgentProvider>
@@ -209,6 +217,7 @@ function App() {
       <Router>
         <ScrollToTop />
         <AppRouteSwitch />
+        <ConnectionStatus />
       </Router>
       <Toaster />
     </QueryClientProvider>

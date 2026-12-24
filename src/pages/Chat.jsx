@@ -33,6 +33,7 @@ import {
   upsertPendingJob,
 } from "@/lib/pending-jobs";
 import { shouldShowBizComputerMonitor } from "@/components/chat/biz-computer-monitor-state.js";
+import { loadDraft, saveDraft } from "@/lib/resilience";
 
 const COMPUTER_MODE_KEY = "biz-computer-mode-v1";
 
@@ -84,7 +85,22 @@ export default function Chat() {
   const { user, accountStatus, checkUserAuth } = useAuth();
 
   const [messages, setMessages] = useState([]);
-  const [value, setValue] = useState("");
+  const [value, setValue] = useState(() => loadDraft(globalThis.localStorage, conversationId));
+  const draftKeyRef = useRef(conversationId || "new");
+  // Drafts survive reloads/tab kills, per chat, and never leak into
+  // another chat: load on switch, save only for the loaded chat.
+  useEffect(() => {
+    const key = conversationId || "new";
+    if (draftKeyRef.current !== key) {
+      draftKeyRef.current = key;
+      setValue(loadDraft(globalThis.localStorage, conversationId));
+    }
+  }, [conversationId]);
+  useEffect(() => {
+    if (draftKeyRef.current === (conversationId || "new")) {
+      saveDraft(globalThis.localStorage, conversationId, value);
+    }
+  }, [value, conversationId]);
   const [loading, setLoading] = useState(Boolean(conversationId));
   const [bizSuccessPulse, setBizSuccessPulse] = useState(false);
   const [sending, setSending] = useState(false);
@@ -1063,8 +1079,8 @@ export default function Chat() {
   );
 
   const footnote = (
-    <p className="biz-footnote text-center text-[11px] text-muted-foreground/60">
-      Check important details.
+    <p className="biz-footnote text-center text-[11px] text-muted-foreground/70">
+      <span className="font-semibold text-foreground/80">Powered by Alphatekx</span> · Check important details.
     </p>
   );
 

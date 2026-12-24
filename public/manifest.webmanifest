@@ -1,6 +1,6 @@
 {
     "background_color": "#ffffff",
-    "description": "Your AI assistant for business and everyday work.",
+    "description": "Biz, your AI assistant for business and everyday work. Powered by Alphatekx.",
     "display": "standalone",
     "icons": [
         {
@@ -28,7 +28,7 @@
             "type": "image/png"
         }
     ],
-    "name": "Biz \u2014 AI assistant",
+    "name": "Biz \u2014 Powered by Alphatekx",
     "scope": "/",
     "short_name": "Biz",
     "start_url": "/",

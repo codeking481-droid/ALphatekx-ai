@@ -37,18 +37,30 @@ export function accountInitials(name, email) {
   return parts.slice(0, 2).map((part) => part[0]).join("").toUpperCase() || "B";
 }
 
+export function PoweredByAlphatekx({ className = undefined }) {
+  return (
+    <span className={cn("inline-flex items-center gap-1.5 whitespace-nowrap rounded-full border border-primary/25 bg-primary/[0.07] px-2.5 py-1 text-[10.5px] font-semibold leading-none tracking-wide text-foreground", className)}>
+      <span aria-hidden="true" className="h-1.5 w-1.5 rounded-full bg-primary" />
+      Powered by <span className="font-bold">Alphatekx</span>
+    </span>
+  );
+}
+
 export default function Brand({ compact = false, className = undefined, wordmarkClassName = undefined }) {
   return (
     <span className={cn("flex items-center gap-2.5", className)}>
       <BrandMark className={compact ? "h-9 w-9" : "h-11 w-11"} />
-      <span
-        className={cn(
-          "font-heading font-bold tracking-[-0.03em] text-foreground",
-          compact ? "text-[24px] leading-none" : "text-[30px] leading-none",
-          wordmarkClassName
-        )}
-      >
-        Biz
+      <span className="flex flex-col items-start gap-1">
+        <span
+          className={cn(
+            "font-heading font-bold tracking-[-0.03em] text-foreground",
+            compact ? "text-[24px] leading-none" : "text-[30px] leading-none",
+            wordmarkClassName
+          )}
+        >
+          Biz
+        </span>
+        <PoweredByAlphatekx />
       </span>
     </span>
   );

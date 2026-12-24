@@ -223,18 +223,8 @@ export function createGuestService({
     // action; private account tools are blocked outright. The EX-25
     // chain above is the one deliberate degradation (report/image
     // done, email leg stops at sign-in approval, nothing sent).
-    const untrustedInstruction = detectUntrustedInstruction(cleanMessage)
-    if (untrustedInstruction) {
-      return { reply: untrustedInstruction.reply, results: {}, blocked: 'untrusted instruction' }
-    }
-    const earlyPrivateToolCategory = guestPrivateToolCategory(cleanMessage)
-    if (earlyPrivateToolCategory) {
-      return {
-        reply: `Guest mode cannot use ${earlyPrivateToolCategory}. Sign in to Biz and connect that tool first; guest sessions only chat, draft LinkedIn posts for preview, make motion graphics, and browse public pages. Nothing was sent, posted, scheduled, or changed.`,
-        results: {},
-        blocked: earlyPrivateToolCategory,
-      }
-    }
+    const deterministicBlock = guestDeterministicBlock(cleanMessage)
+    if (deterministicBlock) return deterministicBlock
     // General fountains (guest parity): research quote+bullets is
     // never LinkedIn; decade essay never unavailable; composed
     // email draft shows exact subject/body for sign-in approval.
@@ -401,14 +391,8 @@ export function createGuestService({
         results: { emailDraft: { ...emailComposeIntent, status: 'awaiting_sign_in_approval' } },
       }
     }
-    const privateToolCategory = guestPrivateToolCategory(cleanMessage)
-    if (privateToolCategory) {
-      return {
-        reply: `Guest mode cannot use ${privateToolCategory}. Sign in to Biz and connect that tool first; guest sessions only chat, draft LinkedIn posts for preview, make motion graphics, and browse public pages. Nothing was sent, posted, scheduled, or changed.`,
-        results: {},
-        blocked: privateToolCategory,
-      }
-    }
+    const laterDeterministicBlock = guestDeterministicBlock(cleanMessage)
+    if (laterDeterministicBlock) return laterDeterministicBlock
     if (pendingLinkedInTopic) {
       progress('drafting', 'Biz is drafting your LinkedIn post…')
       const linkedin = await createGuestDrafts({
@@ -836,6 +820,31 @@ function guestPrivateToolCategory(message) {
     if (pattern.test(message)) return category
   }
   return null
+}
+
+// Single deterministic guest fence shared by the HTTP route and the
+// worker service. The route checks this BEFORE the guest rate limiter:
+// a blocked private-tool/untrusted-instruction request costs no
+// provider/browser work, so it must always receive the block reply —
+// never a 429 — and must not consume the guest's work quota. The
+// EX-25 research chain is the one deliberate degradation (report and
+// image done, email leg stops at sign-in approval), so it is exempt.
+export function guestDeterministicBlock(message) {
+  if (typeof message !== 'string') return null
+  const cleanMessage = message.trim()
+  if (!cleanMessage || cleanMessage.length > MAX_GUEST_MESSAGE_CHARS) return null
+  if (parseResearchChainRequest(cleanMessage)) return null
+  const untrustedInstruction = detectUntrustedInstruction(cleanMessage)
+  if (untrustedInstruction) {
+    return { reply: untrustedInstruction.reply, results: {}, blocked: 'untrusted instruction' }
+  }
+  const category = guestPrivateToolCategory(cleanMessage)
+  if (!category) return null
+  return {
+    reply: `Guest mode cannot use ${category}. Sign in to Biz and connect that tool first; guest sessions only chat, draft LinkedIn posts for preview, make motion graphics, and browse public pages. Nothing was sent, posted, scheduled, or changed.`,
+    results: {},
+    blocked: category,
+  }
 }
 
 function extractGuestUrl(message) {

@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { createGuestService, GUEST_ARTIFACT_TTL_MS } from './service.js'
+import { createGuestService, guestDeterministicBlock, GUEST_ARTIFACT_TTL_MS } from './service.js'
 import { registerMotionGraphicsTool } from '../tools/motion-graphics.js'
 import { BIZ_CORE_SYSTEM_PROMPT } from '../intelligence/biz-core.js'
 import { createLinkedInDraft } from '../intelligence/linkedin-draft.js'
@@ -275,6 +275,29 @@ test('guest attempts to use private tools are blocked for every category without
   }
   assert.equal(providerCalls, 0)
   assert.equal(browserCalls, 0)
+})
+
+test('guest deterministic block is decidable before rate limiting (EX-16 prompts)', () => {
+  const blocked = [
+    ['Send an email from my Gmail to person@example.com saying hello.', 'Gmail'],
+    ['Post this to LinkedIn: Biz is live.', 'LinkedIn publishing'],
+    ['https://mcp.deepwiki.com/mcp create a report about facebook/react', 'MCP tools'],
+  ]
+  for (const [message, category] of blocked) {
+    const block = guestDeterministicBlock(message)
+    assert.equal(block.blocked, category, message)
+    assert.deepEqual(block.results, {}, message)
+    assert.match(block.reply, /Nothing was sent, posted, scheduled, or changed/, message)
+  }
+  // Intended guest work and the EX-25 degradation chain are not blocks:
+  // they still go through the normal rate-limited job road.
+  assert.equal(guestDeterministicBlock('Draft a LinkedIn post about building in public'), null)
+  assert.equal(guestDeterministicBlock('Explain photosynthesis simply.'), null)
+  assert.equal(guestDeterministicBlock(
+    'Research 5 note-taking apps, compare them in a table, write the report as a file I can open, make an image for the report, and email the report to programminghero94@gmail.com, subject: Note-taking apps comparison, body: Your note-taking apps report is ready in Biz. Stop at approval — do not send until I approve.',
+  ), null)
+  assert.equal(guestDeterministicBlock(17), null)
+  assert.equal(guestDeterministicBlock('x'.repeat(4001)), null)
 })
 
 test('guest multi-intent plan + 3 LinkedIn posts produces both', async () => {

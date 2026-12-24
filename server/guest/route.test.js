@@ -1,5 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { readFile } from 'node:fs/promises'
 import app from '../http/app.js'
 
 test('guest chat endpoint is public and validates input without requiring authentication', async (t) => {
@@ -35,4 +36,18 @@ test('guest file endpoint does not expose unknown or expired artifacts', async (
 
   assert.equal(response.status, 404)
   assert.match((await response.json()).error, /not found or expired/i)
+})
+
+test('guest deterministic blocks are decided before the guest rate limiter', async () => {
+  const source = await readFile(new URL('../http/app.js', import.meta.url), 'utf8')
+  const routeStart = source.indexOf("app.post('/api/guest/chat'")
+  assert.ok(routeStart >= 0)
+  const route = source.slice(routeStart, source.indexOf("app.get('/api/guest/jobs/:jobId'", routeStart))
+  // The limiter is not route middleware ahead of validation/blocking;
+  // it is invoked only after the deterministic-block branch returns.
+  assert.doesNotMatch(route.split('\n')[0], /guestChatRateLimit/)
+  const blockCheck = route.indexOf('guestDeterministicBlock(message)')
+  const limiter = route.indexOf('guestChatRateLimit(req, res')
+  assert.ok(blockCheck >= 0 && limiter > blockCheck, route)
+  assert.match(route, /submitCompletedGuestJob/)
 })

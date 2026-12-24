@@ -194,7 +194,7 @@ import {
   enableAutomationWebhook,
   verifyAutomationWebhook,
 } from '../automations/service.js'
-import { guestFileCsp, guestService } from '../guest/service.js'
+import { guestDeterministicBlock, guestFileCsp, guestService } from '../guest/service.js'
 import {
   cancelGuestJob,
   createGuestToken,
@@ -203,6 +203,7 @@ import {
   hashGuestToken,
   isValidGuestToken,
   resetGuestSession,
+  submitCompletedGuestJob,
   submitGuestJob,
 } from '../guest/jobs.js'
 
@@ -566,7 +567,7 @@ app.post('/api/ads/admin/campaigns/:campaignId/decision', requireUser, requireVe
   } finally { client.release() }
 })
 
-app.post('/api/guest/chat', guestChatRateLimit, requireObjectBody, async (req, res, next) => {
+app.post('/api/guest/chat', requireObjectBody, async (req, res, next) => {
   const { message, timezone = 'UTC' } = req.body
   if (typeof message !== 'string' || !message.trim() || message.length > 4000) {
     return res.status(400).json({ error: 'Enter a message of 1–4000 characters.', requestId: req.requestId })
@@ -589,19 +590,24 @@ app.post('/api/guest/chat', guestChatRateLimit, requireObjectBody, async (req, r
     (typeof clientMessageId !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9_-]{7,127}$/.test(clientMessageId))) {
     return res.status(400).json({ error: 'The client message ID is invalid.', requestId: req.requestId })
   }
-  try {
-    // Durable guest job: the request only enqueues. Work continues in
-    // the worker after the guest leaves/closes the chat; the result is
-    // fetched later with the guest token (only its hash is stored).
+  const submit = async (deterministicBlock) => {
+    // Durable guest job: the request only enqueues real work, which
+    // continues in the worker after the guest leaves/closes the chat;
+    // the result is fetched later with the guest token (only its hash
+    // is stored). A deterministic block has no work to queue, so it
+    // completes at submit time under the same polling contract.
     const guestToken = suppliedToken || createGuestToken()
-    const job = await submitGuestJob({
+    const jobInput = {
       token: guestToken,
       message: message.trim(),
       timezone: resolvedTimezone,
       requestId: req.requestId,
       idempotencyKey: clientMessageId,
       database: pool,
-    })
+    }
+    const job = deterministicBlock
+      ? await submitCompletedGuestJob({ ...jobInput, result: deterministicBlock })
+      : await submitGuestJob(jobInput)
     return res.status(202).json({
       job_id: job.id,
       status: job.status,
@@ -612,9 +618,22 @@ app.post('/api/guest/chat', guestChatRateLimit, requireObjectBody, async (req, r
       ...(job.result ? { result: job.result } : {}),
       ...(job.error ? { error: job.error } : {}),
     })
-  } catch (error) {
-    next(error)
   }
+  // Deterministic guest blocks are decided BEFORE the rate limiter:
+  // they use no provider/browser/worker capacity, so an exhausted
+  // guest quota must never turn the safety block into a 429, and a
+  // blocked attempt must not consume quota meant for real work.
+  const deterministicBlock = guestDeterministicBlock(message)
+  if (deterministicBlock) {
+    try {
+      return await submit(deterministicBlock)
+    } catch (error) {
+      return next(error)
+    }
+  }
+  return guestChatRateLimit(req, res, () => {
+    submit(null).catch(next)
+  })
 })
 
 app.get('/api/guest/jobs/:jobId', async (req, res, next) => {

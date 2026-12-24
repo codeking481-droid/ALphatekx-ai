@@ -11,10 +11,10 @@ export default function PublicPage({ title, description, children }) {
       <header className="shrink-0 border-b border-border/60 pt-[env(safe-area-inset-top)]">
         <div className="mx-auto flex w-full max-w-3xl items-center justify-between gap-3 px-4 py-3.5 sm:px-8">
           <Link to="/" aria-label="Biz home" className="flex items-center gap-2">
-            <Brand />
+            <Brand compact />
           </Link>
-          <nav aria-label="Biz" className="flex items-center gap-4 text-sm font-medium">
-            <Link to="/try-biz" className="py-2 text-muted-foreground hover:text-foreground">Try guest Biz</Link>
+          <nav aria-label="Biz" className="flex shrink-0 items-center gap-3 text-[13px] font-medium sm:gap-4 sm:text-sm">
+            <Link to="/try-biz" className="py-2 text-muted-foreground hover:text-foreground">Try Biz</Link>
             <Link to="/login" className="py-2 text-primary hover:underline">Sign in</Link>
           </nav>
         </div>

@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { Link, useLocation } from "react-router-dom";
-import { ColourfulHamburger } from "@/components/Brand";
+import { ColourfulHamburger, PoweredByAlphatekx } from "@/components/Brand";
 import BizAnimatedAvatar from "@/components/chat/BizAnimatedAvatar";
 
 /**
@@ -70,7 +70,7 @@ export default function TopBar({ onMenu, pendingApprovals = 0 }) {
         )}
       </Link>
 
-      <span aria-hidden="true" className="h-11 w-11 shrink-0" />
+      <span className="flex h-11 shrink-0 items-center"><PoweredByAlphatekx className="max-[380px]:px-2 max-[380px]:text-[9.5px]" /></span>
     </header>
   );
 }

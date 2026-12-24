@@ -9,6 +9,7 @@ import {
   isValidGuestToken,
   recoverStaleGuestJobs,
   resetGuestSession,
+  submitCompletedGuestJob,
   submitGuestJob,
 } from './jobs.js'
 import { createJobWorker } from '../jobs/worker.js'
@@ -52,6 +53,22 @@ test('duplicate guest submit returns the original job, never a duplicate', async
   })
   assert.equal(job.id, 'job-1')
   assert.equal(job.deduplicated, true)
+})
+
+test('deterministic guest block submits already completed, no worker queue', async () => {
+  const token = createGuestToken()
+  const result = { reply: 'Guest mode cannot use Gmail.', results: {}, blocked: 'Gmail' }
+  const db = fakeDb(async () => ({ rows: [{ id: 'job-1', status: 'completed', result }], rowCount: 1 }))
+  const job = await submitCompletedGuestJob({
+    token, message: 'Send an email from my Gmail to person@example.com saying hello.',
+    timezone: 'Africa/Lagos', idempotencyKey: 'client-12345678', result, database: db,
+  })
+  assert.equal(job.status, 'completed')
+  assert.deepEqual(job.result, result)
+  assert.match(db.calls[0].sql, /'completed'/)
+  assert.match(db.calls[0].sql, /completed_at/)
+  assert.equal(db.calls[0].params[0], hashGuestToken(token))
+  assert.equal(JSON.parse(db.calls[0].params[2]).blocked, 'Gmail')
 })
 
 test('guest job fetch is scoped to the token hash and unexpired rows', async () => {

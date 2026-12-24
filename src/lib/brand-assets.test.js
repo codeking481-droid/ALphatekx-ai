@@ -16,13 +16,15 @@ test("Biz entry point links the favicon, Apple icon, and web app manifest", asyn
   assert.match(html, /rel="manifest" href="\/manifest\.webmanifest"/);
   assert.match(html, /name="theme-color" content="#ffffff"/);
   assert.match(html, /class="biz-boot"/);
+  assert.match(html, /Powered by Alphatekx/);
   assert.match(html, /src="\/biz-icon-white-512\.png"/);
   assert.doesNotMatch(html, />B</);
 });
 
 test("Biz favicon and install icons have valid formats, sizes, and single cream cap-and-phone character on pure white", async () => {
   const manifest = JSON.parse(await readFile(path.join(root, "public", "manifest.webmanifest"), "utf8"));
-  assert.equal(manifest.name, "Biz — AI assistant");
+  assert.equal(manifest.name, "Biz — Powered by Alphatekx");
+  assert.match(manifest.description, /Powered by Alphatekx/);
   assert.equal(manifest.short_name, "Biz");
   assert.equal(manifest.background_color, "#ffffff");
   assert.equal(manifest.theme_color, "#ffffff");

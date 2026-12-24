@@ -37,6 +37,32 @@ export async function submitGuestJob({ token, message, timezone = 'UTC', request
   return { ...existing.rows[0], deduplicated: true }
 }
 
+// Deterministic guest blocks complete at submit time: no worker,
+// provider, or browser work exists to queue, and the completed row
+// keeps the existing guest polling/history contract intact.
+export async function submitCompletedGuestJob({ token, message, timezone = 'UTC', requestId = null, idempotencyKey = null, result, database = pool }) {
+  const tokenHash = hashGuestToken(token)
+  const input = { message, timezone, request_id: requestId }
+  const { rows } = await database.query(
+    `INSERT INTO guest_jobs (token_hash, status, input, result, progress, idempotency_key, expires_at, completed_at)
+     VALUES ($1, 'completed', $2::jsonb, $3::jsonb,
+             '{"stage":"completed","message":"Biz finished."}'::jsonb,
+             $4, now() + interval '24 hours', now())
+     ON CONFLICT (token_hash, idempotency_key) WHERE idempotency_key IS NOT NULL
+     DO NOTHING
+     RETURNING id, status, progress, result, expires_at, created_at`,
+    [tokenHash, JSON.stringify(input), JSON.stringify(result), idempotencyKey || null],
+  )
+  if (rows[0]) return rows[0]
+  const existing = await database.query(
+    `SELECT id, status, progress, result, error, expires_at, created_at
+     FROM guest_jobs WHERE token_hash = $1 AND idempotency_key = $2 AND expires_at > now()`,
+    [tokenHash, idempotencyKey],
+  )
+  if (!existing.rows[0]) throw new Error('The guest job could not be submitted.')
+  return { ...existing.rows[0], deduplicated: true }
+}
+
 export async function getGuestJob({ token, jobId, database = pool }) {
   const { rows } = await database.query(
     `SELECT id, status, result, progress, error, attempts, expires_at,
