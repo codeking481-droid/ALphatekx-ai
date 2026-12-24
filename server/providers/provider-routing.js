@@ -6,7 +6,8 @@
 //   Groq Qwen/GPT-OSS                -> tiny speed routing + classification
 //   OpenRouter Muse Ember free       -> heavy coding / very long documents
 //   Oracle Ollama Qwen               -> self-hosted floor, always last
-// Worker/Workers AI lanes remain extra fallbacks before the floor.
+// Cloudflare Workers AI is Qwen3.8-27B only: extra credit for heavy
+// coding/agent work, never everyday chat. Worker lanes remain fallbacks.
 // Sensitive/private work never goes to a free cloud lane: it uses a
 // configured premium lane (Anthropic) or the self-hosted Ollama floor,
 // and fails honestly to local fallback if neither is available.
@@ -50,7 +51,13 @@ export const PROVIDER_LANES = {
   },
   worker1: { role: 'fallback', label: 'Worker fallback', privacyTier: 'free-cloud' },
   worker2: { role: 'fallback', label: 'Worker fallback', privacyTier: 'free-cloud' },
-  workers_ai: { role: 'fallback', label: 'Workers AI fallback', privacyTier: 'free-cloud' },
+  workers_ai: {
+    role: 'heavy-extra',
+    label: 'Cloudflare Qwen3.8-27B heavy-only extra credit',
+    contextWindowTokens: 262_144,
+    dailyNeuronBudget: 10_000,
+    privacyTier: 'free-cloud',
+  },
   pollinations: { role: 'vision-fallback', label: 'Vision fallback', privacyTier: 'free-cloud' },
   anthropic: { role: 'premium', label: 'Premium / private', privacyTier: 'premium' },
   ollama: { role: 'floor', label: 'Self-hosted floor', privacyTier: 'self-hosted' },
@@ -58,7 +65,7 @@ export const PROVIDER_LANES = {
 
 export const FALLBACK_PROVIDER_IDS = [
   'gemini', 'requesty', 'openrouter_gemma', 'groq', 'openrouter',
-  'worker1', 'worker2', 'workers_ai', 'ollama',
+  'worker1', 'worker2', 'ollama',
 ]
 export const PRIMARY_PROVIDER_IDS = FALLBACK_PROVIDER_IDS.filter(
   (id) => !['worker1', 'worker2'].includes(id),
@@ -66,12 +73,12 @@ export const PRIMARY_PROVIDER_IDS = FALLBACK_PROVIDER_IDS.filter(
 
 const ROUTE_ORDERS = {
   main: FALLBACK_PROVIDER_IDS,
-  speed: ['groq', 'gemini', 'requesty', 'openrouter_gemma', 'openrouter', 'worker1', 'worker2', 'workers_ai', 'ollama'],
+  speed: ['groq', 'gemini', 'requesty', 'openrouter_gemma', 'openrouter', 'worker1', 'worker2', 'ollama'],
   // Normal conversation/lesson: fast strong lane first, Gemma next.
   // Worker lanes (measured 8s timeouts) and Ollama are last resorts.
-  conversation: ['groq', 'requesty', 'gemini', 'openrouter_gemma', 'workers_ai', 'openrouter', 'worker1', 'worker2', 'ollama'],
-  heavy: ['openrouter', 'gemini', 'requesty', 'openrouter_gemma', 'groq', 'worker1', 'worker2', 'workers_ai', 'ollama'],
-  vision: ['gemini', 'requesty', 'openrouter_gemma', 'groq', 'openrouter', 'pollinations', 'workers_ai', 'ollama'],
+  conversation: ['groq', 'requesty', 'gemini', 'worker1', 'worker2', 'openrouter_gemma', 'openrouter', 'ollama'],
+  heavy: ['openrouter', 'gemini', 'requesty', 'openrouter_gemma', 'workers_ai', 'groq', 'worker1', 'worker2', 'ollama'],
+  vision: ['gemini', 'requesty', 'openrouter_gemma', 'groq', 'openrouter', 'pollinations', 'ollama'],
   private: ['anthropic', 'ollama'],
 }
 
@@ -114,7 +121,7 @@ export function providerOrderForRoute(routeClass, preferredProviderId = null) {
   const order = [...(ROUTE_ORDERS[route] || ROUTE_ORDERS.main)]
   if (!preferredProviderId || route === 'private') return order
   // The default primary (Gemma) is reorderable by route class. An
-  // explicitly selected non-default provider (premium/BYOK/worker)
+  // explicitly selected non-default server provider (premium/worker)
   // stays first, with the approved stack behind it.
   if (preferredProviderId === 'gemini') return order
   return [preferredProviderId, ...order.filter((id) => id !== preferredProviderId)]

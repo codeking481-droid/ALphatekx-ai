@@ -40,6 +40,10 @@ test('approved stack order per route', () => {
   assert.equal(providerOrderForRoute('main').at(-1), 'ollama')
   assert.equal(providerOrderForRoute('speed')[0], 'groq')
   assert.equal(providerOrderForRoute('heavy')[0], 'openrouter')
+  assert.equal(providerOrderForRoute('heavy').includes('workers_ai'), true)
+  for (const route of ['main', 'speed', 'conversation', 'vision']) {
+    assert.equal(providerOrderForRoute(route).includes('workers_ai'), false, `${route} must not spend Cloudflare Qwen credit`)
+  }
   assert.equal(providerOrderForRoute('vision')[0], 'gemini')
   assert.deepEqual(providerOrderForRoute('private'), ['anthropic', 'ollama'])
 })
@@ -131,6 +135,6 @@ test('sanitizeGoogleSchema strips unsupported keywords recursively', () => {
 })
 
 test('conversation route is fast-lane first with Gemma next', () => {
-  assert.deepEqual(providerOrderForRoute('conversation').slice(0, 4), ['groq', 'requesty', 'gemini', 'openrouter_gemma'])
+  assert.deepEqual(providerOrderForRoute('conversation').slice(0, 4), ['groq', 'requesty', 'gemini', 'worker1'])
   assert.equal(classifyProviderRoute([{ role: 'user', content: 'hi' }], { routeClass: 'lesson' }), 'conversation')
 })

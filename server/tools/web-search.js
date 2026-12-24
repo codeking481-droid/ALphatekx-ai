@@ -1,6 +1,5 @@
 import { getTool, getAllTools, registerTool } from './registry.js'
 import { runIsolatedWebSearch } from './isolated-web-search.js'
-import { getIntegrationCredentials } from '../integrations/service.js'
 import { searchAlternateWeb, searchDuckDuckGo } from '../computer/biz-browser.js'
 import { broadenWebSearchQueries, mergeWebSearchResults, filterWebSearchResults, parseWebSearchOutputRequest, normalizeWebSearchQuery } from '../computer/web-search-recovery.js'
 import { stripInstructionClauses, hasExactDescriptor } from '../computer/query-clause.js'
@@ -166,10 +165,7 @@ export async function executeWebSearch({
     }
   }
 
-  const userCredentials = userId !== 'anonymous' && database?.query
-    ? await getIntegrationCredentials({ userId, providerId: 'tavily_search', database })
-    : null
-  const apiKey = userCredentials?.apiKey || process.env.TAVILY_API_KEY
+  const apiKey = process.env.TAVILY_API_KEY
   if (!apiKey) {
     return fallbackToDuckDuckGo({
       query,
@@ -237,10 +233,7 @@ async function executeCountRecoverySearch({
   }
 
   if (!enough()) {
-    const userCredentials = userId !== 'anonymous' && database?.query
-      ? await getIntegrationCredentials({ userId, providerId: 'tavily_search', database }).catch(() => null)
-      : null
-    const apiKey = userCredentials?.apiKey || process.env.TAVILY_API_KEY
+    const apiKey = process.env.TAVILY_API_KEY
     if (!apiKey) roads.push('Tavily is not configured')
     else {
       for (const variant of variants) {
@@ -282,7 +275,7 @@ async function executeCountRecoverySearch({
   }
 
   if (!merged.length) {
-    throw new Error(`Live web search failed: ${roads.join('; ')}. No results were invented. Next step: check internet access or configure Tavily.`)
+    throw new Error(`Live web search failed: ${roads.join('; ')}. No results were invented. Next step: check internet access or Biz server search configuration.`)
   }
   return cacheSearchResult(cacheKey, query, maxResults, providers.join('+') || 'web-search', merged, now, {
     requestedCount,
@@ -319,7 +312,7 @@ async function fallbackToDuckDuckGo({
       roads.push(`${label}: ${error.message}`)
     }
   }
-  throw new Error(`Live web search failed: ${reason}; ${roads.join('; ')}. No results were invented. Next step: check internet access or configure Tavily.`)
+  throw new Error(`Live web search failed: ${reason}; ${roads.join('; ')}. No results were invented. Next step: check internet access or Biz server search configuration.`)
 }
 
 function cacheSearchResult(cacheKey, query, maxResults, provider, results, now, meta = {}) {

@@ -4,14 +4,14 @@ import { readFile } from 'node:fs/promises'
 
 const pageSource = await readFile(new URL('./Connections.jsx', import.meta.url), 'utf8')
 
-test('Connections puts apps first, then API keys, then developer MCP', () => {
+test('Connections puts apps first, then developer MCP, with no bring-your-own-key section', () => {
   const sections = [
     pageSource.indexOf('>Connected apps</h2>'),
-    pageSource.indexOf('>API keys</h2>'),
     pageSource.indexOf('>Developer · MCP servers</h2>'),
   ]
   assert.ok(sections.every((position) => position >= 0))
   assert.deepEqual(sections, [...sections].sort((left, right) => left - right))
+  assert.doesNotMatch(pageSource, />API keys<\/h2>|Paste your Requesty|api\.settings\.saveKey|api\.settings\.saveTavily/)
   assert.match(pageSource, /Show advanced Gmail options/)
   assert.doesNotMatch(pageSource, /<h2[^>]*>Gmail direct fallback<\/h2>/)
 })

@@ -5,7 +5,7 @@ import { PROVIDER_LANES } from './provider-routing.js'
 import { assertProviderContract } from './interface.js'
 import { createOpenAICompatibleProvider } from './openai-compatible.js'
 import { createCloudflareWorkerProvider } from './cloudflare-worker.js'
-import { createCloudflareWorkersAiProvider } from './cloudflare-workers-ai.js'
+import { createCloudflareWorkersAiProvider, WORKERS_AI_MODELS } from './cloudflare-workers-ai.js'
 import { createProviderKeyPool, parseProviderApiKeys } from './key-pool.js'
 import { modelPresetSlots } from './presets.js'
 
@@ -24,10 +24,9 @@ const GEMINI_FREE_MODEL = GEMMA_PRIMARY_MODEL
 const GROQ_FREE_MODEL = 'qwen/qwen3.8-27b'
 const GROQ_FALLBACK_MODEL = 'openai/gpt-oss-120b'
 const GROQ_VISION_MODEL = 'qwen/qwen3.8-27b'
-const WORKERS_AI_FREE_MODELS = [
-  '@cf/meta/llama-3.3-70b-instruct-fp8-fast',
-  '@cf/qwen/qwen2.5-coder-32b-instruct',
-]
+// Cloudflare is Qwen-only extra credit for heavy work. Biz already
+// has Gemma, so no Cloudflare Gemma/GPT-OSS everyday lane.
+const WORKERS_AI_FREE_MODELS = WORKERS_AI_MODELS
 
 const compatibleProviders = [
   { id: 'openai', name: 'OpenAI', baseUrl: 'https://api.openai.com/v1', key: 'OPENAI_API_KEY', keys: 'OPENAI_API_KEYS', capabilityOverrides: { supports_prompt_cache_key: true, supports_reasoning_effort: true, supports_temperature: true } },

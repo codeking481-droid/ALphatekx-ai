@@ -4,7 +4,6 @@ import { invokeModel } from '../intelligence/model-invocation.js'
 import { isMotionGraphicsRequest } from '../intelligence/motion-graphics-intent.js'
 import { BIZ_IDENTITY_REPLY, isBizIdentityQuestion } from '../intelligence/identity.js'
 import { extractLinkedInTopic } from '../intelligence/linkedin-post-intent.js'
-import { deterministicSmallTalkReply } from '../intelligence/smalltalk.js'
 import { budgetMessages, createProviderHealth, estimateChars, providerHealth } from './provider-health.js'
 import {
   classifyProviderRoute,
@@ -65,14 +64,18 @@ const MAX_ATTEMPT_TIMEOUT_MS = 20_000
 const LANE_ATTEMPT_TIMEOUT_MS = {
   gemini: 35_000, requesty: 40_000, openrouter_gemma: 30_000,
   openrouter: 20_000, groq: 20_000, worker1: 8_000, worker2: 8_000,
-  workers_ai: 8_000, ollama: 45_000, // cold model load alone measured 15.6s (2026-12-16)
+  workers_ai: 30_000, ollama: 45_000, // cold model load alone measured 15.6s (2026-12-16)
 }
 // Conversation must feel alive: cap each lane so one hung free lane
 // cannot eat 35-45s before the next road is tried (WhatsApp question
 // measured 90.3s live, 2026-12-19).
 const CONVERSATION_ATTEMPT_TIMEOUT_MS = {
-  groq: 12_000, requesty: 15_000, gemini: 12_000, openrouter_gemma: 8_000,
-  workers_ai: 8_000, openrouter: 8_000, worker1: 4_000, worker2: 4_000, ollama: 12_000,
+  // Sized so the whole backup stack fits a 60s direct-chat deadline:
+  // hedged groq/requesty, then gemini/workers/openrouter, with a real
+  // slice still reserved for the self-hosted Ollama floor. One slow
+  // lane must never eat the deadline and starve every backup.
+  groq: 10_000, requesty: 12_000, gemini: 10_000, openrouter_gemma: 6_000,
+  workers_ai: 6_000, openrouter: 6_000, worker1: 4_000, worker2: 4_000, ollama: 20_000,
 }
 // Free lanes rate-limit on concurrency, not just volume: four parallel
 // draft chains all hitting Requesty at once produced timeouts + 429s and
@@ -136,7 +139,7 @@ export const PROVIDER_CONTEXT_CAPS = {
   requesty: 240_000,
   worker1: 16_000,
   worker2: 16_000,
-  workers_ai: 16_000,
+  workers_ai: 64_000,
   ollama: 16_000,
 }
 const DEFAULT_CONTEXT_CAP = 32_000
@@ -163,10 +166,6 @@ export const localFallbackProvider = {
   async generate({ messages = [] } = {}) {
     return { text: createLocalFallback(messages, []), toolCalls: [], usage: null, model: null }
   },
-}
-
-export function createLocalConversationalResponse(message, options = {}) {
-  return deterministicSmallTalkReply(message, options)
 }
 
 export function formatFallbackTrace(trace) {
@@ -218,24 +217,6 @@ export function healthForRegistry(registry) {
 export async function invokeFallbackChain(registry, preferredProvider, messages, options = {}) {
   if (options.signal?.aborted) {
     throw options.signal.reason || new Error('Model request was cancelled.')
-  }
-
-  const userMessage = [...(messages || [])].reverse().find((item) => item.role === 'user')?.content
-  const allSystemContent = (messages || []).filter((item) => item.role === 'system').map((item) => item.content || '').join('\n')
-  const localConversation = !expectsJson(messages || [])
-    ? createLocalConversationalResponse(userMessage, {
-        languageStyle: /Language style: Pidgin/i.test(allSystemContent) ? 'pidgin' : 'professional',
-        preferredName: /Signed-in profile name:\s*"([^"]+)"/i.exec(allSystemContent)?.[1],
-      })
-    : null
-  if (localConversation) {
-    return {
-      provider: localFallbackProvider,
-      result: { text: localConversation, toolCalls: [], usage: null, model: null },
-      fallbackUsed: true,
-      deterministic: true,
-      fallbackTrace: [{ name: 'Local fallback', provider: 'local-fallback', status: 'local', upstreamStatus: null }],
-    }
   }
 
   const trace = []
@@ -313,9 +294,24 @@ export async function invokeFallbackChain(registry, preferredProvider, messages,
   providerLoop: for (let providerIndex = 0; providerIndex < ordered.length; providerIndex += 1) {
     const provider = ordered[providerIndex]
     if (hedgedAttempted.has(provider.id)) continue
+    // Reserve the floor: in conversation, when only enough deadline
+    // remains for Ollama's slice, skip slower intermediate lanes so
+    // the self-hosted backup actually gets its chance instead of
+    // being deadline-skipped (live "Shut up" failure: ollama skipped).
+    if (routeClass === 'conversation' && provider.id !== 'ollama' &&
+        ordered.slice(providerIndex + 1).some((item) => item.id === 'ollama' &&
+          !(item.isAvailable === false && item.isConfigured !== true)) &&
+        remainingMs() <= 22_000 && (CONVERSATION_ATTEMPT_TIMEOUT_MS[provider.id] ?? 8_000) > 4_000) {
+      trace.push({ name: provider.name, provider: provider.id, status: 'skipped', reason: 'floor_reserve' })
+      continue
+    }
     if (anyClosedCircuit && health.isOpen(provider.id)) {
       trace.push({ name: provider.name, provider: provider.id, status: 'skipped', reason: 'circuit_open' })
       log('warn', 'ai.provider.circuit_open', { provider: provider.id, providerName: provider.name })
+      continue
+    }
+    if (provider.id === 'workers_ai' && routeClass !== 'heavy') {
+      trace.push({ name: provider.name, provider: provider.id, status: 'skipped', reason: 'heavy_only' })
       continue
     }
     if (provider.isAvailable === false && provider.isConfigured !== true) {
@@ -376,6 +372,7 @@ export async function invokeFallbackChain(registry, preferredProvider, messages,
           : budgetToCap([retryHintMessage(requiresJson), ...(messages || [])], attemptCap)
         const result = await invokeWithTimeout(provider, attemptMessages, {
           ...providerOptions,
+          routeClass,
           signal,
           capability: options.capability || 'textGeneration',
           ...(options.onPartial ? { onPartial: options.onPartial } : {}),
@@ -575,6 +572,7 @@ async function runHedgedLanes({ lanes, messages, options, providerOptions, healt
       const signal = shorterRequestSignal(laneSignal, attemptTimeoutMs)
       const result = await invokeWithTimeout(provider, budgetToCap(messages || [], contextCapFor(provider, options)), {
         ...providerOptions,
+        routeClass,
         signal,
         capability: options.capability || 'textGeneration',
         usageAbortSuppressed: true,
@@ -711,8 +709,6 @@ async function runHedgedLanes({ lanes, messages, options, providerOptions, healt
 
 function localFailureResponse(messages, trace) {
   const userMessage = [...messages].reverse().find((message) => message.role === 'user')?.content || ''
-  const smallTalk = deterministicSmallTalkReply(userMessage)
-  if (smallTalk) return smallTalk
   const failures = trace.filter((item) => item.status === 'failed')
   const reason = failures
     .map((item) => item.upstreamStatus ? `${item.name} HTTP ${item.upstreamStatus}` : `${item.name} ${item.code || 'request failed'}`)
@@ -914,35 +910,7 @@ function createLocalFallback(messages, trace = []) {
     return 'I kept this private request off the free cloud lanes, and the self-hosted/premium lane is unavailable right now. No action was completed. Please retry in 1 minute.'
   }
   const quotedRequest = String(userMessage).trim().replace(/\s+/g, ' ').slice(0, 1200)
-  const localConversation = createLocalConversationalResponse(quotedRequest, {
-    languageStyle: /Language style: Pidgin/i.test(prompt) ? 'pidgin' : 'professional',
-    preferredName: /Signed-in profile name:\s*"([^"]+)"/i.exec(prompt)?.[1],
-  })
-  if (localConversation) return localConversation
-  const conversationalResponse = createBasicConversationalResponse(quotedRequest)
-  if (conversationalResponse) return conversationalResponse
   return localFailureResponse(messages, trace)
-}
-
-function createBasicConversationalResponse(message) {
-  if (/^(?:what can you do|what can you help me with)[?.! ]*$/i.test(message)) {
-    return 'I can help with writing, research, files, coding, and connected tools. Tell me what you want to do.'
-  }
-
-  const definitionMatch = /^(?:what is|what’s|define|meaning of)\s+(?:a|an|the\s+)?([a-z][a-z -]{0,30})[?.!]*$/i.exec(message)
-  if (!definitionMatch) return null
-  const term = definitionMatch[1].trim().toLowerCase().replace(/^(?:a|an|the)\s+/, '').replace(/s$/, '')
-  const definitions = {
-    noun: 'A noun names a person, place, thing, or idea. Examples: teacher, city, book, and freedom.',
-    verb: 'A verb expresses an action or state of being. Examples: run, think, and is.',
-    adjective: 'An adjective describes a noun or pronoun. In “a bright room,” bright is the adjective.',
-    adverb: 'An adverb modifies a verb, adjective, or another adverb. In “She spoke softly,” softly modifies spoke.',
-    pronoun: 'A pronoun takes the place of a noun. Examples: I, you, they, and it.',
-    preposition: 'A preposition shows a relationship—often place, time, or direction. Examples: in, before, and across.',
-    conjunction: 'A conjunction connects words, phrases, or clauses. Examples: and, but, and because.',
-    interjection: 'An interjection is a short expression of feeling, such as “oh!”, “wow!”, or “ouch!”',
-  }
-  return definitions[term] || null
 }
 
 function createLinkedInDraft(message) {

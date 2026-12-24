@@ -157,19 +157,6 @@ import {
 } from '../mcp/runner-pairings.js'
 import { getMcpRunnerStatus } from '../mcp/runner-gateway.js'
 import { createMcpCorsMiddleware, createMcpRequireUser, createMcpRouter } from '../mcp/server.js'
-import {
-  listSupportedApiKeyProviders,
-  listUserApiKeys,
-  removeUserApiKey,
-  saveUserApiKey,
-  withUserProviderRegistry,
-} from '../settings/byok.js'
-import {
-  getTavilySettings,
-  removeTavilyKey,
-  saveTavilyKey,
-  testTavilyConnection,
-} from '../settings/tavily.js'
 import { freeQuotaFailureMessage, healthForRegistry } from '../providers/fallback-chain.js'
 import { enrichProvidersWithHealthTruth, loadProviderObservedHealth } from '../providers/health-truth.js'
 import { listCoderCredentialStatus, removeCoderCredential, saveCoderCredential } from '../coder/credentials.js'
@@ -1524,11 +1511,8 @@ app.patch('/api/profile', requireUser, requireObjectBody, async (req, res, next)
 
 app.get('/api/providers/health', requireUser, async (req, res, next) => {
   try {
-    await withUserProviderRegistry({
-      userId: req.user.id,
-      database: pool,
-      registry: providerRegistry,
-    }, async (registry) => {
+    const registry = providerRegistry
+    {
       const observed = await loadProviderObservedHealth(pool)
       const circuits = healthForRegistry(registry).snapshot()
       const providers = enrichProvidersWithHealthTruth(registry.list(), observed, circuits)
@@ -1552,7 +1536,7 @@ app.get('/api/providers/health', requireUser, async (req, res, next) => {
           } : null,
         })),
       })
-    })
+    }
   } catch (error) {
     next(error)
   }
@@ -1560,17 +1544,12 @@ app.get('/api/providers/health', requireUser, async (req, res, next) => {
 
 app.get('/api/providers', requireUser, async (req, res, next) => {
   try {
-    await withUserProviderRegistry({
-      userId: req.user.id,
-      database: pool,
-      registry: providerRegistry,
-    }, async (registry) => {
-      const observed = await loadProviderObservedHealth(pool)
-      const circuits = healthForRegistry(registry).snapshot()
-      return res.json({
-        providers: enrichProvidersWithHealthTruth(registry.list(), observed, circuits),
-        preset: registry.preset ? registry.preset() : null,
-      })
+    const registry = providerRegistry
+    const observed = await loadProviderObservedHealth(pool)
+    const circuits = healthForRegistry(registry).snapshot()
+    return res.json({
+      providers: enrichProvidersWithHealthTruth(registry.list(), observed, circuits),
+      preset: registry.preset ? registry.preset() : null,
     })
   } catch (error) {
     next(error)
@@ -1582,11 +1561,7 @@ app.post('/api/providers/:providerId/test', requireUser, async (req, res, next) 
     if (!['requesty', 'openrouter_gemma', 'openrouter', 'gemini', 'workers_ai', 'groq', 'worker1'].includes(req.params.providerId)) {
       return res.status(404).json({ error: 'AI provider was not found.' })
     }
-    const result = await withUserProviderRegistry({
-      userId: req.user.id,
-      database: pool,
-      registry: providerRegistry,
-    }, async (registry) => {
+    const result = await (async (registry) => {
       const provider = registry.get(req.params.providerId)
       if (!provider) return {
         statusCode: 404,
@@ -1605,6 +1580,9 @@ app.post('/api/providers/:providerId/test', requireUser, async (req, res, next) 
         const completion = await provider.generate({
           messages: [{ role: 'user', content: 'Reply with exactly: connected' }],
           signal: AbortSignal.timeout(30_000),
+          providerTest: true,
+          routeClass: provider.id === 'workers_ai' ? 'heavy' : undefined,
+          maxTokens: 32,
         })
         return {
           statusCode: 200,
@@ -1630,7 +1608,7 @@ app.post('/api/providers/:providerId/test', requireUser, async (req, res, next) 
           },
         }
       }
-    })
+    })(providerRegistry)
     res.status(result.statusCode).json(result.body)
   } catch (error) {
     next(error)
@@ -2676,88 +2654,10 @@ app.delete('/api/settings/coder/:providerId', requireUser, async (req, res, next
   }
 })
 
-app.get('/api/settings/keys', requireUser, async (req, res, next) => {
-  try {
-    res.json({
-      providers: listSupportedApiKeyProviders(),
-      ...(await listUserApiKeys({ userId: req.user.id, database: pool })),
-    })
-  } catch (error) {
-    next(error)
-  }
-})
-
-app.put('/api/settings/keys', requireUser, requireObjectBody, async (req, res, next) => {
-  try {
-    res.json(await saveUserApiKey({
-      userId: req.user.id,
-      providerId: req.body.provider,
-      apiKey: req.body.api_key,
-      database: pool,
-    }))
-  } catch (error) {
-    next(error)
-  }
-})
-
-app.delete('/api/settings/keys/:provider', requireUser, async (req, res, next) => {
-  try {
-    if (!await removeUserApiKey({ userId: req.user.id, providerId: req.params.provider, database: pool })) {
-      return res.status(404).json({ error: 'That API key was not found.' })
-    }
-    res.status(204).end()
-  } catch (error) {
-    next(error)
-  }
-})
-
-app.get('/api/settings/tavily', requireUser, async (req, res, next) => {
-  try {
-    res.json(await getTavilySettings({ userId: req.user.id, database: pool }))
-  } catch (error) {
-    next(error)
-  }
-})
-
-app.put('/api/settings/tavily', requireUser, requireObjectBody, async (req, res, next) => {
-  try {
-    res.json(await saveTavilyKey({
-      userId: req.user.id,
-      apiKey: req.body.api_key,
-      database: pool,
-    }))
-  } catch (error) {
-    next(error)
-  }
-})
-
-app.post('/api/settings/tavily/test', requireUser, async (req, res, next) => {
-  try {
-    res.json(await testTavilyConnection({ userId: req.user.id, database: pool }))
-  } catch (error) {
-    next(error)
-  }
-})
-
-app.delete('/api/settings/tavily', requireUser, async (req, res, next) => {
-  try {
-    if (!await removeTavilyKey({ userId: req.user.id, database: pool })) {
-      return res.status(404).json({ error: 'The Tavily API key was not found.' })
-    }
-    res.status(204).end()
-  } catch (error) {
-    next(error)
-  }
-})
-
-app.get('/api/settings/plan', requireUser, async (req, res, next) => {
-  try {
-    const { hasOwnKey } = await listUserApiKeys({ userId: req.user.id, database: pool })
-    // Biz is free for everyone: legacy plan rows no longer gate anything.
-    res.json({ plan: 'free', hasOwnKey })
-  } catch (error) {
-    next(error)
-  }
+app.get('/api/settings/plan', requireUser, async (req, res) => {
+  // Biz is free for everyone and runs on Biz server credits.
+  // There is no bring-your-own-key path.
+  res.json({ plan: 'free' })
 })
 
 app.get('/api/automations', requireUser, async (req, res, next) => {

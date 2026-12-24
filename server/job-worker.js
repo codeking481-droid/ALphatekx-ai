@@ -33,7 +33,6 @@ import { log } from './observability/logger.js'
 import { installProcessGuards, retryWithBackoff } from './observability/process-guards.js'
 import { syncAllUsersMcpToolBooks, withUserMcpTools } from './mcp/registry.js'
 import { publishDueLinkedInPosts } from './linkedin/scheduler.js'
-import { withUserProviderRegistry } from './settings/byok.js'
 
 validateWorkerConfig()
 installProcessGuards({ name: 'job-worker' })
@@ -69,7 +68,7 @@ await retryWithBackoff(async () => {
   log('info', 'execution.recovery.completed', await recoverStaleExecutions({ database: pool }))
 }, { name: 'job-worker.boot' })
 if (!process.env.TAVILY_API_KEY) {
-  log('warn', 'tool.web_search.tavily_unconfigured', { message: 'TAVILY_API_KEY is not set; web_search needs a connected Pipedream Brave/Web Search tool or a Tavily key.' })
+  log('warn', 'tool.web_search.tavily_unconfigured', { message: 'TAVILY_API_KEY is not set on the Biz server; web_search will use connected search tools or fallback search.' })
 }
 
 const worker = createJobWorker({
@@ -79,10 +78,7 @@ const worker = createJobWorker({
   checkGuestLease,
   withUserContext: ({ userId, database }, operation) => withUserMcpTools(
     { userId, database },
-    () => withUserProviderRegistry(
-      { userId, database, registry: providerRegistry },
-      operation,
-    ),
+    operation,
   ),
 })
 let stopping = false
@@ -115,8 +111,7 @@ const processManagerTick = async () => {
       registry: providerRegistry,
       wrapUser: (userId, operation) => withUserMcpTools(
         { userId, database: pool },
-        () => withUserProviderRegistry(
-          { userId, database: pool, registry: providerRegistry }, operation)),
+        operation),
     })
   } catch (error) {
     log('error', 'manager.tick.failed', { message: error.message })

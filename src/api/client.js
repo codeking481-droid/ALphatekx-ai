@@ -356,19 +356,6 @@ export const api = {
     ),
     removeCoderCredential: (provider) => request(`/api/settings/coder/${encodeURIComponent(provider)}`, { method: 'DELETE' }),
     update: (preferences) => request('/api/settings', { method: 'PATCH', body: preferences }),
-    keys: () => request('/api/settings/keys'),
-    saveKey: ({ provider, apiKey }) => request('/api/settings/keys', {
-      method: 'PUT',
-      body: { provider, api_key: apiKey },
-    }),
-    deleteKey: (provider) => request(`/api/settings/keys/${encodeURIComponent(provider)}`, { method: 'DELETE' }),
-    tavily: () => request('/api/settings/tavily'),
-    saveTavily: (apiKey) => request('/api/settings/tavily', {
-      method: 'PUT',
-      body: { api_key: apiKey },
-    }),
-    testTavily: () => request('/api/settings/tavily/test', { method: 'POST', body: {} }),
-    deleteTavily: () => request('/api/settings/tavily', { method: 'DELETE' }),
     plan: () => request('/api/settings/plan'),
   },
   providers: {

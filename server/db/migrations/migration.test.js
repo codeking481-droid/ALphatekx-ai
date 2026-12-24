@@ -343,3 +343,11 @@ test('free-first ads migration: account opt-out, flat packages, sensible house a
   assert.match(migration, /no free trial/i)
   assert.doesNotMatch(migration, /\bDROP\s+(?:TABLE|COLUMN)|\bDELETE\s+FROM|\bTRUNCATE\b/i)
 })
+
+test('no-BYOK migration deletes only saved user AI/Tavily keys', async () => {
+  const migration = await readFile(new URL('./044_remove_bring_your_own_keys.sql', import.meta.url), 'utf8')
+  assert.match(migration, /DELETE FROM integration_accounts/)
+  assert.match(migration, /provider_id LIKE 'byok:%'/)
+  assert.match(migration, /provider_id = 'tavily_search'/)
+  assert.doesNotMatch(migration, /mcp:|gmail_direct|coder:|DROP\s+(?:TABLE|COLUMN)|TRUNCATE/i)
+})

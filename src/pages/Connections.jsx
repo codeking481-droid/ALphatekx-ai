@@ -77,15 +77,6 @@ export default function Connections() {
   const [mcpRunnerNotice, setMcpRunnerNotice] = useState("");
   const [visibleTools, setVisibleTools] = useState(null);
   const [toolsLoading, setToolsLoading] = useState(false);
-  const [keyProviders, setKeyProviders] = useState([]);
-  const [savedKeys, setSavedKeys] = useState([]);
-  const [keyProvider, setKeyProvider] = useState("requesty");
-  const [keyValue, setKeyValue] = useState("");
-  const [keyBusy, setKeyBusy] = useState("");
-  const [keyError, setKeyError] = useState("");
-  const [keyNotice, setKeyNotice] = useState("");
-  const [tavilySettings, setTavilySettings] = useState({ configured: false, keySuffix: null });
-  const [tavilyStatus, setTavilyStatus] = useState(null);
   const [showAdvancedGmail, setShowAdvancedGmail] = useState(false);
   const [mcpComposerOpen, setMcpComposerOpen] = useState(false);
   const [gmailStatus, setGmailStatus] = useState({ directConnected: false, email: null, method: null });
@@ -176,25 +167,6 @@ export default function Connections() {
       })
       .finally(() => {
         if (active) setGoogleLoading(false);
-      });
-    return () => { active = false; };
-  }, []);
-
-  useEffect(() => {
-    let active = true;
-    Promise.all([api.settings.keys(), api.settings.tavily()])
-      .then(([keyData, tavily]) => {
-        if (!active) return;
-        const providers = keyData.providers || [];
-        setKeyProviders(providers);
-        setSavedKeys(keyData.keys || []);
-        setKeyProvider((current) => providers.some((provider) => provider.id === current)
-          ? current
-          : providers[0]?.id || "requesty");
-        setTavilySettings(tavily);
-      })
-      .catch((requestError) => {
-        if (active) setKeyError(requestError.message || "API key settings couldn't be loaded.");
       });
     return () => { active = false; };
   }, []);
@@ -310,73 +282,6 @@ export default function Connections() {
       setMcpError(requestError.message || "MCP server couldn't be connected.");
     } finally {
       setMcpBusy(false);
-    }
-  };
-
-  const saveConnectionKey = async (event) => {
-    event.preventDefault();
-    if (!keyValue.trim() || keyBusy) return;
-    setKeyBusy(keyProvider);
-    setKeyError("");
-    setKeyNotice("");
-    try {
-      let saved;
-      if (keyProvider === "tavily") {
-        saved = await api.settings.saveTavily(keyValue);
-        setTavilySettings(saved);
-        setTavilyStatus(null);
-      } else {
-        saved = await api.settings.saveKey({ provider: keyProvider, apiKey: keyValue });
-        setSavedKeys((current) => [...current.filter((item) => item.provider !== keyProvider), saved]);
-      }
-      setKeyValue("");
-      const name = keyProvider === "tavily"
-        ? "Tavily"
-        : keyProviders.find((provider) => provider.id === keyProvider)?.name || keyProvider;
-      setKeyNotice(saved?.test?.message || `${name} key saved securely.`);
-    } catch (requestError) {
-      setKeyError(requestError.message || "The API key couldn't be saved.");
-    } finally {
-      setKeyBusy("");
-    }
-  };
-
-  const deleteConnectionKey = async (provider) => {
-    setKeyBusy(provider);
-    setKeyError("");
-    setKeyNotice("");
-    try {
-      if (provider === "tavily") {
-        await api.settings.deleteTavily();
-        setTavilySettings({ configured: false, keySuffix: null });
-        setTavilyStatus(null);
-      } else {
-        await api.settings.deleteKey(provider);
-        setSavedKeys((current) => current.filter((item) => item.provider !== provider));
-      }
-      setKeyNotice("The saved key was removed.");
-    } catch (requestError) {
-      setKeyError(requestError.message || "The API key couldn't be removed.");
-    } finally {
-      setKeyBusy("");
-    }
-  };
-
-  const testTavilyKey = async () => {
-    if (keyBusy) return;
-    setKeyBusy("tavily");
-    setTavilyStatus("testing");
-    setKeyError("");
-    setKeyNotice("");
-    try {
-      const result = await api.settings.testTavily();
-      setTavilyStatus("connected");
-      setKeyNotice(`Tavily connection test passed · ${result.resultCount} result returned.`);
-    } catch (requestError) {
-      setTavilyStatus("failed");
-      setKeyError(requestError.message || "Tavily connection test failed.");
-    } finally {
-      setKeyBusy("");
     }
   };
 
@@ -711,82 +616,6 @@ export default function Connections() {
             )}
           </div>
         </details>
-      </section>
-
-      <section className="mb-5 rounded-2xl border border-border/70 bg-card/60 p-4 sm:p-5">
-        <h2 className="text-sm font-semibold">API keys</h2>
-        <p className="mt-1 text-xs text-muted-foreground">Encrypted. Only the last 4 characters show.</p>
-        <form onSubmit={saveConnectionKey} className="mt-4 grid gap-3 sm:grid-cols-[minmax(0,0.8fr)_minmax(0,1.2fr)_auto]">
-          <label className="text-xs font-medium text-foreground/80">
-            Key name
-            <select
-              value={keyProvider}
-              onChange={(event) => setKeyProvider(event.target.value)}
-              className="mt-1.5 h-10 w-full rounded-xl border border-border/80 bg-background px-3 text-sm text-foreground"
-            >
-              {keyProviders.map((provider) => <option key={provider.id} value={provider.id}>{provider.name}</option>)}
-              <option value="tavily">Tavily</option>
-            </select>
-          </label>
-          <label className="text-xs font-medium text-foreground/80">
-            API key
-            <input
-              type="password"
-              autoComplete="new-password"
-              value={keyValue}
-              onChange={(event) => setKeyValue(event.target.value)}
-              placeholder={keyProvider === "requesty" ? "Paste your Requesty Biz Gemma key" : "Paste API key"}
-              className="mt-1.5 h-10 w-full rounded-xl border border-border/80 bg-background px-3 text-sm text-foreground placeholder:text-muted-foreground/70"
-            />
-          </label>
-          <button type="submit" disabled={!keyValue.trim() || Boolean(keyBusy)} className="inline-flex h-10 items-center justify-center gap-2 self-end rounded-xl bg-primary px-4 text-xs font-medium text-primary-foreground disabled:opacity-50">
-            {keyBusy === keyProvider ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : null}
-            Save Key
-          </button>
-        </form>
-        <p className="mt-2 text-[11px] text-muted-foreground">
-          Requesty: choose “Requesty (Gemma 4 free)”, paste your key, Save Key. Biz tests it, then uses it for your chats. Paste a new key to rotate.
-        </p>
-        <div className="mt-4 divide-y divide-border/60">
-          {keyProviders.map((provider) => {
-            const saved = savedKeys.find((item) => item.provider === provider.id);
-            return (
-              <div key={provider.id} className="flex items-center justify-between gap-3 py-3">
-                <div>
-                  <p className="text-[13px] font-medium">{provider.name}</p>
-                  <p className="mt-0.5 text-xs text-muted-foreground">{saved ? `Saved · ending in ${saved.keySuffix}` : "Not connected"}</p>
-                </div>
-                {saved && (
-                  <button type="button" disabled={Boolean(keyBusy)} onClick={() => deleteConnectionKey(provider.id)} className="rounded-lg border border-border px-3 py-1.5 text-xs text-muted-foreground disabled:opacity-50">
-                    {keyBusy === provider.id ? "Removing…" : "Delete"}
-                  </button>
-                )}
-              </div>
-            );
-          })}
-          <div className="flex items-center justify-between gap-3 py-3">
-            <div>
-              <p className="text-[13px] font-medium">Tavily</p>
-              <p className={`mt-0.5 text-xs ${tavilyStatus === "failed" ? "text-destructive" : tavilyStatus === "connected" ? "text-primary" : "text-muted-foreground"}`}>
-                {tavilyStatus === "testing" ? "Testing…" : tavilyStatus === "failed" ? "Test failed" : tavilySettings.configured ? "**** · Saved" : "Not connected"}
-              </p>
-            </div>
-            <div className="flex gap-2">
-              {tavilySettings.configured && (
-                <>
-                  <button type="button" disabled={Boolean(keyBusy)} onClick={testTavilyKey} className="rounded-lg border border-border px-3 py-1.5 text-xs text-muted-foreground disabled:opacity-50">
-                    {keyBusy === "tavily" ? "Testing…" : "Test"}
-                  </button>
-                  <button type="button" disabled={Boolean(keyBusy)} onClick={() => deleteConnectionKey("tavily")} className="rounded-lg border border-border px-3 py-1.5 text-xs text-muted-foreground disabled:opacity-50">
-                    Delete
-                  </button>
-                </>
-              )}
-            </div>
-          </div>
-        </div>
-        {keyError && <p role="alert" className="mt-3 text-xs text-destructive">{keyError}</p>}
-        {keyNotice && <p role="status" className="mt-3 text-xs text-primary">{keyNotice}</p>}
       </section>
 
       <section id="mcp-servers-list" className="mb-5 rounded-2xl border border-border/70 bg-card/60 p-4 sm:p-5">

@@ -35,20 +35,38 @@ function mockRegistry(providers) {
   }
 }
 
-test('Groq 500 falls back to Workers AI and records provider use', async () => {
+test('Groq 500 falls back to Cloudflare Qwen on heavy work and records provider use', async () => {
   const groq = mockProvider('groq', 'Groq', () => {
     throw new ProviderError('Upstream unavailable', { provider: 'groq', retryable: true, upstreamStatus: 500, status: 503 })
   })
   const workersAi = mockProvider('workers_ai', 'Cloudflare Workers AI', () => ({ text: 'Workers AI answer' }))
   const result = await invokeFallbackChain(mockRegistry([workersAi, groq]), groq, [
     { role: 'user', content: 'Explain how to test a server request.' },
-  ], { database: { query: async () => ({ rowCount: 1 }) } })
+  ], { routeClass: 'heavy', database: { query: async () => ({ rowCount: 1 }) } })
 
   assert.equal(result.provider.id, 'workers_ai')
   assert.equal(result.result.text, 'Workers AI answer')
   assert.equal(result.fallbackUsed, true)
   assert.match(formatFallbackTrace(result.fallbackTrace), /Groq failed 500/)
   assert.match(formatFallbackTrace(result.fallbackTrace), /Cloudflare Workers AI fallback succeeded/)
+})
+
+test('Cloudflare Qwen extra credit is skipped on everyday work', async () => {
+  const calls = []
+  const workersAi = mockProvider('workers_ai', 'Cloudflare Workers AI (Qwen heavy)', () => {
+    calls.push('workers_ai')
+    return { text: 'Qwen answer' }
+  })
+  const groq = mockProvider('groq', 'Groq', () => {
+    calls.push('groq')
+    throw new ProviderError('Groq unavailable', { provider: 'groq', retryable: false, upstreamStatus: 401, status: 502 })
+  })
+  const result = await invokeFallbackChain(mockRegistry([workersAi, groq]), workersAi, [
+    { role: 'user', content: 'Write a normal post.' },
+  ], { routeClass: 'main', database: { query: async () => ({ rowCount: 1 }) } })
+  assert.deepEqual(calls, ['groq'])
+  assert.equal(result.provider.id, 'local-fallback')
+  assert.equal(result.fallbackTrace.some((item) => item.provider === 'workers_ai' && item.reason === 'heavy_only'), true)
 })
 
 test('failed AI Worker 1 advances to AI Worker 2 before local fallback', async () => {
@@ -161,7 +179,7 @@ test('a Groq 429 without Retry-After advances instead of retrying immediately', 
   })
   const result = await invokeFallbackChain(mockRegistry([groq, workersAi]), groq, [
     { role: 'user', content: 'Explain how to test a server request.' },
-  ], { database: { query: async () => ({ rowCount: 1 }) } })
+  ], { routeClass: 'heavy', database: { query: async () => ({ rowCount: 1 }) } })
 
   assert.deepEqual(calls, ['groq', 'workers_ai'])
   assert.equal(result.provider.id, 'workers_ai')
@@ -239,9 +257,9 @@ test('provider quota failures skip retries and advance in the configured free-ti
   })
   const result = await invokeFallbackChain(mockRegistry([openrouter, gemini, workersAi, groq]), groq, [
     { role: 'user', content: 'Explain how to test a server request.' },
-  ], { database: { query: async () => ({ rowCount: 1 }) } })
+  ], { routeClass: 'heavy', database: { query: async () => ({ rowCount: 1 }) } })
 
-  assert.deepEqual(calls, ['groq', 'gemini', 'openrouter', 'workers_ai'])
+  assert.deepEqual(calls, ['groq', 'openrouter', 'gemini', 'workers_ai'])
   assert.equal(result.provider.id, 'local-fallback')
   assert.match(formatFallbackTrace(result.fallbackTrace), /OpenRouter free quota used/)
   assert.match(formatFallbackTrace(result.fallbackTrace), /Google Gemini free quota used/)
@@ -353,7 +371,7 @@ test('ordinary text retries do not force a JSON response', async () => {
   })
   const result = await invokeFallbackChain(mockRegistry([workersAi, groq]), workersAi, [
     { role: 'user', content: 'Explain the next step.' },
-  ], { database: { query: async () => ({ rowCount: 1 }) } })
+  ], { routeClass: 'heavy', database: { query: async () => ({ rowCount: 1 }) } })
 
   assert.equal(result.result.text, 'Recovered answer')
   assert.match(requests[1][0].content, /answer the user request directly/)
@@ -472,50 +490,58 @@ test('local fallback refuses to fake a LinkedIn draft when providers are down', 
   assert.match(result.result.text, /renewable energy adoption/)
 })
 
-test('local fallback responds naturally to a greeting', async () => {
-  const result = await invokeFallbackChain(mockRegistry([]), null, [
-    { role: 'user', content: 'hi' },
-  ], { database: { query: async () => ({ rowCount: 1 }) } })
-
-  assert.equal(result.result.text, 'Hello, how can I help you today?')
-})
-
-test('simple conversation always uses local replies before unavailable providers', async () => {
-  let providerCalls = 0
-  const unavailable = mockProvider('groq', 'Groq', () => {
-    providerCalls += 1
-    throw new ProviderError('Unavailable', { provider: 'groq', retryable: true, status: 503, upstreamStatus: 503 })
+test('simple conversation uses real provider backup, never canned local replies', async () => {
+  const calls = []
+  const down = (id, name) => mockProvider(id, name, () => {
+    calls.push(id)
+    throw new ProviderError('Unavailable', { provider: id, retryable: true, status: 503, upstreamStatus: 503 })
   })
-  const cases = [
-    ['are you mad?', /No, I am not angry/],
-    ['are you smart?', /I will do my best/],
-    ['are you okay?', /I am doing well/],
-    ['hello', /Hello, how can I help you today/],
-    ['help', /I can help with writing/],
-  ]
-  for (const [message, expected] of cases) {
-    for (let attempt = 0; attempt < 10; attempt += 1) {
-      const result = await invokeFallbackChain(mockRegistry([unavailable]), unavailable, [{ role: 'user', content: message }])
-      assert.match(result.result.text, expected)
-      assert.equal(result.provider.id, 'local-fallback')
-    }
+  const groq = down('groq', 'Groq')
+  const requesty = down('requesty', 'Requesty')
+  const gemini = mockProvider('gemini', 'Gemini', () => {
+    calls.push('gemini')
+    return { text: 'Provider-generated reply.' }
+  })
+  for (const message of ['hi', 'are you mad?', 'Shut up', 'I am tired today']) {
+    calls.length = 0
+    const result = await invokeFallbackChain(
+      mockRegistry([groq, requesty, gemini]), groq,
+      [{ role: 'user', content: message }],
+      { routeClass: 'conversation', deadlineMs: 60_000, providerHedgeMs: 0 },
+    )
+    assert.equal(result.provider.id, 'gemini', message)
+    assert.equal(result.result.text, 'Provider-generated reply.', message)
+    assert.deepEqual(calls, ['groq', 'requesty', 'gemini'], message)
   }
-  assert.equal(providerCalls, 0)
 })
 
-test('Pidgin small-talk replies are used only when the Pidgin style is selected', async () => {
-  const result = await invokeFallbackChain(mockRegistry([]), null, [
-    { role: 'system', content: 'Language style: Pidgin.' },
-    { role: 'user', content: 'hello' },
-  ])
-  assert.match(result.result.text, /I dey here.*Wetin/)
-})
-
-test('local fallback answers common small-talk and grammar questions instead of echoing them', async () => {
-  const ask = async (content) => (await invokeFallbackChain(mockRegistry([]), null, [{ role: 'user', content }])).result.text
-  assert.match(await ask('How do you do?'), /I am doing well/)
-  assert.match(await ask('Are you fine?'), /I am doing well/)
-  assert.match(await ask('What is a noun?'), /names a person, place, thing, or idea/)
+test('conversation backup reserves a slice for the Ollama floor', async () => {
+  const calls = []
+  const slowDown = (id, name, ms) => mockProvider(id, name, async () => {
+    calls.push(id)
+    await new Promise((resolve) => setTimeout(resolve, ms))
+    throw new ProviderError('Unavailable', { provider: id, retryable: true, status: 503, upstreamStatus: 503 })
+  })
+  const providers = [
+    slowDown('groq', 'Groq', 30),
+    slowDown('requesty', 'Requesty', 30),
+    slowDown('gemini', 'Gemini', 30),
+    slowDown('worker1', 'Worker 1', 30),
+    slowDown('worker2', 'Worker 2', 30),
+    slowDown('openrouter_gemma', 'OpenRouter Gemma', 30),
+    mockProvider('ollama', 'Ollama', () => {
+      calls.push('ollama')
+      return { text: 'Floor provider reply.' }
+    }),
+  ]
+  const result = await invokeFallbackChain(
+    mockRegistry(providers), providers[0],
+    [{ role: 'user', content: 'Shut up' }],
+    { routeClass: 'conversation', deadlineMs: 60_000, providerHedgeMs: 0 },
+  )
+  assert.equal(result.provider.id, 'ollama')
+  assert.equal(result.result.text, 'Floor provider reply.')
+  assert.equal(calls.at(-1), 'ollama')
 })
 
 test('unsupported local fallback requests explain the limitation without repeating the prompt', async () => {
@@ -562,6 +588,7 @@ test('invalid JSON retries once with a short-only JSON prompt, then falls back',
   const result = await invokeFallbackChain(mockRegistry([workersAi, groq]), groq, [
     { role: 'user', content: 'Reply helpfully' },
   ], {
+    routeClass: 'heavy',
     jsonSchema: { type: 'OBJECT' },
     database: { query: async () => ({ rowCount: 1 }) },
   })
@@ -624,7 +651,7 @@ test('each lane receives context within its own per-provider cap', async () => {
   assert.ok(received.openrouter <= PROVIDER_CONTEXT_CAPS.openrouter, `openrouter got ${received.openrouter}`)
   assert.ok(received.worker1 <= PROVIDER_CONTEXT_CAPS.worker1, `worker1 got ${received.worker1}`)
   assert.ok(received.worker2 <= PROVIDER_CONTEXT_CAPS.worker2, `worker2 got ${received.worker2}`)
-  assert.ok(received.workers_ai <= 32_000, `workers_ai got ${received.workers_ai}`)
+  assert.ok(received.workers_ai <= 64_000, `workers_ai got ${received.workers_ai}`)
   assert.ok(received.ollama <= PROVIDER_CONTEXT_CAPS.ollama, `ollama got ${received.ollama}`)
 })
 
@@ -756,7 +783,8 @@ test('localFallbackProvider.generate returns honest local text', async () => {
   const greeting = await localFallbackProvider.generate({
     messages: [{ role: 'user', content: 'hi' }],
   })
-  assert.equal(greeting.text, 'Hello, how can I help you today?')
+  // No canned greeting: local fallback only reports provider failure.
+  assert.match(greeting.text, /AI service unavailable/i)
   assert.equal(greeting.usage, null)
   const unavailable = await localFallbackProvider.generate({
     messages: [{ role: 'user', content: 'Explain the latest changes in quantum networking.' }],

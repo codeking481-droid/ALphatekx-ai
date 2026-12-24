@@ -502,10 +502,9 @@ test('primary chain models default to the approved stack and honor server overri
   assert.equal(registry.get('openrouter').model, 'meta/muse-ember-1.1:free')
   assert.deepEqual(registry.get('openrouter').models, ['meta/muse-ember-1.1:free'])
   assert.equal(registry.get('gemini').model, 'gemma-4-31b-it')
-  assert.equal(registry.get('workers_ai').model, '@cf/meta/llama-3.3-70b-instruct-fp8-fast')
+  assert.equal(registry.get('workers_ai').model, '@cf/qwen/qwen3.8-27b')
   assert.deepEqual(registry.get('workers_ai').models, [
-    '@cf/meta/llama-3.3-70b-instruct-fp8-fast',
-    '@cf/qwen/qwen2.5-coder-32b-instruct',
+    '@cf/qwen/qwen3.8-27b',
   ])
   assert.equal(registry.get('groq').model, 'paid-groq-model')
   const providers = registry.list()
@@ -556,7 +555,7 @@ test('Workers AI and Groq are available using only their server environment conf
     GROQ_API_KEY: 'gsk_test-secret-key',
   })
   assert.equal(registry.get('workers_ai').isAvailable, true)
-  assert.equal(registry.get('workers_ai').model, '@cf/meta/llama-3.3-70b-instruct-fp8-fast')
+  assert.equal(registry.get('workers_ai').model, '@cf/qwen/qwen3.8-27b')
   assert.equal(registry.get('groq').isAvailable, true)
   assert.equal(registry.get('groq').model, 'qwen/qwen3.8-27b')
   const catalog = JSON.stringify(registry.list())

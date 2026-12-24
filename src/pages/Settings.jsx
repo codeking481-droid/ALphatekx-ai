@@ -47,7 +47,7 @@ const AI_PROVIDER_ORDER = [
   { id: "openrouter_gemma", label: "Gemma free (backup)" },
   { id: "groq", label: "Speed" },
   { id: "openrouter", label: "Heavy" },
-  { id: "workers_ai", label: "Fallback" },
+  { id: "workers_ai", label: "Qwen heavy extra" },
   { id: "worker1", label: "Worker fallback" },
 ];
 
@@ -70,13 +70,6 @@ export default function Settings() {
   const [pushBusy, setPushBusy] = useState(false);
   const [pushMessage, setPushMessage] = useState("");
   const [pushError, setPushError] = useState("");
-  const [keyProviders, setKeyProviders] = useState([]);
-  const [savedKeys, setSavedKeys] = useState([]);
-  const [keyInputs, setKeyInputs] = useState(/** @type {Record<string, string>} */ ({}));
-  const [keyBusy, setKeyBusy] = useState("");
-  const [keyError, setKeyError] = useState("");
-  const [keyNotice, setKeyNotice] = useState("");
-  const [plan, setPlan] = useState({ plan: "free", hasOwnKey: false });
   const { accountStatus, checkUserAuth } = useAuth();
   const [adsOptOut, setAdsOptOutState] = useState(getAdsOptOut);
   const [adsBusy, setAdsBusy] = useState(false);
@@ -91,12 +84,6 @@ export default function Settings() {
   const [pairingStatus, setPairingStatus] = useState(null);
   const [pairingBusy, setPairingBusy] = useState(false);
   const [pairingError, setPairingError] = useState("");
-  const [tavilySettings, setTavilySettings] = useState({ configured: false, keySuffix: null });
-  const [tavilyKey, setTavilyKey] = useState("");
-  const [tavilyStatus, setTavilyStatus] = useState(null);
-  const [tavilyBusy, setTavilyBusy] = useState(false);
-  const [tavilyError, setTavilyError] = useState("");
-  const [tavilyNotice, setTavilyNotice] = useState("");
   const [coderStatus, setCoderStatus] = useState({
     github: { configured: false, account: null, key_suffix: null },
     cloudflare: { configured: false, account_id: null, key_suffix: null },
@@ -220,27 +207,11 @@ export default function Settings() {
   }, []);
 
   useEffect(() => {
-    Promise.all([api.settings.keys(), api.settings.plan()])
-      .then(([keys, currentPlan]) => {
-        setKeyProviders(keys.providers || []);
-        setSavedKeys(keys.keys || []);
-        setPlan(currentPlan);
-      })
-      .catch(() => setKeyError("Your key and plan settings couldn't be loaded."));
-  }, []);
-
-  useEffect(() => {
     api.providers.list()
       .then(({ providers }) => setAiProviders(
-        (providers || []).filter((provider) => ["workers_ai", "groq", "openrouter", "gemini", "worker1"].includes(provider.id))
+        (providers || []).filter((provider) => ["gemini", "requesty", "openrouter_gemma", "groq", "openrouter", "workers_ai", "worker1"].includes(provider.id))
       ))
       .catch(() => setProviderStatus({ workers_ai: { status: "failed", error: "Provider status couldn't be loaded." } }));
-  }, []);
-
-  useEffect(() => {
-    api.settings.tavily()
-      .then(setTavilySettings)
-      .catch((requestError) => setTavilyError(requestError.message || "Tavily settings couldn't be loaded."));
   }, []);
 
   useEffect(() => {
@@ -382,28 +353,6 @@ export default function Settings() {
     }
   };
 
-  const refreshProviderAvailability = async (providerId) => {
-    try {
-      const { providers } = await api.providers.list();
-      setAiProviders((providers || []).filter((provider) =>
-        ["workers_ai", "groq", "openrouter", "gemini", "worker1"].includes(provider.id)
-      ));
-      setProviderStatus((current) => {
-        const next = { ...current };
-        delete next[providerId];
-        return next;
-      });
-    } catch {
-      setProviderStatus((current) => ({
-        ...current,
-        [providerId]: {
-          status: "failed",
-          error: "The key was saved, but provider availability couldn't be refreshed.",
-        },
-      }));
-    }
-  };
-
   const saveProfile = async () => {
     setSaving(true);
     setError("");
@@ -522,97 +471,6 @@ export default function Settings() {
       setNotificationPermission(getBizNotificationPermission());
     } finally {
       setPushBusy(false);
-    }
-  };
-
-  const saveKey = async (provider) => {
-    const apiKey = keyInputs[provider] || "";
-    if (!apiKey.trim() || keyBusy) return;
-    setKeyBusy(provider);
-    setKeyError("");
-    setKeyNotice("");
-    try {
-      const saved = await api.settings.saveKey({ provider, apiKey });
-      setSavedKeys((current) => [...current.filter((item) => item.provider !== provider), saved]);
-      setKeyInputs((current) => ({ ...current, [provider]: "" }));
-      setPlan((current) => ({ ...current, hasOwnKey: true }));
-      setKeyNotice(saved?.test?.message || `${keyProviders.find((item) => item.id === provider)?.name || provider} key saved securely.`);
-      await refreshProviderAvailability(provider);
-    } catch (requestError) {
-      setKeyError(requestError.message || "The API key couldn't be saved.");
-    } finally {
-      setKeyBusy("");
-    }
-  };
-
-  const deleteKey = async (provider) => {
-    setKeyBusy(provider);
-    setKeyError("");
-    setKeyNotice("");
-    try {
-      await api.settings.deleteKey(provider);
-      const next = savedKeys.filter((item) => item.provider !== provider);
-      setSavedKeys(next);
-      setPlan((current) => ({ ...current, hasOwnKey: next.length > 0 }));
-      setKeyNotice("The saved key was removed.");
-      await refreshProviderAvailability(provider);
-    } catch (requestError) {
-      setKeyError(requestError.message || "The API key couldn't be removed.");
-    } finally {
-      setKeyBusy("");
-    }
-  };
-
-  const saveTavily = async () => {
-    if (!tavilyKey.trim() || tavilyBusy) return;
-    setTavilyBusy(true);
-    setTavilyError("");
-    setTavilyNotice("");
-    try {
-      const saved = await api.settings.saveTavily(tavilyKey);
-      setTavilySettings(saved);
-      setTavilyKey("");
-      setTavilyStatus(null);
-      setTavilyNotice("Tavily API key saved securely. Test the connection before using web search.");
-    } catch (requestError) {
-      setTavilyError(requestError.message || "The Tavily API key couldn't be saved.");
-    } finally {
-      setTavilyBusy(false);
-    }
-  };
-
-  const testTavily = async () => {
-    if (tavilyBusy) return;
-    setTavilyBusy(true);
-    setTavilyError("");
-    setTavilyNotice("");
-    setTavilyStatus("testing");
-    try {
-      const result = await api.settings.testTavily();
-      setTavilyStatus("connected");
-      setTavilyNotice(`Tavily connection test passed · ${result.resultCount} result returned.`);
-    } catch (requestError) {
-      setTavilyStatus("failed");
-      setTavilyError(requestError.message || "Tavily connection test failed.");
-    } finally {
-      setTavilyBusy(false);
-    }
-  };
-
-  const deleteTavily = async () => {
-    if (tavilyBusy) return;
-    setTavilyBusy(true);
-    setTavilyError("");
-    setTavilyNotice("");
-    try {
-      await api.settings.deleteTavily();
-      setTavilySettings({ configured: false, keySuffix: null });
-      setTavilyStatus(null);
-      setTavilyNotice("The Tavily API key was removed.");
-    } catch (requestError) {
-      setTavilyError(requestError.message || "The Tavily API key couldn't be removed.");
-    } finally {
-      setTavilyBusy(false);
     }
   };
 
@@ -898,66 +756,7 @@ export default function Settings() {
         {pushError && <p role="alert" className="mt-2 text-xs text-destructive">{pushError}</p>}
       </Section>
 
-      <Section title="Web search" description="Real web search. Key stays encrypted.">
-        <div className="max-w-xl space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
-            <span>Tavily API Key</span>
-            <span className={
-              tavilyStatus === "connected" ? "text-primary" :
-                tavilyStatus === "failed" ? "text-destructive" :
-                  "text-muted-foreground"
-            }>
-              {tavilyStatus === "testing" ? "Testing…" :
-                tavilyStatus === "connected" ? "Connected · test passed" :
-                  tavilyStatus === "failed" ? "Test failed" :
-                    tavilySettings.configured ? `Configured · key ending in ${tavilySettings.keySuffix}` : "Not configured"}
-            </span>
-          </div>
-          <div className="flex flex-col gap-2 sm:flex-row">
-            <input
-              type="password"
-              autoComplete="new-password"
-              value={tavilyKey}
-              onChange={(event) => setTavilyKey(event.target.value)}
-              placeholder="Paste your Tavily API key"
-              aria-label="Tavily API Key"
-              className="h-10 min-w-0 flex-1 rounded-xl border border-border/80 bg-background px-3 text-sm text-foreground placeholder:text-muted-foreground/70 focus:outline-none focus:ring-2 focus:ring-ring/20"
-            />
-            <button
-              type="button"
-              disabled={!tavilyKey.trim() || tavilyBusy}
-              onClick={saveTavily}
-              className="inline-flex h-10 items-center justify-center gap-2 rounded-xl bg-primary px-4 text-xs font-medium text-primary-foreground disabled:opacity-50"
-            >
-              {tavilyBusy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-              Save key
-            </button>
-            <button
-              type="button"
-              disabled={!tavilySettings.configured || tavilyBusy}
-              onClick={testTavily}
-              className="inline-flex h-10 items-center justify-center gap-2 rounded-xl border border-border px-4 text-xs font-medium text-muted-foreground disabled:opacity-50"
-            >
-              Test
-            </button>
-            {tavilySettings.configured && (
-              <button
-                type="button"
-                disabled={tavilyBusy}
-                onClick={deleteTavily}
-                aria-label="Remove Tavily API key"
-                className="inline-flex h-10 items-center justify-center rounded-xl border border-border px-3 text-muted-foreground disabled:opacity-50"
-              >
-                <Trash2 className="h-4 w-4" />
-              </button>
-            )}
-          </div>
-          {tavilyError && <p role="alert" className="text-xs text-destructive">{tavilyError}</p>}
-          {tavilyNotice && <p role="status" className="text-xs text-muted-foreground">{tavilyNotice}</p>}
-        </div>
-      </Section>
-
-      <Section title="AI provider" description="Your model lane and fallback.">
+      <Section title="AI provider" description="Biz server credits. No key needed from you.">
         <div className="max-w-xl space-y-3">
           {AI_PROVIDER_ORDER.map(({ id, label }) => {
             const provider = aiProviders.find((item) => item.id === id);
@@ -972,8 +771,6 @@ export default function Settings() {
                 : provider.available
                   ? "not_tested"
                   : "failed";
-            const saved = savedKeys.find((item) => item.provider === provider.id);
-            const keySuffix = saved?.keySuffix;
             return (
               <div key={provider.id} className="rounded-xl border border-border/70 p-3.5">
                 <div className="flex flex-wrap items-center justify-between gap-3">
@@ -994,7 +791,6 @@ export default function Settings() {
                       {provider.keysCount > 0
                         ? ` · ${provider.keysCount} server key${provider.keysCount === 1 ? "" : "s"}`
                         : ""}
-                      {keySuffix ? ` · key ending in ${keySuffix}` : ""}
                     </p>
                   </div>
                   <div className="flex items-center gap-2">
@@ -1013,7 +809,7 @@ export default function Settings() {
                     )}
                     {initialStatus === "not_configured" && (
                       <span className="text-[11.5px] text-destructive">
-                        Not configured{provider.id === "groq" ? " · add key" : ""}
+                        Not configured on Biz server
                       </span>
                     )}
                     {initialStatus === "not_tested" && (
@@ -1054,67 +850,6 @@ export default function Settings() {
               <span className="text-[11.5px] font-medium text-primary">Always Ready</span>
             </div>
           </div>
-          {(() => {
-            const saved = savedKeys.find((item) => item.provider === "groq");
-            const serverGroq = aiProviders.find((provider) => provider.id === "groq");
-            return (
-              <div className="rounded-xl border border-border/70 p-3.5">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div>
-                    <p className="text-[13px] font-medium">Groq API key</p>
-                    <p className="mt-1 text-[11px] text-muted-foreground">
-                      {saved
-                        ? `Saved key ending in ${saved.keySuffix}`
-                        : serverGroq?.configured
-                          ? `${serverGroq.keysCount} server key${serverGroq.keysCount === 1 ? "" : "s"} configured`
-                          : "Optional · free key"}
-                    </p>
-                  </div>
-                  {saved && (
-                    <button
-                      type="button"
-                      disabled={Boolean(keyBusy)}
-                      onClick={() => deleteKey("groq")}
-                      className="inline-flex items-center gap-1.5 rounded-lg border border-border px-2.5 py-1.5 text-xs text-muted-foreground hover:bg-accent disabled:opacity-50"
-                    >
-                      {keyBusy === "groq" ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Trash2 className="h-3.5 w-3.5" />}
-                      Remove
-                    </button>
-                  )}
-                </div>
-                <div className="mt-3 flex flex-col gap-2 sm:flex-row">
-                  <input
-                    type="password"
-                    autoComplete="new-password"
-                    value={keyInputs.groq || ""}
-                    onChange={(event) => setKeyInputs((current) => ({ ...current, groq: event.target.value }))}
-                    placeholder="Paste your Groq API key"
-                    aria-label="Groq API key"
-                    className="h-10 min-w-0 flex-1 rounded-xl border border-border/80 bg-background px-3 text-sm text-foreground placeholder:text-muted-foreground/70 focus:outline-none focus:ring-2 focus:ring-ring/20"
-                  />
-                  <button
-                    type="button"
-                    disabled={!keyInputs.groq?.trim() || Boolean(keyBusy)}
-                    onClick={() => saveKey("groq")}
-                    className="inline-flex h-10 items-center justify-center gap-2 rounded-xl bg-primary px-4 text-xs font-medium text-primary-foreground disabled:opacity-50"
-                  >
-                    {keyBusy === "groq" && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-                    Save key
-                  </button>
-                </div>
-                <a
-                  href="https://console.groq.com/keys"
-                  target="_blank"
-                  rel="noreferrer"
-                  className="mt-2 inline-block text-[11.5px] font-medium text-primary hover:underline"
-                >
-                  Get free key at console.groq.com
-                </a>
-              </div>
-            );
-          })()}
-          {keyError && <p role="alert" className="text-xs text-destructive">{keyError}</p>}
-          {keyNotice && <p role="status" className="text-xs text-primary">{keyNotice}</p>}
           {!aiProviders.some((provider) => provider.id === "workers_ai") && (
             <p className="text-[12.5px] text-muted-foreground">Workers AI credentials are not configured on the server.</p>
           )}
@@ -1329,61 +1064,6 @@ export default function Settings() {
         </div>
       </Section>
 
-      <Section title="Your API keys" description="Encrypted and masked.">
-        <div className="max-w-xl space-y-3">
-          {keyProviders.filter((provider) => !["groq", "gemini"].includes(provider.id)).map((provider) => {
-            const existing = savedKeys.find((item) => item.provider === provider.id);
-            return (
-              <div key={provider.id} className="rounded-xl border border-border/70 p-3.5">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div>
-                    <p className="text-[13px] font-medium">{provider.name}</p>
-                    <p className="mt-1 text-[11px] text-muted-foreground">
-                      {existing ? `Saved key ending in ${existing.keySuffix}` : "No personal key saved"}
-                    </p>
-                    {provider.description && (
-                      <p className="mt-1 text-[11px] text-muted-foreground">{provider.description}</p>
-                    )}
-                  </div>
-                  {existing && (
-                    <button
-                      type="button"
-                      disabled={Boolean(keyBusy)}
-                      onClick={() => deleteKey(provider.id)}
-                      className="inline-flex items-center gap-1.5 rounded-lg border border-border px-2.5 py-1.5 text-xs text-muted-foreground hover:bg-accent disabled:opacity-50"
-                    >
-                      {keyBusy === provider.id ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Trash2 className="h-3.5 w-3.5" />}
-                      Remove
-                    </button>
-                  )}
-                </div>
-                <div className="mt-3 flex flex-col gap-2 sm:flex-row">
-                  <input
-                    type="password"
-                    autoComplete="new-password"
-                    value={keyInputs[provider.id] || ""}
-                    onChange={(event) => setKeyInputs((current) => ({ ...current, [provider.id]: event.target.value }))}
-                    placeholder={provider.id === "requesty" ? "Paste your Requesty Biz Gemma key" : `Paste your ${provider.name} API key`}
-                    className="h-10 min-w-0 flex-1 rounded-xl border border-border/80 bg-background px-3 text-sm text-foreground placeholder:text-muted-foreground/70 focus:outline-none focus:ring-2 focus:ring-ring/20"
-                  />
-                  <button
-                    type="button"
-                    disabled={!keyInputs[provider.id]?.trim() || Boolean(keyBusy)}
-                    onClick={() => saveKey(provider.id)}
-                    className="inline-flex h-10 items-center justify-center gap-2 rounded-xl bg-primary px-4 text-xs font-medium text-primary-foreground disabled:opacity-50"
-                  >
-                    {keyBusy === provider.id ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : null}
-                    Save key
-                  </button>
-                </div>
-              </div>
-            );
-          })}
-          {keyError && <p role="alert" className="text-xs text-destructive">{keyError}</p>}
-          {keyNotice && <p role="status" className="text-xs text-primary">{keyNotice}</p>}
-        </div>
-      </Section>
-
       <Section
         title="Agent plugins"
         description="Turn capabilities on or off."
@@ -1533,7 +1213,7 @@ export default function Settings() {
           </div>
           {adsError && <p role="alert" className="mt-2 text-xs text-destructive">{adsError}</p>}
           <p className="mt-3 text-[11px] text-muted-foreground">
-            {plan.hasOwnKey ? "A personal API key is active for AI requests." : "No personal API key is active."}
+            Biz runs on Biz server credits. You do not need to bring your own API key.
           </p>
         </div>
       </Section>
