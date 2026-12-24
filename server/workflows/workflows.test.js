@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
   validateWorkflowGraph, graphHash, resolveTemplate, classifyStepError,
-  validateTriggerInput, approvalPreview,
+  validateTriggerInput, approvalPreview, assertReplayFromStep,
 } from './graph.js'
 import { compileWorkflow, compileDeterministic } from './compiler.js'
 import { executeWorkflowGraph } from './executor.js'
@@ -104,6 +104,47 @@ test('deterministic compiler: scheduled time workflow, no LLM', async () => {
   assert.deepEqual(graph.steps.map((s) => s.id), ['current_time', 'summary'])
   const compiled = await compileWorkflow({ message: 'Every day 9am tell me the time', timezone: 'Africa/Lagos', toolLookup })
   assert.equal(compiled.source, 'deterministic')
+})
+
+test('deterministic compiler: daily time summary email pauses at approval', async () => {
+  const message = 'Create a workflow: every day at 9am Africa/Lagos, read the current time, summarise it, then email the summary to owner@example.com subject: Daily time. Stop at approval before sending.'
+  const compiled = await compileWorkflow({ message, timezone: 'Africa/Lagos', toolLookup })
+  assert.equal(compiled.source, 'deterministic')
+  assert.deepEqual(compiled.graph.trigger, {
+    type: 'schedule', schedule: { kind: 'daily', hour: 9, minute: 0 }, timezone: 'Africa/Lagos',
+  })
+  assert.deepEqual(compiled.graph.steps.map((step) => step.id),
+    ['current_time', 'summary', 'send_email', 'done'])
+  assert.equal(compiled.graph.steps[2].approval, 'required')
+  assert.equal(compiled.graph.steps[2].input.body, '{{steps.summary.output.text}}')
+})
+
+test('replay starts only at terminal step with proven prefix', () => {
+  const graph = validateWorkflowGraph(baseGraph(), { toolLookup })
+  assert.equal(assertReplayFromStep({
+    graph,
+    stepRuns: [
+      { step_id: 'now', status: 'verified', output: { local: '09:00' } },
+      { step_id: 'send', status: 'cancelled' },
+    ],
+    fromStep: 'send',
+  }).targetIndex, 1)
+  assert.throws(() => assertReplayFromStep({
+    graph,
+    stepRuns: [
+      { step_id: 'now', status: 'verified' },
+      { step_id: 'send', status: 'awaiting_approval' },
+    ],
+    fromStep: 'send',
+  }), /only from a failed/)
+  assert.throws(() => assertReplayFromStep({
+    graph,
+    stepRuns: [
+      { step_id: 'now', status: 'dead_letter' },
+      { step_id: 'send', status: 'cancelled' },
+    ],
+    fromStep: 'send',
+  }), /unproven earlier/)
 })
 
 test('compiler: proposer graph is validator-gated with one repair, then honest failure', async () => {
@@ -458,4 +499,35 @@ test('validator catches whole transform object into a string field (repair-able)
   assert.throws(() => validateWorkflowGraph(graph, { toolLookup }), /only produces keys: text/)
   graph.steps[1].input.body = '{{steps.shape.output.text}}'
   assert.ok(validateWorkflowGraph(graph, { toolLookup }))
+})
+
+test('EX-18 webhook idempotency derives from event id or exact payload, header wins', async () => {
+  const { webhookIdempotencyKey } = await import('./service.js')
+  const workflow = { id: 'wf-1', version: { id: 'v-1' } }
+  assert.equal(webhookIdempotencyKey({ workflow, payload: { event_id: 'evt-9' } }), 'webhook-event:evt-9')
+  assert.equal(webhookIdempotencyKey({ workflow, payload: { id: 42 } }), 'webhook-event:42')
+  const a = webhookIdempotencyKey({ workflow, payload: { amount: 5000, name: 'Ada' } })
+  const b = webhookIdempotencyKey({ workflow, payload: { name: 'Ada', amount: 5000 } })
+  assert.equal(a, b)
+  assert.notEqual(a, webhookIdempotencyKey({ workflow, payload: { amount: 6000, name: 'Ada' } }))
+  assert.equal(webhookIdempotencyKey({ workflow, payload: {}, idempotencyKey: 'hdr-1' }), 'hdr-1')
+})
+
+test('findWorkflowRunForApproval joins step runs, never a steps column', async () => {
+  const { findWorkflowRunForApproval } = await import('./service.js')
+  let seen = null
+  const database = {
+    async query(sql, values) {
+      seen = { sql, values }
+      return { rows: [{ id: 'run-1', status: 'awaiting_approval' }] }
+    },
+  }
+  const run = await findWorkflowRunForApproval({
+    userId: 'owner', approvalId: 'approval-1', database,
+  })
+  assert.equal(run.id, 'run-1')
+  assert.deepEqual(seen.values, ['owner', 'approval-1'])
+  assert.match(seen.sql, /FROM workflow_step_runs s/)
+  assert.match(seen.sql, /s\.approval_id = \$2/)
+  assert.doesNotMatch(seen.sql, /jsonb_array_elements\(COALESCE\(steps/)
 })

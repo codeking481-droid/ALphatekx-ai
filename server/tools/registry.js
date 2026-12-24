@@ -229,6 +229,7 @@ export function registerTool(tool) {
     (tool.timeoutMs !== undefined && (!Number.isInteger(tool.timeoutMs) || tool.timeoutMs < 1 || tool.timeoutMs > 600000)) ||
     (tool.verifyResult !== undefined && typeof tool.verifyResult !== 'function') ||
     (tool.prepareApproval !== undefined && typeof tool.prepareApproval !== 'function') ||
+    (tool.prepareApprovalOnEdit !== undefined && typeof tool.prepareApprovalOnEdit !== 'boolean') ||
     (tool.describeAction !== undefined && typeof tool.describeAction !== 'function') ||
     (tool.auditDetails !== undefined && typeof tool.auditDetails !== 'function') ||
     (tool.validationMessage !== undefined && typeof tool.validationMessage !== 'function') ||
@@ -350,10 +351,12 @@ export function parseApprovalDescription(value) {
   return null
 }
 
-export function serializeApprovalDescription(tool, input) {
-  const description = tool.describeAction
-    ? tool.describeAction(input)
-    : `${tool.name}:\n${JSON.stringify(redactApprovalInput(input), null, 2)}`
+export function serializeApprovalDescription(tool, input, descriptionOverride = null) {
+  const description = typeof descriptionOverride === 'string' && descriptionOverride.trim()
+    ? descriptionOverride
+    : tool.describeAction
+      ? tool.describeAction(input)
+      : `${tool.name}:\n${JSON.stringify(redactApprovalInput(input), null, 2)}`
   if (typeof description !== 'string' || !description.trim()) {
     throw new TypeError(`Tool "${tool.id}" produced an invalid approval description.`)
   }

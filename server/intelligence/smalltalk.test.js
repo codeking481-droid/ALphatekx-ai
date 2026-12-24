@@ -67,3 +67,17 @@ test('smalltalk: provider-down direct conversation still answers greeting', asyn
   assert.match(result.reply, /doing well/)
   assert.doesNotMatch(result.reply, /unavailable/i)
 })
+
+test('smalltalk: channel/brand profile name is never a form of address', async () => {
+  const { cleanPreferredName } = await import('./smalltalk.js')
+  assert.equal(cleanPreferredName('YouTube Algorithm'), null)
+  assert.equal(cleanPreferredName('Alpha Study'), null)
+  assert.equal(cleanPreferredName('Gift Onah'), 'Gift')
+  const reply = deterministicSmallTalkReply('hello how are you', { preferredName: 'YouTube Algorithm' })
+  assert.doesNotMatch(reply, /YouTube/)
+  assert.match(reply, /I am doing well — ready to help/)
+  assert.match(
+    deterministicSmallTalkReply('hello how are you', { preferredName: 'Gift Onah' }),
+    /doing well, Gift/,
+  )
+})

@@ -15,12 +15,37 @@ function normalize(message) {
     .trim().replace(/\s+/g, ' ').replace(/[!?.…,]+$/g, '').toLowerCase()
 }
 
+// A signed-in display name is often a channel/brand ("YouTube
+// Algorithm"), not a person. Addressing the owner by it ("I am doing
+// well, YouTube") is wrong, so any name containing a platform, role or
+// organisation word yields no form of address at all. One shared
+// cleaner serves context, smalltalk and the provider fallback road.
+const NON_PERSON_WORDS = new Set([
+  'good', 'great', 'hello', 'hi', 'hey', 'user', 'guest', 'admin', 'test',
+  'biz', 'google', 'unknown', 'youtube', 'algorithm', 'channel', 'official',
+  'studio', 'studios', 'media', 'digital', 'tv', 'music', 'gaming', 'news',
+  'academy', 'school', 'business', 'company', 'team', 'support', 'tv',
+  'entertainment', 'records', 'production', 'productions', 'ministry',
+  'church', 'foundation', 'agency', 'solutions', 'technology', 'tech',
+  'online', 'global', 'study', 'academy', 'world', 'king', 'queen', 'boss', 'officialtv',
+])
+
+export function cleanPreferredName(profileName) {
+  if (typeof profileName !== 'string') return null
+  const words = profileName.trim().split(/\s+/)
+    .map((word) => word.replace(/^[^\p{L}]+|[^\p{L}'-]+$/gu, ''))
+    .filter(Boolean)
+  if (!words.length) return null
+  if (words.some((word) => NON_PERSON_WORDS.has(word.toLowerCase()))) return null
+  // Handles/usernames (digits, underscores, no vowel structure) are not
+  // a form of address either.
+  const first = words[0]
+  if (/\d|_/.test(first) || first.length < 2) return null
+  return first
+}
+
 function cleanName(preferredName) {
-  const raw = typeof preferredName === 'string'
-    ? preferredName.trim().split(/\s+/)[0].replace(/^[^\p{L}]+|[^\p{L}'-]+$/gu, '')
-    : ''
-  return ['good', 'great', 'hello', 'hi', 'hey', 'user', 'guest', 'admin', 'test', 'biz', 'google', 'unknown']
-    .includes(raw.toLowerCase()) ? '' : raw
+  return cleanPreferredName(preferredName) || ''
 }
 
 export function isSmallTalk(message) {

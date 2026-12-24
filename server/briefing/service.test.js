@@ -67,12 +67,14 @@ test('morning brief contains every section with correct counts from overnight da
   assert.match(brief.text, /Failed: Provider timed out/)
   assert.match(brief.text, /Scheduled posts: 1 published, 1 failed, 1 due in the next 24 hours\./)
   assert.match(brief.text, /Post failed: LinkedIn rejected the post\./)
-  assert.match(brief.text, /Due 2026-12-15T09:00:00\.000Z: Day 6 post/)
+  assert.match(brief.text, /Due .*9:00 am: Day 6 post/)
+  assert.doesNotMatch(brief.text, /2026-12-15T09:00:00/)
+  assert.match(brief.text, /\*\*Needs you\*\*/)
   assert.match(brief.text, /Approvals waiting: 2\./)
   assert.match(brief.text, /Publish LinkedIn post: Day 6/)
   assert.match(brief.text, /Automations: 3 ran \(2 succeeded, 1 failed\)\./)
   assert.match(brief.text, /Inbox check failed: Gmail not connected\./)
-  assert.match(brief.text, /Notifications: 3 updates from overnight work\./)
+  assert.match(brief.text, /Notifications: 3 updates recorded overnight\./)
 })
 
 test('empty night produces an honest nothing-happened brief with no invented activity', async () => {
@@ -275,4 +277,26 @@ test('quiet brief does not push; important flag marks failures/approvals', async
   assert.equal(delivery.skipped, 'quiet')
   const active = await composeMorningBrief({ userId: 'user-1', since, until, fetchers: fixtureFetchers() })
   assert.equal(active.important, true)
+})
+
+test('brief never shows raw JSON, ids, or code fences from stored summaries', async () => {
+  const fetchers = {
+    jobs: async () => [
+      { id: 'j1', user_id: 'user-1', status: 'failed', summary: '{"reply":"Provider timed out","job_id":"123e4567-e89b-12d3-a456-426614174000"}' },
+      { id: 'j2', user_id: 'user-1', status: 'completed', summary: 'Done' },
+    ],
+    scheduledPosts: async () => [],
+    pendingApprovals: async () => [
+      { id: 'a1', user_id: 'user-1', description: '{"description":"Send email to Ada","tool_id":"gmail_send"}' },
+    ],
+    automationRuns: async () => [
+      { id: 'r1', user_id: 'user-1', status: 'failed', automation_name: 'Inbox check', error: '{"message":"Gmail not connected."}' },
+    ],
+    notifications: async () => [{ id: 'n1', user_id: 'user-1' }],
+  }
+  const brief = await composeMorningBrief({ userId: 'user-1', since, until, fetchers, timezone: 'Africa/Lagos' })
+  assert.match(brief.text, /Failed: Provider timed out/)
+  assert.match(brief.text, /Send email to Ada/)
+  assert.match(brief.text, /Inbox check failed: Gmail not connected\./)
+  assert.doesNotMatch(brief.text, /\{|\}|123e4567|tool_id|```/)
 })

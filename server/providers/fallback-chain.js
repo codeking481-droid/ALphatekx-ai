@@ -958,6 +958,11 @@ function buildLinkedInDraftText(message) {
   if (explicitText) return explicitText.slice(0, 3000)
   const topic = extractLinkedInTopic(message)
   if (!topic) {
+    const seriesCount = Number(/\b([2-9]|[12]\d|30)\s+(?:(?:different|distinct|unique|professional)\s+){0,3}(?:linkedin\s+)?posts?\b/i.exec(message)?.[1]) ||
+      (/\bfor\s+(?:one|a|1)\s+month\b/i.test(message) ? 30 : null)
+    if (seriesCount) {
+      return `What topic should the ${seriesCount}-day LinkedIn series be about? Tell me the topic and I will prepare the full ${seriesCount}-day plan for your approval — nothing has been posted or scheduled.`
+    }
     return 'I can draft that LinkedIn post for you. What topic should it be about? Tell me the topic, and whether you want one post or a 7-day series. Nothing has been posted.'
   }
   return `AI generation is unavailable right now, so I will not fake a LinkedIn draft about ${topic.slice(0, 120)}. Please retry in 1 minute — nothing has been posted.`

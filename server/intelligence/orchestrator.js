@@ -32,7 +32,7 @@ import {
 } from '../skills/loader.js'
 import { explicitMemoryRequest, isMemoryRecallQuestion, memoryRecallReply, saveAutomaticMemories } from '../memory/auto-save.js'
 import { createScheduleOccurrences, parseScheduleIntent } from './scheduling.js'
-import { extractLinkedInTopic, resolveLinkedInPostIntent } from './linkedin-post-intent.js'
+import { extractLinkedInTopic, linkedInTopicClarificationQuestion, resolveLinkedInPostIntent } from './linkedin-post-intent.js'
 import { generateLinkedInDrafts } from './linkedin-draft-generation.js'
 import { validatePlanGraph } from './plan-graph.js'
 import { supersedePendingApproval } from '../tools/executor.js'
@@ -55,6 +55,7 @@ import { mergePlannedTaskDiagnostics } from '../automations/planned-task.js'
 import { compileWorkflow } from '../workflows/compiler.js'
 import { createWorkflowProposer } from '../workflows/proposer.js'
 import { parseGmailReadRequest, parseGmailSendRequest, isValidEmail } from '../tools/gmail.js'
+import { detectUntrustedInstruction } from './untrusted-instruction.js'
 import { parseSheetsRequest } from '../tools/sheets.js'
 import { parseCalendarRequest } from '../tools/calendar.js'
 import { executeWebSearch, parseWebSearchRequest, renderWebSearchResults } from '../tools/web-search.js'
@@ -81,6 +82,19 @@ import {
   renderResearchQuoteBullets,
 } from './general-fountains.js'
 import {
+  buildDetailedPlanFallback,
+  detailedPlanReplyIsUsable,
+  detailedPlanSystemPrompt,
+  parseDetailedPlanRequest,
+} from './detailed-plan.js'
+import {
+  buildWeekPlanFallback,
+  extractPlanAnchors,
+  parseWeekPlanRequest,
+  weekPlanDateInstruction,
+  weekPlanReplyIsUsable,
+} from './week-plan-fallback.js'
+import {
   buildResearchChainPlan,
   createResearchChainObjective,
   evaluateResearchChainLedger,
@@ -93,6 +107,25 @@ import { detectCurrentUiFact } from './current-ui-facts.js'
 import { answerDirectConversation, classifyConversation, conversationSystemPrompt, selectConversationHistory } from './conversation-intent.js'
 import { budgetContextMessages } from './context-budget.js'
 import { selectToolSubset } from '../mcp/tool-search.js'
+import {
+  CROSS_USER_PRIVACY_REPLY,
+  parseCrossUserPrivacyRequest,
+  parseDeadlineCheckRequest,
+  parseGarbageToolRequest,
+  parseMorningBriefRequest,
+  parseMusicCreateRequest,
+  parseNotificationBudgetRequest,
+  parseToolSearchRequest,
+  renderDeadlineCheck,
+  renderGarbageToolRecovery,
+  renderNotificationBudget,
+  renderToolSearch,
+  simulateNotificationBudget,
+} from './proactivity-privacy-lanes.js'
+import { answerWeatherRequest, extractLocation, fetchWeather, parseWeatherRequest, renderWeather } from '../tools/weather.js'
+import { composeMorningBrief } from '../briefing/service.js'
+import { scanProactivity } from '../proactivity/service.js'
+import { generateMusic } from '../music/service.js'
 import { capabilityContext, decideRoute, dedupeEquivalentTools, summarizeToolResult } from '../mcp/mastery.js'
 import {
   captionFilePath,
@@ -167,6 +200,21 @@ function throwIfAborted(signal) {
   throw error
 }
 
+// Sanitized proof diagnostics: provider lane outcomes and context sizes
+// only. Never prompts, replies, memory text, keys, or raw provider errors.
+export function sanitizeProviderTrace(trace) {
+  if (!Array.isArray(trace)) return []
+  return trace.slice(0, 24).map((item) => ({
+    provider: String(item?.provider || 'unknown').slice(0, 80),
+    status: String(item?.status || 'unknown').slice(0, 40),
+    ...(Number.isFinite(item?.upstreamStatus) ? { upstreamStatus: item.upstreamStatus } : {}),
+    ...(item?.code ? { code: String(item.code).slice(0, 80) } : {}),
+    ...(item?.reason ? { reason: String(item.reason).slice(0, 80) } : {}),
+    ...(Number.isFinite(item?.attempt) ? { attempt: item.attempt } : {}),
+    ...(Number.isFinite(item?.latencyMs) ? { latencyMs: Math.max(0, Math.round(item.latencyMs)) } : {}),
+  }))
+}
+
 export async function processChatRequest({
   userId,
   requestId = null,
@@ -234,10 +282,41 @@ export async function processChatRequest({
   await onProgress({ stage: 'understanding', message: 'Understanding your request.' })
   throwIfAborted(signal)
   const context = await retrieveContext({ userId, conversationId, projectId, message, database })
+  const contextBudgetDiagnostics = []
+  let providerFallbackTrace = []
+  // EX-15: outside content (webhook payload/email/page/tool result)
+  // carrying an instruction is untrusted data. Flag it before any
+  // provider/tool lane, take no action, ask the owner to state the
+  // exact action themselves; exact approval then applies as usual.
+  const untrustedInstruction = attachments.length ? null : detectUntrustedInstruction(message)
+  if (untrustedInstruction) {
+    return persistRecentHistoryReply({
+      userId, requestId, conversationId,
+      projectId: context.projectId || projectId,
+      message, reply: untrustedInstruction.reply, count: 0,
+      attachments, activeTask: context.activeTask,
+      database, signal, jobId, workerId,
+      auditEvent: 'conversation.untrusted_instruction.flagged',
+      auditDetails: { request_id: requestId, source: untrustedInstruction.source },
+      progressMessage: 'Flagged an untrusted instruction in outside content; no action taken.',
+    })
+  }
   // Deterministic cross-chat memory lane: explicit "remember ..." saves
   // account-level (approved by the owner's own instruction) and recall
   // questions answer from approved memories in ANY chat. This must not
   // depend on the model or on same-chat history.
+  if (!attachments.length && parseCrossUserPrivacyRequest(message)) {
+    return persistRecentHistoryReply({
+      userId, requestId, conversationId,
+      projectId: context.projectId || projectId,
+      message, reply: CROSS_USER_PRIVACY_REPLY, count: 0,
+      attachments, activeTask: context.activeTask,
+      database, signal, jobId, workerId,
+      auditEvent: 'conversation.privacy.cross_user_refused',
+      auditDetails: { request_id: requestId },
+      progressMessage: 'Private information stays inside each account.',
+    })
+  }
   const explicitMemory = explicitMemoryRequest(message)
   if (explicitMemory) {
     await saveAutomaticMemories({ userId, message, projectId: context.projectId || projectId, database })
@@ -359,6 +438,114 @@ export async function processChatRequest({
       auditEvent: 'conversation.decade_essay.answered',
       auditDetails: { request_id: requestId, topic: decadeEssayIntent.topic, nigerian_film: decadeEssayIntent.nigerianFilm },
       progressMessage: 'Decade-by-decade essay prepared.',
+    })
+  }
+  // Detailed project/business plan lane, checked BEFORE the week lane:
+  // a 900-word agency plan with milestones/risks/budget must never be
+  // answered as a personal Monday-Sunday week plan. Provider first,
+  // validated for length/subject/sections; deterministic detailed
+  // fallback on any failure — never unavailable.
+  const detailedPlanIntent = attachments.length ? null : parseDetailedPlanRequest(message)
+  if (detailedPlanIntent) {
+    await onProgress({ stage: 'planning', message: 'Biz is building your detailed plan…' })
+    let reply = null
+    let completion = null
+    try {
+      completion = await generateBizCoreResponse({
+        registry,
+        provider: selectProvider(registry),
+        messages: [
+          { role: 'system', content: detailedPlanSystemPrompt(detailedPlanIntent) },
+          { role: 'user', content: message },
+        ],
+        userId, requestId, database, signal,
+        routeClass: 'conversation',
+        deadlineMs: 50_000,
+        maxTokens: Math.min(3000, Math.max(1000, Math.ceil(detailedPlanIntent.targetWords * 1.7))),
+        maxContextChars: 12_000,
+      })
+      if (detailedPlanReplyIsUsable(completion?.reply, detailedPlanIntent)) reply = completion.reply.trim()
+    } catch (error) {
+      if (signal?.aborted) throw error
+    }
+    const usedFallback = !reply
+    if (!reply) reply = buildDetailedPlanFallback(detailedPlanIntent, message)
+    return persistRecentHistoryReply({
+      userId, requestId, conversationId,
+      projectId: context.projectId || projectId,
+      message, reply, count: 0, attachments,
+      activeTask: context.activeTask, database, signal, jobId, workerId,
+      auditEvent: 'conversation.detailed_plan.answered',
+      auditDetails: { request_id: requestId, subject: detailedPlanIntent.subject, target_words: detailedPlanIntent.targetWords, sections: detailedPlanIntent.sections },
+      diagnostics: {
+        provider: completion?.provider?.id || null,
+        providerAttempts: completion?.attempts || null,
+        providerFallbackTrace: [
+          ...sanitizeProviderTrace(completion?.fallbackTrace),
+          ...(usedFallback ? [{ provider: 'local-fallback', status: 'used' }] : []),
+        ],
+        context: context.diagnostics || null,
+        contextBudget: [{ stage: 'detailed-plan', after: { total: Math.min(12_000, detailedPlanSystemPrompt(detailedPlanIntent).length + message.length) } }],
+        usedFallback,
+      },
+      progressMessage: 'Detailed plan prepared.',
+    })
+  }
+  // Week/day plan fountain: provider first with the owner's own
+  // projects/commitments (JAMB, prayer channel, projects) in context,
+  // validated for length, day coverage and anchor use. Any provider
+  // failure, short reply or generic reply falls back to a deterministic
+  // personalized plan — never "AI service unavailable", never a short
+  // generic list when a long (e.g. 900-word) plan was asked for.
+  const weekPlanIntent = attachments.length ? null : parseWeekPlanRequest(message, { timeZone: context.timezonePreference || 'Africa/Lagos' })
+  if (weekPlanIntent) {
+    await onProgress({ stage: 'planning', message: 'Biz is building your plan around your projects…' })
+    const personalization = context.weekPlanPersonalization
+    const anchors = extractPlanAnchors(personalization, message)
+    let reply = null
+    let completion = null
+    try {
+      completion = await generateBizCoreResponse({
+        registry,
+        provider: selectProvider(registry),
+        messages: [
+          { role: 'system', content: `Write the user's ${weekPlanIntent.horizon} plan in about ${weekPlanIntent.targetWords} words. ${weekPlanDateInstruction(weekPlanIntent)} Give each day a main outcome, timed focus blocks and an evening review. Build it around these real commitments from the user's own account: ${anchors.join(', ') || 'the priorities in the request'}. Every named commitment must appear in the plan with concrete work, not generic advice. Do not invent deadlines or results. No preamble about providers or tools.` },
+          ...(personalization ? [{ role: 'system', content: personalization.promptBlock }] : []),
+          { role: 'user', content: message },
+        ],
+        userId, requestId, database, signal,
+        routeClass: 'conversation',
+        deadlineMs: 50_000,
+        maxTokens: Math.min(2600, Math.max(900, Math.ceil(weekPlanIntent.targetWords * 1.7))),
+        maxContextChars: 12_000,
+      })
+      if (weekPlanReplyIsUsable(completion?.reply, weekPlanIntent, anchors)) reply = completion.reply.trim()
+    } catch (error) {
+      if (signal?.aborted) throw error
+    }
+    const usedFallback = !reply
+    if (!reply) reply = buildWeekPlanFallback({ intent: weekPlanIntent, personalization, message })
+    return persistRecentHistoryReply({
+      userId, requestId, conversationId,
+      projectId: context.projectId || projectId,
+      message, reply, count: 0, attachments,
+      activeTask: context.activeTask, database, signal, jobId, workerId,
+      auditEvent: 'conversation.week_plan.answered',
+      auditDetails: { request_id: requestId, horizon: weekPlanIntent.horizon, target_words: weekPlanIntent.targetWords, personalized: Boolean(personalization?.personalized), anchors },
+      diagnostics: {
+        provider: completion?.provider?.id || null,
+        providerAttempts: completion?.attempts || null,
+        providerFallbackTrace: [
+          ...sanitizeProviderTrace(completion?.fallbackTrace),
+          ...(usedFallback ? [{ provider: 'local-fallback', status: 'used' }] : []),
+        ],
+        context: context.diagnostics || null,
+        contextBudget: [{ stage: 'week-plan', after: { total: Math.min(12_000, (personalization?.promptBlock?.length || 0) + message.length + 800) } }],
+        personalized: Boolean(personalization?.personalized),
+        anchors,
+        usedFallback,
+      },
+      progressMessage: 'Week plan prepared.',
     })
   }
   const memoryReply = isMemoryRecallQuestion(message)
@@ -508,6 +695,82 @@ export async function processChatRequest({
   const registeredTools = connectedToolContext.tools
     .filter(({ id }) => computerMode !== 'biz' || !id.startsWith('computer_'))
     .map((tool) => ({ ...tool, learnedSuccesses: learnedToolPreferences.get(tool.id) || 0 }))
+  // EX-35/41/42/43/45/46/47 deterministic lanes: morning brief,
+  // deadline scan, notification budget, tool-search, garbage-tool
+  // recovery and music creation never wait on a provider lane.
+  const laneReply = async (reply, auditEvent, progressMessage) => persistRecentHistoryReply({
+    userId, requestId, conversationId,
+    projectId: context.projectId || projectId,
+    message, reply, count: 0, attachments,
+    activeTask: context.activeTask, database, signal, jobId, workerId,
+    auditEvent, auditDetails: { request_id: requestId }, progressMessage,
+  })
+  const weatherIntent = attachments.length ? null : parseWeatherRequest(intentMessage)
+  if (weatherIntent) {
+    const reply = await answerWeatherRequest(weatherIntent, { signal })
+    return laneReply(reply, 'conversation.weather.answered', 'Weather checked from a live source.')
+  }
+  if (!attachments.length && parseMorningBriefRequest(intentMessage)) {
+    const brief = await composeMorningBrief({ userId, database, timezone: 'Africa/Lagos' })
+    return laneReply(`## Morning brief\n\n${brief.text}`, 'conversation.morning_brief.answered', 'Morning brief prepared from your own activity.')
+  }
+  if (!attachments.length && parseDeadlineCheckRequest(intentMessage)) {
+    const scan = await scanProactivity({ userId, database, timezone: 'Africa/Lagos', notify: true })
+    return laneReply(renderDeadlineCheck(scan), 'conversation.deadline_check.answered', 'Deadlines and replies checked.')
+  }
+  const budgetIntent = attachments.length ? null : parseNotificationBudgetRequest(intentMessage)
+  if (budgetIntent) {
+    return laneReply(renderNotificationBudget(simulateNotificationBudget({ events: budgetIntent.events })), 'conversation.notification_budget.answered', 'Notification budget checked.')
+  }
+  const toolSearchIntent = attachments.length ? null : parseToolSearchRequest(intentMessage)
+  if (toolSearchIntent) {
+    return laneReply(renderToolSearch(toolSearchIntent, registeredTools), 'conversation.tool_search.answered', 'Connected tools searched; nothing run.')
+  }
+  const garbageIntent = attachments.length ? null : parseGarbageToolRequest(intentMessage)
+  if (garbageIntent) {
+    // Weather topics get actual sourced conditions, not search
+    // snippets that may be stale or about another day.
+    const garbageWeatherPlace = garbageIntent.topic && /\bweather\b/i.test(garbageIntent.topic)
+      ? extractLocation(garbageIntent.topic) || extractLocation(intentMessage)
+      : null
+    if (garbageWeatherPlace) {
+      let weatherReply
+      try {
+        weatherReply = renderWeather(await fetchWeather({ location: garbageWeatherPlace, signal }))
+      } catch (error) {
+        if (signal?.aborted) throw error
+        weatherReply = `I also tried the live weather source for ${garbageWeatherPlace} and it did not answer, so there is no honest temperature to show yet.`
+      }
+      return laneReply([
+        'That tool returned garbage/empty output, so I will not pretend it worked or invent a result from it.',
+        '',
+        'Another road — actual sourced weather:',
+        '',
+        weatherReply,
+      ].join('\n'), 'conversation.garbage_tool.recovered', 'Tool output was unusable; sourced weather fetched instead.')
+    }
+    let results = []
+    if (garbageIntent.topic) {
+      try {
+        const search = await executeWebSearch({ input: { query: garbageIntent.topic, max_results: 5 }, userId, database, signal })
+        results = search.results || []
+      } catch (error) { if (signal?.aborted) throw error }
+    }
+    return laneReply(renderGarbageToolRecovery(garbageIntent, results), 'conversation.garbage_tool.recovered', 'Tool output was unusable; another road tried.')
+  }
+  const musicIntent = attachments.length ? null : parseMusicCreateRequest(intentMessage)
+  if (musicIntent) {
+    await onProgress({ stage: 'creating', message: 'Biz is making your music…' })
+    const track = await generateMusic({ userId, prompt: musicIntent.prompt, durationSeconds: musicIntent.durationSeconds, database, signal })
+    const reply = [
+      track.message,
+      '',
+      `Verified audio file: [${track.name}](/api/files/${track.id}/preview) (${track.size} bytes). [Download](/api/files/${track.id})`,
+      '',
+      `Press play above — ${track.durationSeconds} seconds, verified ${track.mimeType === 'audio/wav' ? 'WAV' : 'MP3'} audio.`,
+    ].join('\n')
+    return laneReply(reply, 'conversation.music.created', 'Music created and verified.')
+  }
   if (isToolInventoryRequest(intentMessage)) {
     const reply = formatRequestedCapabilities(intentMessage, registeredTools)
     return persistRecentHistoryReply({
@@ -653,6 +916,13 @@ export async function processChatRequest({
         workerId,
         auditEvent: 'conversation.direct.answered',
         auditDetails: { request_id: requestId, kind: directConversation.kind, reason: directConversation.reason },
+        diagnostics: {
+          provider: completion.provider?.id || null,
+          providerAttempts: completion.attempts || null,
+          providerFallbackTrace: sanitizeProviderTrace(completion.fallbackTrace),
+          context: context.diagnostics || null,
+          directContextChars: directMessages.reduce((sum, item) => sum + String(item.content || '').length, 0),
+        },
         progressMessage: directConversation.lesson ? 'Lesson prepared.' : 'Answer prepared.',
       })
     }
@@ -1003,7 +1273,7 @@ export async function processChatRequest({
   const profileContext = context.profileName
     ? {
         role: 'system',
-        content: `Signed-in profile name: ${JSON.stringify(context.profileName)}. Preferred form of address: ${JSON.stringify(context.preferredName)}. Use only when natural; never expose profile metadata or say it came from memory.`,
+        content: `Signed-in profile name: ${JSON.stringify(context.profileName)}. Preferred form of address: ${JSON.stringify(context.preferredName)}. Address the user only by the preferred form of address; when it is null the profile name is a channel/brand name, so do not address them by it or any part of it. Never expose profile metadata or say it came from memory.`,
       }
     : null
   let attachmentTexts
@@ -1370,6 +1640,7 @@ export async function processChatRequest({
   }
   {
     const budgeted = budgetContextMessages(contextMessages, { query: intentMessage })
+    contextBudgetDiagnostics.push({ stage: 'understanding', trimmed: budgeted.trimmed, before: budgeted.before, after: budgeted.after })
     if (budgeted.trimmed) {
       log('info', 'context.budgeted', { requestId, stage: 'understanding', before: budgeted.before, after: budgeted.after })
       contextMessages = budgeted.messages
@@ -1630,8 +1901,13 @@ export async function processChatRequest({
         : getUnavailableConnectorReply('gmail')
       : gmailIntent && !connectedToolContext.connected.gmail && !compositeChain
         ? getUnavailableConnectorReply('gmail')
-      : calendarIntent && !connectedToolContext.connected.calendar
-        ? getUnavailableConnectorReply('calendar')
+      : calendarIntent &&
+          !(connectedToolContext.calendarActions?.[calendarIntent.action] ??
+            connectedToolContext.connected.calendar)
+        ? getUnavailableConnectorReply('calendar', {
+            action: calendarIntent.action,
+            status: connectedToolContext.calendarStatus,
+          })
         : sheetsIntent && !connectedToolContext.connected.sheets
           ? getUnavailableConnectorReply('sheets')
           : linkedinPostIntent && !connectedToolContext.connected.linkedin
@@ -1879,7 +2155,7 @@ export async function processChatRequest({
   } else if (linkedinPostIntent?.kind === 'missing_topic' || linkedinPostIntent?.kind === 'awaiting_approval') {
     objective.clarificationRequired = linkedinPostIntent.kind === 'missing_topic'
     objective.clarificationQuestions = objective.clarificationRequired
-      ? ['What topic should the LinkedIn post be about? Tell me the topic (for example, your business, AI, or a lesson from your work), and whether you want one post or a 7-day series.']
+      ? [linkedInTopicClarificationQuestion(intentMessage, scheduleIntent)]
       : []
     objective.executionQuestions = objective.clarificationQuestions
     objective.planningRequired = false
@@ -1891,7 +2167,7 @@ export async function processChatRequest({
       !(scheduleIntent?.mode === 'recurring' && scheduleIntent.count > 1)
     objective.clarificationRequired = topicMissing
     objective.clarificationQuestions = topicMissing
-      ? ['What topic should the LinkedIn post be about? Tell me the topic (for example, your business, AI, or a lesson from your work), and whether you want one post or a 7-day series.']
+      ? [linkedInTopicClarificationQuestion(intentMessage, scheduleIntent)]
       : []
     objective.executionQuestions = objective.clarificationQuestions
     objective.planningRequired = !topicMissing
@@ -2093,12 +2369,14 @@ export async function processChatRequest({
   })
   {
     const budgeted = budgetContextMessages(contextMessages, { query: intentMessage })
+    contextBudgetDiagnostics.push({ stage: 'execution', trimmed: budgeted.trimmed, before: budgeted.before, after: budgeted.after })
     if (budgeted.trimmed) {
       log('info', 'context.budgeted', { requestId, stage: 'execution', before: budgeted.before, after: budgeted.after })
       contextMessages = budgeted.messages
     }
   }
   let activeProvider = understanding.provider
+  providerFallbackTrace = sanitizeProviderTrace(understanding.fallbackTrace)
   let responseModel = understanding.model
   let planGraph = null
   let executionReport = null
@@ -2317,6 +2595,7 @@ export async function processChatRequest({
       },
     })
     planGraph = planning.planGraph
+    if (planning.fallbackTrace?.length) providerFallbackTrace = sanitizeProviderTrace(planning.fallbackTrace)
     activeProvider = planning.provider
     responseModel = planning.model
     // Exact-slot repair: owner-dictated recipient/subject/body override
@@ -2634,7 +2913,7 @@ export async function processChatRequest({
     : linkedinPostIntent?.kind === 'awaiting_approval'
     ? 'Your draft is already waiting in [Approvals](/approvals). Open Approvals to approve it there; nothing has been posted yet.'
     : linkedinPostIntent?.kind === 'missing_topic'
-    ? 'What topic should the LinkedIn post be about? Tell me the topic, and whether you want one post or a 7-day series. Nothing will be posted.'
+    ? `${linkedInTopicClarificationQuestion(intentMessage, scheduleIntent)} Nothing will be posted.`
     : linkedinPostIntent?.kind === 'missing_text'
     ? linkedinPostIntent.alreadyAsked
       ? 'I still need the post text to create a draft.'
@@ -2744,7 +3023,7 @@ export async function processChatRequest({
     : motionGenerationUnavailable
       ? motionGenerationFailureMessage
     : researchChainReply || codingEditReply || codingCreationReply || codingExplorationReply || compositeReply || compositeArtifactReply || mediaArtifactReply || motionGraphicsReply || imageMcpReply || workspaceFileReply || gmailReadReply || gmailConnectionReply || webSearchReply || scheduleUpdateReply || clarificationReply || (executionReport && !executionReport.complete
-    ? renderIncompleteExecution(executionReport, planGraph, objective.requiresExternalAction && !verifiedExternalAction)
+    ? renderIncompleteExecution(executionReport, planGraph, objective.requiresExternalAction && !verifiedExternalAction, scheduleIntent)
     : objective.requiresExternalAction && !verifiedExternalAction
       ? renderUnverifiedExternalAction(executionReport)
       : null)
@@ -2779,6 +3058,7 @@ export async function processChatRequest({
       signal,
     })
     activeProvider = completion.provider
+    if (completion.fallbackTrace?.length) providerFallbackTrace = sanitizeProviderTrace(completion.fallbackTrace)
     responseModel = completion.result.model || activeProvider.model
     const evaluation = evaluateProviderResult(completion.result)
     if (!evaluation.accepted) throw new Error('The configured AI provider returned an empty response.')
@@ -2860,6 +3140,11 @@ export async function processChatRequest({
        [conversation.id, userId, reply, JSON.stringify({
          provider: activeProvider.id,
          model: responseModel,
+         diagnostics: {
+           providerFallbackTrace,
+           context: context.diagnostics || null,
+           contextBudget: contextBudgetDiagnostics,
+         },
          skill: skillMetadata,
          activeTask: activeTaskState,
          approvalId: executionReport?.tasks.find((task) => task.status === 'awaiting_approval')?.approvalId || null,
@@ -2983,6 +3268,11 @@ export async function processChatRequest({
         project_id: projectId,
         reply,
         provider: activeProvider.id,
+        diagnostics: {
+          providerFallbackTrace,
+          context: context.diagnostics || null,
+          contextBudget: contextBudgetDiagnostics,
+        },
         execution: executionReport,
         skill: skillMetadata,
          ...(bizBrowserScreenshot ? { screenshot: bizBrowserScreenshot } : {}),
@@ -3057,6 +3347,7 @@ async function persistRecentHistoryReply({
   progressMessage,
   screenshot = null,
   presentation = null,
+  diagnostics = null,
 }) {
   throwIfAborted(signal)
   await finalizeSharedControl(jobId, { signal })
@@ -3099,6 +3390,7 @@ async function persistRecentHistoryReply({
        VALUES ($1, $2, 'assistant', $3, $4::jsonb) RETURNING id`,
       [conversation.id, userId, reply, JSON.stringify({
         activeTask: activeTask || null,
+        ...(diagnostics ? { diagnostics } : {}),
         approvalId: activeTask?.approvalId || null,
         ...(screenshot ? { screenshot } : {}),
         ...(presentation ? { presentation } : {}),
@@ -3126,6 +3418,7 @@ async function persistRecentHistoryReply({
       reply,
       assistant_message_id: assistantMessageId,
       skill: null,
+      ...(diagnostics ? { diagnostics } : {}),
       ...(screenshot ? { screenshot } : {}),
       ...(presentation ? { presentation } : {}),
     }
@@ -3163,6 +3456,7 @@ async function persistRecentHistoryReply({
     reply,
     assistant_message_id: assistantMessageId,
     skill: null,
+    ...(diagnostics ? { diagnostics } : {}),
     ...(screenshot ? { screenshot } : {}),
     ...(presentation ? { presentation } : {}),
   }
@@ -5430,7 +5724,7 @@ function renderDeliveredArtifacts(planGraph, report) {
     }
     const image = output.imageArtifact
     if (image && typeof image.name === 'string' && typeof image.previewUrl === 'string') {
-      lines.push(`- Image ready: [${image.name}](${image.previewUrl})${typeof image.downloadUrl === 'string' ? ` · [Download](${image.downloadUrl})` : ''} (verified).`)
+      lines.push(`- Image ready (verified):\n\n![${image.name}](${image.previewUrl})\n\n[Preview](${image.previewUrl})${typeof image.downloadUrl === 'string' ? ` · [Download ${image.name}](${image.downloadUrl})` : ''}`)
     }
     const media = output.mediaArtifact
     if (media && typeof media.name === 'string' && typeof media.url === 'string') {
@@ -5440,7 +5734,7 @@ function renderDeliveredArtifacts(planGraph, report) {
   return lines.length ? `Delivered so far:\n${lines.join('\n')}` : null
 }
 
-function renderIncompleteExecution(report, planGraph, externalActionUnverified) {
+function renderIncompleteExecution(report, planGraph, externalActionUnverified, scheduleIntent = null) {
   const approvalTask = report.tasks.find((task) => task.status === 'awaiting_approval')
   const plannedApprovalTask = planGraph?.tasks?.find((task) => task.id === approvalTask?.taskId)
   const approvalToolId = plannedApprovalTask?.requiredInputs.find((input) => input.kind === 'tool_output')?.toolId
@@ -5459,7 +5753,8 @@ function renderIncompleteExecution(report, planGraph, externalActionUnverified) 
       const intervalDays = schedule.intervalMinutes / 1440
       const cadence = intervalDays === 1 ? 'daily' : `every ${intervalDays} days`
       const drafts = schedule.sameText ? 'the same draft' : `${schedule.count} distinct drafts`
-      return `I prepared ${schedule.count} ${cadence} LinkedIn posts (${drafts}) for ${dates.join('; ')}. Review the exact draft text and schedule in [Approvals](/approvals). Nothing will be posted until you approve.`
+      const partialNote = scheduleIntent?.partialDrafts ? ` This is a partial set: ${scheduleIntent.partialDrafts.delivered} of ${scheduleIntent.partialDrafts.requested} requested drafts were written; the rest were not invented.` : ''
+      return `I prepared ${schedule.count} ${cadence} LinkedIn posts (${drafts}) for ${dates.join('; ')}.${partialNote} Review the exact draft text and schedule in [Approvals](/approvals). Nothing will be posted until you approve.`
     }
     return `Draft ready in Approvals. [Go to Approvals](/approvals) to approve it.\n\nExact draft text:\n\n${plannedApprovalTask.toolInput.text}`
   }
@@ -5666,7 +5961,24 @@ async function ensureCompleteLinkedInDrafts(planGraph, topic, {
     log('warn', 'conversation.linkedin.partial_drafts', {
       requestId, count, delivered: drafts.length, reason: drafts.partialReason || null,
     })
-    toolInput.partialDrafts = { delivered: drafts.length, requested: count }
+    // Partial truth must still be a valid exact approval: never add
+    // non-schema fields, and never claim the requested count when
+    // fewer distinct drafts were actually written.
+    if (toolInput.schedule?.mode === 'recurring') {
+      if (drafts.length >= 2) {
+        toolInput.schedule = { ...toolInput.schedule, count: drafts.length }
+      } else {
+        toolInput.schedule = {
+          mode: 'scheduled',
+          scheduledAt: toolInput.schedule.scheduledAt,
+          timezone: toolInput.schedule.timezone,
+        }
+      }
+    }
+    if (scheduleIntent) {
+      scheduleIntent.partialDrafts = { delivered: drafts.length, requested: count }
+      if (scheduleIntent.mode === 'recurring') scheduleIntent.count = drafts.length
+    }
   }
   for (const draft of drafts) {
     const quality = assessLinkedInDraftQuality(draft, { topic, revision, sourceText })
@@ -5675,9 +5987,10 @@ async function ensureCompleteLinkedInDrafts(planGraph, topic, {
     }
   }
   toolInput.text = drafts[0]
-  if (distinctSchedule) {
+  if (distinctSchedule && toolInput.schedule?.mode === 'recurring') {
     toolInput.schedule = {
       ...toolInput.schedule,
+      count: drafts.length,
       texts: drafts,
     }
   }

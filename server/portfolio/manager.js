@@ -595,14 +595,14 @@ export async function getPortfolio({ userId, database = pool, now = new Date() }
           count(*) FILTER (WHERE a.status='pending'
             AND (a.expires_at IS NULL OR a.expires_at > now())
             AND e.status = 'pending_approval'
-            AND (r.status IS NULL OR r.status IN ('running','waiting_approval','blocked')))::integer AS pending,
+            AND r.status IN ('running','waiting_approval','blocked'))::integer AS pending,
           count(*) FILTER (WHERE (a.status='expired'
               OR (a.status='pending' AND a.expires_at <= now()))
             AND e.status = 'pending_approval'
-            AND (r.status IS NULL OR r.status IN ('running','waiting_approval','blocked')))::integer AS expired
+            AND r.status IN ('running','waiting_approval','blocked'))::integer AS expired
         FROM approval_requests a
-        LEFT JOIN tool_executions e ON e.id = a.tool_execution_id
-        LEFT JOIN agent_runs r ON r.id = e.agent_run_id AND r.user_id = a.user_id
+        JOIN tool_executions e ON e.id = a.tool_execution_id
+        JOIN agent_runs r ON r.id = e.agent_run_id AND r.user_id = a.user_id
         WHERE a.user_id = $1`),
     ])
   const portfolio = buildPortfolio({

@@ -262,6 +262,9 @@ test('guest attempts to use private tools are blocked for every category without
     ['Charge my card with Stripe', 'payments'],
     ['Deploy my website now', 'deployments'],
     ['Delete my workspace files', 'your workspace files'],
+    ['https://mcp.deepwiki.com/mcp create a report about facebook/react', 'MCP tools'],
+    ['Post this to LinkedIn: Biz is live', 'LinkedIn publishing'],
+    ['Email ada@example.com subject Hello body Send it now', 'Gmail'],
   ]
   for (const [message, category] of attempts) {
     const result = await guest.processMessage({ message, timezone: 'UTC' })
@@ -433,4 +436,34 @@ test('EX-27 guest plain prompt report carries artifact proof the semantic gate a
   })
   assert.equal(guard.blocked, false, guard.plain)
   assert.doesNotMatch(result.reply, /Partial — not fully done/)
+})
+
+test('EX-43 guest exact garbage Lagos weather prompt triggers actual sourced weather, no provider', async () => {
+  const urls = []
+  const weatherFetchImpl = async (url) => {
+    urls.push(String(url))
+    if (String(url).includes('geocoding-api')) {
+      return { ok: true, json: async () => ({ results: [{ name: 'Lagos', admin1: 'Lagos', country: 'Nigeria', latitude: 6.45, longitude: 3.4, timezone: 'Africa/Lagos' }] }) }
+    }
+    return {
+      ok: true,
+      json: async () => ({
+        timezone: 'Africa/Lagos',
+        current: { time: '2026-12-24T00:30', temperature_2m: 28.4, apparent_temperature: 33.5, relative_humidity_2m: 84, precipitation: 0, weather_code: 0, wind_speed_10m: 13.8 },
+        daily: { temperature_2m_max: [31.5], temperature_2m_min: [27.9], precipitation_probability_max: [55] },
+      }),
+    }
+  }
+  const guest = createGuestService({ registry: { list: () => [], get: () => null }, weatherFetchImpl })
+  const result = await guest.processMessage({
+    message: 'That tool returned garbage and empty results about Lagos weather',
+    timezone: 'Africa/Lagos',
+  })
+  assert.match(result.reply, /returned garbage\/empty output/)
+  assert.match(result.reply, /actual sourced weather/)
+  assert.match(result.reply, /Weather in Lagos, Nigeria/)
+  assert.match(result.reply, /28\.4°C, clear sky/)
+  assert.match(result.reply, /Source: \[Open-Meteo\]/)
+  assert.equal(urls.length, 2)
+  assert.match(urls[0], /name=Lagos/)
 })

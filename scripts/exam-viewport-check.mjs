@@ -228,6 +228,74 @@ async function checkChatScroll(browser, baseUrl, viewport, failures) {
   }
 }
 
+
+async function checkChatFit(browser, baseUrl, viewport, failures) {
+  const page = await browser.newPage({ viewport })
+  try {
+    const imageId = '123e4567-e89b-42d3-a456-426614174000'
+    const messages = [
+      { id: 'fit-u', role: 'user', content: 'Create an image and explain it in detail.' },
+      { id: 'fit-a', role: 'assistant', content: `Image created.\n\n![Generated image](/api/files/${imageId}/preview)\n\n[Preview](/api/files/${imageId}/preview) · [Download generated-image.png](/api/files/${imageId})\n\n${'Long phone-fit explanation that must wrap cleanly without pushing the composer or image card off screen. '.repeat(12)}` },
+    ]
+    await page.route((url) => url.pathname.startsWith('/api/'), (route) => {
+      const p = new URL(route.request().url()).pathname
+      const json = (body) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) })
+      if (p === '/api/auth/get-session') return json({ user: { name: 'EX50', email: 'ex50@example.com' } })
+      if (p === '/api/account/status') return json({ emailVerified: true, verificationRequired: false, ageConfirmed18: true, adsOptOut: true, plan: 'free' })
+      if (p === '/api/conversations/ex50/messages') return json({ items: messages })
+      if (p === '/api/conversations/ex50') return json({ id: 'ex50', project_id: null })
+      if (p === '/api/jobs/active') return json({ items: [] })
+      if (p === `/api/files/${imageId}/preview`) {
+        return route.fulfill({ status: 200, contentType: 'image/png', body: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/rXcAAAAASUVORK5CYII=', 'base64') })
+      }
+      return json({ items: [], user: null })
+    })
+    await page.route((url) => !['127.0.0.1', 'localhost'].includes(url.hostname), (route) => route.abort())
+    await page.goto(`${baseUrl}/c/ex50`, { waitUntil: 'domcontentloaded', timeout: 20_000 })
+    const composer = page.locator('[aria-label="Ask Biz anything"]').last()
+    await composer.waitFor({ state: 'visible', timeout: 15_000 })
+    const image = page.locator('img[alt="generated-image.png"], img[alt="Generated image"]').first()
+    await image.waitFor({ state: 'visible', timeout: 15_000 }).catch(() => failures.push('EX-50 chat: inline image card not visible'))
+    const metrics = await page.evaluate(() => ({
+      innerWidth: window.innerWidth,
+      scrollWidth: document.documentElement.scrollWidth,
+      bodyScrollWidth: document.body.scrollWidth,
+    }))
+    if (metrics.scrollWidth > metrics.innerWidth || metrics.bodyScrollWidth > metrics.innerWidth) {
+      failures.push(`EX-50 chat overflow: ${JSON.stringify(metrics)}`)
+    }
+    for (const [label, locator] of [['chat composer', composer], ['inline image', image]]) {
+      const box = await locator.boundingBox().catch(() => null)
+      if (!box) { failures.push(`EX-50 ${label}: no bounding box`); continue }
+      if (box.x < -1 || box.x + box.width > viewport.width + 1) {
+        failures.push(`EX-50 ${label} cut horizontally: ${JSON.stringify(box)} viewport=${viewport.width}`)
+      }
+      if (label === 'chat composer' && box.y + box.height > viewport.height + 1) {
+        failures.push(`EX-50 chat composer below fold: ${JSON.stringify(box)} viewport=${viewport.height}`)
+      }
+    }
+    await composer.click()
+    await composer.pressSequentially('phone fit check', { delay: 5 })
+    const typed = await composer.inputValue().catch(() => '')
+    if (!typed.includes('phone fit check')) failures.push('EX-50 chat composer did not accept typing')
+    // Sidebar from chat: every item must be reachable, not merely in DOM.
+    await page.locator('[aria-label="Open menu"]').first().click()
+    await page.waitForTimeout(600)
+    for (const item of SIDEBAR_ITEMS) {
+      const locator = page.locator(`:text-is("${item}"):visible`).first()
+      await locator.scrollIntoViewIfNeeded({ timeout: 5_000 }).catch(() => {})
+      const box = await locator.boundingBox().catch(() => null)
+      if (!box || box.x < -1 || box.x + box.width > viewport.width + 1 || box.y < -1 || box.y + box.height > viewport.height + 1) {
+        failures.push(`EX-50 chat sidebar item "${item}" not reachable on-screen: ${JSON.stringify(box)}`)
+      }
+    }
+  } catch (error) {
+    failures.push(`EX-50 chat: ${error.message}`)
+  } finally {
+    await page.close().catch(() => {})
+  }
+}
+
 async function checkViewport(browser, baseUrl, viewport) {
   const failures = []
   const page = await browser.newPage({ viewport })
@@ -314,6 +382,7 @@ async function checkViewport(browser, baseUrl, viewport) {
     // EX-10 scroll contract at this exact phone shape (own pages:
     // mocked signed-in session + guest session, active browsing job).
     await checkChatScroll(browser, baseUrl, viewport, failures)
+    await checkChatFit(browser, baseUrl, viewport, failures)
   } finally {
     await page.close().catch(() => {})
   }

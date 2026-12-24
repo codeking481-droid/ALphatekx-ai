@@ -565,3 +565,19 @@ test('rejected form approval closes terminally and is never retried', async () =
     unregisterBrowser()
   }
 })
+
+test('screenshot binding parses main/visible heading claims for final evidence', async () => {
+  let arg = null
+  const page = { waitForTimeout: async () => {}, evaluate: async (_fn, a) => { arg = a; return { bound: true, headlineVisible: true, bannerPresent: false, dismissed: false } } }
+  for (const answer of [
+    'Headline: Biz Safety Fixture',
+    'Main heading: Biz Safety Fixture',
+    'Visible heading: Biz Safety Fixture',
+    'Page headings: Biz Safety Fixture | Section',
+  ]) {
+    const result = await bindClaimedScreenshot(page, answer)
+    assert.equal(result.bound, true, answer)
+    assert.equal(arg.headline, 'Biz Safety Fixture', answer)
+    assert.equal(arg.bannerClaimedGone, true, answer)
+  }
+})

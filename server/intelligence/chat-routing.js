@@ -15,7 +15,16 @@ const BROWSER_SLASH_COMMAND = /^\/browser\s+/i
 export function requiresDurableChatJob({ message, computerMode = 'laptop' } = {}) {
   if (typeof message !== 'string' || !message.trim()) return false
   const text = message.trim()
-  if (/\b(?:do not|don't|never|just draft|draft only|only draft)\b/i.test(text) && !/\bpost it\b/i.test(text)) return false
+  const linkedInSeries = /\blinkedin\b/i.test(text) &&
+    (/\b(?:[2-9]|[12]\d|30)\s+(?:(?:different|distinct|unique|professional)\s+){0,3}(?:linkedin\s+)?posts?\b/i.test(text) ||
+      /\bfor\s+(?:one|a|1)\s+(?:week|month)\b/i.test(text) ||
+      /\b(?:\d+\s+per\s+day|daily|every\s+day)\b/i.test(text))
+  // "Do not post until I approve" must not make a 30-draft series run
+  // synchronously; it is durable approval work. Draft-only wording only
+  // suppresses durability for a single ordinary draft.
+  if (!linkedInSeries &&
+      /\b(?:do not|don't|never|just draft|draft only|only draft)\b/i.test(text) &&
+      !/(?:^|[.!?]\s*)(?:please\s+)?post it\b/i.test(text)) return false
   const decision = routingDecision(text, { computerMode })
   log('info', 'chat.routing.decision', {
     kind: decision.kind,

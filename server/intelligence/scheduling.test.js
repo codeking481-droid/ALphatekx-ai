@@ -204,3 +204,25 @@ test('a follow-up time change takes precedence over the original posting time', 
   assert.equal(intent.time, '11:00')
   assert.equal(intent.scheduledAt, '2026-11-27T17:00:00.000Z')
 })
+
+test('EX-26 exact prompt uses explicit Africa/Lagos and 30 distinct posts without clarification', () => {
+  const prompt = 'Create LinkedIn posts for 1 month about building in public, 1 per day at 9am Africa/Lagos, 30 different professional posts. Show me the full 30-day plan first for approval. Do not post or schedule anything until I approve.'
+  for (const timezone of [undefined, 'America/New_York']) {
+    const intent = parseScheduleIntent(prompt, {
+      timezone,
+      now: new Date('2026-12-23T12:00:00.000Z'),
+    })
+    assert.equal(intent.mode, 'recurring')
+    assert.equal(intent.count, 30)
+    assert.equal(intent.time, '09:00')
+    assert.equal(intent.timezone, 'Africa/Lagos')
+    assert.equal(intent.sameText, false)
+    assert.equal(intent.clarificationQuestion, undefined)
+  }
+  const countOnly = parseScheduleIntent(
+    'Create 30 different LinkedIn posts about building in public, 1 per day at 9am Africa/Lagos. Show the full plan for approval.',
+    { now: new Date('2026-12-23T12:00:00.000Z') },
+  )
+  assert.equal(countOnly.count, 30)
+  assert.equal(countOnly.clarificationQuestion, undefined)
+})

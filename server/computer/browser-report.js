@@ -44,7 +44,7 @@ export const CANONICAL_FIELDS = [
   ['banner', 'Banner/popup', /\b(?:banner|popup|pop-up|consent|cookie)\b/i],
   ['action', 'Action taken', /\b(?:action(?:s)? (?:you )?took|what you did|how you recovered|recovery action)\b/i],
   ['story', 'Top story', /\b(?:top|first|main|latest|lead(?:ing)?)\s+(?:story|headline|article|news)\b/i],
-  ['headline', 'Headline', /\bheadline\b/i],
+  ['headline', 'Headline', /\b(?:headline|main heading|visible heading|page heading|heading)\b/i],
   ['standfirst', 'Standfirst', /\b(?:standfirst|deck|subheading)\b/i],
   ['byline', 'Byline', /\b(?:byline|author)\b/i],
   ['headlines', 'Headlines', /\b(?:\d{1,2}|one|two|three|four|five|six|seven|eight|nine|ten)\s+(?:\w+\s+)?headlines?\b|\bheadlines\b/i],
@@ -221,7 +221,7 @@ function fieldCovered(field, base) {
   switch (field.key) {
     case 'edition': return /edition(?: shown)?:\s*(?:international|uk|us|australia|europe)/i.test(text) || /\b(?:international|uk|us|australia|europe) edition\b/i.test(text)
     case 'banner': return /banner\/popup|no dismissal was needed|dismissed/i.test(text)
-    case 'headline': return fieldCovered({ key: 'story', label: 'Top story' }, base) || /headline:\s*\S.{15,}/i.test(text)
+    case 'headline': return fieldCovered({ key: 'story', label: 'Top story' }, base) || /(?:headline|main heading|visible heading|page heading|heading):\s*\S/i.test(text)
     case 'standfirst': return /standfirst:\s*\S/i.test(text)
     case 'byline': return /(?:byline|author):\s*\S/i.test(text)
     case 'story': return /(?:top story(?: opened)?|first story|top headline|headline):\s*\S.{15,}/i.test(text) || /opened "[^"]{20,}"/i.test(text) || (/top story|headline/i.test(text) && /['"“][^'"”]{20,}['"”]/i.test(text))
@@ -331,7 +331,7 @@ export function completeBrowserReport({ goal, answer, history = [], steps = [], 
   const structured = observation.structuredFields || observation.fields || {}
   const structuredValue = (field) => {
     const aliases = {
-      headline: ['headline', 'story', 'h1', 'title'],
+      headline: ['headline', 'story', 'h1'], // never 'title': metadata is not a visible heading
       story: ['story', 'headline', 'h1'],
       byline: ['byline', 'author'],
       date: ['date', 'dateText', 'published', 'publication_date'],
@@ -425,10 +425,13 @@ export function completeBrowserReport({ goal, answer, history = [], steps = [], 
   for (const field of fields) {
     const value = structuredValue(field)
     if (labelPresent(field)) continue
+    // Headline/story claims need their explicit label line: final
+    // screenshot binding keys off it, so a value merely mentioned
+    // in a Page:/prose line is not bound final-page evidence.
     if (value && norm(effectiveBase).includes(norm(value)) &&
-        !['channel', 'subscriber_count'].includes(field.key)) continue
+        !['channel', 'subscriber_count', 'headline', 'story'].includes(field.key)) continue
     if (fieldCovered(field, effectiveBase) &&
-        !['channel', 'subscriber_count'].includes(field.key)) continue
+        !['channel', 'subscriber_count', 'headline', 'story'].includes(field.key)) continue
     if (value != null && clean(value)) {
       additions.push(field.key === 'video_titles'
         ? `${field.label}:\n${value}` : `${field.label}: ${clean(value)}`)

@@ -128,6 +128,61 @@ export function compileDeterministic(message, timezone = 'UTC', toolLookup = get
   const hasCondition = /\bonly if\b|\bif\b[^.]*\b(?:over|above|below|under|more than|less than|equals?)\b/i.test(text)
   const hasExtraAction = /\b(?:email|send|post|delete|pay|save|write|create|update|append|search|look up)\b/i.test(text)
 
+  // "Every day 9am read the time, summarise it, then email the summary
+  // to owner@example.com subject: Daily time" -> time_now -> transform
+  // -> gmail_send (approval) -> transform. This common multi-day shape
+  // compiles deterministically; recipient/subject must be explicit, and
+  // the email body is bound to the proven summary output, never invented.
+  const emailRecipient = /\b(?:email|send)(?:\s+(?:the\s+)?(?:summary|result|it))?\s+to\s+([A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,})/i.exec(text)?.[1]
+  if (schedule && emailRecipient && /\b(?:time|clock)\b/i.test(text) &&
+      /\b(?:summarise|summarize|summary)\b/i.test(text) && !hasCondition &&
+      toolLookup('time_now') && toolLookup('gmail_send') &&
+      !/\b(?:post|delete|pay|save|write|update|append|search|look up)\b/i.test(text) &&
+      !/\bcreate\b(?!\s+(?:a\s+)?workflow\b)/i.test(text)) {
+    const subject = (/\bsubject\s*:\s*([^.;\n]+)/i.exec(text)?.[1] || 'Daily time summary')
+      .trim().slice(0, 200)
+    return {
+      name: 'Daily time summary email',
+      trigger,
+      steps: [
+        {
+          id: 'current_time', kind: 'tool', toolId: 'time_now',
+          description: 'Read the current time.',
+          dependsOn: [], input: { timezone: zone }, approval: 'none',
+          retry: { maxAttempts: 3, backoffMs: 250 },
+          acceptanceCriteria: ['Current time returned with timezone'],
+        },
+        {
+          id: 'summary', kind: 'transform',
+          description: 'Summarise the current time.',
+          dependsOn: ['current_time'],
+          input: { text: 'It is {{steps.current_time.output.local}} ({{steps.current_time.output.timezone}}).' },
+          acceptanceCriteria: ['Summary contains the exact time from the previous step'],
+        },
+        {
+          id: 'send_email', kind: 'tool', toolId: 'gmail_send',
+          description: `Email the time summary to ${emailRecipient} after approval.`,
+          dependsOn: ['summary'],
+          input: {
+            to: emailRecipient,
+            subject,
+            body: '{{steps.summary.output.text}}',
+          },
+          approval: 'required',
+          retry: { maxAttempts: 1, backoffMs: 0 },
+          acceptanceCriteria: ['Exact email approved before sending', 'Send result verified'],
+        },
+        {
+          id: 'done', kind: 'transform',
+          description: 'Record that the approved email step completed.',
+          dependsOn: ['send_email', 'current_time'],
+          input: { text: 'Daily time summary email completed for {{steps.current_time.output.local}}.' },
+          acceptanceCriteria: ['Completion note uses the proven time output'],
+        },
+      ],
+    }
+  }
+
   // "Every day 9am tell me the time (then summarise it)" -> time_now -> transform.
   if (/\btell (?:me )?(?:the )?time\b/i.test(text) && toolLookup('time_now') && !hasCondition && !hasExtraAction) {
     return {

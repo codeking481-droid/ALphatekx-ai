@@ -9,6 +9,7 @@ import {
   Globe2,
   Linkedin,
   LoaderCircle,
+  SquarePen,
 } from 'lucide-react'
 import { api, boundedPoll } from '@/api/client'
 import { TypingIndicator } from '@/components/chat/JobProgress'
@@ -220,6 +221,9 @@ export default function GuestChat() {
   const [activeGuestJobId, setActiveGuestJobId] = useState(null)
   const sessionRef = useRef(loadGuestSession() || {})
   const pollRef = useRef(null)
+  // Chat generation: New chat bumps it so a late poll/submit from
+  // the cleared chat can never write into the fresh one.
+  const generationRef = useRef(0)
   const scrollRef = useRef(null)
   const inputRef = useRef(null)
   // Scroll-stability: follow only while pinned to the bottom; scrolling
@@ -318,7 +322,7 @@ export default function GuestChat() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [messages])
 
-  async function pollGuestJob(jobId, assistantId) {
+  async function pollGuestJob(jobId, assistantId, generation = generationRef.current) {
     const controller = new AbortController()
     pollRef.current = controller
     setActiveGuestJobId(jobId)
@@ -330,6 +334,7 @@ export default function GuestChat() {
         fetchOnce: () => api.guest.job(jobId, sessionRef.current.token, controller.signal),
         isTerminal: (value) => ['completed', 'failed', 'cancelled'].includes(value.status),
         onUpdate: (value) => {
+          if (generation !== generationRef.current) return
           if (value?.progress?.message) setProgress(value.progress.message)
           if (value?.progress?.partialReply) {
             setMessages((current) => current.map((item) =>
@@ -343,6 +348,7 @@ export default function GuestChat() {
           }
         },
       })
+      if (generation !== generationRef.current) return
       if (job.status === 'completed') {
         // Answer arrived: typing stops now, Done briefly, then Ready.
         window.clearTimeout(guestDoneTimerRef.current)
@@ -366,7 +372,7 @@ export default function GuestChat() {
           : item))
       saveSession({ pending: null })
     } catch (error) {
-      if (error.name === 'AbortError') return
+      if (error.name === 'AbortError' || generation !== generationRef.current) return
       // Bounded poll gave up checking, not the task: keep pending saved
       // and offer Retry (re-checks the same job, never resubmits).
       setMessages((current) => current.map((item) =>
@@ -375,10 +381,12 @@ export default function GuestChat() {
           : item))
     } finally {
       if (pollRef.current === controller) pollRef.current = null
-      setActiveGuestJobId(null)
-      setBusy(false)
-      setProgress('')
-      setBrowserProgress(null)
+      if (generation === generationRef.current) {
+        setActiveGuestJobId(null)
+        setBusy(false)
+        setProgress('')
+        setBrowserProgress(null)
+      }
     }
   }
 
@@ -403,6 +411,7 @@ export default function GuestChat() {
     event.preventDefault()
     const message = draft.trim()
     if (!message || busy) return
+    const generation = generationRef.current
     const id = globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random()}`
     const assistantId = `${id}-assistant`
     setDraft('')
@@ -423,12 +432,21 @@ export default function GuestChat() {
         guestToken: sessionRef.current.token || undefined,
         clientMessageId: id,
       })
+      if (generation !== generationRef.current) {
+        // New chat was tapped while this submit was in flight: clear
+        // that just-created server session too, never resurrect it.
+        if (submitted.guest_token) {
+          api.guest.resetSession(submitted.guest_token).catch(() => {})
+        }
+        return
+      }
       saveSession({
         token: submitted.guest_token || sessionRef.current.token,
         pending: { jobId: submitted.job_id, assistantId },
       })
-      await pollGuestJob(submitted.job_id, assistantId)
+      await pollGuestJob(submitted.job_id, assistantId, generation)
     } catch (error) {
+      if (generation !== generationRef.current) return
       setMessages((current) => current.map((item) =>
         item.id === assistantId
           ? { ...item, content: error.message || 'Guest chat failed.', loading: false, failed: true }
@@ -436,8 +454,36 @@ export default function GuestChat() {
       setBusy(false)
       setProgress('')
     } finally {
-      inputRef.current?.focus()
+      if (generation === generationRef.current) inputRef.current?.focus()
     }
+  }
+
+  // New chat clears for real: server history for the guest token is
+  // deleted/cancelled and the token is dropped, so the fresh chat
+  // has no prior turns — not just a blank screen over old context.
+  async function startNewGuestChat() {
+    generationRef.current += 1
+    pollRef.current?.abort()
+    pollRef.current = null
+    const token = sessionRef.current.token
+    sessionRef.current = {}
+    try { localStorage.removeItem(GUEST_SESSION_KEY) } catch {}
+    window.clearTimeout(guestDoneTimerRef.current)
+    setGuestSuccessPulse(false)
+    setMessages([])
+    setDraft('')
+    setBusy(false)
+    setProgress('')
+    setBrowserProgress(null)
+    setActiveGuestJobId(null)
+    setShowJump(false)
+    pinnedRef.current = true
+    if (token) {
+      // Best effort: local clear already happened and the token is
+      // dropped either way, so old history is unreachable here.
+      api.guest.resetSession(token).catch(() => {})
+    }
+    inputRef.current?.focus()
   }
 
   useEffect(() => () => window.clearTimeout(guestDoneTimerRef.current), [])
@@ -445,7 +491,15 @@ export default function GuestChat() {
   return (
     <main className="biz-shell flex h-[100dvh] flex-col overflow-hidden bg-background text-foreground">
       <header className="relative z-30 flex h-[calc(3.75rem+env(safe-area-inset-top))] shrink-0 items-start justify-between px-4 pt-[calc(0.65rem+env(safe-area-inset-top))] sm:px-6 lg:h-[4.25rem]">
-        <span aria-hidden="true" className="h-11 w-11 shrink-0" />
+        <button
+          type="button"
+          onClick={() => void startNewGuestChat()}
+          aria-label="New chat"
+          title="New chat"
+          className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-foreground transition hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        >
+          <SquarePen className="h-5 w-5" aria-hidden="true" />
+        </button>
         <a href="/" aria-label="Biz home" className="biz-top-avatar absolute left-1/2 top-[calc(0.35rem+env(safe-area-inset-top))] flex -translate-x-1/2 flex-col items-center rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
           <span className="biz-top-avatar__ring">
             <BizAnimatedAvatar variant="hero" active={busy} state={guestSuccessPulse ? "success" : undefined} className="h-[76px] w-[76px] lg:h-[84px] lg:w-[84px]" />

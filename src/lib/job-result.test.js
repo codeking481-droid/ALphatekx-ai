@@ -82,4 +82,8 @@ test("Chat success area guards: ads only while not working, no pricing card, mon
   assert.match(chat, /enabled=\{shouldShowBizComputerMonitor\(activeJobId, bizBrowserProgress\)\}/);
   assert.match(chat, /shouldClearBrowserProgress\(job\)/);
   assert.doesNotMatch(chat, /[Pp]ricing/);
+  // EX-49 settled screen: Sponsored never mounts below a browser
+  // presentation/screenshot result, free plan or not.
+  const list = await readFile(new URL("../components/chat/MessageList.jsx", import.meta.url), "utf8");
+  assert.match(list, /message\.presentation \|\| message\.screenshot/);
 });

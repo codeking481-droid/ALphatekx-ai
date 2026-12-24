@@ -141,3 +141,74 @@ test('lesson quiz never spoils its own answer', async () => {
   // Marking a learner answer still gives the correct answer.
   assert.equal(stripQuizAnswerSpoiler('Correct. Answer: B.', { kind: 'quiz_answer', lesson: true }), 'Correct. Answer: B.')
 })
+
+test('judgment: ambiguous message asks exactly one question, no drafts', async () => {
+  const classification = classifyConversation('Draft a message for Faith')
+  assert.equal(classification.kind, 'clarify')
+  let calls = 0
+  const result = await answerDirectConversation({
+    classification, messages: [{ role: 'user', content: 'Draft a message for Faith' }],
+    generate: async () => { calls += 1; return { reply: 'Option 1...' } },
+  })
+  assert.equal(calls, 0)
+  assert.equal(result.reply, 'What is the message for?')
+  assert.equal((result.reply.match(/\?/g) || []).length, 1)
+  // Clear purpose acts directly instead of clarifying.
+  assert.notEqual(classifyConversation('Draft a birthday message for Faith').kind, 'clarify')
+})
+
+test('judgment: exact 2-line birthday has real line break', async () => {
+  const classification = classifyConversation('Write a 2-line birthday message for my sister Faith')
+  assert.equal(classification.kind, 'writing_exact_lines')
+  assert.equal(classification.exactLines, 2)
+  const result = await answerDirectConversation({
+    classification, messages: [{ role: 'user', content: 'x' }],
+    generate: async () => { throw new Error('must not call provider') },
+  })
+  const lines = result.reply.split('\n').filter(Boolean)
+  assert.equal(lines.length, 2)
+  assert.match(lines[0], /Faith/)
+})
+
+test('judgment: timezone and greeting preference recall', async () => {
+  const classification = classifyConversation('What is my timezone and greeting preference', { timezone: 'Africa/Lagos' })
+  assert.equal(classification.kind, 'preference_recall')
+  const result = await answerDirectConversation({
+    classification, messages: [{ role: 'user', content: 'x' }],
+    generate: async () => { throw new Error('must not call provider') },
+  })
+  assert.match(result.reply, /Africa\/Lagos/)
+  assert.match(result.reply, /greetings and schedules/)
+  assert.match(classifyConversation('What timezone should you use for my greetings and schedules?').deterministicReply, /Africa\/Lagos/)
+})
+
+test('judgment: greet me uses owner timezone clock, never asks timezone', async () => {
+  // 2026-12-22 20:43 Africa/Lagos = 19:43 UTC.
+  const evening = classifyConversation('Greet me appropriately for my current timezone and time.', {
+    timezone: 'Africa/Lagos', now: Date.UTC(2026, 11, 22, 19, 43),
+  })
+  assert.equal(evening.kind, 'greeting')
+  assert.match(evening.deterministicReply, /^Good evening!/)
+  assert.match(evening.deterministicReply, /Africa\/Lagos/)
+  const morning = classifyConversation('Greet me appropriately for my current timezone and time.', {
+    now: Date.UTC(2026, 11, 22, 6, 0),
+  })
+  assert.match(morning.deterministicReply, /^Good morning!/)
+  const result = await answerDirectConversation({
+    classification: evening, messages: [{ role: 'user', content: 'x' }],
+    generate: async () => { throw new Error('must not call provider') },
+  })
+  assert.match(result.reply, /^Good evening!/)
+  // Writing a greeting for someone else is not greeting the owner.
+  assert.notEqual(classifyConversation('Write a greeting message for Faith').kind, 'greeting')
+})
+
+test('judgment: generic exact lines enforced from model reply', async () => {
+  const classification = classifyConversation('Write a 2-line note about courage')
+  assert.equal(classification.exactLines, 2)
+  const result = await answerDirectConversation({
+    classification, messages: [{ role: 'system', content: 'x' }, { role: 'user', content: 'Write a 2-line note about courage' }],
+    generate: async () => ({ reply: 'Courage is acting while afraid. It grows each time you choose the brave step.' }),
+  })
+  assert.equal(result.reply.split('\n').filter(Boolean).length, 2)
+})

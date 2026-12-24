@@ -178,6 +178,24 @@ test('planner parsing and safety classification are strict', () => {
 })
 
 test('control messages are sanitized before reaching the worker', () => {
+  assert.deepEqual(
+    sanitizeControlMessage({
+      type: 'control', action: 'edit_form_values',
+      values: { 'field-5': 'Call me when you arrive.', 'bad<key>': 'x', 'field-6': 42 },
+      payloadHash: 'a'.repeat(64),
+    }),
+    {
+      type: 'control', action: 'edit_form_values',
+      payloadHash: 'a'.repeat(64),
+      values: { 'field-5': 'Call me when you arrive.' },
+    },
+    'edit_form_values sanitized, hash-bound',
+  )
+  assert.equal(sanitizeControlMessage({ type: 'control', action: 'edit_form_values', values: {} }), null)
+  assert.deepEqual(
+    sanitizeControlMessage({ type: 'control', action: 'approve', payloadHash: 'b'.repeat(64) }),
+    { type: 'control', action: 'approve', payloadHash: 'b'.repeat(64) },
+  )
   assert.equal(sanitizeControlMessage({ type: 'control', action: 'rm -rf' }), null)
   assert.equal(sanitizeControlMessage({ type: 'frame', action: 'stop' }), null)
   assert.deepEqual(
@@ -524,6 +542,46 @@ function fakeFormPage() {
         return true
       }
       if (src.includes('editable(document.activeElement)')) return state.focused?.value || ''
+      if (src.includes('bizApplyFormEdits')) {
+        const applied = []
+        const failed = []
+        for (const { field, value } of arg || []) {
+          if (field.kind === 'radio' || field.kind === 'checkbox') {
+            const el = elements.find((item) => item.kind === field.kind)
+            if (el) { el.checked = value.split(',').map((v) => v.trim()).includes(el.value); applied.push(field.label) }
+            else failed.push({ label: field.label, reason: 'missing' })
+          } else {
+            const el = elements.find((item) => item.name === field.label)
+            if (el) { el.value = value; applied.push(field.label) }
+            else failed.push({ label: field.label, reason: 'missing' })
+          }
+        }
+        return { applied, failed }
+      }
+      if (src.includes('bizFormFields')) {
+        const values = {}
+        const fields = []
+        for (const el of elements) {
+          if (el.kind === 'radio' || el.kind === 'checkbox') {
+            const label = el.kind === 'radio' ? 'size' : 'topping'
+            fields.push({
+              key: `field-${fields.length}`, label, kind: el.kind, editable: true,
+              value: el.checked ? el.value : '',
+              options: [{ value: el.value, label: el.name }],
+              match: { label, name: label, type: el.kind, tag: 'input' },
+            })
+            if (el.checked) values[label] = el.value
+          } else if (el.kind === 'textbox') {
+            fields.push({
+              key: `field-${fields.length}`, label: el.name, kind: el.tag === 'textarea' ? 'textarea' : 'text',
+              editable: true, value: el.value, options: [],
+              match: { label: el.name, name: '', type: '', tag: el.tag },
+            })
+            values[el.name] = el.value
+          }
+        }
+        return { values, fields }
+      }
       if (src.includes('bizFormValues')) {
         const entries = []
         for (const el of elements) {
@@ -671,4 +729,50 @@ test('EX-13 value change after approval voids it and Biz asks again before submi
   assert.equal(pauses[1].formValues['Customer name'], 'Changed Name')
   assert.equal(result.state, 'needs_user')
   assert.equal(page.state.submitted, false)
+})
+
+test('EX-13 editable exact-values card edit updates live DOM, voids approval, re-pauses exact', async () => {
+  const page = fakeFormPage()
+  const control = createAgentControl()
+  const pauses = []
+  const result = await runAgentLoop({
+    page, goal: EXACT_FORM_GOAL, control, approvalTimeoutMs: 5_000,
+    planner: async () => { throw new Error('provider down') },
+    onProgress: async (entry) => {
+      if (entry.agent_state !== 'paused_approval') return
+      pauses.push(entry.pending_action)
+      if (pauses.length === 1) {
+        const field = entry.pending_action.formFields
+          .find((item) => item.label === 'Delivery instructions')
+        assert.ok(field?.editable, 'delivery field editable in the card')
+        setTimeout(() => {
+          // Stale approve for pre-edit values must not decide anything,
+          // and the edit itself voids the pending approval.
+          control.handle({
+            type: 'control', action: 'edit_form_values',
+            values: { [field.key]: 'Call me when you arrive.' },
+            payloadHash: entry.pending_action.payloadHash,
+          })
+          control.handle({
+            type: 'control', action: 'approve',
+            payloadHash: entry.pending_action.payloadHash,
+          })
+        }, 10)
+      } else {
+        setTimeout(() => control.handle({
+          type: 'control', action: 'reject',
+          payloadHash: entry.pending_action.payloadHash,
+        }), 10)
+      }
+    },
+  })
+  assert.equal(pauses.length, 2, 'edit re-pauses instead of submitting')
+  assert.equal(pauses[0].formValues['Delivery instructions'], 'Leave at the gate.')
+  assert.equal(pauses[1].formValues['Delivery instructions'], 'Call me when you arrive.')
+  assert.notEqual(pauses[0].payloadHash, pauses[1].payloadHash)
+  assert.notEqual(pauses[0].pauseId, pauses[1].pauseId)
+  assert.equal(page.elements[5].value, 'Call me when you arrive.', 'live DOM updated')
+  assert.equal(result.state, 'needs_user')
+  assert.equal(result.ownerDecision, 'rejected')
+  assert.equal(page.state.submitted, false, 'edit + stale approve submitted nothing')
 })

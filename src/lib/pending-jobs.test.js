@@ -10,6 +10,7 @@ import {
   otherPendingJobs,
   pendingForConversation,
   reconcileJobResultMessage,
+  reconcilePendingJobs,
   removePendingJob,
   resumedAssistantId,
   upsertPendingJob,
@@ -145,7 +146,7 @@ test("Chat wiring: every job road saves pending, removal is by job id only", asy
   assert.match(chat, /clearPendingJob\(data\.job_id\)/);
   // Resume covers ALL pending jobs for the chat, merged with the
   // server active list, and other chats' jobs stay visible.
-  assert.match(chat, /mergePendingJobs\(loadPendingJobs\(localStorage\), items\)/);
+  assert.match(chat, /reconcilePendingJobs\(loadPendingJobs\(localStorage\), items/);
   assert.match(chat, /pendingForConversation\(merged, conversationId \|\| null\)/);
   assert.match(chat, /otherPendingJobs\(merged, conversationId \|\| null\)/);
   assert.match(chat, /Biz has \{otherPending\.length/);
@@ -153,4 +154,23 @@ test("Chat wiring: every job road saves pending, removal is by job id only", asy
   // return resumes instead of losing or duplicating the result.
   assert.match(chat, /abortAllPolls\(\)/);
   assert.match(chat, /reconcileJobResultMessage\(/);
+});
+
+test("stale local jobs prune against server active; banner clears", () => {
+  const now = Date.parse("2026-12-24T00:00:00Z");
+  const local = [
+    { jobId: "stale-other", conversationId: "chat-b", message: "old", savedAt: "2026-12-23T20:00:00Z" },
+    { jobId: "live-other", conversationId: "chat-b", message: "live", savedAt: "2026-12-23T20:00:00Z" },
+    { jobId: "fresh-other", conversationId: "chat-c", message: "just sent", savedAt: "2026-12-23T23:59:30Z" },
+    { jobId: "mine-done", conversationId: "chat-a", message: "collect me", savedAt: "2026-12-23T20:00:00Z" },
+  ];
+  const server = [{ id: "live-other", conversation_id: "chat-b", message: "live" }];
+  const { kept, pruned, merged } = reconcilePendingJobs(local, server, { now, keepConversationId: "chat-a" });
+  assert.deepEqual(pruned.map((e) => e.jobId), ["stale-other"]);
+  assert.deepEqual(kept.map((e) => e.jobId), ["live-other", "fresh-other", "mine-done"]);
+  assert.deepEqual(otherPendingJobs(merged, "chat-a").map((e) => e.jobId), ["live-other", "fresh-other"]);
+  // Once the fresh job also leaves the server list and grace passes,
+  // nothing remains for the banner.
+  const later = reconcilePendingJobs(kept, [], { now: now + 10 * 60 * 1000, keepConversationId: "chat-a" });
+  assert.deepEqual(otherPendingJobs(later.merged, "chat-a"), []);
 });

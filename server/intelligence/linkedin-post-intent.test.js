@@ -183,3 +183,9 @@ test('shorter, one-week, yes, and pronoun follow-ups resolve from conversation s
     { kind: 'compose', topic: 'Python' },
   )
 })
+
+test('EX-26 exact 30-post approval prompt routes to compose, never 1/7 clarification', () => {
+  const prompt = 'Create LinkedIn posts for 1 month about building in public, 1 per day at 9am Africa/Lagos, 30 different professional posts. Show me the full 30-day plan first for approval. Do not post or schedule anything until I approve.'
+  assert.deepEqual(resolveLinkedInPostIntent(prompt), { kind: 'compose', topic: 'building in public' })
+  assert.equal(resolveLinkedInPostIntent('Do not post this to LinkedIn: hello'), null)
+})

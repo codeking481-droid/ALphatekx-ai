@@ -24,9 +24,11 @@
 
 import { randomUUID } from 'node:crypto'
 import {
+  applyFormEdits,
   createAgentControl,
   executeAction,
   executeTakeoverInput,
+  extractFormSnapshot,
   extractFormValues,
   extractObservation,
   formPayloadHash,
@@ -327,20 +329,37 @@ export async function replayRecipe({
     if (recipeStep.consequential || isConsequentialAction(action, element)) {
       const label = element?.name || action.action
       let formValues = {}
+      let pauseCount = 0
       while (true) {
-        formValues = await extractFormValues(page, observation, formValues)
+        const snapshot = await extractFormSnapshot(page, observation, formValues)
+        formValues = snapshot.values
         const payloadHash = formPayloadHash(formValues)
         const valuesText = formatFormValues(formValues)
+        pauseCount += 1
         steps.push(`Paused for approval: ${action.action} "${label}"${valuesText ? ` with exact values { ${valuesText} }` : ''} (payload ${payloadHash.slice(0, 12)})`)
         await emit(`Approval needed before Biz can ${action.action} "${label}".${valuesText ? ` Exact values to submit: ${valuesText}.` : ''} Approve or reject in the live view.`, {
           agent_state: 'paused_approval',
           pending_action: {
             action: action.action, label, reason: 'saved recipe step',
-            formValues: { ...formValues }, payloadHash,
+            formValues: { ...formValues }, formFields: snapshot.fields, payloadHash,
+            pauseId: `${payloadHash.slice(0, 12)}-${pauseCount}`,
           },
         })
         const approvalSnapshot = takeoverSnapshot(control)
-        const approved = await control.requestApproval(action, element, approvalTimeoutMs)
+        const approved = await control.requestApproval(action, element, approvalTimeoutMs, { payloadHash })
+        if (approved?.edited) {
+          // Owner edited exact values in the card: approval void,
+          // edits written to the live DOM, re-pause exact. An edit
+          // never submits anything by itself.
+          const editResult = await applyFormEdits(page, snapshot.fields, approved.values)
+          const appliedText = editResult.applied.length
+            ? `Updated on the page: ${editResult.applied.join(', ')}.` : ''
+          const failedText = editResult.failed.length
+            ? ` Could not update: ${editResult.failed.map((f) => `${f.label} (${f.reason})`).join('; ')} — take over to edit those on the page itself.` : ''
+          steps.push(`Owner edited exact values at the approval pause — approval void, edits applied to the live page, asking again`)
+          await emit(`You edited the exact values, so the old approval no longer counts. ${appliedText}${failedText} Biz will ask again with the new exact values before ${action.action} "${label}".`.replace(/\s+/g, ' ').trim())
+          continue
+        }
         if (takeoverHappenedSince(control, approvalSnapshot) || control.mode === 'takeover') {
           await gate()
           if (control.stopped || signal?.aborted) {

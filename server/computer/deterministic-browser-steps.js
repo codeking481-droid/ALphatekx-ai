@@ -11,6 +11,7 @@ import { requestedReportFields, requestedCountBefore } from './browser-report.js
 import { broadenWebSearchQueries, mergeWebSearchResults, parseWebSearchOutputRequest } from './web-search-recovery.js'
 import { canonicalSiteTopic, extractExactUrls } from './site-resolution.js'
 import { fetchYouTubeFallback } from './site-fallbacks.js'
+import { EXTRACT_VISIBLE_HEADINGS_SOURCE } from './visible-heading.js'
 import { abortableDelay, gateTakeover, isCancellationError, raceCancellation, registerTakeoverPage, takeoverHappenedSince, takeoverSnapshot, throwIfStopped, waitWhileTakeover } from './cancellation.js'
 
 const clean = (v) => String(v || '').replace(/\s+/g, ' ').trim()
@@ -465,7 +466,7 @@ async function extract(page, kind, arg = {}) {
     throwIfStopped(gate.signal, gate.control)
   }
   const snapshot = takeoverSnapshot(gate?.control)
-  const result = await page.evaluate(({ kind: k, arg: a }) => {
+  const result = await page.evaluate(({ kind: k, arg: a, extractSource }) => {
     const text = (el) => (el?.innerText || el?.textContent || '').replace(/\s+/g, ' ').trim()
     // Subscriber count in every live header shape: "531M subscribers",
     // aria "531 million subscribers", metadata row "@MrBeast 531M 1K"
@@ -716,7 +717,7 @@ async function extract(page, kind, arg = {}) {
     if (k === 'bindYouTubeVideo') {
       // Evidence frame must show the claimed first video title.
       const wanted = String(a.title || '').replace(/\s+/g, ' ').trim().toLowerCase()
-      const visibleEl = (el) => { const r=el.getBoundingClientRect(); const st=getComputedStyle(el); return r.width>0 && r.height>0 && st.visibility!=='hidden' && st.display!=='none' }
+      const visibleEl = (el) => { const r=el.getBoundingClientRect(); const st=getComputedStyle(el); return r.width>1 && r.height>1 && st.visibility!=='hidden' && st.display!=='none' && Number(st.opacity)!==0 && parseFloat(st.fontSize)>1 && st.color!=='transparent' && !el.closest('[hidden], [aria-hidden="true"]') }
       const el = wanted ? [...document.querySelectorAll('#video-title, a#video-title-link, h3 a[href*="/watch"], .yt-lockup-metadata-view-model__title, a[href*="/watch?v="]')]
         .filter((node) => visibleEl(node) && text(node).length >= 4)
         .find((node) => {
@@ -999,14 +1000,20 @@ async function extract(page, kind, arg = {}) {
         return dateRe.exec(scopeText.slice(Math.max(0,start), Math.max(0,start) + 2500))?.[0] || ''
       })()
       const bannerPresent = Boolean([...document.querySelectorAll('[role="dialog"], [aria-modal="true"], [class*="cookie" i], [id*="cookie" i], [class*="consent" i], [class*="popup" i], [class*="banner" i], [class*="fundrais" i], [id*="fundrais" i], [class*="support" i][class*="banner" i], [data-testid*="banner" i], [data-testid*="fundrais" i], [data-testid*="support" i], [class*="epic" i], [id*="epic" i], [data-testid*="epic" i], [class*="appeal" i], [id*="appeal" i], [data-testid*="appeal" i]')].some((el)=>{const r=el.getBoundingClientRect();const st=getComputedStyle(el);if(!(r.width>0&&r.height>0&&st.visibility!=='hidden'&&st.display!=='none'))return false;if(/ad-slot|banner-ad|top-banner-ad|dfp-ad/i.test(`${el.className} ${el.id}`))return false;const appeal=/fundrais|support.*appeal|appeal/i.test(`${el.className} ${el.id}`)||/fundrais|year-end|support us|support the guardian|not for sale|maybe later|support our|reader[- ]funded|independent journalism/i.test((el.innerText||'').slice(0,500));if(el.closest('header,nav,[role="navigation"],[role="banner"]')&&!appeal)return false;const overlay=st.position==='fixed'||st.position==='sticky'||el.getAttribute('role')==='dialog'||el.getAttribute('aria-modal')==='true'||appeal;const big=r.width>=window.innerWidth*(appeal?0.35:0.5)&&r.height>=(appeal?36:80);const inView=r.bottom>0&&r.top<window.innerHeight;return overlay&&big&&inView}))
+      const visibleHeadings = (() => {
+        try {
+          const extractVisible = new Function(`return (${extractSource})`)()
+          return extractVisible({ limit: 60 })
+        } catch { return { headings: [], h1: '' } }
+      })()
       return {
         title: document.title, url: location.href,
-        h1: text(document.querySelector('h1')),
+        h1: visibleHeadings.h1,
         metaDescription, standfirst,
         summary: metaDescription || paragraphs[0] || '',
         paragraphs: paragraphs.slice(0, 5),
         text: bodyText,
-        headings: [...document.querySelectorAll('h1, h2, h3')].map((el) => text(el)).filter(Boolean),
+        headings: visibleHeadings.headings,
         links: links.map((l) => ({ text: l.text, href: l.href })),
         headlineLinks,
         visibleHeadlines: headlineLinks.filter((l)=>l.inViewport).map((l)=>l.text),
@@ -1102,7 +1109,7 @@ async function extract(page, kind, arg = {}) {
       // first): the old first-substring match could bind to a nav
       // label, a hidden node, or a related-rail headline whose text
       // merely overlapped the claim.
-      const visibleEl2 = (el) => { const r=el.getBoundingClientRect(); const st=getComputedStyle(el); return r.width>0 && r.height>0 && st.visibility!=='hidden' && st.display!=='none' }
+      const visibleEl2 = (el) => { const r=el.getBoundingClientRect(); const st=getComputedStyle(el); return r.width>1 && r.height>1 && st.visibility!=='hidden' && st.display!=='none' && Number(st.opacity)!==0 && parseFloat(st.fontSize)>1 && st.color!=='transparent' && !el.closest('[hidden], [aria-hidden="true"]') }
       const normText = (v) => String(v || '').replace(/\s+/g, ' ').trim().toLowerCase()
         .replace(/[‘’]/g, "'").replace(/[“”]/g, '"').replace(/[^a-z0-9]+/g, ' ').trim()
       const wanted = normText(a.headline)
@@ -1552,7 +1559,7 @@ async function extract(page, kind, arg = {}) {
       }
     }
     return {}
-  }, { kind, arg })
+  }, { kind, arg, extractSource: EXTRACT_VISIBLE_HEADINGS_SOURCE })
   if (gate?.control && (takeoverHappenedSince(gate.control, snapshot) || gate.control.mode === 'takeover')) {
     // Freeze until hand-back. Read extracts re-read the owner's page
     // (the in-flight read is stale); mutating extracts already acted
@@ -3471,7 +3478,11 @@ async function runDeterministicStepInner({ step, session, onProgress = async () 
       const wantsHeadlines = /\bheadlines?\b/i.test(plan.goal)
       const lines = [
         `Page: ${clean(page.title)} (${page.url || plan.url})`,
-        ...(clean(page.h1) && norm(page.h1) !== norm(page.title) ? [`Headline: ${clean(page.h1)}`] : []),
+        // Explicit claim even when H1 == <title>: final screenshot
+        // binding keys off the Headline label, and a heading only
+        // mentioned inside Page:/Visible text was never bound to
+        // the final frame (EX-14 fixture: title == visible H1).
+        ...(clean(page.h1) ? [`Headline: ${clean(page.h1)}`] : []),
         ...(clean(page.standfirst) ? [`Standfirst: ${clean(page.standfirst)}`] : []),
         ...(clean(page.summary) && norm(page.summary) !== norm(page.standfirst)
           ? [`Summary: ${clean(page.summary).slice(0, 600)}`] : []),
@@ -3485,7 +3496,9 @@ async function runDeterministicStepInner({ step, session, onProgress = async () 
       const observation = {
         ...page,
         structuredFields: {
-          headline: clean(page.h1) || clean(page.title),
+          // Visible H1 only: <title> metadata is not a visible
+          // heading and must never be claimed as one.
+          headline: clean(page.h1),
           summary: clean(page.summary),
           byline: clean(page.byline),
           date: clean(page.dateText),

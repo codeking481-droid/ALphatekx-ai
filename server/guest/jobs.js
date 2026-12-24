@@ -48,6 +48,29 @@ export async function getGuestJob({ token, jobId, database = pool }) {
   return rows[0] || null
 }
 
+// Prior turns for this guest token (EX-32 fountain): guest chat is a
+// conversation, not stateless one-shots. Last 3 completed jobs,
+// oldest first, as user/assistant turns.
+export async function getGuestHistory({ tokenHash, excludeJobId = null, database = pool }) {
+  if (!tokenHash) return []
+  const { rows } = await database.query(
+    `SELECT input, result FROM guest_jobs
+     WHERE token_hash = $1 AND status = 'completed' AND expires_at > now()
+       AND ($2::uuid IS NULL OR id <> $2)
+     ORDER BY created_at DESC LIMIT 3`,
+    [tokenHash, excludeJobId],
+  ).catch(() => ({ rows: [] }))
+  return rows.reverse().flatMap((row) => {
+    const input = typeof row.input === 'string' ? JSON.parse(row.input) : row.input
+    const result = typeof row.result === 'string' ? JSON.parse(row.result) : row.result
+    const turns = []
+    if (input?.message) turns.push({ role: 'user', content: String(input.message) })
+    const reply = result?.reply || result?.results?.linkedin?.error || null
+    if (reply) turns.push({ role: 'assistant', content: String(reply) })
+    return turns
+  })
+}
+
 export async function claimNextGuestJob({ workerId, leaseMs = 30_000, database = pool }) {
   const { rows } = await database.query(
     `WITH candidate AS (
@@ -136,6 +159,38 @@ export async function cancelGuestJob({ token, jobId, database = pool }) {
     [jobId, tokenHash],
   )
   return { ...job, status: 'cancelled', already_finished: false, cancel_outcome: 'cancelled' }
+}
+
+// New guest chat = clear. The guest token IS the conversation
+// (history is read back by token hash), so clearing only the
+// screen would leak the old chat into the "new" one. Reset cancels
+// queued/running work for the token and deletes its finished jobs,
+// so prior turns can never be read back. Running jobs keep their
+// row with cancel_requested_at set: complete/fail both require it
+// NULL, so a late worker result cannot resurrect cleared history.
+// The client drops the token; the next message mints a fresh one.
+export async function resetGuestSession({ token, database = pool }) {
+  const tokenHash = hashGuestToken(token)
+  const cancelled = await database.query(
+    `UPDATE guest_jobs
+     SET status = CASE WHEN status = 'queued' THEN 'cancelled' ELSE status END,
+         cancel_requested_at = now(),
+         progress = '{"stage":"cancelled","message":"Task cancelled."}'::jsonb,
+         completed_at = CASE WHEN status = 'queued' THEN now() ELSE completed_at END,
+         updated_at = now()
+     WHERE token_hash = $1 AND status IN ('queued', 'running')`,
+    [tokenHash],
+  )
+  const deleted = await database.query(
+    `DELETE FROM guest_jobs
+     WHERE token_hash = $1 AND status IN ('completed', 'failed', 'cancelled')`,
+    [tokenHash],
+  )
+  return {
+    cleared: true,
+    cancelled_jobs: cancelled.rowCount || 0,
+    deleted_jobs: deleted.rowCount || 0,
+  }
 }
 
 export async function markGuestJobCancelled({ jobId, workerId, database = pool }) {

@@ -1,4 +1,5 @@
 import { pool } from '../db/pool.js'
+import { isAdminUser } from '../auth/account.js'
 
 // Per-user / per-provider quota accounting with SOFT caps.
 //
@@ -44,7 +45,28 @@ export function evaluateQuota({
   config = DEFAULT_QUOTA_CONFIG,
   now = Date.now(),
   oldestInWindowAt = null,
+  bypass = false,
 } = {}) {
+  // Owner/admin work (including Hard Exam runs on the owner account)
+  // is never queued behind the soft usage cap. Usage is still
+  // counted and reported honestly; only the queueing is bypassed.
+  if (bypass) {
+    return {
+      decision: 'allow',
+      cappedBy: [],
+      retryAfterMs: 0,
+      startAt: null,
+      bypass: true,
+      usage: {
+        userRequests,
+        providerRequests,
+        userSoftLimit: config.userSoftLimit,
+        providerSoftLimit: config.providerSoftLimit,
+        windowMs: config.windowMs,
+      },
+      message: null,
+    }
+  }
   const cappedBy = []
   if (userRequests >= config.userSoftLimit) cappedBy.push('user')
   if (providerRequests >= config.providerSoftLimit) cappedBy.push('provider')
@@ -87,11 +109,14 @@ export function evaluateQuota({
 // read must not dead-end chat; the caller surfaces the flag.
 export async function getQuotaDecision({
   userId,
+  user = null,
+  bypass = null,
   providerId = null,
   database = pool,
   env = process.env,
   now = Date.now(),
 } = {}) {
+  const ownerBypass = bypass ?? (user ? isAdminUser(user, env) : false)
   const config = parseQuotaConfig(env)
   const since = new Date(now - config.windowMs)
   try {
@@ -113,6 +138,7 @@ export async function getQuotaDecision({
       config,
       now,
       oldestInWindowAt: row.oldest_in_window ? new Date(row.oldest_in_window).getTime() : null,
+      bypass: ownerBypass,
     })
     return {
       ...decision,

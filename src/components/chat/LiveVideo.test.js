@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
-import { mapContainClick, mergeBizBrowserProgress, takeoverTypeDiff } from './LiveVideo.js'
+import { approvalFormFields, changedFormEdits, formEditsDirty, mapContainClick, mergeBizBrowserProgress, takeoverTypeDiff } from './LiveVideo.js'
 
 test('expanded takeover click maps through contain-fit bars exactly', () => {
   // Square expanded shell, 1280x800 page: bars top/bottom.
@@ -63,3 +63,22 @@ test('takeover typing catches synthetic DOM events React controlled input can sw
   assert.match(live, /document\.addEventListener\("keydown", onKeyDown, true\)/)
   assert.match(live, /redirectTextRef/)
 })
+
+test('approval card exact values are editable, dirty locks approve, takeover stays fallback', async () => {
+  const fields = approvalFormFields({
+    formValues: { 'Delivery instructions': 'Leave at the gate.', Password: '[hidden — filled]' },
+  })
+  assert.equal(fields[0].editable, true)
+  assert.equal(fields[1].editable, false, 'hidden/password never editable')
+  assert.equal(formEditsDirty(fields, {}), false)
+  const edits = { [fields[0].key]: 'Call me when you arrive.' }
+  assert.equal(formEditsDirty(fields, edits), true)
+  assert.deepEqual(changedFormEdits(fields, edits), edits)
+  const live = await readFile(new URL('./LiveVideo.js', import.meta.url), 'utf8')
+  assert.match(live, /Apply edits/)
+  assert.match(live, /edit_form_values/)
+  assert.match(live, /disabled: dirty \|\| applyingEdits/)
+  assert.match(live, /Take over below to edit on the page itself/)
+  assert.match(live, /aria-label.*Edit \$\{field\.label\}/)
+})
+

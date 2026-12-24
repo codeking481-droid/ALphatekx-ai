@@ -44,3 +44,15 @@ test('informational questions stay conversational', () => {
   assert.equal(classifyIntent('What is a noun?').route, undefined)
   assert.equal(routingDecision('What is a noun?').route, 'direct_response')
 })
+
+test('EX-26 exact 30-post prompt is durable approval writing with clean topic', () => {
+  const prompt = 'Create LinkedIn posts for 1 month about building in public, 1 per day at 9am Africa/Lagos, 30 different professional posts. Show me the full 30-day plan first for approval. Do not post or schedule anything until I approve.'
+  const intent = classifyIntent(prompt)
+  assert.equal(intent.kind, 'writing')
+  assert.equal(intent.topic, 'building in public')
+  assert.equal(intent.durationDays, 30)
+  assert.equal(intent.needsClarification, false)
+  assert.equal(intent.durable, true)
+  assert.equal(intent.requiresApproval, true)
+  assert.equal(routingDecision(prompt).route, 'durable_job')
+})

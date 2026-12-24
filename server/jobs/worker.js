@@ -13,6 +13,7 @@ import { notifyJobPush } from '../notifications/web-push.js'
 import {
   claimNextGuestJob,
   completeGuestJob,
+  getGuestHistory,
   failGuestJob,
   heartbeatGuestJob,
   markGuestJobCancelled,
@@ -108,17 +109,19 @@ export function createJobWorker({
     const guestCancelTimer = setInterval(() => void guestHeartbeat(true), cancelPollMs)
     guestCancelTimer.unref?.()
     try {
-      const run = processGuest || (({ message, timezone, requestId, onProgress, signal, jobId }) =>
+      const history = await getGuestHistory({ tokenHash: job.token_hash, excludeJobId: job.id, database }).catch(() => [])
+      const run = processGuest || (({ message, timezone, requestId, onProgress, signal, jobId, history: turns }) =>
         createGuestService({
           registry,
           artifactStore: (artifact) => storeGuestArtifactDb({ ...artifact, database }),
-        }).processMessage({ message, timezone, requestId, onProgress, signal, jobId }))
+        }).processMessage({ message, timezone, requestId, onProgress, signal, jobId, history: turns }))
       let result
       for (let attempt = 1; ; attempt += 1) {
        try {
         result = await Promise.race([
         run({
         message: input.message,
+        history,
         timezone: input.timezone || 'UTC',
         requestId: input.request_id || job.id,
         jobId: job.id,

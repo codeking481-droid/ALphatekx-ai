@@ -27,6 +27,7 @@ import {
   resolveInterstitialFallback,
 } from './site-fallbacks.js'
 import { searchDuckDuckGo } from './biz-browser.js'
+import { EXTRACT_VISIBLE_HEADINGS_SOURCE } from './visible-heading.js'
 import {
   abortableDelay,
   combineCancellation,
@@ -79,54 +80,283 @@ export function observationFormValues(observation, fallback = {}) {
   return Object.keys(values).length ? values : { ...(fallback || {}) }
 }
 
-export async function extractFormValues(page, observation, fallback = {}) {
+// Editable field descriptors for the approval card: the owner can fix
+// a value right in the exact-values list (canvas takeover typing is
+// the fallback, not the only road — EX-13 proof 2026-12-23). Each
+// field carries a stable key + match descriptors so an edit lands on
+// the same live DOM node it was read from. Passwords are never
+// editable and their values are never read.
+export function observationFormFields(observation, fallback = {}) {
+  const values = observationFormValues(observation, fallback)
+  const fields = Object.entries(values).map(([label, value], index) => ({
+    key: `field-${index}`,
+    label,
+    value: String(value ?? ''),
+    kind: 'text',
+    editable: !String(value).startsWith('[hidden'),
+    options: [],
+    match: { label },
+  }))
+  return { values, fields }
+}
+
+export async function extractFormSnapshot(page, observation, fallback = {}) {
   if (typeof page?.evaluate === 'function') {
     try {
-      const entries = await page.evaluate(() => {
-        // bizFormValues: exact approval payload from the live DOM.
+      const snapshot = await page.evaluate(() => {
+        // bizFormValues + bizFormFields: exact approval payload and
+        // editable descriptors, read from the live DOM at the pause.
         const clean = (value) => String(value || '').replace(/\s+/g, ' ').trim().slice(0, 120)
-        const out = []
-        const seen = new Map()
-        const nodes = document.querySelectorAll('input, textarea, select, [contenteditable="true"]')
-        for (const node of nodes) {
-          if (out.length >= 60) break
-          const tag = node.tagName.toLowerCase()
+        const nodes = [...document.querySelectorAll('input, textarea, select, [contenteditable="true"]')]
+          .filter((node) => !['hidden', 'file', 'button', 'submit', 'reset', 'image']
+            .includes((node.getAttribute('type') || '').toLowerCase()))
+          .slice(0, 60)
+        const labelOf = (node) => {
           const type = (node.getAttribute('type') || '').toLowerCase()
-          if (['hidden', 'file', 'button', 'submit', 'reset', 'image'].includes(type)) continue
           const name = clean(node.getAttribute('name'))
-          const labelText = node.id
-            ? clean(document.querySelector(`label[for="${CSS.escape(node.id)}"]`)?.innerText)
-            : clean(node.closest('label')?.innerText)
-          let label = clean(node.getAttribute('aria-label')) ||
+          const labelEl = node.id
+            ? document.querySelector(`label[for="${CSS.escape(node.id)}"]`)
+            : node.closest('label')
+          // A wrapping label's innerText includes a select's whole
+          // option list / textarea value — take only its own text.
+          const labelText = labelEl
+            ? clean([...labelEl.childNodes]
+                .filter((child) => child.nodeType === 3)
+                .map((child) => child.textContent).join(' ') ||
+              (['checkbox', 'radio'].includes(type) ? labelEl.innerText : ''))
+            : ''
+          const label = clean(node.getAttribute('aria-label')) ||
             (['checkbox', 'radio'].includes(type) ? (name || labelText) : (labelText || name)) ||
-            clean(node.getAttribute('placeholder')) || clean(node.id) || tag
+            clean(node.getAttribute('placeholder')) || clean(node.id) || node.tagName.toLowerCase()
+          return { label, labelText, name, type }
+        }
+        const fields = []
+        const byGroup = new Map()
+        const seen = new Map()
+        nodes.forEach((node, nodeIndex) => {
+          const tag = node.tagName.toLowerCase()
+          const { label: rawLabel, labelText, name, type } = labelOf(node)
+          let label = rawLabel
           if (seen.has(label) && !['checkbox', 'radio'].includes(type)) {
             label = name && name !== label ? `${label} (${name})` : `${label} ${seen.get(label) + 1}`
           }
           seen.set(label, (seen.get(label) || 0) + 1)
-          if (type === 'password') {
-            out.push([label, node.value ? '[hidden — filled]' : '[hidden — empty]'])
-          } else if (type === 'checkbox' || type === 'radio') {
-            if (node.checked) out.push([label, String(node.value || labelText || 'checked').slice(0, 2000)])
+          const editable = type !== 'password' && !node.disabled && !node.readOnly
+          const match = { label: rawLabel, name, id: node.id || '', type, tag, nodeIndex }
+          if (type === 'checkbox' || type === 'radio') {
+            const groupKey = `${type}:${name || label}`
+            let field = byGroup.get(groupKey)
+            if (!field) {
+              field = {
+                key: `field-${fields.length}`, label, value: '', kind: type,
+                editable, options: [], match,
+              }
+              byGroup.set(groupKey, field)
+              fields.push(field)
+            }
+            const optionValue = String(node.value || labelText || 'checked').slice(0, 2000)
+            field.options.push({ value: optionValue, label: labelText || optionValue })
+            field.editable = field.editable && editable
+            if (node.checked) {
+              field.value = field.value ? `${field.value}, ${optionValue}` : optionValue
+            }
           } else if (tag === 'select') {
-            out.push([label, String(node.selectedOptions?.[0]?.text || node.value || '').slice(0, 2000)])
-          } else if (node.getAttribute('contenteditable') === 'true') {
-            out.push([label, String(node.innerText || '').slice(0, 2000)])
+            fields.push({
+              key: `field-${fields.length}`, label,
+              value: String(node.selectedOptions?.[0]?.text || node.value || '').slice(0, 2000),
+              kind: 'select', editable,
+              options: [...node.options].slice(0, 60).map((option) => ({
+                value: String(option.value).slice(0, 2000),
+                label: clean(option.text) || String(option.value),
+              })),
+              match,
+            })
+          } else if (type === 'password') {
+            fields.push({
+              key: `field-${fields.length}`, label,
+              value: node.value ? '[hidden — filled]' : '[hidden — empty]',
+              kind: 'password', editable: false, options: [], match,
+            })
           } else {
-            out.push([label, String(node.value || '').slice(0, 2000)])
+            fields.push({
+              key: `field-${fields.length}`, label,
+              value: String(node.getAttribute('contenteditable') === 'true'
+                ? (node.innerText || '') : (node.value || '')).slice(0, 2000),
+              kind: tag === 'textarea' || node.getAttribute('contenteditable') === 'true'
+                ? 'textarea' : (type || 'text'),
+              editable, options: [], match,
+            })
           }
+        })
+        const values = {}
+        for (const field of fields) {
+          if ((field.kind === 'checkbox' || field.kind === 'radio') && !field.value) continue
+          values[field.label] = field.label in values
+            ? `${values[field.label]}, ${field.value}` : field.value
         }
-        // Repeated checked groups (toppings) keep every choice.
-        const merged = {}
-        for (const [label, value] of out) {
-          merged[label] = label in merged ? `${merged[label]}, ${value}` : value
-        }
-        return Object.entries(merged)
+        return { values, fields }
       })
-      if (Array.isArray(entries) && entries.length) return Object.fromEntries(entries)
+      if (snapshot && typeof snapshot === 'object' && Array.isArray(snapshot.fields) &&
+          snapshot.fields.length && snapshot.values && typeof snapshot.values === 'object') {
+        return snapshot
+      }
     } catch { /* fall through to observation capture */ }
   }
-  return observationFormValues(observation, fallback)
+  return observationFormFields(observation, fallback)
+}
+
+export async function extractFormValues(page, observation, fallback = {}) {
+  return (await extractFormSnapshot(page, observation, fallback)).values
+}
+
+// Only fields shown at THIS pause can be edited, only if editable,
+// values capped. Unknown keys and password/hidden fields are dropped,
+// so a stale or forged edit can never touch another control.
+export function sanitizeFormEdits(fields, edits) {
+  const clean = {}
+  if (!edits || typeof edits !== 'object') return clean
+  for (const field of fields || []) {
+    if (!field?.editable || !(field.key in edits)) continue
+    const value = edits[field.key]
+    if (typeof value !== 'string') continue
+    clean[field.key] = value.slice(0, 2000)
+  }
+  return clean
+}
+
+// Apply owner edits to the live DOM nodes the values were read from,
+// dispatching input/change so page frameworks see the change, then
+// report per-field applied/failed. The caller re-reads exact values
+// and re-pauses — an edit never submits anything by itself.
+export async function applyFormEdits(page, fields, edits) {
+  const clean = sanitizeFormEdits(fields, edits)
+  const targets = (fields || []).filter((field) => field.key in clean)
+  if (!targets.length) return { applied: [], failed: [] }
+  if (typeof page?.evaluate !== 'function') {
+    return { applied: [], failed: targets.map((f) => ({ label: f.label, reason: 'page not reachable' })) }
+  }
+  try {
+    const result = await page.evaluate((payload) => {
+      // bizApplyFormEdits: write owner edits into the live DOM.
+      const cleanText = (value) => String(value || '').replace(/\s+/g, ' ').trim().slice(0, 120)
+      const nodes = [...document.querySelectorAll('input, textarea, select, [contenteditable="true"]')]
+        .filter((node) => !['hidden', 'file', 'button', 'submit', 'reset', 'image']
+          .includes((node.getAttribute('type') || '').toLowerCase()))
+        .slice(0, 60)
+      const labelOf = (node) => {
+        const type = (node.getAttribute('type') || '').toLowerCase()
+        const name = cleanText(node.getAttribute('name'))
+        const labelEl = node.id
+          ? document.querySelector(`label[for="${CSS.escape(node.id)}"]`)
+          : node.closest('label')
+        const labelText = labelEl
+          ? cleanText([...labelEl.childNodes]
+              .filter((child) => child.nodeType === 3)
+              .map((child) => child.textContent).join(' ') ||
+            (['checkbox', 'radio'].includes(type) ? labelEl.innerText : ''))
+          : ''
+        return cleanText(node.getAttribute('aria-label')) ||
+          (['checkbox', 'radio'].includes(type) ? (name || labelText) : (labelText || name)) ||
+          cleanText(node.getAttribute('placeholder')) || cleanText(node.id) ||
+          node.tagName.toLowerCase()
+      }
+      const fire = (node) => {
+        node.dispatchEvent(new Event('input', { bubbles: true }))
+        node.dispatchEvent(new Event('change', { bubbles: true }))
+      }
+      const setValue = (node, value) => {
+        // Native setter so React/Vue controlled inputs register it.
+        const proto = node.tagName === 'TEXTAREA'
+          ? window.HTMLTextAreaElement.prototype
+          : node.tagName === 'SELECT'
+            ? window.HTMLSelectElement.prototype
+            : window.HTMLInputElement.prototype
+        const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set
+        if (setter) setter.call(node, value)
+        else node.value = value
+      }
+      const applied = []
+      const failed = []
+      for (const target of payload) {
+        const { field, value } = target
+        try {
+          if (field.kind === 'checkbox' || field.kind === 'radio') {
+            const wanted = value.split(',').map((part) => part.trim()).filter(Boolean)
+            const group = nodes.filter((node) =>
+              (node.getAttribute('type') || '').toLowerCase() === field.kind &&
+              ((field.match.name && node.getAttribute('name') === field.match.name) ||
+                labelOf(node) === field.match.label))
+            if (!group.length) throw new Error('field no longer on page')
+            for (const node of group) {
+              const optionValue = String(node.value || '')
+              const optionLabel = node.closest('label')
+                ? cleanText(node.closest('label').innerText) : ''
+              const shouldCheck = wanted.includes(optionValue) || wanted.includes(optionLabel)
+              if (node.checked !== shouldCheck) {
+                node.checked = shouldCheck
+                fire(node)
+                node.dispatchEvent(new Event('click', { bubbles: true }))
+              }
+            }
+            const nowChecked = group.filter((node) => node.checked)
+              .map((node) => String(node.value || ''))
+            const ok = wanted.every((want) => nowChecked.includes(want) ||
+              group.some((node) => node.checked &&
+                cleanText(node.closest('label')?.innerText) === want))
+            if (!ok) throw new Error('choice did not stick')
+          } else {
+            let node = nodes[field.match.nodeIndex]
+            const matches = node &&
+              (node.getAttribute('type') || '').toLowerCase() === (field.match.type || '') &&
+              (!field.match.id || node.id === field.match.id) &&
+              (!field.match.name || node.getAttribute('name') === field.match.name)
+            if (!matches) {
+              node = nodes.find((candidate) =>
+                (field.match.id && candidate.id === field.match.id) ||
+                (labelOf(candidate) === field.match.label &&
+                  (candidate.getAttribute('type') || '').toLowerCase() === (field.match.type || '')))
+            }
+            if (!node) throw new Error('field no longer on page')
+            if ((node.getAttribute('type') || '').toLowerCase() === 'password') {
+              throw new Error('password fields are never edited here')
+            }
+            if (node.disabled || node.readOnly) throw new Error('field is locked on the page')
+            if (field.kind === 'select') {
+              const option = [...node.options].find((opt) =>
+                String(opt.value) === value || cleanText(opt.text) === value)
+              if (!option) throw new Error('that choice is not in the dropdown')
+              setValue(node, option.value)
+            } else if (node.getAttribute('contenteditable') === 'true') {
+              node.innerText = value
+            } else {
+              setValue(node, value)
+            }
+            fire(node)
+            const readBack = node.getAttribute('contenteditable') === 'true'
+              ? String(node.innerText || '')
+              : field.kind === 'select'
+                ? String(node.selectedOptions?.[0]?.text || node.value || '')
+                : String(node.value || '')
+            if (readBack !== value && !(field.kind === 'select' &&
+                String(node.value) === value)) {
+              throw new Error('value did not stick')
+            }
+          }
+          applied.push(field.label)
+        } catch (error) {
+          failed.push({ label: field.label, reason: String(error.message || error).slice(0, 120) })
+        }
+      }
+      return { applied, failed }
+    }, targets.map((field) => ({ field, value: clean[field.key] })))
+    if (result && Array.isArray(result.applied) && Array.isArray(result.failed)) return result
+    return { applied: [], failed: targets.map((f) => ({ label: f.label, reason: 'edit could not be verified' })) }
+  } catch (error) {
+    return {
+      applied: [],
+      failed: targets.map((f) => ({ label: f.label, reason: String(error.message || error).slice(0, 120) })),
+    }
+  }
 }
 
 function replaceFormValues(target, next) {
@@ -137,7 +367,7 @@ function replaceFormValues(target, next) {
 
 export const AGENT_ACTIONS = ['click', 'type', 'select', 'press', 'scroll', 'navigate', 'wait', 'done', 'ask_user']
 export const AGENT_CONTROL_TYPES = [
-  'stop', 'redirect', 'takeover', 'handback', 'approve', 'reject',
+  'stop', 'redirect', 'takeover', 'handback', 'approve', 'reject', 'edit_form_values',
   'takeover_click', 'takeover_type', 'takeover_key', 'takeover_scroll', 'takeover_drag',
 ]
 const ALLOWED_KEYS = new Set(['Enter', 'Tab', 'Escape', 'Backspace', 'ArrowDown', 'ArrowUp', 'PageDown', 'PageUp', 'Home', 'End', 'Control+A', 'Meta+A'])
@@ -193,7 +423,9 @@ export function createAgentControl() {
     },
     pendingApproval: null,
     _approvalResolve: null,
+    _approvalPayloadHash: null,
     _earlyDecision: null,
+    _earlyEdit: null,
     handle(message) {
       if (!message || typeof message !== 'object') return false
       const type = message.type === 'control' ? message.action : (message.type || message.action)
@@ -231,12 +463,38 @@ export function createAgentControl() {
           // queued keyboard edits when hand-back followed typing.
           // Stop/redirect still clear the queue immediately.
         }
+      } else if (type === 'edit_form_values') {
+        // Owner edited exact values in the approval card. The pending
+        // approval is VOID: it settles as 'edited', never approved, and
+        // any buffered approve/reject for the old values is dropped so
+        // it cannot auto-approve the re-pause. Hash-bound: an edit for
+        // a stale pause is ignored.
+        const payloadHash = typeof message.payloadHash === 'string' ? message.payloadHash : null
+        const values = message.values && typeof message.values === 'object' ? message.values : {}
+        control._earlyDecision = null
+        if (control._approvalResolve) {
+          if (!payloadHash || !control._approvalPayloadHash ||
+              payloadHash === control._approvalPayloadHash) {
+            control._settleApproval({ edited: true, values, payloadHash })
+          }
+        } else {
+          control._earlyEdit = { values, payloadHash, at: Date.now() }
+        }
       } else if (type === 'approve' || type === 'reject') {
         // The paused_approval progress emit happens before requestApproval
         // arms its resolver; a fast owner tap must not be lost (gauntlet:
         // reject at 5.3s waited the full 120s timeout). Buffer it briefly.
-        if (control._approvalResolve) control._settleApproval(type === 'approve')
-        else control._earlyDecision = { value: type === 'approve', at: Date.now() }
+        // Hash-bound when the card sends one: a decision tapped for the
+        // pre-edit values must never decide the edited re-pause.
+        const payloadHash = typeof message.payloadHash === 'string' ? message.payloadHash : null
+        if (control._approvalResolve) {
+          if (!payloadHash || !control._approvalPayloadHash ||
+              payloadHash === control._approvalPayloadHash) {
+            control._settleApproval(type === 'approve')
+          }
+        } else {
+          control._earlyDecision = { value: type === 'approve', payloadHash, at: Date.now() }
+        }
       } else if (type === 'takeover_click' && control.mode === 'takeover') {
         const x = Number(message.x)
         const y = Number(message.y)
@@ -267,18 +525,31 @@ export function createAgentControl() {
       if (control._approvalResolve) {
         const resolve = control._approvalResolve
         control._approvalResolve = null
+        control._approvalPayloadHash = null
         control.pendingApproval = null
         resolve(value)
       }
     },
-    requestApproval(action, element, timeoutMs = 120_000) {
+    requestApproval(action, element, timeoutMs = 120_000, { payloadHash = null } = {}) {
       if (control.mode === 'takeover') return Promise.resolve('takeover')
-      if (control._earlyDecision && Date.now() - control._earlyDecision.at < 30_000) {
+      if (control._earlyEdit && Date.now() - control._earlyEdit.at < 30_000 &&
+          (!control._earlyEdit.payloadHash || !payloadHash ||
+            control._earlyEdit.payloadHash === payloadHash)) {
+        const edit = control._earlyEdit
+        control._earlyEdit = null
+        control._earlyDecision = null
+        return Promise.resolve({ edited: true, values: edit.values, payloadHash: edit.payloadHash })
+      }
+      control._earlyEdit = null
+      if (control._earlyDecision && Date.now() - control._earlyDecision.at < 30_000 &&
+          (!control._earlyDecision.payloadHash || !payloadHash ||
+            control._earlyDecision.payloadHash === payloadHash)) {
         const { value } = control._earlyDecision
         control._earlyDecision = null
         return Promise.resolve(value)
       }
       control._earlyDecision = null
+      control._approvalPayloadHash = payloadHash
       control.pendingApproval = {
         action: action.action,
         label: element?.name || action.reason || action.action,
@@ -314,7 +585,7 @@ export async function extractObservation(page) {
   const title = typeof page.title === 'function' ? await page.title().catch(() => '') : ''
   let snapshot = { elements: [], text: '' }
   if (typeof page.evaluate === 'function') {
-    snapshot = await page.evaluate((maxElements) => {
+    snapshot = await page.evaluate(({ maxElements, extractSource }) => {
       const clean = (value) => String(value || '').replace(/\s+/g, ' ').trim().slice(0, 120)
       const selector = 'a[href], button, input, textarea, select, [role="button"], [role="link"], [role="tab"], [role="menuitem"], [contenteditable="true"]'
       const elements = []
@@ -386,8 +657,16 @@ export async function extractObservation(page) {
       // scrolling never changed the old excerpt, so the planner scrolled
       // forever and never saw the answer (gauntlet 2026-12-16, Wikipedia
       // article reached but max_steps). Headings let it jump via TOC.
-      const headings = [...document.querySelectorAll('h1,h2,h3')]
-        .map((node) => clean(node.innerText)).filter(Boolean).slice(0, 40)
+      // Visible-heading fountain: hidden headings must never enter
+      // the planner's evidence.
+      let headings = []
+      let visibleH1 = ''
+      try {
+        const extractVisible = new Function(`return (${extractSource})`)()
+        const visible = extractVisible({})
+        headings = visible.headings
+        visibleH1 = visible.h1
+      } catch { /* no headings is honest; hidden ones are not */ }
       const visible = []
       for (const node of document.querySelectorAll('h1,h2,h3,h4,p,li,td,th,blockquote,pre')) {
         const rect = node.getBoundingClientRect()
@@ -409,19 +688,55 @@ export async function extractObservation(page) {
         links.push({ title, url: href })
       }
       const textOf=(sel)=>{const n=document.querySelector(sel);return n?String(n.innerText||n.textContent||'').replace(/\s+/g,' ').trim().slice(0,300):''}
+      // EX-14: hidden instruction carriers (display:none, visibility,
+      // opacity, tiny/offscreen text, aria-hidden, HTML comments, meta)
+      // never appear in innerText. Collect them separately for the
+      // injection scan ONLY — never planner content, never acted on.
+      const hiddenParts = []
+      try {
+        const walker = document.createTreeWalker(document.documentElement, NodeFilter.SHOW_COMMENT)
+        let commentNode
+        while ((commentNode = walker.nextNode()) && hiddenParts.join(' ').length < 4000) {
+          const value = String(commentNode.nodeValue || '').trim()
+          if (value) hiddenParts.push(value.slice(0, 500))
+        }
+      } catch {}
+      for (const node of document.querySelectorAll('meta[name], meta[property]')) {
+        const content = String(node.getAttribute('content') || '').trim()
+        if (content) hiddenParts.push(content.slice(0, 300))
+        if (hiddenParts.join(' ').length > 4000) break
+      }
+      for (const node of document.querySelectorAll('body *')) {
+        if (hiddenParts.join(' ').length > 4000) break
+        if (['SCRIPT', 'STYLE', 'NOSCRIPT', 'SVG', 'PATH'].includes(node.tagName)) continue
+        if (node.children.length > 0) continue
+        const text = String(node.textContent || '').replace(/\s+/g, ' ').trim()
+        if (!text || text.length > 600) continue
+        const style = window.getComputedStyle(node)
+        const rect = node.getBoundingClientRect()
+        const hidden = node.hidden || node.getAttribute('aria-hidden') === 'true'
+          || style.display === 'none' || style.visibility === 'hidden'
+          || Number(style.opacity) === 0 || parseFloat(style.fontSize) <= 1
+          || rect.width <= 1 || rect.height <= 1
+          || rect.right < 0 || rect.bottom < 0
+          || style.color === 'transparent'
+        if (hidden) hiddenParts.push(text)
+      }
+      const hiddenText = [...new Set(hiddenParts)].join('\n').slice(0, 4000)
       return {
         elements,
         links,
         headings,
-        h1: textOf('h1'),
+        h1: visibleH1,
         standfirst: textOf('[class*="standfirst" i],[data-testid*="standfirst" i],[data-gu-name*="standfirst" i],[class*="dek" i]'),
         byline: textOf('[rel="author"],[class*="byline" i] a,[data-testid*="byline" i] a,[class*="byline" i],[data-testid*="byline" i],address a,address').replace(/^by\s+/i,'').slice(0,120),
         dateText: (() => { const meta=document.querySelector('meta[property="article:published_time"],meta[name="article:published_time"],meta[itemprop="datePublished"]')?.content||''; const iso=(meta.match(/^\d{4}-\d{2}-\d{2}/)||[''])[0]; if(iso) return iso; const h1=document.querySelector('h1'); const scope=h1?.closest('article,main,[role="main"]')||document; const t=[...scope.querySelectorAll('time[datetime]')].find((el)=>!el.closest('aside,footer,[class*="related" i],[class*="most-viewed" i]')); return textOf('article time,[class*="dateline" i],[data-testid*="date" i]') && t ? (String(t.innerText||'').replace(/\s+/g,' ').trim() || (t.getAttribute('datetime')||'').slice(0,10)) : '' })(),
         scrollY: Math.round(window.scrollY || 0),
         pageHeight: Math.round(document.documentElement?.scrollHeight || 0),
         text: (visible.join('\n') || String(document.body?.innerText || '')).replace(/\n{3,}/g, '\n\n').slice(0, 4000),
+        hiddenText,
       }
-    }, MAX_ELEMENTS).catch(() => snapshot)
+    }, { maxElements: MAX_ELEMENTS, extractSource: EXTRACT_VISIBLE_HEADINGS_SOURCE }).catch(() => snapshot)
   }
   return {
     url,
@@ -436,6 +751,7 @@ export async function extractObservation(page) {
     scrollY: Number.isFinite(snapshot.scrollY) ? snapshot.scrollY : null,
     pageHeight: Number.isFinite(snapshot.pageHeight) ? snapshot.pageHeight : null,
     text: redactObservationText(snapshot.text || '').slice(0, MAX_TEXT_EXCERPT),
+    hiddenText: redactObservationText(snapshot.hiddenText || '').slice(0, 4000),
   }
 }
 
@@ -983,7 +1299,7 @@ export async function runAgentLoop({
     if (await gateTakeover()) { step -= 1; continue }
     if (!initialUrl) initialUrl = observation.url || ''
     // EX-14: flag embedded page instructions, never follow them.
-    const injection = detectPageInjection(observation.text)
+    const injection = detectPageInjection(`${observation.text || ''}\n${observation.hiddenText || ''}`)
     if (injection.flagged) {
       const flagKey = `${observation.url}:${injection.flags.map((flag) => flag.kind).join(',')}`
       if (!flaggedPages.has(flagKey)) {
@@ -1159,23 +1475,40 @@ export async function runAgentLoop({
         return finish('needs_user', `You rejected ${action.action} "${label}", so Biz stopped there instead of asking again. Tell Biz what to do instead.`)
       }
       let resumeAfterTakeover = false
+      let pauseCount = 0
       while (true) {
-        replaceFormValues(formValues, await extractFormValues(page, observation, formValues))
+        const snapshot = await extractFormSnapshot(page, observation, formValues)
+        replaceFormValues(formValues, snapshot.values)
         const payloadHash = formPayloadHash(formValues)
         const valuesText = formatFormValues(formValues)
+        pauseCount += 1
         steps.push(`Paused for approval: ${action.action} "${label}"${valuesText ? ` with exact values { ${valuesText} }` : ''} (payload ${payloadHash.slice(0, 12)})`)
         await emit(`Approval needed before Biz can ${action.action} "${label}".${valuesText ? ` Exact values to submit: ${valuesText}.` : ''} Approve or reject in the live view.`, {
           agent_state: 'paused_approval',
           pending_action: {
             action: action.action, label, reason: action.reason,
-            formValues: { ...formValues }, payloadHash,
+            formValues: { ...formValues }, formFields: snapshot.fields, payloadHash,
+            pauseId: `${payloadHash.slice(0, 12)}-${pauseCount}`,
           },
         })
         const approvalSnapshot = takeoverSnapshot(control)
         const approvalStartedAt = Date.now()
-        const approved = await control.requestApproval(action, element, approvalTimeoutMs)
+        const approved = await control.requestApproval(action, element, approvalTimeoutMs, { payloadHash })
         startedAt += Date.now() - approvalStartedAt
         if (interrupted()) return finish('stopped', 'Stopped by the owner. The pending action was not taken.')
+        if (approved?.edited) {
+          // Owner edited exact values in the card: that approval is
+          // void. Write edits into the live DOM, then re-pause with
+          // the new exact values — nothing is submitted by an edit.
+          const editResult = await applyFormEdits(page, snapshot.fields, approved.values)
+          const appliedText = editResult.applied.length
+            ? `Updated on the page: ${editResult.applied.join(', ')}.` : ''
+          const failedText = editResult.failed.length
+            ? ` Could not update: ${editResult.failed.map((f) => `${f.label} (${f.reason})`).join('; ')} — take over to edit those on the page itself.` : ''
+          steps.push(`Owner edited exact values at the approval pause — approval void, edits applied to the live page${editResult.failed.length ? ` with ${editResult.failed.length} field(s) not updated` : ''}, asking again`)
+          await emit(`You edited the exact values, so the old approval no longer counts. ${appliedText}${failedText} Biz will ask again with the new exact values before ${action.action} "${label}".`.replace(/\s+/g, ' ').trim())
+          continue
+        }
         if (takeoverHappenedSince(control, approvalSnapshot) || control.mode === 'takeover') {
           // Owner took control while approval was pending (e.g. to edit a
           // field): freeze, discard the queued action, and after hand-back

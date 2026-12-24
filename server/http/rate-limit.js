@@ -4,6 +4,7 @@ export function createRateLimiter({
   limit,
   windowMs,
   key = (req) => req.user?.id,
+  skip = null,
   now = Date.now,
   errorMessage = 'The request limit was reached. Wait for the limit window to reset, then submit another request.',
 } = {}) {
@@ -14,6 +15,9 @@ export function createRateLimiter({
   const buckets = new Map()
 
   return function rateLimit(req, res, next) {
+    // Owner/admin exam and operations work is never blocked by the
+    // per-minute submission limiter.
+    if (typeof skip === 'function' && skip(req)) return next()
     const identity = key(req)
     if (typeof identity !== 'string' || !identity) {
       return res.status(401).json({ error: 'Authentication required.', requestId: req.requestId })

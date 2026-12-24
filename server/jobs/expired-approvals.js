@@ -97,6 +97,58 @@ export async function reconcileExpiredApprovals({ database = pool, now = new Dat
       [at.toISOString(), userId],
     )
 
+    // Denial is also a truth transition. If the decision request died
+    // after recording "denied" (or an older build failed before queuing
+    // the continuation), paused work must not sit in waiting_approval
+    // forever. Cancel it; nothing executes from a denied approval.
+    const deniedJobs = await client.query(
+      `UPDATE jobs j
+       SET status = 'cancelled', lease_owner = NULL, lease_expires_at = NULL,
+           completed_at = COALESCE(j.completed_at, $1::timestamptz),
+           progress = COALESCE(j.progress, '{}'::jsonb) || jsonb_build_object(
+             'stage', 'cancelled',
+             'message', 'Rejected. Nothing ran.'
+           ),
+           updated_at = $1::timestamptz
+       WHERE j.status = 'waiting_approval'
+         AND ($2::text IS NULL OR j.user_id = $2)
+         AND EXISTS (
+           SELECT 1 FROM approval_requests a
+           LEFT JOIN tool_executions e ON e.id = a.tool_execution_id
+           WHERE a.user_id = j.user_id AND a.status = 'denied'
+             AND (a.id = j.approval_id OR e.agent_run_id = j.agent_run_id)
+         )
+         AND NOT EXISTS (
+           SELECT 1 FROM approval_requests a
+           LEFT JOIN tool_executions e ON e.id = a.tool_execution_id
+           WHERE a.user_id = j.user_id AND a.status = 'pending'
+             AND a.expires_at > $1::timestamptz
+             AND (a.id = j.approval_id OR e.agent_run_id = j.agent_run_id)
+         )
+       RETURNING j.id`,
+      [at.toISOString(), userId],
+    )
+
+    const deniedAgentRuns = await client.query(
+      `UPDATE agent_runs r
+       SET status = 'cancelled',
+           result = COALESCE(r.result, '{}'::jsonb) || jsonb_build_object(
+             'status', 'cancelled', 'reason', 'approval_denied',
+             'message', 'Rejected. Nothing ran.'
+           )
+       WHERE r.status = 'waiting_approval'
+         AND ($2::text IS NULL OR r.user_id = $2)
+         AND EXISTS (
+           SELECT 1 FROM approval_requests a
+           JOIN tool_executions e ON e.id = a.tool_execution_id
+           WHERE e.agent_run_id = r.id AND a.user_id = r.user_id
+             AND a.status = 'denied'
+         )
+         AND NOT ${LIVE_APPROVAL_FOR_RUN}
+       RETURNING r.id`,
+      [at.toISOString(), userId],
+    )
+
     const workflowSteps = await client.query(
       `UPDATE workflow_step_runs s
        SET status = 'blocked',
@@ -161,6 +213,8 @@ export async function reconcileExpiredApprovals({ database = pool, now = new Dat
       approvalsExpired: approvals.rowCount || 0,
       jobsBlocked: jobs.rowCount || 0,
       agentRunsBlocked: agentRuns.rowCount || 0,
+      deniedJobsCancelled: deniedJobs.rowCount || 0,
+      deniedAgentRunsCancelled: deniedAgentRuns.rowCount || 0,
       workflowStepsBlocked: workflowSteps.rowCount || 0,
       workflowRunsBlocked: workflowRuns.rowCount || 0,
       executed: 0,

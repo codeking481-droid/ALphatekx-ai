@@ -113,7 +113,7 @@ export async function executeTool({
   if (typeof serializedInput !== 'string') {
     throw Object.assign(new Error('Tool input must be JSON serializable.'), { status: 400 })
   }
-  const executionInput = JSON.parse(serializedInput)
+  let executionInput = JSON.parse(serializedInput)
   assertToolInput(tool, executionInput)
   let approvalRequired = forceApproval || (tool.requiresApprovalForInput
     ? await tool.requiresApprovalForInput({ userId, input: executionInput, database, signal })
@@ -124,6 +124,25 @@ export async function executeTool({
   const preview = approvalRequired && tool.prepareApproval
     ? await tool.prepareApproval({ userId, input: executionInput, database, signal })
     : null
+  // Exact-approval binding: preparation may read back the real
+  // target (e.g. the exact Calendar event) and bind it into the
+  // approved input + card description. The bound input is what is
+  // fingerprinted, stored, and later executed — never a bare ID
+  // the owner could not verify, and never planner-invented detail.
+  let approvalDescription = null
+  if (preview && typeof preview === 'object') {
+    if (preview.approval_input && typeof preview.approval_input === 'object' &&
+        !Array.isArray(preview.approval_input)) {
+      const boundInput = JSON.parse(JSON.stringify(preview.approval_input))
+      assertToolInput(tool, boundInput)
+      executionInput = boundInput
+      serializedInput = JSON.stringify(executionInput)
+    }
+    if (typeof preview.approval_description === 'string' &&
+        preview.approval_description.trim()) {
+      approvalDescription = preview.approval_description
+    }
+  }
   // A tool may legitimately have no preview (e.g. browser task before any
   // page exists) — null/empty is honest; a present screenshot must be valid.
   if (preview !== null && preview !== undefined && (!preview || typeof preview !== 'object' ||
@@ -156,7 +175,8 @@ export async function executeTool({
     if (tool.connector === 'mcp') await syncToolDefinition(tool, client)
     let rememberedGrant = false
     if (!forceApproval && approvalRequired && tool.connector !== 'mcp' && tool.id !== 'linkedin_post' &&
-      !tool.id.startsWith('computer_') && !tool.id.startsWith('biz_browser_')) {
+      !tool.id.startsWith('computer_') && !tool.id.startsWith('biz_browser_') &&
+      !/(?:^|_)(?:send|post|pay|payment|delete|remove|publish|charge|transfer|submit)(?:_|$)/i.test(tool.id)) {
       rememberedGrant = await hasToolPermissionGrant({ userId, tool, database: client })
     }
     policy = decideExecution({
@@ -201,7 +221,7 @@ export async function executeTool({
       const approval = await client.query(
         `INSERT INTO approval_requests (user_id, tool_execution_id, status, description, preview, expires_at)
          VALUES ($1, $2, 'pending', $3, $4::jsonb, now() + ($5 * interval '1 minute')) RETURNING id`,
-        [userId, execution.id, serializeApprovalDescription(tool, executionInput), preview ? JSON.stringify(preview) : null, approvalWindowMinutes(tool.id)],
+        [userId, execution.id, serializeApprovalDescription(tool, executionInput, approvalDescription), preview ? JSON.stringify(preview) : null, approvalWindowMinutes(tool.id)],
       )
       approvalId = approval.rows[0].id
     }
@@ -262,12 +282,33 @@ export async function editPendingApproval({ userId, approvalId, input, database 
     if (!continuation || reference?.toolId !== tool.id || !sameJson(pausedTask.toolInput, approval.tool_input)) {
       throw Object.assign(new Error('This approval no longer matches its saved execution plan.'), { status: 409 })
     }
-    pausedTask.toolInput = JSON.parse(JSON.stringify(input))
-    const description = serializeApprovalDescription(tool, input)
+    // Exact-target tools re-prepare on edit: the edited ID is read
+    // back and re-bound before the card updates, so an edit can
+    // never leave a stale exact-event description over a new target.
+    let editedInput = input
+    let editedPreview = null
+    let editedDescription = null
+    if (tool.prepareApprovalOnEdit && tool.prepareApproval) {
+      editedPreview = await tool.prepareApproval({
+        userId, input, database: client, signal: null,
+      })
+      if (editedPreview?.approval_input &&
+          typeof editedPreview.approval_input === 'object' &&
+          !Array.isArray(editedPreview.approval_input)) {
+        editedInput = JSON.parse(JSON.stringify(editedPreview.approval_input))
+        assertToolInput(tool, editedInput)
+      }
+      if (typeof editedPreview?.approval_description === 'string' &&
+          editedPreview.approval_description.trim()) {
+        editedDescription = editedPreview.approval_description
+      }
+    }
+    pausedTask.toolInput = JSON.parse(JSON.stringify(editedInput))
+    const description = serializeApprovalDescription(tool, editedInput, editedDescription)
     const updateExecution = await client.query(
       `UPDATE tool_executions SET input = $2::jsonb
        WHERE id = $1 AND status = 'pending_approval'`,
-      [approval.tool_execution_id, JSON.stringify(input)],
+      [approval.tool_execution_id, JSON.stringify(editedInput)],
     )
     if (!updateExecution.rowCount) throw Object.assign(new Error('The approval action is no longer editable.'), { status: 409 })
     const updateAgentRun = await client.query(
@@ -275,17 +316,23 @@ export async function editPendingApproval({ userId, approvalId, input, database 
       [approval.agent_run_id, JSON.stringify(agentInput), 'waiting_approval'],
     )
     if (!updateAgentRun.rowCount) throw Object.assign(new Error('The saved approval continuation is no longer editable.'), { status: 409 })
-    await client.query('UPDATE approval_requests SET description = $2 WHERE id = $1 AND status = $3', [
-      approvalId,
-      description,
-      'pending',
-    ])
+    if (editedPreview) {
+      await client.query(
+        'UPDATE approval_requests SET description = $2, preview = $3::jsonb WHERE id = $1 AND status = $4',
+        [approvalId, description, JSON.stringify(editedPreview), 'pending'],
+      )
+    } else {
+      await client.query(
+        'UPDATE approval_requests SET description = $2 WHERE id = $1 AND status = $3',
+        [approvalId, description, 'pending'],
+      )
+    }
     await audit({
       userId,
       event: 'tool.approval.edited',
       resourceType: 'approval_request',
       resourceId: approvalId,
-      details: { tool_id: tool.id, input: toolAuditDetails(tool, input) },
+      details: { tool_id: tool.id, input: toolAuditDetails(tool, editedInput) },
     }, client)
     await client.query('COMMIT')
     return {
@@ -293,7 +340,7 @@ export async function editPendingApproval({ userId, approvalId, input, database 
       tool_id: tool.id,
       tool_name: tool.name,
       connector: tool.connector,
-      input: JSON.parse(JSON.stringify(input)),
+      input: JSON.parse(JSON.stringify(editedInput)),
       description: parseApprovalDescription(description).description,
     }
   } catch (error) {

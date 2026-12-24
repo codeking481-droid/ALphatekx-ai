@@ -37,6 +37,7 @@ import {
   resolveInterstitialFallback,
 } from './site-fallbacks.js'
 import { mergeWebSearchResults, filterWebSearchResults, normalizeWebSearchQuery } from './web-search-recovery.js'
+import { EXTRACT_VISIBLE_HEADINGS_SOURCE } from './visible-heading.js'
 import { gateTakeover, raceCancellation, registerTakeoverPage, runWithTakeoverFreeze, takeoverHappenedSince, takeoverSnapshot, throwIfStopped } from './cancellation.js'
 
 export { assertPublicHttpsUrl, guardWebSockets } from './egress-guard.js'
@@ -73,7 +74,7 @@ export async function readPageSnapshot(page) {
   const url = typeof page?.url === 'function' ? page.url() : ''
   let snapshot = null
   if (typeof page?.evaluate === 'function') {
-    snapshot = await page.evaluate(() => {
+    snapshot = await page.evaluate((extractSource) => {
       const clean = (value) => String(value || '').replace(/\s+/g, ' ').trim()
       const links = []
       const seen = new Set()
@@ -87,15 +88,24 @@ export async function readPageSnapshot(page) {
         seen.add(`${title}|${href}`)
         links.push({ title, url: href })
       }
-      const headings = [...document.querySelectorAll('h1,h2,h3')]
-        .map((node) => clean(node.innerText).slice(0, 200)).filter(Boolean).slice(0, 40)
+      // Visible-heading fountain: hidden/off-canvas headings are
+      // never evidence (innerText alone would leak them).
+      let headings = []
+      let h1 = ''
+      try {
+        const extractVisible = new Function(`return (${extractSource})`)()
+        const visible = extractVisible({})
+        headings = visible.headings
+        h1 = visible.h1
+      } catch { /* no headings is honest; hidden ones are not */ }
       return {
         title: clean(document.title).slice(0, 200),
         text: String(document.body?.innerText || '').slice(0, 20_000),
         links,
         headings,
+        h1,
       }
-    }).catch(() => null)
+    }, EXTRACT_VISIBLE_HEADINGS_SOURCE).catch(() => null)
   }
   if (!snapshot || typeof snapshot !== 'object' || typeof snapshot.text !== 'string') {
     const text = typeof page?.locator === 'function'
@@ -110,6 +120,7 @@ export async function readPageSnapshot(page) {
     text: redactPageText(snapshot.text || ''),
     links: Array.isArray(snapshot.links) ? snapshot.links : [],
     headings: Array.isArray(snapshot.headings) ? snapshot.headings : [],
+    h1: snapshot.h1 || '',
   }
 }
 

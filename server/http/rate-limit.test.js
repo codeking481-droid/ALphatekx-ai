@@ -58,3 +58,21 @@ test('rate limit does not share quotas between users', () => {
     assert.equal(res.statusCode, 200)
   }
 })
+
+test('owner/admin skip never blocks submission, regular users still limited', () => {
+  const limiter = createRateLimiter({
+    limit: 1,
+    windowMs: 60_000,
+    skip: (req) => req.user?.isOwner === true,
+  })
+  let accepted = 0
+  for (let i = 0; i < 5; i += 1) {
+    limiter({ user: { id: 'owner-1', isOwner: true } }, response(), () => { accepted += 1 })
+  }
+  assert.equal(accepted, 5)
+  limiter({ user: { id: 'user-1' } }, response(), () => { accepted += 1 })
+  const blocked = response()
+  limiter({ user: { id: 'user-1' } }, blocked, () => { accepted += 1 })
+  assert.equal(blocked.statusCode, 429)
+  assert.equal(accepted, 6)
+})

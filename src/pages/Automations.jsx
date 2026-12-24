@@ -596,6 +596,16 @@ function WorkflowsSection({ roomWorkflows, onChanged }) {
     }
   }, []);
   useEffect(() => { refresh(); }, [refresh]);
+  // Run proof is live: approval decisions and worker completion happen
+  // outside this card, so refresh the open run until it settles. This
+  // is what makes Replay appear after an approval is denied.
+  useEffect(() => {
+    if (!runDetail?.id || !["queued", "running", "awaiting_approval"].includes(runDetail.status)) return undefined;
+    const timer = setInterval(async () => {
+      try { setRunDetail(await api.workflows.runDetail(runDetail.id)); } catch { /* keep last proof */ }
+    }, 3000);
+    return () => clearInterval(timer);
+  }, [runDetail?.id, runDetail?.status]);
 
   const act = async (id, fn, done) => {
     setBusyId(id); setError(""); setNotice("");
@@ -734,6 +744,11 @@ function WorkflowsSection({ roomWorkflows, onChanged }) {
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h3 className="text-sm font-semibold">Run proof · {runDetail.status}</h3>
             <div className="flex gap-1.5">
+              <button type="button" className={ghostBtn}
+                onClick={async () => {
+                  try { setRunDetail(await api.workflows.runDetail(runDetail.id)); }
+                  catch (requestError) { setError(requestError.message || "Run proof couldn't be refreshed."); }
+                }}>Refresh proof</button>
               {["queued", "running", "awaiting_approval"].includes(runDetail.status) && (
                 <button type="button" className={ghostBtn}
                   onClick={async () => {

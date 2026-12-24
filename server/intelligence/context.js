@@ -2,6 +2,7 @@ import { pool } from '../db/pool.js'
 import { containsSensitiveMemoryData, normalizeMemoryKind } from '../memory/service.js'
 import { isMemoryMetaFragment, isMemoryRecallQuestion } from '../memory/auto-save.js'
 import { rankMemoriesByRelevance } from '../memory/local-embedding.js'
+import { cleanPreferredName } from './smalltalk.js'
 import {
   buildWeekPlanPersonalization,
   isWeekOrDayPlanRequest,
@@ -20,12 +21,16 @@ export async function retrieveContext({ userId, conversationId, projectId = null
       profileName: null,
       preferredName: null,
       languageStyle: 'professional',
+      preferences: {},
+      timezonePreference: null,
+      preferenceFacts: [],
       globalMemories: [],
       projectMemories: [],
       projectId: null,
       weekPlanPersonalization: isWeekOrDayPlanRequest(message)
         ? await buildWeekPlanPersonalization({ userId: null, message, database })
         : null,
+      diagnostics: { historyMessages: 0, historyChars: 0, memoriesLoaded: 0, memoriesSelected: 0, memoryChars: 0 },
     }
   }
   let contextProjectId = projectId
@@ -48,11 +53,11 @@ export async function retrieveContext({ userId, conversationId, projectId = null
   if (contextProjectId) {
     const [project, tasks, files] = await Promise.all([
       database.query(
-      'SELECT name, description FROM projects WHERE id = $1 AND user_id = $2',
+      'SELECT left(name, 300) AS name, left(description, 4000) AS description FROM projects WHERE id = $1 AND user_id = $2',
       [contextProjectId, userId],
       ),
       database.query(
-        `SELECT title, description, status FROM tasks
+        `SELECT left(title, 500) AS title, left(description, 2000) AS description, status FROM tasks
          WHERE user_id = $1 AND project_id = $2
          ORDER BY position, created_at LIMIT 50`,
         [userId, contextProjectId],
@@ -75,7 +80,7 @@ export async function retrieveContext({ userId, conversationId, projectId = null
   const [history, pendingApprovalResult, memoryResult, profileResult, settingsResult] = await Promise.all([
     conversationId
       ? database.query(
-          `SELECT m.id, m.role, m.content, m.metadata
+          `SELECT m.id, m.role, left(m.content, 12000) AS content, (m.metadata - 'screenshot' - 'presentation') AS metadata
            FROM messages m
            JOIN conversations c ON c.id = m.conversation_id
            WHERE c.id = $1 AND c.user_id = $2
@@ -103,7 +108,7 @@ export async function retrieveContext({ userId, conversationId, projectId = null
         )
       : { rows: [] },
     database.query(
-      `SELECT project_id, kind, content, source, status, created_at, updated_at, decided_at FROM memory_records
+      `SELECT project_id, kind, left(content, 4000) AS content, source, status, created_at, updated_at, decided_at FROM memory_records
        WHERE user_id = $1 AND status = 'approved' AND (project_id IS NULL OR project_id = $2)
          AND (expires_at IS NULL OR expires_at > now())
        ORDER BY CASE WHEN project_id = $2 THEN 0 WHEN kind = 'preference' THEN 1 ELSE 2 END,
@@ -147,6 +152,12 @@ export async function retrieveContext({ userId, conversationId, projectId = null
   const profileName = normalizeProfileName(profileResult.rows?.[0]?.name)
   const preferences = settingsResult.rows?.[0]?.preferences || {}
   const languageStyle = preferences.language_style === 'pidgin' ? 'pidgin' : 'professional'
+  const preferenceFacts = [
+    ...Object.entries(preferences).map(([key, value]) => `${key}: ${typeof value === 'string' ? value : JSON.stringify(value)}`),
+    ...memories.filter((item) => /\b(?:timezone|time zone|greeting|schedule)\b/i.test(item.content || '')).map((item) => item.content),
+  ]
+  const timezonePreference = preferences.timezone || preferences.time_zone ||
+    preferenceFacts.map((fact) => /\b([A-Za-z_]+\/[A-Za-z_]+)\b/.exec(fact)?.[1]).find(Boolean) || null
   // Week/day plans may draw on the signed-in user's own projects, goals,
   // memory and recent conversations across projects (per-user scoped,
   // relevance/recency ranked, sensitive items excluded). Every other
@@ -176,12 +187,24 @@ export async function retrieveContext({ userId, conversationId, projectId = null
     profileName,
     preferredName: cleanPreferredName(profileName),
     languageStyle,
+    preferences,
+    timezonePreference,
+    preferenceFacts,
     globalMemories: memories.filter((item) => item.project_id === null),
     projectMemories: contextProjectId
       ? memories.filter((item) => item.project_id === contextProjectId)
       : [],
     projectId: contextProjectId,
     weekPlanPersonalization,
+    diagnostics: {
+      historyMessages: messages.length,
+      historyChars: messages.reduce((sum, item) => sum + String(item.content || '').length, 0),
+      memoriesLoaded: memoryResult.rows.length,
+      memoriesSelected: memories.length,
+      memoryChars: memories.reduce((sum, item) => sum + String(item.content || '').length, 0),
+      projectTasks: projectTasks.length,
+      projectFiles: projectFiles.length,
+    },
   }
 }
 
@@ -190,11 +213,6 @@ function isPersonalizationRequest(message) {
     /\b(?:plan|planning|roadmap|strategy|organize|organise|prioritize|prioritise|work week|weekly plan|help me|what should i|focus on)\b/i.test(message)
 }
 
-const GENERIC_PROFILE_WORDS = new Set(['good','great','hello','hi','hey','user','guest','admin','test','biz','google','unknown'])
-export function cleanPreferredName(profileName) {
-  const first = String(profileName || '').trim().split(/\s+/)[0]?.replace(/^[^\p{L}]+|[^\p{L}'-]+$/gu, '') || ''
-  return first && !GENERIC_PROFILE_WORDS.has(first.toLowerCase()) ? first : null
-}
 function normalizeProfileName(value) {
   if (typeof value !== 'string') return null
   const name = value.trim().replace(/\s+/g, ' ').slice(0, 160)

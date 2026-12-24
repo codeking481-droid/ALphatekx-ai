@@ -64,7 +64,11 @@ export function isCompleteLinkedInDraft(text, topic, { minWords = 110, maxWords 
   if (typeof text !== 'string') return false
   const trimmed = text.trim()
   const paragraphs = trimmed.split(/\n\s*\n/)
-  const body = paragraphs.slice(1).join(' ').replace(/#[\p{L}\p{N}_]+/gu, ' ')
+  // Single-block drafts (weak lanes often skip blank lines) have no
+  // separate hook paragraph; the whole text is the body, otherwise
+  // on-topic checks see an empty body and reject every such draft.
+  const body = (paragraphs.length > 1 ? paragraphs.slice(1).join(' ') : trimmed)
+    .replace(/#[\p{L}\p{N}_]+/gu, ' ')
   const words = trimmed.replace(/#[\p{L}\p{N}_]+/gu, ' ').match(/\b[\w'-]+\b/g) || []
   return words.length >= minWords &&
     words.length <= maxWords &&

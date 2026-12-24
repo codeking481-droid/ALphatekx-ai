@@ -78,3 +78,40 @@ test('accounting read failure fails open degraded, never dead-ends', async () =>
   assert.equal(decision.degraded, true)
   assert.equal(decision.degradedReason, 'ECONNREFUSED')
 })
+
+test('owner/admin bypass: over-cap usage is reported but never queued', async () => {
+  const decision = evaluateQuota({ userRequests: 160, providerRequests: 700, bypass: true })
+  assert.equal(decision.decision, 'allow')
+  assert.equal(decision.bypass, true)
+  assert.deepEqual(decision.cappedBy, [])
+  assert.equal(decision.usage.userRequests, 160)
+  assert.equal(decision.message, null)
+})
+
+test('getQuotaDecision bypasses queueing for a verified admin owner over the soft cap', async () => {
+  const now = Date.now()
+  const database = {
+    query: async () => ({
+      rows: [{
+        user_requests: 160,
+        provider_requests: 200,
+        oldest_in_window: new Date(now - 10 * 60_000),
+        user_input_tokens: '1000',
+        user_output_tokens: '500',
+      }],
+    }),
+  }
+  const owner = { id: 'owner-1', email: 'owner@example.com', emailVerified: true, role: 'user' }
+  const decision = await getQuotaDecision({
+    userId: owner.id, user: owner, database, env: { ADMIN_EMAILS: 'owner@example.com' }, now,
+  })
+  assert.equal(decision.decision, 'allow')
+  assert.equal(decision.bypass, true)
+  assert.equal(decision.usage.userRequests, 160)
+
+  const regular = { id: 'user-2', email: 'user@example.com', emailVerified: true, role: 'user' }
+  const queued = await getQuotaDecision({
+    userId: regular.id, user: regular, database, env: { ADMIN_EMAILS: 'owner@example.com' }, now,
+  })
+  assert.equal(queued.decision, 'queue')
+})

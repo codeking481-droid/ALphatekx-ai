@@ -95,11 +95,29 @@ export function createHttpMusicProvider({ env = process.env, fetchImpl = fetch }
   }
 }
 
+export function createLocalSynthMusicProvider() {
+  return {
+    id: 'biz-local-synth',
+    configured: true,
+    async generate({ prompt, durationSeconds }) {
+      return {
+        bytes: synthesizeInstrumentalWav({ durationSeconds, seed: prompt }),
+        mimeType: 'audio/wav',
+        provider: 'biz-local-synth',
+      }
+    },
+  }
+}
+
 export function resolveMusicProvider({ env = process.env, fetchImpl = fetch } = {}) {
   if (String(env.MUSIC_PROVIDER || '').trim().toLowerCase() === 'mock') {
     return createMockMusicProvider()
   }
-  return createHttpMusicProvider({ env, fetchImpl })
+  const http = createHttpMusicProvider({ env, fetchImpl })
+  // No external music API connected: Biz still delivers real, audible
+  // music it synthesizes itself (chords + melody), honestly labelled —
+  // never a silent file passed off as a song, never a dead end.
+  return http.configured ? http : createLocalSynthMusicProvider()
 }
 
 export async function generateMusic({
@@ -139,16 +157,17 @@ export async function generateMusic({
   }
 
   const bytes = Buffer.isBuffer(generated?.bytes) ? generated.bytes : Buffer.from(generated?.bytes || [])
-  const check = verifyArtifactBytes(bytes, 'audio/mpeg')
+  const mimeType = generated?.mimeType === 'audio/wav' ? 'audio/wav' : 'audio/mpeg'
+  const check = verifyArtifactBytes(bytes, mimeType)
   if (!check.ok) {
-    throw new Error(`Music was NOT generated: the provider returned data that failed MP3 verification (${check.reason}). Nothing was saved.`)
+    throw new Error(`Music was NOT generated: the provider returned data that failed audio verification (${check.reason}). Nothing was saved.`)
   }
 
-  const filename = `${slugify(cleanPrompt) || 'biz-music'}.mp3`
+  const filename = `${slugify(cleanPrompt) || 'biz-music'}.${mimeType === 'audio/wav' ? 'wav' : 'mp3'}`
   const artifact = await save({
     userId,
     database,
-    file: { buffer: bytes, originalname: filename, mimetype: 'audio/mpeg', size: bytes.length },
+    file: { buffer: bytes, originalname: filename, mimetype: mimeType, size: bytes.length },
   })
   if (!artifact || typeof artifact.id !== 'string' || !/^[a-f0-9-]{36}$/i.test(artifact.id) ||
     artifact.url !== `/api/files/${artifact.id}` || artifact.size !== bytes.length) {
@@ -159,7 +178,7 @@ export async function generateMusic({
     fileId: artifact.id,
     database,
     getSavedFile,
-    expectedMimeType: 'audio/mpeg',
+    expectedMimeType: mimeType,
     expectedBytes: bytes,
     label: 'music track',
   })
@@ -170,11 +189,13 @@ export async function generateMusic({
     url: artifact.url,
     size: verified.size,
     sha256: verified.sha256,
-    mimeType: 'audio/mpeg',
+    mimeType,
     provider: generated.provider || provider.id || 'unknown',
     durationSeconds: duration,
     prompt: cleanPrompt,
-    message: 'A verified MP3 track is ready to download from Biz.',
+    message: generated.provider === 'biz-local-synth'
+      ? 'A verified instrumental track Biz synthesized itself is ready to play and download.'
+      : 'A verified audio track is ready to play and download from Biz.',
   }
 }
 
@@ -221,7 +242,7 @@ export function registerMusicTool({
     verifyResult: (result) => Boolean(result &&
       typeof result.id === 'string' && /^[a-f0-9-]{36}$/i.test(result.id) &&
       result.url === `/api/files/${result.id}` &&
-      result.mimeType === 'audio/mpeg' &&
+      ['audio/mpeg', 'audio/wav'].includes(result.mimeType) &&
       Number.isInteger(result.size) && result.size > 0 &&
       /^[a-f0-9]{64}$/i.test(result.sha256)),
   })
@@ -274,4 +295,61 @@ function id3Header(seed) {
 
 function slugify(value) {
   return value.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 60)
+}
+
+// Real audible instrumental: chord progression + seeded melody + soft
+// bass, rendered as 16-bit PCM WAV. Mood words in the prompt steer
+// tempo/scale (calm/sad = slow minor, happy/afrobeat/dance = faster
+// major). This is Biz composing simple music itself — labelled as
+// such, never passed off as a studio AI song.
+export function synthesizeInstrumentalWav({ durationSeconds = 20, seed = '' } = {}) {
+  const duration = Math.min(Math.max(Number(durationSeconds) || 20, MIN_DURATION_SECONDS), 60)
+  const sampleRate = 22050
+  const total = Math.floor(duration * sampleRate)
+  const text = String(seed || '').toLowerCase()
+  const minor = /sad|calm|slow|night|prayer|chill|lofi|lo-fi/.test(text)
+  const bpm = /afrobeat|dance|party|happy|upbeat|fast/.test(text) ? 112 : minor ? 72 : 92
+  const beat = 60 / bpm
+  const root = 220 // A3
+  const scale = minor ? [0, 2, 3, 5, 7, 8, 10] : [0, 2, 4, 5, 7, 9, 11]
+  const chords = minor ? [[0, 3, 7], [-4, 0, 3], [-2, 2, 5], [-5, -1, 2]] : [[0, 4, 7], [5, 9, 12], [7, 11, 14], [5, 9, 12]]
+  let hash = 2166136261
+  for (const ch of text) { hash ^= ch.charCodeAt(0); hash = Math.imul(hash, 16777619) }
+  const rand = () => { hash = Math.imul(hash ^ (hash >>> 15), 2246822519); return ((hash >>> 9) % 1000) / 1000 }
+  const melody = []
+  const steps = Math.ceil(duration / (beat / 2))
+  let degree = 7
+  for (let i = 0; i < steps; i += 1) {
+    degree = Math.max(0, Math.min(13, degree + Math.floor(rand() * 5) - 2))
+    melody.push(rand() < 0.15 ? null : degree)
+  }
+  const freq = (semi) => root * Math.pow(2, semi / 12)
+  const data = Buffer.alloc(44 + total * 2)
+  data.write('RIFF', 0, 'ascii'); data.writeUInt32LE(36 + total * 2, 4)
+  data.write('WAVE', 8, 'ascii'); data.write('fmt ', 12, 'ascii')
+  data.writeUInt32LE(16, 16); data.writeUInt16LE(1, 20); data.writeUInt16LE(1, 22)
+  data.writeUInt32LE(sampleRate, 24); data.writeUInt32LE(sampleRate * 2, 28)
+  data.writeUInt16LE(2, 32); data.writeUInt16LE(16, 34)
+  data.write('data', 36, 'ascii'); data.writeUInt32LE(total * 2, 40)
+  for (let i = 0; i < total; i += 1) {
+    const t = i / sampleRate
+    const bar = Math.floor(t / (beat * 4)) % chords.length
+    const chord = chords[bar]
+    let sample = 0
+    for (const semi of chord) sample += 0.10 * Math.sin(2 * Math.PI * freq(semi) * t)
+    sample += 0.16 * Math.sin(2 * Math.PI * freq(chord[0] - 12) * t)
+    const step = Math.floor(t / (beat / 2))
+    const note = melody[step]
+    if (note !== null && note !== undefined) {
+      const semi = scale[note % 7] + 12 * Math.floor(note / 7) + 12
+      const local = (t % (beat / 2)) / (beat / 2)
+      const env = Math.min(1, local * 12) * Math.exp(-2.2 * local)
+      sample += 0.30 * env * Math.sin(2 * Math.PI * freq(semi) * t)
+      sample += 0.08 * env * Math.sin(4 * Math.PI * freq(semi) * t)
+    }
+    const fade = Math.min(1, t / 0.4, Math.max(0, (duration - t) / 0.8))
+    const value = Math.max(-1, Math.min(1, sample * fade))
+    data.writeInt16LE(Math.round(value * 32767), 44 + i * 2)
+  }
+  return data
 }

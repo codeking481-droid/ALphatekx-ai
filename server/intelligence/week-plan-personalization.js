@@ -22,6 +22,7 @@
 //   honestly instead of pretending to be personalized.
 
 import { containsSensitiveMemoryData, normalizeMemoryKind } from '../memory/service.js'
+import { parseDetailedPlanRequest } from './detailed-plan.js'
 
 const PLAN_VERB = /\b(?:plan|planning|organize|organise|prioritize|prioritise|schedule|structure|map out|lay out)\b/i
 const PLAN_HORIZON = /\b(?:week|weekly|day|daily|today|tomorrow|morning|afternoon|evening)\b/i
@@ -29,6 +30,10 @@ const FOCUS_QUESTION = /\bwhat should i (?:focus on|do|work on|prioritize|priori
 
 export function isWeekOrDayPlanRequest(message) {
   if (typeof message !== 'string' || !message.trim()) return false
+  // A detailed project/business plan (e.g. a 900-word agency plan with
+  // milestones, risks and budget) is not a personal week plan, even
+  // when it mentions "this week". Subject decides the lane.
+  if (parseDetailedPlanRequest(message)) return false
   // Informational "how do I plan my week?" is a how-to question, not a
   // request to build this user's plan from their account data.
   if (/^(?:what|why|how|when|where|who|can|should|explain|teach|tell me how)\b/i.test(message.trim()) &&
@@ -152,25 +157,25 @@ export async function buildWeekPlanPersonalization({
 
   const [projects, tasks, memories, conversations] = await Promise.all([
     database.query(
-      `SELECT id, user_id, name, description, metadata, updated_at FROM projects
+      `SELECT id, user_id, left(name, 300) AS name, left(description, 2000) AS description, metadata, updated_at FROM projects
        WHERE user_id = $1 ORDER BY updated_at DESC LIMIT 30`,
       [userId],
     ),
     database.query(
-      `SELECT id, user_id, project_id, title, description, status, updated_at FROM tasks
+      `SELECT id, user_id, project_id, left(title, 500) AS title, left(description, 2000) AS description, status, updated_at FROM tasks
        WHERE user_id = $1 AND status NOT IN ('completed', 'cancelled')
        ORDER BY updated_at DESC LIMIT 50`,
       [userId],
     ),
     database.query(
-      `SELECT user_id, project_id, kind, content, updated_at FROM memory_records
+      `SELECT user_id, project_id, kind, left(content, 2000) AS content, updated_at FROM memory_records
        WHERE user_id = $1 AND status = 'approved' AND (expires_at IS NULL OR expires_at > now())
        ORDER BY updated_at DESC LIMIT 100`,
       [userId],
     ),
     database.query(
       `SELECT c.id AS conversation_id, c.user_id, c.title, c.project_id,
-              m.content, m.role, m.created_at AS updated_at
+              left(m.content, 2000) AS content, m.role, m.created_at AS updated_at
        FROM messages m
        JOIN conversations c ON c.id = m.conversation_id
        WHERE c.user_id = $1 AND m.user_id = $1 AND m.role = 'user'
@@ -244,7 +249,12 @@ export async function buildWeekPlanPersonalization({
       const itemTokens = tokens(item.text)
       let relevance = 0
       for (const token of queryTokens) if (itemTokens.has(token)) relevance += 2
-      const score = SOURCE_BASE[item.source] + item.boost +
+      // Standing commitments (exams, prayer/channel duties, daily
+      // project work) must survive ranking even when the memory is not
+      // recent: a week plan that drops JAMB/prayer for generic tasks
+      // has failed its purpose.
+      const commitmentBoost = (/\b(?:jamb|waec|exam|study|reading|prayer|youtube|channel|daily|every day|deadline)\b/i.test(item.text) ? 6 : 0)
+      const score = SOURCE_BASE[item.source] + item.boost + commitmentBoost +
         Math.min(relevance, 8) + recencyScore(item.updatedAt, now)
       return { ...item, score, index }
     })

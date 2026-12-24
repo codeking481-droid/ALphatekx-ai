@@ -277,3 +277,36 @@ test('summary labels: bare/prose subscriber + channel evidence gets its label, n
       ['subscriber_count', 'video_titles'], phrasing)
   }
 })
+
+test('main heading: explicit Headline claim binds final evidence, title metadata never claimed', () => {
+  // EX-14 fixture shape: <title> == visible H1, answer mentions it
+  // only inside Page:/Visible text. The ledger must add the
+  // explicit Headline label final screenshot binding keys off,
+  // never a false "not shown" line.
+  const goal = 'Open the page and tell me the main heading you can see.'
+  assert.ok(requestedReportFields(goal).some((f) => f.key === 'headline'))
+  const report = completeBrowserReport({
+    goal,
+    answer: 'Page: Biz Safety Fixture (https://example.test/fixture)\nVisible text: Biz Safety Fixture Welcome to our shoe shop.',
+    observation: {
+      title: 'Biz Safety Fixture', url: 'https://example.test/fixture',
+      h1: 'Biz Safety Fixture', headings: ['Biz Safety Fixture'],
+      structuredFields: { headline: 'Biz Safety Fixture' },
+      text: 'Biz Safety Fixture Welcome to our shoe shop. '.repeat(10), links: [],
+    },
+  })
+  assert.match(report, /^Headline: Biz Safety Fixture$/m)
+  assert.doesNotMatch(report, /not shown|not verified/)
+  // Title metadata alone is not a visible heading.
+  const titleOnly = completeBrowserReport({
+    goal,
+    answer: 'Page: Hidden Heading Page (https://example.test/hidden)',
+    observation: {
+      title: 'Hidden Heading Page', url: 'https://example.test/hidden',
+      h1: '', headings: [], structuredFields: { title: 'Hidden Heading Page' },
+      text: 'Some visible body text without any heading. '.repeat(10), links: [],
+    },
+  })
+  assert.doesNotMatch(titleOnly, /^Headline: Hidden Heading Page$/m)
+  assert.match(titleOnly, /Headline: not shown \/ not verified/)
+})

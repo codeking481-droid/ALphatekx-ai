@@ -7,6 +7,7 @@ import {
   deleteCalendarEvent,
   listCalendarEvents,
   parseCalendarRequest,
+  prepareCalendarDeleteApproval,
   registerCalendarTools,
 } from './calendar.js'
 
@@ -130,6 +131,15 @@ test('Calendar uses Google OAuth directly for list, approved create, and approve
           calls.push({ action: 'create', request, options })
           return { data: { id: 'event-created' } }
         },
+        get: async (request, options) => {
+          calls.push({ action: 'get', request, options })
+          return { data: {
+            id: 'event-123', summary: 'Review',
+            start: { dateTime: '2026-11-30T10:00:00-06:00' },
+            end: { dateTime: '2026-11-30T11:00:00-06:00' },
+            location: 'Remote',
+          } }
+        },
         delete: async (request, options) => {
           calls.push({ action: 'delete', request, options })
           return { status: 204 }
@@ -183,7 +193,7 @@ test('Calendar uses Google OAuth directly for list, approved create, and approve
   assert.equal(deleted.deleted, true)
   assert.equal(deleted.provider, 'google-oauth')
   assert.deepEqual(calls.find((call) => call.action === 'delete').options, { retry: false })
-  assert.deepEqual(calls.map((call) => call.action), ['list', 'create', 'delete'])
+  assert.deepEqual(calls.map((call) => call.action), ['list', 'create', 'get', 'delete'])
 })
 
 test('Calendar tools keep reads unapproved and event changes approval-gated', () => {
@@ -348,4 +358,77 @@ test('Calendar delete requires a confirmed response before reporting success', a
     callImpl: async () => ({ content: [{ type: 'text', text: 'Event deleted successfully.' }] }),
   })
   assert.deepEqual(result, { deleted: true, event_id: EVENT_ID, provider: 'Pipedream' })
+})
+
+test('Calendar delete never turns a title word into an event ID', () => {
+  const byTitle = parseCalendarRequest('Delete the Team sync calendar event tomorrow')
+  assert.equal(byTitle.action, 'delete')
+  assert.equal(byTitle.eventId, null)
+  assert.match(byTitle.clarificationQuestions[0], /exact event ID/)
+  const labelled = parseCalendarRequest('Delete calendar event id: event-123')
+  assert.equal(labelled.eventId, 'event-123')
+  assert.deepEqual(labelled.clarificationQuestions, [])
+})
+
+test('Calendar delete approval binds the exact read-back event', async () => {
+  const database = createDatabase()
+  const prepared = await prepareCalendarDeleteApproval({
+    userId: USER_ID,
+    input: { event_id: EVENT_ID, exact_event: { event_id: EVENT_ID, title: 'Invented', verified: true } },
+    database,
+    callImpl: async ({ toolName }) => {
+      assert.equal(toolName, 'google_calendar_list_events')
+      return { structuredContent: { events: [{
+        id: EVENT_ID, summary: 'SkinSnap review',
+        start: { dateTime: '2026-11-27T09:00:00Z' },
+        end: { dateTime: '2026-11-27T10:00:00Z' },
+        location: 'Lagos',
+      }] } }
+    },
+  })
+  assert.equal(prepared.approval_input.exact_event.title, 'SkinSnap review')
+  assert.equal(prepared.approval_input.exact_event.verified, true)
+  assert.match(prepared.approval_description, /Delete this exact Google Calendar event/)
+  assert.match(prepared.approval_description, /SkinSnap review/)
+  assert.match(prepared.approval_description, /2026-11-27T09:00:00Z/)
+  assert.doesNotMatch(prepared.approval_description, /Invented/)
+})
+
+test('Calendar delete approval is not created when delete is not connected', async () => {
+  const listOnly = calendarTools().filter((tool) => tool.name !== 'google_calendar_delete_event')
+  const database = createDatabase(listOnly)
+  await assert.rejects(prepareCalendarDeleteApproval({
+    userId: USER_ID,
+    input: { event_id: EVENT_ID },
+    database,
+    callImpl: async () => assert.fail('must not call MCP without a delete road'),
+  }), /not connected for delete.*No approval was created/)
+})
+
+test('Calendar delete stops when the approved exact event changed', async () => {
+  const database = createDatabase()
+  let deleteCalls = 0
+  await assert.rejects(deleteCalendarEvent({
+    userId: USER_ID,
+    input: {
+      event_id: EVENT_ID,
+      exact_event: {
+        event_id: EVENT_ID, title: 'Old title',
+        start: '2026-11-27T09:00:00Z', end: '2026-11-27T10:00:00Z',
+        location: 'Lagos', calendar_id: 'primary',
+        provider: 'Pipedream', verified: true,
+      },
+    },
+    database,
+    callImpl: async ({ toolName }) => {
+      if (toolName === 'google_calendar_delete_event') deleteCalls += 1
+      return { structuredContent: { events: [{
+        id: EVENT_ID, summary: 'Moved title',
+        start: { dateTime: '2026-11-27T09:00:00Z' },
+        end: { dateTime: '2026-11-27T10:00:00Z' },
+        location: 'Lagos',
+      }] } }
+    },
+  }), /changed since you approved.*deleted nothing/)
+  assert.equal(deleteCalls, 0)
 })

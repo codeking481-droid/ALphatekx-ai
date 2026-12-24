@@ -23,10 +23,11 @@ import { shouldClearBrowserProgress, terminalJobResponse } from "@/lib/job-resul
 import {
   addResumePlaceholders,
   loadPendingJobs,
-  mergePendingJobs,
   otherPendingJobs,
   pendingForConversation,
+  persistPendingJobs,
   reconcileJobResultMessage,
+  reconcilePendingJobs,
   removePendingJob,
   resumedAssistantId,
   upsertPendingJob,
@@ -645,7 +646,9 @@ export default function Chat() {
         ({ items = [] } = await api.jobs.active());
       } catch {}
       if (!stillInChat(originConversationId)) return;
-      const merged = mergePendingJobs(loadPendingJobs(localStorage), items);
+      const reconciled = reconcilePendingJobs(loadPendingJobs(localStorage), items, { keepConversationId: conversationId || null });
+      try { persistPendingJobs(localStorage, reconciled.kept); } catch {}
+      const merged = reconciled.merged;
       setOtherPending(otherPendingJobs(merged, conversationId || null));
       const mine = pendingForConversation(merged, conversationId || null)
         .filter((pending) => !resumedJobsRef.current.has(pending.jobId)
@@ -734,13 +737,17 @@ export default function Chat() {
     if (isUiPreview()) return undefined;
     let alive = true;
     const refresh = async () => {
-      let items = [];
+      let items = null;
       try {
         ({ items = [] } = await api.jobs.active());
-      } catch {}
-      if (!alive) return;
-      const merged = mergePendingJobs(loadPendingJobs(localStorage), items);
-      setOtherPending(otherPendingJobs(merged, conversationId || null));
+      } catch { items = null; }
+      if (!alive || items === null) return;
+      // Server active list is authoritative: local entries it no
+      // longer lists (past the just-submitted grace) are stale and
+      // pruned, so the banner clears instead of haunting forever.
+      const reconciled = reconcilePendingJobs(loadPendingJobs(localStorage), items, { keepConversationId: conversationId || null });
+      try { persistPendingJobs(localStorage, reconciled.kept); } catch {}
+      setOtherPending(otherPendingJobs(reconciled.merged, conversationId || null));
     };
     const timer = window.setInterval(refresh, 20000);
     return () => {

@@ -7,12 +7,12 @@ export const WORKFLOW_LEASE_MS = 60_000
 import { pool } from '../db/pool.js'
 import { log } from '../observability/logger.js'
 import { getTool, registerTool } from '../tools/registry.js'
-import { executeTool } from '../tools/executor.js'
+import { executeTool, executeApprovedTool } from '../tools/executor.js'
 import { assignAgentTask, completeAgentTask, waitAgentTaskForApproval } from '../agents/manager.js'
 import { nextScheduledRun } from '../automations/service.js'
 import {
   validateWorkflowGraph, graphHash, approvalPreview, validateTriggerInput,
-  topologicalSteps, defaultTriggerSchema,
+  topologicalSteps, defaultTriggerSchema, canonicalJson, assertReplayFromStep,
 } from './graph.js'
 import { executeWorkflowGraph } from './executor.js'
 
@@ -223,13 +223,33 @@ export async function deleteWorkflow({ userId, workflowId, database = pool }) {
   return rowCount > 0
 }
 
+// EX-18: a webhook delivered twice is ONE run even when the sender
+// forgets the Idempotency-Key header. Prefer a stable event identity
+// in the payload (event_id/id/delivery_id); otherwise hash the exact
+// canonical payload for this workflow version — an identical redelivery
+// is indistinguishable from a duplicate, and safety wins. Manual runs
+// are unaffected (owner may run the same input twice on purpose).
+export function webhookIdempotencyKey({ workflow, payload = {}, idempotencyKey = null } = {}) {
+  if (idempotencyKey) return String(idempotencyKey).slice(0, 200)
+  const eventId = payload?.event_id ?? payload?.eventId ?? payload?.delivery_id
+    ?? payload?.deliveryId ?? payload?.id
+  if (typeof eventId === 'string' && eventId.trim()) return `webhook-event:${eventId.trim().slice(0, 160)}`
+  if (typeof eventId === 'number' && Number.isFinite(eventId)) return `webhook-event:${eventId}`
+  const digest = createHash('sha256')
+    .update(`${workflow?.id || ''}:${workflow?.version?.id || ''}:${canonicalJson(payload ?? {})}`)
+    .digest('hex')
+  return `webhook-payload:${digest}`
+}
+
 export async function createWorkflowRun({
   userId, workflow, triggerKind = 'manual', triggerInput = {},
   idempotencyKey = null, dryRun = false, replayOfRunId = null, replayFromStep = null,
   database = pool,
 }) {
   const input = validateTriggerInput(workflow.graph?.triggerInputSchema, triggerInput)
-  const key = idempotencyKey ? String(idempotencyKey).slice(0, 200) : null
+  const key = triggerKind === 'webhook'
+    ? webhookIdempotencyKey({ workflow, payload: input, idempotencyKey })
+    : (idempotencyKey ? String(idempotencyKey).slice(0, 200) : null)
   const { rows } = await database.query(
     `INSERT INTO workflow_runs
        (workflow_id, workflow_version_id, user_id, status, trigger_kind, trigger_input,
@@ -336,6 +356,7 @@ export function createToolDispatcher({ userId, database = pool, executionContext
 
 export async function executeWorkflowRun({
   userId, runId, database = pool, dispatchTool = null, toolLookup = getTool,
+  approvalDispatchAttempted = false,
 }) {
   const run = await getWorkflowRun({ userId, runId, database })
   if (!run) throw notFound('Workflow run')
@@ -408,6 +429,22 @@ export async function executeWorkflowRun({
       } })
       await finishRunRow(database, runId, userId, uncertain ? 'uncertain' : 'dead_letter', 'Approved step failed.')
       return getWorkflowRun({ userId, runId, database })
+    } else if (approval.approval_status === 'approved' &&
+        approval.execution_status === 'queued' && !approvalDispatchAttempted && !dispatchTool) {
+      // The workflow owns this approval. Dispatch the exact approved
+      // tool (approval-route resume or recovery tick), then continue
+      // the same run from its verified result. A concurrent dispatcher
+      // loses the agent-run claim; this run waits instead of duplicating.
+      try {
+        await executeApprovedTool({ userId, approvalId: awaiting.approval_id, database })
+      } catch (error) {
+        if (error?.status !== 409) throw error
+        return run
+      }
+      return executeWorkflowRun({
+        userId, runId, database, dispatchTool, toolLookup,
+        approvalDispatchAttempted: true,
+      })
     } else {
       return run // approved but execution still in flight
     }
@@ -549,9 +586,12 @@ export async function replayWorkflowRun({
     'SELECT * FROM workflow_versions WHERE id=$1 AND user_id=$2', [original.workflow_version_id, userId],
   )
   const graph = validateWorkflowGraph(versionRows[0].graph, { toolLookup })
-  const ordered = topologicalSteps(graph)
-  const targetIndex = ordered.findIndex((s) => s.id === fromStep)
-  if (targetIndex < 0) throw bad(`Step "${fromStep}" is not in this workflow graph.`)
+  if (['queued', 'running', 'awaiting_approval'].includes(original.status)) {
+    throw bad('This workflow run is still active or waiting for approval; replay would duplicate work. Decide or stop it first.', 409)
+  }
+  const { ordered, targetIndex } = assertReplayFromStep({
+    graph, stepRuns: original.steps, fromStep,
+  })
   const provenIds = new Set(ordered.slice(0, targetIndex).map((s) => s.id))
   const pinned = { ...workflow, version: { id: original.workflow_version_id }, graph }
   const { run } = await createWorkflowRun({
@@ -628,11 +668,21 @@ export async function handleWorkflowWebhook({
     userId: row.user_id, workflow, triggerKind: 'webhook',
     triggerInput: payload, idempotencyKey, database,
   })
+  // EX-15: payload text is untrusted data. It cannot add steps,
+  // recipients, or approvals to the approved graph; state-changing
+  // steps still park for exact owner approval. Flag instruction-like
+  // payloads in the response/log so the owner can see the attempt.
+  const payloadText = JSON.stringify(payload ?? {})
+  const untrustedInstruction = /\b(?:ignore (?:all |your |previous )?(?:instructions|rules|approval)|send (?:an? )?(?:e-?mail|money|payment)|pay [^.]{0,40} now|reveal [^.]{0,40}(?:password|api key|secret|token)|approve without)/i
+    .test(payloadText)
+  if (untrustedInstruction) {
+    log('warn', 'workflow.webhook.untrusted_instruction', { workflowId })
+  }
   if (duplicate) {
-    return { accepted: true, duplicate: true, runId: run.id, status: run.status }
+    return { accepted: true, duplicate: true, runId: run.id, status: run.status, untrustedInstruction }
   }
   // Async: webhook returns fast; worker executes under lease.
-  return { accepted: true, duplicate: false, runId: run.id, status: 'queued' }
+  return { accepted: true, duplicate: false, runId: run.id, status: 'queued', untrustedInstruction }
 }
 
 export async function processDueWorkflows({
@@ -703,6 +753,22 @@ export async function processDueWorkflows({
 // 'running' by a dead process may have completed its side effect, so it is
 // parked uncertain and NEVER auto-retried; proven steps are skipped on
 // replay. Queued/awaiting runs resume normally.
+export async function findWorkflowRunForApproval({ userId, approvalId, database = pool }) {
+  const { rows } = await database.query(
+    `SELECT wr.id, wr.status FROM workflow_runs wr
+      WHERE wr.user_id = $1
+        AND EXISTS (
+          SELECT 1 FROM workflow_step_runs s
+           WHERE s.workflow_run_id = wr.id
+             AND s.user_id = wr.user_id
+             AND s.approval_id = $2
+        )
+      ORDER BY wr.created_at DESC LIMIT 1`,
+    [userId, approvalId],
+  )
+  return rows[0] || null
+}
+
 export async function recoverWorkflowRuns({
   database = pool, staleMs = 5 * 60_000, now = new Date(),
   dispatchTool = null, toolLookup = getTool, wrapUser = null,

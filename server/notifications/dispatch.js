@@ -270,6 +270,35 @@ export async function listNotificationEvents({ userId, limit = 50, database = po
   }
 }
 
+// Counts from the same notification_events rows the list and the
+// morning brief read, so every surface reports the same number
+// (the capped list length alone under-reported past 50).
+export async function countNotificationEvents({ userId, database = pool } = {}) {
+  try {
+    const { rows } = await database.query(
+      `SELECT count(*)::integer AS total,
+              count(*) FILTER (WHERE delivered_at IS NULL)::integer AS pending,
+              count(*) FILTER (WHERE delivered_at IS NOT NULL)::integer AS delivered,
+              count(*) FILTER (WHERE action = 'push')::integer AS pushed,
+              count(*) FILTER (WHERE action = 'digest' AND delivered_at IS NULL)::integer AS pending_digest
+       FROM notification_events
+       WHERE user_id = $1`,
+      [userId],
+    )
+    const row = rows[0] || {}
+    return {
+      total: row.total || 0,
+      pending: row.pending || 0,
+      delivered: row.delivered || 0,
+      pushed: row.pushed || 0,
+      pendingDigest: row.pending_digest || 0,
+    }
+  } catch (error) {
+    if (isMissingTable(error)) return { total: 0, pending: 0, delivered: 0, pushed: 0, pendingDigest: 0 }
+    throw error
+  }
+}
+
 export async function hasRecentNotification({ userId, dedupeKey, since, database = pool }) {
   try {
     const { rows } = await database.query(

@@ -68,11 +68,19 @@ export function defaultBriefingFetchers(database = pool) {
       return rows
     },
     pendingApprovals: async ({ userId }) => {
+      // Same decidable-pending definition as Approvals/badge/Automations:
+      // live, undecided, execution still waiting, agent still alive.
+      // A stale pending row must not inflate the brief count.
       const { rows } = await database.query(
-        `SELECT id, user_id, description, created_at, expires_at
-         FROM approval_requests
-         WHERE user_id = $1 AND status = 'pending' AND expires_at > now()
-         ORDER BY created_at ASC
+        `SELECT a.id, a.user_id, a.description, a.created_at, a.expires_at
+         FROM approval_requests a
+         JOIN tool_executions e ON e.id = a.tool_execution_id
+         JOIN agent_runs r ON r.id = e.agent_run_id AND r.user_id = a.user_id
+         WHERE a.user_id = $1 AND a.status = 'pending'
+           AND (a.expires_at IS NULL OR a.expires_at > now())
+           AND e.status = 'pending_approval'
+           AND r.status IN ('running', 'waiting_approval', 'blocked')
+         ORDER BY a.created_at ASC
          LIMIT 100`,
         [userId],
       )
@@ -93,20 +101,23 @@ export function defaultBriefingFetchers(database = pool) {
       return rows
     },
     notifications: async ({ userId, since, until }) => {
-      const { rows } = await database.query(
-        `SELECT id, user_id, status,
-                COALESCE(result->>'reply', error->>'message', progress->>'message') AS summary,
-                COALESCE(completed_at, updated_at) AS finished_at
-         FROM jobs
-         WHERE user_id = $1
-           AND status IN ('completed', 'failed', 'cancelled', 'waiting_approval')
-           AND COALESCE(completed_at, updated_at) >= $2
-           AND COALESCE(completed_at, updated_at) < $3
-         ORDER BY COALESCE(completed_at, updated_at) ASC
-         LIMIT 100`,
-        [userId, since, until],
-      )
-      return rows
+      // Notification count = notification_events in the window, the
+      // same rows GET /api/notifications lists — not a second count
+      // of the jobs already reported above (that double-counted).
+      try {
+        const { rows } = await database.query(
+          `SELECT id, user_id, klass, action, title, body, created_at
+           FROM notification_events
+           WHERE user_id = $1 AND created_at >= $2 AND created_at < $3
+           ORDER BY created_at ASC
+           LIMIT 500`,
+          [userId, since, until],
+        )
+        return rows
+      } catch (error) {
+        if (error?.code === '42P01' || /notification_events.*does not exist/i.test(error?.message || '')) return []
+        throw error
+      }
     },
   }
 }
@@ -197,16 +208,22 @@ export async function composeMorningBrief({
     lines.push(...proactivityLines(proactivity, { deadlines, repliesWaiting, eventsSoon, flagged }))
   } else {
     lines.push(
-      `Jobs: ${counts.jobsCompleted} completed, ${counts.jobsFailed} failed, ${counts.jobsCancelled} cancelled.`,
-      ...listed(failedJobs, (row) => `  Failed: ${snippet(row.summary) || 'a task failed without a recorded reason.'}`),
-      `Scheduled posts: ${counts.postsPublished} published, ${counts.postsFailed} failed, ${counts.postsDue} due in the next 24 hours.`,
-      ...listed(failedPosts, (row) => `  Post failed: ${snippet(row.error_message) || 'no reason recorded.'}`),
-      ...listed(duePosts, (row) => `  Due ${formatWhen(row.scheduled_for)}: ${snippet(row.post_text)}`),
-      `Approvals waiting: ${counts.approvalsPending}.`,
-      ...listed(approvals, (row) => `  ${snippet(row.description)}`),
-      `Automations: ${counts.automationsRun} ran (${counts.automationsSucceeded} succeeded, ${counts.automationsFailed} failed).`,
-      ...listed(failedRuns, (row) => `  ${row.automation_name || 'An automation'} failed: ${snippet(row.error) || 'no reason recorded.'}`),
-      `Notifications: ${counts.notifications} update${counts.notifications === 1 ? '' : 's'} from overnight work.`,
+      '',
+      '**Your work**',
+      `- Jobs: ${counts.jobsCompleted} completed, ${counts.jobsFailed} failed, ${counts.jobsCancelled} cancelled.`,
+      ...listed(failedJobs, (row) => `  - Failed: ${snippet(row.summary) || 'a task failed without a recorded reason.'}`),
+      `- Scheduled posts: ${counts.postsPublished} published, ${counts.postsFailed} failed, ${counts.postsDue} due in the next 24 hours.`,
+      ...listed(failedPosts, (row) => `  - Post failed: ${snippet(row.error_message) || 'no reason recorded.'}`),
+      ...listed(duePosts, (row) => `  - Due ${formatWhen(row.scheduled_for, timezone)}: ${snippet(row.post_text)}`),
+      '',
+      '**Needs you**',
+      `- Approvals waiting: ${counts.approvalsPending}.`,
+      ...listed(approvals, (row) => `  - ${snippet(row.description) || 'An action is waiting for your approval.'}`),
+      '',
+      '**Automations & updates**',
+      `- Automations: ${counts.automationsRun} ran (${counts.automationsSucceeded} succeeded, ${counts.automationsFailed} failed).`,
+      ...listed(failedRuns, (row) => `  - ${snippet(row.automation_name) || 'An automation'} failed: ${snippet(row.error) || 'no reason recorded.'}`),
+      `- Notifications: ${counts.notifications} update${counts.notifications === 1 ? '' : 's'} recorded overnight.`,
       ...proactivityLines(proactivity, { deadlines, repliesWaiting, eventsSoon, flagged }),
     )
   }
@@ -257,16 +274,16 @@ function proactivityLines(proactivity, { deadlines, repliesWaiting, eventsSoon, 
       `${repliesWaiting.length} repl${repliesWaiting.length === 1 ? 'y' : 'ies'} waiting, ` +
       `${flagged.length} flagged untrusted instruction${flagged.length === 1 ? '' : 's'}.`,
     )
-    lines.push(...listed(deadlines, (signal) => `  ${signal.detail}`))
+    lines.push(...listed(deadlines, (signal) => `  - ${snippet(signal.detail)}`))
     lines.push(...listed(repliesWaiting.filter((signal) => signal.important),
-      (signal) => `  ${signal.detail}`))
-    lines.push(...listed(flagged, (signal) => `  ${signal.detail}`))
+      (signal) => `  - ${snippet(signal.detail)}`))
+    lines.push(...listed(flagged, (signal) => `  - ${snippet(signal.detail)}`))
   }
   if (calendar?.status === 'unavailable') {
     lines.push(`Calendar: not checked (${calendar.reason || 'unavailable'}).`)
   } else if (calendar) {
     lines.push(`Calendar: ${eventsSoon.length} event${eventsSoon.length === 1 ? '' : 's'} in the next 48 hours.`)
-    lines.push(...listed(eventsSoon, (signal) => `  ${signal.detail}`))
+    lines.push(...listed(eventsSoon, (signal) => `  - ${snippet(signal.detail)}`))
   }
   const filteredTotal = Object.values(proactivity.filtered || {})
     .reduce((sum, n) => sum + (Number(n) || 0), 0)
@@ -435,15 +452,59 @@ function listed(rows, format) {
   return shown
 }
 
-function snippet(value) {
-  if (typeof value !== 'string') return ''
-  const clean = value.replace(/\s+/g, ' ').trim()
+// Human-readable snippet: stored summaries/descriptions/errors are
+// sometimes JSON strings or markdown. The brief must never show raw
+// JSON, raw ids, or code fences to the owner — extract the human
+// field, strip markup, and fall back to plain words.
+export function humanSnippet(value) {
+  let text = value
+  if (text && typeof text === 'object') {
+    text = text.reply || text.message || text.description || text.title || text.text || text.error || ''
+    if (text && typeof text === 'object') text = text.message || ''
+  }
+  if (typeof text !== 'string') return ''
+  let clean = text.trim()
+  if (/^[{[]/.test(clean)) {
+    try {
+      const parsed = JSON.parse(clean)
+      const extracted = Array.isArray(parsed)
+        ? parsed.map((item) => humanSnippet(item)).filter(Boolean).join('; ')
+        : humanSnippet(parsed)
+      clean = extracted || ''
+    } catch {
+      // Truncated JSON: pull the first human field value if present.
+      const field = /"(?:reply|message|description|title|text|error)"\s*:\s*"((?:[^"\\]|\\.)*)"/.exec(clean)
+      clean = field ? field[1].replace(/\\n/g, ' ').replace(/\\"/g, '"') : ''
+    }
+  }
+  clean = clean
+    .replace(/```[\s\S]*?```/g, ' ')
+    .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+    .replace(/^#{1,6}\s+/gm, '')
+    .replace(/[*_`>]/g, '')
+    .replace(/\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi, '')
+    .replace(/\s+/g, ' ')
+    .trim()
   return clean.length > 140 ? `${clean.slice(0, 137)}…` : clean
 }
 
-function formatWhen(value) {
+function snippet(value) {
+  return humanSnippet(value)
+}
+
+function formatWhen(value, timezone = 'UTC') {
   const date = value instanceof Date ? value : new Date(value)
-  return Number.isFinite(date.getTime()) ? date.toISOString() : 'soon'
+  if (!Number.isFinite(date.getTime())) return 'soon'
+  try {
+    return new Intl.DateTimeFormat('en-GB', {
+      timeZone: validTimezone(timezone) || 'UTC',
+      weekday: 'short', day: 'numeric', month: 'short',
+      hour: 'numeric', minute: '2-digit', hour12: true,
+    }).format(date)
+  } catch {
+    return date.toISOString()
+  }
 }
 
 function windowLabel(since, until) {

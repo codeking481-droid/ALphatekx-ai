@@ -1,5 +1,8 @@
 const READ_ONLY_PERMISSIONS = new Set(['tool:read'])
-const NEVER_REMEMBERED = /(?:^|_)(?:mcp|linkedin|computer|browser)(?:_|$)/i
+// EX-17: send/post/pay/delete/publish/charge/transfer/submit always
+// need a FRESH exact approval — a remembered grant or never-confirm
+// policy can never waive them, whatever the tool is named.
+const NEVER_REMEMBERED = /(?:^|_)(?:mcp|linkedin|computer|browser|send|post|pay|payment|delete|remove|publish|charge|transfer|submit)(?:_|$)/i
 
 export function normalizeExecutionContext(context = {}) {
   const source = typeof context?.source === 'string' && context.source.trim()
@@ -131,10 +134,12 @@ export function decideExecution({
   if (policy.kind === 'never' && !NEVER_REMEMBERED.test(String(tool.id || ''))) {
     return allow('never_confirm_policy')
   }
-  if (policy.kind === 'confirm_risky' && riskScore !== null && riskScore < policy.threshold) {
+  if (policy.kind === 'confirm_risky' && riskScore !== null && riskScore < policy.threshold
+    && !NEVER_REMEMBERED.test(String(tool.id || ''))) {
     return allow('risk_below_confirmation_threshold')
   }
-  if (policy.kind === 'confirm_risky' && riskScore === null && !policy.confirm_unknown) {
+  if (policy.kind === 'confirm_risky' && riskScore === null && !policy.confirm_unknown
+    && !NEVER_REMEMBERED.test(String(tool.id || ''))) {
     return allow('unknown_risk_confirmation_disabled')
   }
   return waiting(

@@ -6,7 +6,7 @@ export function parseScheduleIntent(message, {
 } = {}) {
   if (typeof message !== 'string' || !/\b(post|publish|linkedin)\b/i.test(message)) return null
   const text = message.toLowerCase()
-  const zone = validTimezone(timezone)
+  const zone = explicitTimezone(message) || validTimezone(timezone)
   if (/\b(only now|right now|immediately)\b/i.test(latestMessage || '')) {
     return { mode: 'now', timezone: zone }
   }
@@ -20,17 +20,20 @@ export function parseScheduleIntent(message, {
     }
   }
   const durationDays = parseDurationDays(text)
-  const requestedCount = Number(/\b(\d+) posts?\s*(?:total|this week|per week)\b/.exec(text)?.[1]) || null
+  const requestedCount = parseRequestedPostCount(text)
   const dailyCadence = /\b(?:every day|daily|\d+\s+per\s+day)\b/.test(text)
   const explicitDateRange = parseExplicitDateRange(message, now, zone)
   const recurring = dailyCadence ||
     /\b(every week|weekly|recurring|next week|for (?:one|a|1) (?:week|month)|for \d+ (?:days?|weeks?|months?))\b/i.test(text) ||
     Boolean(requestedCount || explicitDateRange?.count)
-  const defaultDailySeries = dailyCadence || /\bfor (?:one|a|1) (?:week|month)\b|\bfor (?:7|30) days?\b/i.test(text)
+  const defaultDailySeries = dailyCadence || /\bfor (?:one|a|1) (?:week|month)\b|\bfor (?:7|30) days?\b/i.test(text) ||
+    Boolean(requestedCount && requestedCount > 1)
 
   if (recurring) {
     const count = requestedCount || (dailyCadence ? durationDays || explicitDateRange?.count || 7 :
       explicitDateRange?.count || (defaultDailySeries ? durationDays || 7 : null))
+    // An explicit series count (for example "30 different posts") is
+    // authoritative: never downgrade it to a one-week default.
     if (!count) {
       return {
         mode: 'recurring',
@@ -137,11 +140,35 @@ export function createScheduleOccurrences({ startAt, scheduledAt, count, interva
   })
 }
 
+function explicitTimezone(message) {
+  const candidates = String(message || '').match(/\b[A-Za-z]+(?:[_-][A-Za-z]+)*\/[A-Za-z]+(?:[_-][A-Za-z]+)*(?:\/[A-Za-z]+(?:[_-][A-Za-z]+)*)?\b/g) || []
+  for (const candidate of candidates) {
+    const zone = validTimezone(candidate)
+    if (zone) return zone
+  }
+  return /\bUTC\b/.test(String(message || '')) ? 'UTC' : null
+}
+
+function parseRequestedPostCount(text) {
+  const matches = [...text.matchAll(/\b(\d{1,2})\s+(?:(?:different|distinct|unique|professional|daily)\s+){0,3}(?:linkedin\s+)?posts?\b(\s*(?:total|this week|per week|per day|a day|daily))?/gi)]
+  let count = null
+  for (const match of matches) {
+    const value = Number(match[1])
+    const suffix = (match[2] || '').trim().toLowerCase()
+    // "1 post per day" is cadence, not the series size.
+    if (suffix === 'per day' || suffix === 'a day') continue
+    if (value >= 1 && value <= 30) count = value
+  }
+  return count
+}
+
 function parseDurationDays(text) {
   if (/\b(this week|next week)\b/.test(text)) return 7
   if (/\bfor (?:one|a|1) month\b/.test(text)) return 30
   const numericMonths = /\bfor (\d+) months?\b/.exec(text)
   if (numericMonths) return Math.min(30, Math.max(1, Number(numericMonths[1]) * 30))
+  const hyphenDays = /\b(\d+)-day\b/.exec(text)
+  if (hyphenDays) return Math.min(30, Math.max(1, Number(hyphenDays[1])))
   const numeric = /\bfor (\d+) days?\b/.exec(text)
   if (numeric) return Math.min(30, Math.max(1, Number(numeric[1])))
   const numericWeeks = /\bfor (\d+) weeks?\b/.exec(text)
@@ -216,7 +243,7 @@ function parseClockTime(text) {
 
 function getLastTextReuseChoice(text) {
   const sameTextMatches = [...text.matchAll(/\b(?:same (?:post )?text(?:\s+\d+\s+times?)?|reuse (?:the )?same|repeat (?:the )?same)\b/gi)]
-  const differentTextMatches = [...text.matchAll(/\b(?:different versions|different posts|unique posts)\b/gi)]
+  const differentTextMatches = [...text.matchAll(/\b(?:different versions|different (?:professional |linkedin )?posts?|distinct (?:professional |linkedin )?posts?|unique posts|a different post each day|different post each day)\b/gi)]
   const lastSame = sameTextMatches.at(-1)?.index ?? -1
   const lastDifferent = differentTextMatches.at(-1)?.index ?? -1
   if (lastSame < 0 && lastDifferent < 0) return null

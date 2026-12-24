@@ -438,6 +438,35 @@ export function stepConsumesUntrustedInput(step) {
   return collectReferences(step?.input).some((ref) => ref.trigger)
 }
 
+// Replay is a safety boundary, not a generic rerun button. It may start
+// only at a terminal failed/cancelled/uncertain step, and every earlier
+// step must already have proven output that can be reused. Otherwise a
+// replay could silently re-execute an unproven (possibly consequential)
+// earlier step or create a second approval beside a live one.
+export function assertReplayFromStep({ graph, stepRuns = [], fromStep } = {}) {
+  const ordered = topologicalSteps(graph)
+  const targetIndex = ordered.findIndex((step) => step.id === fromStep)
+  if (targetIndex < 0) {
+    throw Object.assign(new Error(`Step "${fromStep}" is not in this workflow graph.`), { status: 400 })
+  }
+  const byId = new Map((stepRuns || []).map((step) => [step.step_id || step.stepId, step]))
+  const target = byId.get(fromStep)
+  if (!target || !['failed', 'dead_letter', 'uncertain', 'cancelled'].includes(target.status)) {
+    throw Object.assign(new Error(
+      `Replay can start only from a failed, dead-letter, uncertain, or cancelled step. Step "${fromStep}" is ${target?.status || 'not recorded'}.`,
+    ), { status: 409, code: 'WORKFLOW_REPLAY_NOT_TERMINAL' })
+  }
+  const unproven = ordered.slice(0, targetIndex)
+    .filter((step) => !['verified', 'mocked', 'skipped_proven'].includes(byId.get(step.id)?.status))
+    .map((step) => step.id)
+  if (unproven.length) {
+    throw Object.assign(new Error(
+      `Replay from "${fromStep}" would re-run unproven earlier step(s): ${unproven.join(', ')}. Replay from the earliest unproven step instead.`,
+    ), { status: 409, code: 'WORKFLOW_REPLAY_UNPROVEN_PREFIX' })
+  }
+  return { ordered, targetIndex }
+}
+
 export function approvalPreview(graph, { toolLookup = getTool } = {}) {
   const steps = topologicalSteps(graph).map((step, index) => {
     const tool = step.kind === 'tool' ? toolLookup(step.toolId) : null

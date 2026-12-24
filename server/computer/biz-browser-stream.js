@@ -349,7 +349,7 @@ export async function createBizBrowserFramePublisher({
 }
 
 const CONTROL_ACTIONS = new Set([
-  'stop', 'redirect', 'takeover', 'handback', 'approve', 'reject',
+  'stop', 'redirect', 'takeover', 'handback', 'approve', 'reject', 'edit_form_values',
   'takeover_click', 'takeover_type', 'takeover_key', 'takeover_scroll', 'takeover_drag',
 ])
 const CONTROL_KEYS = new Set(['Enter', 'Tab', 'Escape', 'Backspace', 'ArrowDown', 'ArrowUp', 'PageDown', 'PageUp', 'Home', 'End', 'Control+A', 'Meta+A'])
@@ -384,6 +384,24 @@ export function sanitizeControlMessage(message) {
     control.dy = Math.max(-2000, Math.min(2000, dy))
     control.x = Math.min(1, Math.max(0, Number(message.x) || 0.5))
     control.y = Math.min(1, Math.max(0, Number(message.y) || 0.5))
+  }
+  if (message.action === 'approve' || message.action === 'reject' ||
+      message.action === 'edit_form_values') {
+    // Hash-bound decisions: a tap for pre-edit values cannot decide
+    // the edited re-pause.
+    if (typeof message.payloadHash === 'string' && /^[a-f0-9]{64}$/.test(message.payloadHash)) {
+      control.payloadHash = message.payloadHash
+    }
+  }
+  if (message.action === 'edit_form_values') {
+    if (!message.values || typeof message.values !== 'object' || Array.isArray(message.values)) return null
+    const values = {}
+    for (const [key, value] of Object.entries(message.values).slice(0, 60)) {
+      if (!/^[A-Za-z0-9 _.:-]{1,120}$/.test(key) || typeof value !== 'string') continue
+      values[key] = value.slice(0, 2000)
+    }
+    if (!Object.keys(values).length) return null
+    control.values = values
   }
   if (message.action === 'takeover_drag') {
     const vals = [message.fromX, message.fromY, message.toX, message.toY].map(Number)

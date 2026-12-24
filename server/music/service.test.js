@@ -119,7 +119,7 @@ test('wrong-type provider bytes fail verification and are never saved', async (t
       getSavedFile: store.getSavedFile,
       database: {},
     }),
-    /failed MP3 verification.*Nothing was saved/,
+    /failed audio verification.*Nothing was saved/,
   )
   assert.equal(saves, 0)
 })
@@ -140,8 +140,9 @@ test('unconfigured HTTP provider honestly reports not-connected and creates noth
     (error) => error.code === MUSIC_NOT_CONNECTED && /not connected yet/.test(error.message),
   )
   assert.equal(store.records.size, 0)
-  // Default resolution without config is the inert HTTP provider, never mock.
-  assert.equal(resolveMusicProvider({ env: {} }).id, 'http')
+  // Default resolution without an external API is Biz's own audible
+  // local synth (honestly labelled), never the silent mock.
+  assert.equal(resolveMusicProvider({ env: {} }).id, 'biz-local-synth')
   assert.equal(resolveMusicProvider({ env: { MUSIC_PROVIDER: 'mock' } }).id, 'mock')
 })
 

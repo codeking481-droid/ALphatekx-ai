@@ -34,3 +34,12 @@ test('external actions and desktop control remain on the durable job path', () =
     computerMode: 'laptop',
   }), true)
 })
+
+test('EX-26 do-not-post-until-approve series still runs as a durable job', () => {
+  assert.equal(requiresDurableChatJob({
+    message: 'Create LinkedIn posts for 1 month about building in public, 1 per day at 9am Africa/Lagos, 30 different professional posts. Show me the full 30-day plan first for approval. Do not post or schedule anything until I approve.',
+  }), true)
+  assert.equal(requiresDurableChatJob({
+    message: 'Draft one LinkedIn post about Python. Do not post it.',
+  }), false)
+})

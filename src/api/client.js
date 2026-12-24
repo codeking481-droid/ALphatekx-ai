@@ -406,6 +406,12 @@ export const api = {
       signal,
       headers: { 'x-guest-token': guestToken },
     }),
+    resetSession: (guestToken) => request('/api/guest/session/reset', {
+      method: 'POST',
+      credentials: 'omit',
+      headers: { 'x-guest-token': guestToken },
+      body: {},
+    }),
     cancel: (id, guestToken) => request(`/api/guest/jobs/${encodeURIComponent(id)}/cancel`, {
       method: 'POST',
       credentials: 'omit',

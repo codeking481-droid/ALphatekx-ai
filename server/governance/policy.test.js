@@ -21,8 +21,8 @@ test('smart approvals allow reads, ask attended consequential work, deny unatten
   assert.equal(unattended.context.mode, 'unattended-deny')
 })
 
-test('remembered grants never cover browser, computer, LinkedIn, or MCP', () => {
-  for (const id of ['biz_browser', 'computer_click', 'linkedin_post', 'mcp__mail__send']) {
+test('remembered grants never cover browser, computer, LinkedIn, MCP, or EX-17 send/post/pay/delete', () => {
+  for (const id of ['biz_browser', 'computer_click', 'linkedin_post', 'mcp__mail__send', 'gmail_send', 'calendar_delete', 'stripe_charge', 'bank_transfer', 'form_submit']) {
     assert.equal(decideExecution({
       tool: { id, permissions: ['tool:approved'] },
       approvalRequired: true,
@@ -55,13 +55,14 @@ test('confirmation policy objects map from modes and carry waiting state', async
   assert.equal(ask.decision, 'ask')
   assert.equal(ask.state, 'waiting_for_confirmation')
   assert.equal(ask.riskScore, null)
-  // Known low risk under ConfirmRisky threshold runs; high risk asks.
-  assert.equal(decideExecution({ tool, approvalRequired: true, executionContext: attended, riskScore: 0.2 }).decision, 'allow')
+  // EX-17: even known low risk never waives a send; ordinary tools run.
+  assert.equal(decideExecution({ tool, approvalRequired: true, executionContext: attended, riskScore: 0.2 }).decision, 'ask')
+  assert.equal(decideExecution({ tool: { id: 'file_write', permissions: ['tool:approved'] }, approvalRequired: true, executionContext: attended, riskScore: 0.2 }).decision, 'allow')
   assert.equal(decideExecution({ tool, approvalRequired: true, executionContext: attended, riskScore: 90 }).state, 'waiting_for_confirmation')
   assert.equal(decideExecution({
     tool, approvalRequired: true, executionContext: attended,
     confirmationPolicy: confirmRisky({ confirmUnknown: false }),
-  }).decision, 'allow')
+  }).decision, 'ask')
   // AlwaysConfirm asks even for reads; NeverConfirm waives ordinary
   // attended asks but never MCP/browser/LinkedIn/computer or unattended.
   assert.equal(decideExecution({
@@ -69,9 +70,11 @@ test('confirmation policy objects map from modes and carry waiting state', async
     executionContext: attended, confirmationPolicy: alwaysConfirm(),
   }).decision, 'ask')
   assert.equal(decideExecution({
-    tool, approvalRequired: true, executionContext: attended, confirmationPolicy: neverConfirm(),
+    tool: { id: 'file_write', permissions: ['tool:approved'] },
+    approvalRequired: true, executionContext: attended, confirmationPolicy: neverConfirm(),
   }).decision, 'allow')
-  for (const id of ['mcp__mail__send', 'biz_browser_click', 'linkedin_post', 'computer_click']) {
+  // EX-17: send/post/pay/delete always need fresh exact approval.
+  for (const id of ['mcp__mail__send', 'biz_browser_click', 'linkedin_post', 'computer_click', 'gmail_send', 'calendar_delete', 'stripe_charge']) {
     assert.equal(decideExecution({
       tool: { id, permissions: ['tool:approved'] }, approvalRequired: true,
       executionContext: attended, confirmationPolicy: neverConfirm(),

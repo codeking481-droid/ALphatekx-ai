@@ -35,7 +35,7 @@ export function parseCalendarRequest(message, {
     return {
       action,
       eventId,
-      clarificationQuestions: eventId ? [] : ['What is the event ID? I will not guess which event to delete.'],
+      clarificationQuestions: eventId ? [] : ['What is the exact event ID? I will not guess which event to delete — ask me to list your events first if you are unsure.'],
     }
   }
 
@@ -208,8 +208,21 @@ function extractInviteeNames(text) {
 }
 
 function extractEventId(text) {
-  const match = /\b(?:event[_\s-]?id|event)\s*[:#=]?\s*([A-Za-z0-9._:@-]{3,256})/i.exec(text)
-  return match && EVENT_ID_PATTERN.test(match[1]) ? match[1] : null
+  const value = String(text || '')
+  // Labelled IDs are exact: "event id: abc123", "event_id=abc123".
+  const labelled = /\b(?:event[_\s-]?id|eventid)\s*[:#=]\s*([A-Za-z0-9._:@-]{3,256})/i.exec(value)
+    || /\bid\s*[:#=]\s*([A-Za-z0-9._:@-]{3,256})/i.exec(value)
+  if (labelled && EVENT_ID_PATTERN.test(labelled[1])) return labelled[1]
+  // Bare "event <token>" only counts when the token actually looks
+  // like an ID (digit or separator). "Delete the Team sync event"
+  // must never turn "Team" into an event ID to approve deleting.
+  const bare = /\bevent\s+([A-Za-z0-9._:@-]{3,256})\b/i.exec(value)
+  if (bare && EVENT_ID_PATTERN.test(bare[1]) &&
+      (/\d/.test(bare[1]) || /[-_@:]/.test(bare[1])) &&
+      !/^(?:tomorrow|today|tonight|next|this|the|a|an)$/i.test(bare[1])) {
+    return bare[1]
+  }
+  return null
 }
 
 function parseCalendarListRange(text, timezone, now) {
@@ -341,6 +354,23 @@ export function registerCalendarTools() {
         type: 'object',
         properties: {
           event_id: { type: 'string', minLength: 3, maxLength: 256 },
+          // Bound by prepareApproval from a live read-back, never
+          // planner-supplied (normalizeInput strips it).
+          exact_event: {
+            type: 'object',
+            properties: {
+              event_id: { type: 'string', maxLength: 256 },
+              title: { type: 'string', maxLength: 300 },
+              start: { type: 'string', maxLength: 100 },
+              end: { type: 'string', maxLength: 100 },
+              location: { type: 'string', maxLength: 500 },
+              calendar_id: { type: 'string', maxLength: 100 },
+              provider: { type: 'string', maxLength: 50 },
+              verified: { type: 'boolean' },
+            },
+            required: ['event_id', 'verified'],
+            additionalProperties: false,
+          },
         },
         required: ['event_id'],
         additionalProperties: false,
@@ -350,10 +380,20 @@ export function registerCalendarTools() {
       requiresApproval: true,
       retrySafe: false,
       timeoutMs: 30_000,
-      validate: (input) => Boolean(input && EVENT_ID_PATTERN.test(input.event_id || '')),
+      validate: validateCalendarDeleteInput,
       normalizeInput: normalizeCalendarDeleteInput,
-      describeAction: (input) => `Delete Google Calendar event ${input.event_id}`,
-      auditDetails: (input) => ({ event_id: input.event_id }),
+      describeAction: (input) => describeCalendarDelete(input),
+      auditDetails: (input) => ({
+        event_id: input.event_id,
+        ...(input.exact_event?.title ? { title: input.exact_event.title } : {}),
+        ...(input.exact_event?.start ? { start: input.exact_event.start } : {}),
+        exact_event_verified: input.exact_event?.verified === true,
+      }),
+      // Approval is prepared from a live read-back of the exact
+      // event + connect state; editing the ID re-prepares it.
+      prepareApproval: async ({ userId, input, database, signal }) =>
+        prepareCalendarDeleteApproval({ userId, input, database, signal }),
+      prepareApprovalOnEdit: true,
       execute: async ({ userId, input, database, signal }) =>
         deleteCalendarEvent({ userId, input, database, signal }),
       verifyResult: (result) => result?.deleted === true && result.event_id,
@@ -409,8 +449,47 @@ function normalizeCalendarCreateInput(input = {}, context = {}) {
   return normalized
 }
 
+function validateCalendarDeleteInput(input) {
+  if (!input || typeof input !== 'object' || Array.isArray(input) ||
+      !EVENT_ID_PATTERN.test(input.event_id || '')) return false
+  if (input.exact_event === undefined) return true
+  const exact = input.exact_event
+  return Boolean(exact && typeof exact === 'object' && !Array.isArray(exact) &&
+    exact.event_id === input.event_id && typeof exact.verified === 'boolean' &&
+    ['title', 'start', 'end', 'location', 'calendar_id', 'provider']
+      .every((key) => exact[key] === undefined ||
+        (typeof exact[key] === 'string' && exact[key].length <= 500)))
+}
+
+export function describeCalendarDelete(input = {}) {
+  const exact = input.exact_event
+  if (exact?.verified) {
+    return [
+      'Delete this exact Google Calendar event:',
+      '',
+      exact.title || '(no title)',
+      ...(exact.start ? [`Starts: ${exact.start}`] : []),
+      ...(exact.end ? [`Ends: ${exact.end}`] : []),
+      ...(exact.location ? [`Location: ${exact.location}`] : []),
+      `Calendar: ${exact.calendar_id || 'primary'} (${exact.provider || 'Google Calendar'})`,
+      `Event ID: ${input.event_id}`,
+      '',
+      'Nothing is deleted until you approve this exact event.',
+    ].join('\n')
+  }
+  return [
+    `Delete Google Calendar event ID: ${input.event_id}`,
+    '',
+    'Biz verified the Calendar delete connection, but could not read back this event\'s title/time. Approve only if that event ID is exactly right.',
+    'Nothing is deleted until you approve.',
+  ].join('\n')
+}
+
 function normalizeCalendarDeleteInput(input = {}, context = {}) {
   const normalized = { ...input }
+  // Exact-event detail is bound by prepareApproval from a live
+  // read-back; planner-supplied detail is never trusted.
+  delete normalized.exact_event
   if (context.calendarIntent?.eventId) normalized.event_id = context.calendarIntent.eventId
   return normalized
 }
@@ -539,6 +618,150 @@ export async function createCalendarEvent({
   }
 }
 
+// Read back the exact event + prove the delete road is connected,
+// BEFORE any approval exists. OAuth reads the event directly;
+// Pipedream must expose an enabled delete tool, and the event is
+// verified through its get/list tool when one can see it.
+export async function readExactCalendarEvent({
+  userId,
+  eventId,
+  database,
+  signal,
+  callImpl = callMcpTool,
+  googleClient = google,
+  env = process.env,
+  now = Date.now,
+}) {
+  const calendar = await createGoogleApiClient({
+    userId, service: 'calendar', database, env, googleClient, now,
+  })
+  if (calendar) {
+    let response
+    try {
+      response = await calendar.events.get(
+        { calendarId: 'primary', eventId },
+        { retry: false },
+      )
+    } catch (error) {
+      if (error?.code === 'GOOGLE_RECONNECT_REQUIRED') {
+        throw Object.assign(
+          new Error('Google Calendar needs reconnecting in Connections. No approval was created and nothing was deleted.'),
+          { code: 'CALENDAR_RECONNECT_REQUIRED' },
+        )
+      }
+      const status = error?.code || error?.response?.status || error?.status
+      if (status === 404 || status === 410) {
+        throw Object.assign(
+          new Error(`No Google Calendar event with ID ${eventId} was found, so Biz will not ask you to approve deleting it. List your events and give the exact event ID.`),
+          { code: 'CALENDAR_EVENT_NOT_FOUND' },
+        )
+      }
+      throw new Error('Google Calendar could not be read to verify the exact event. Next step: check the Calendar connection in Connections. No approval was created and nothing was deleted.')
+    }
+    const event = normalizeCalendarEvents(
+      { structuredContent: [response?.data || {}] }, 1,
+    )?.[0]
+    if (!event || event.event_id !== eventId) {
+      throw Object.assign(
+        new Error(`No Google Calendar event with ID ${eventId} was found, so Biz will not ask you to approve deleting it. List your events and give the exact event ID.`),
+        { code: 'CALENDAR_EVENT_NOT_FOUND' },
+      )
+    }
+    return {
+      event,
+      provider: 'google-oauth',
+      verified: true,
+      calendar,
+      pipedream: null,
+    }
+  }
+  // Connect state first: without an enabled Pipedream delete tool
+  // there is no delete road, so no approval may be created.
+  const pipedream = await findPipedreamCalendar({ userId, database, action: 'delete' })
+  let event = null
+  const reader = await findPipedreamCalendar({ userId, database, action: 'get' })
+    .catch(() => null) ||
+    await findPipedreamCalendar({ userId, database, action: 'list' }).catch(() => null)
+  if (reader) {
+    try {
+      const isGet = /\b(?:get|read|fetch)\b/i.test(
+        `${reader.tool.name} ${reader.tool.description || ''}`) &&
+        !/\b(?:list|search)\b/i.test(reader.tool.name)
+      const response = await callCalendarTool({
+        server: reader.server,
+        tool: reader.tool,
+        input: mapCalendarInput(
+          reader.tool,
+          isGet ? { event_id: eventId } : { max_results: MAX_RESULTS },
+          isGet ? 'delete' : 'list',
+        ),
+        callImpl,
+        signal,
+        action: 'list',
+      })
+      const events = normalizeCalendarEvents(response, MAX_RESULTS) || []
+      event = events.find((item) => item.event_id === eventId) || null
+    } catch {
+      event = null
+    }
+  }
+  return {
+    event,
+    provider: 'Pipedream',
+    verified: Boolean(event),
+    calendar: null,
+    pipedream,
+  }
+}
+
+export async function prepareCalendarDeleteApproval({
+  userId,
+  input,
+  database,
+  signal,
+  callImpl,
+  googleClient,
+  env,
+  now,
+}) {
+  if (!EVENT_ID_PATTERN.test(input?.event_id || '')) {
+    throw new Error('A verified Calendar event ID is required. No approval was created and no event was deleted.')
+  }
+  const exact = await readExactCalendarEvent({
+    userId,
+    eventId: input.event_id,
+    database,
+    signal,
+    ...(callImpl ? { callImpl } : {}),
+    ...(googleClient ? { googleClient } : {}),
+    ...(env ? { env } : {}),
+    ...(now ? { now } : {}),
+  })
+  const snapshot = exact.verified && exact.event
+    ? {
+        event_id: input.event_id,
+        title: String(exact.event.title || '').slice(0, 300),
+        start: String(exact.event.start || '').slice(0, 100),
+        end: String(exact.event.end || '').slice(0, 100),
+        location: String(exact.event.location || '').slice(0, 500),
+        calendar_id: 'primary',
+        provider: exact.provider,
+        verified: true,
+      }
+    : {
+        event_id: input.event_id,
+        calendar_id: 'primary',
+        provider: exact.provider,
+        verified: false,
+      }
+  const boundInput = { event_id: input.event_id, exact_event: snapshot }
+  return {
+    approval_input: boundInput,
+    approval_description: describeCalendarDelete(boundInput),
+    calendar_delete: snapshot,
+  }
+}
+
 export async function deleteCalendarEvent({
   userId,
   input,
@@ -552,27 +775,50 @@ export async function deleteCalendarEvent({
   if (!EVENT_ID_PATTERN.test(input?.event_id || '')) {
     throw new Error('A verified Calendar event ID is required. No event was deleted.')
   }
-  const calendar = await createGoogleApiClient({
-    userId, service: 'calendar', database, env, googleClient, now,
+  // Re-read at execution: approval was for the exact event shown.
+  // If it moved/changed/vanished since approval, stop and ask
+  // fresh instead of deleting under a stale approval.
+  const exact = await readExactCalendarEvent({
+    userId, eventId: input.event_id, database, signal,
+    callImpl, googleClient, env, now,
   })
-  if (calendar) {
+  const approved = input.exact_event
+  if (approved?.verified) {
+    const current = exact.event
+    const changed = !exact.verified || !current ||
+      String(current.title || '') !== String(approved.title || '') ||
+      String(current.start || '') !== String(approved.start || '') ||
+      String(current.end || '') !== String(approved.end || '') ||
+      String(current.location || '') !== String(approved.location || '')
+    if (changed) {
+      throw Object.assign(
+        new Error('That Calendar event changed since you approved deleting it, so Biz deleted nothing. Ask again and Biz will show the current exact event for a fresh approval.'),
+        { code: 'CALENDAR_EVENT_CHANGED' },
+      )
+    }
+  }
+  if (exact.calendar) {
     try {
-      const response = await calendar.events.delete(
+      const response = await exact.calendar.events.delete(
         { calendarId: 'primary', eventId: input.event_id },
         { retry: false },
       )
       if (response?.status !== 204) throw new Error('Google did not confirm the event deletion.')
     } catch (error) {
-      if (error?.code === 'GOOGLE_RECONNECT_REQUIRED') throw error
+      if (error?.code === 'GOOGLE_RECONNECT_REQUIRED') {
+        throw Object.assign(
+          new Error('Google Calendar needs reconnecting in Connections. Nothing was deleted.'),
+          { code: 'CALENDAR_RECONNECT_REQUIRED' },
+        )
+      }
       throw new Error('Google Calendar delete failed via Google OAuth. Next step: check the Calendar connection and event ID.')
     }
     return { deleted: true, event_id: input.event_id, provider: 'google-oauth' }
   }
-  const pipedream = await findPipedreamCalendar({ userId, database, action: 'delete' })
   const response = await callCalendarTool({
-    server: pipedream.server,
-    tool: pipedream.tool,
-    input: mapCalendarInput(pipedream.tool, input, 'delete'),
+    server: exact.pipedream.server,
+    tool: exact.pipedream.tool,
+    input: mapCalendarInput(exact.pipedream.tool, input, 'delete'),
     callImpl,
     signal,
     action: 'delete',
@@ -585,7 +831,10 @@ export async function deleteCalendarEvent({
 
 async function findPipedreamCalendar({ userId, database, action }) {
   if (!database?.query) {
-    throw new Error('Connect Calendar in Connections > Pipedream and enable its Calendar tools. No event was changed.')
+    throw Object.assign(
+      new Error('Calendar is not connected for that action. Connect Google Calendar, or enable the matching Pipedream Calendar tool, in Connections. No approval was created and no event was changed.'),
+      { code: 'CALENDAR_NOT_CONNECTED' },
+    )
   }
   const { rows } = await database.query(
     `SELECT provider_id, encrypted_credentials, credential_key_version
@@ -606,15 +855,23 @@ async function findPipedreamCalendar({ userId, database, action }) {
     if (!/^pipedream$/i.test(String(server.name || '').trim()) || !Array.isArray(server.tools)) continue
     const tool = server.tools.find((item) => item.enabled !== false &&
       /\b(?:google[\s_.-]*calendar|calendar)\b/i.test(`${item.name} ${item.description || ''}`) &&
-        (action === 'list' ? item.requiresApproval === false : item.requiresApproval === true) &&
+        ((action === 'list' || action === 'get')
+          ? item.requiresApproval === false
+          : item.requiresApproval === true) &&
       (action === 'list'
         ? /\b(?:list|search|find|get|read|view|fetch)\b/i.test(`${item.name} ${item.description || ''}`)
-        : action === 'create'
-          ? /\b(?:create|add|insert|book|schedule)\b/i.test(`${item.name} ${item.description || ''}`)
-          : /\b(?:delete|remove|cancel)\b/i.test(`${item.name} ${item.description || ''}`)))
+        : action === 'get'
+          ? /\b(?:get|read|fetch)\b/i.test(`${item.name} ${item.description || ''}`) &&
+            !/\b(?:list|search)\b/i.test(item.name)
+          : action === 'create'
+            ? /\b(?:create|add|insert|book|schedule)\b/i.test(`${item.name} ${item.description || ''}`)
+            : /\b(?:delete|remove|cancel)\b/i.test(`${item.name} ${item.description || ''}`)))
     if (tool) return { server, tool }
   }
-  throw new Error('Connect Calendar in Connections > Pipedream and enable the matching Calendar tool. No event was changed.')
+  throw Object.assign(
+    new Error(`Calendar is not connected for ${action === 'get' ? 'reading' : action}: connect Google Calendar, or enable the Pipedream Calendar ${action} tool, in Connections. No approval was created and no event was changed.`),
+    { code: 'CALENDAR_NOT_CONNECTED' },
+  )
 }
 
 function mapCalendarInput(tool, input, action) {

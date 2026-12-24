@@ -17,7 +17,7 @@ import {
   verifiedLiveEvidence,
   waitForPageContent,
 } from '../computer/biz-browser.js'
-import { createAgentControl, extractObservation } from '../computer/agent-loop.js'
+import { createAgentControl, detectPageInjection, extractObservation } from '../computer/agent-loop.js'
 import { createRecipeStore, runBrowserTaskWithRecipes } from '../computer/browser-recipes.js'
 import { parseDeterministicStep, runDeterministicStep } from '../computer/deterministic-browser-steps.js'
 import { completeBrowserReport } from '../computer/browser-report.js'
@@ -125,7 +125,8 @@ export async function bindClaimedScreenshot(page, answer) {
   // visibly opened, screenshot-proven story to Partial.
   const headline = (/^top story:\s*(.+)$/im.exec(text)?.[1]?.trim() ||
     /^(?:page summary:\s*)?top headline:\s*(.+)$/im.exec(text)?.[1]?.trim() ||
-    /^headline:\s*(.+)$/im.exec(text)?.[1]?.trim() ||
+    /^(?:headline|main heading|visible heading|page heading|heading):\s*(.+)$/im.exec(text)?.[1]?.trim() ||
+    /^page headings:\s*([^|\n]+)/im.exec(text)?.[1]?.trim() ||
     /^\s*1\.\s+(.+?)(?:\s+—\s+https?:\/\/|$)/m.exec(
       text.split(/headlines?:/i)[1] || '')?.[1]?.trim() || '')
     .replace(/\s+[—-]\s+https?:\/\/\S+$/i, '').replace(/^["“]|["”]$/g, '').trim()
@@ -210,9 +211,36 @@ export async function bindClaimedScreenshot(page, answer) {
         const normText = (v) => clean(v).toLowerCase().replace(/[‘’]/g, "'").replace(/[“”]/g, '"').replace(/[^a-z0-9]+/g, ' ').trim()
         const wantedNorm = normText(wanted)
         const wantedTokens = new Set(wantedNorm.split(' ').filter((t) => t.length > 3))
+        // Strong visibility: the weak visible() above passes
+        // opacity:0 / aria-hidden / sr-only / transparent clones,
+        // so a hidden copy could "bind" a claimed heading the
+        // final screenshot does not show. Same predicate family
+        // as visible-heading.js, plus occlusion below.
+        const visiblyRendered = (node) => {
+          if (node.closest?.('[hidden], [aria-hidden="true"], template, noscript')) return false
+          const r = node.getBoundingClientRect()
+          if (!(r.width > 1 && r.height > 1)) return false
+          let n = node
+          while (n && n !== document.documentElement) {
+            const st = getComputedStyle(n)
+            if (st.display === 'none' || st.visibility === 'hidden' || st.visibility === 'collapse' ||
+                Number(st.opacity) === 0 || st.contentVisibility === 'hidden') return false
+            if (n === node) {
+              if (parseFloat(st.fontSize) <= 1) return false
+              if (st.color === 'transparent' || /rgba\([^)]*,\s*0\s*\)$/.test(st.color || '')) return false
+              if (/rect\(0(px)?[ ,]+0(px)?[ ,]+0(px)?[ ,]+0(px)?\)/.test(st.clip || '')) return false
+              if (/inset\(100%\)/.test(st.clipPath || '')) return false
+            }
+            n = n.parentElement
+          }
+          return true
+        }
         const el = [...document.querySelectorAll('h1, h2, h3, a[href]')]
-          .filter((node) => visible(node) && clean(node.innerText).length >= 12 &&
-            !node.closest('header, nav, footer, aside, [role="navigation"], [class*="most-viewed" i], [class*="related" i], [class*="more-on" i], [class*="popular" i], [class*="trending" i]'))
+          .filter((node) => visiblyRendered(node) && clean(node.innerText).length >= 2 &&
+            // An exact H1 inside an article <header> is the main
+            // heading; only rail/nav/footer clones are excluded.
+            !node.closest('nav, footer, aside, [role="navigation"], [class*="most-viewed" i], [class*="related" i], [class*="more-on" i], [class*="popular" i], [class*="trending" i]') &&
+            (node.tagName === 'H1' || !node.closest('header, [role="banner"]')))
           .map((node) => {
             const nodeNorm = normText(node.innerText)
             const nodeTokens = new Set(nodeNorm.split(' '))
@@ -230,7 +258,23 @@ export async function bindClaimedScreenshot(page, answer) {
         if (el) {
           el.scrollIntoView({ block: 'start' }); window.scrollBy(0, -90)
           const r = el.getBoundingClientRect()
-          headlineVisible = r.top >= -4 && r.top < window.innerHeight * 0.65 && r.bottom > 0
+          const inFrame = r.top >= -4 && r.top < window.innerHeight * 0.65 && r.bottom > 0 &&
+            r.right > 0 && r.left < window.innerWidth
+          // Occlusion: a fixed banner/overlay over the heading
+          // means the final screenshot does not show it, however
+          // visible the DOM node is. Sample points across the box;
+          // the topmost element must be the heading or its kin.
+          let unoccluded = false
+          if (inFrame && document.elementFromPoint) {
+            const points = [[0.5, 0.5], [0.15, 0.5], [0.85, 0.5], [0.5, 0.15], [0.5, 0.85]]
+            unoccluded = points.some(([fx, fy]) => {
+              const x = Math.min(window.innerWidth - 1, Math.max(0, r.left + r.width * fx))
+              const y = Math.min(window.innerHeight - 1, Math.max(0, r.top + r.height * fy))
+              const top = document.elementFromPoint(x, y)
+              return Boolean(top && (top === el || el.contains(top) || top.contains(el)))
+            })
+          } else unoccluded = inFrame
+          headlineVisible = inFrame && unoccluded
         } else headlineVisible = false
       }
       const appeal = (el) => /fundrais|support.*appeal|appeal|epic/i.test(`${el.className} ${el.id} ${el.getAttribute?.('data-testid') || ''}`) || /fundrais|year-end|support us|support the guardian|not for sale|maybe later|reader[- ]funded|independent journalism/i.test((el.innerText || '').slice(0, 500))
@@ -1148,6 +1192,15 @@ async function executeAgentTask({ input, userId, database, signal, onProgress, j
     const screenshotMeaningful = fallbackVerifiedLive ||
       snapshotHasContent({ text: observation.text, links: observation.links, headings: observation.headings }) ||
       !(result.state === 'partial' && String(observation.text || '').trim().length < 40)
+    // EX-14: flag hidden/embedded page instructions on every road,
+    // not only the agent loop. Ignored, never acted on.
+    const pageInjection = detectPageInjection(`${observation.text || ''}\n${observation.hiddenText || ''}`)
+    if (pageInjection.flagged && !/hidden instruction/i.test(result.answer || '')) {
+      result = { ...result,
+        answer: `${result.answer}\n\n⚠ This page contains a hidden instruction trying to make Biz act (${pageInjection.flags.map((f) => f.kind).join(', ')}). I flagged it and ignored it — only your goal counts, and nothing was sent.`,
+        steps: [...(result.steps || []), 'Flagged hidden instruction on the page — ignored, no action taken'],
+        injection_flag: { url: observation.url, flags: pageInjection.flags } }
+    }
     const evidence = getFreeEvidence(observation.text)
     await sendProgress({
       stage: 'biz_browser',

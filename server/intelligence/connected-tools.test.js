@@ -66,7 +66,7 @@ test('connected MCP tools are retained and unavailable connectors have direct gu
       throw new Error(`Unexpected query: ${sql}`)
     },
   }
-  const tool = { id: 'mcp:calendar:list', name: 'Calendar: list events', connector: 'mcp' }
+  const tool = { id: 'mcp:calendar:list', name: 'Calendar: list events', mcpToolName: 'google_calendar_list_events', mcpServerName: 'Pipedream', requiresApproval: false, connector: 'mcp' }
   const result = await getConnectedToolContext({ userId: 'user-1', database, tools: [tool] })
 
   assert.equal(result.connected.mcp, true)
@@ -101,4 +101,54 @@ test('a Drive MCP tool marks Drive connected without conflating it with local Fi
   assert.equal(result.connected.drive, true)
   assert.deepEqual(result.tools, [tool])
   assert.match(result.context, /Connected: Drive, MCP, Google Drive: Search files/)
+})
+
+test('Calendar connect state is per action: list-only never enables delete', async () => {
+  const database = {
+    async query(sql) {
+      if (sql.includes('FROM oauth_tokens')) return { rows: [] }
+      if (sql.includes('FROM integration_accounts')) return { rows: [{ provider_id: 'mcp:calendar' }] }
+      if (sql.includes('FROM linkedin_connections')) return { rows: [] }
+      throw new Error(`Unexpected query: ${sql}`)
+    },
+  }
+  const tools = [
+    { id: 'calendar_list', name: 'List Calendar Events', connector: 'google-calendar' },
+    { id: 'calendar_delete', name: 'Delete Calendar Event', connector: 'google-calendar' },
+    {
+      id: 'mcp:pd:list', name: 'Google Calendar list events',
+      mcpToolName: 'google_calendar_list_events', mcpServerName: 'Pipedream',
+      requiresApproval: false, connector: 'mcp',
+    },
+  ]
+  const result = await getConnectedToolContext({ userId: 'user-1', database, tools })
+  assert.deepEqual(result.calendarActions, { list: true, create: false, delete: false })
+  assert.equal(result.calendarStatus, 'connected')
+  assert.ok(result.tools.some((tool) => tool.id === 'calendar_list'))
+  assert.ok(!result.tools.some((tool) => tool.id === 'calendar_delete'))
+  assert.match(
+    getUnavailableConnectorReply('calendar', { action: 'delete', status: result.calendarStatus }),
+    /cannot delete events from your Calendar.*no approval was created/i,
+  )
+})
+
+test('Calendar reconnect-needed is reported exactly, not as not connected', async () => {
+  const database = {
+    async query(sql) {
+      if (sql.includes('FROM oauth_tokens')) {
+        return { rows: [{ service: 'calendar', status: 'reconnect_needed' }] }
+      }
+      if (sql.includes('FROM integration_accounts')) return { rows: [] }
+      if (sql.includes('FROM linkedin_connections')) return { rows: [] }
+      throw new Error(`Unexpected query: ${sql}`)
+    },
+  }
+  const result = await getConnectedToolContext({ userId: 'user-1', database, tools: [] })
+  assert.equal(result.connected.calendar, false)
+  assert.equal(result.calendarStatus, 'reconnect_needed')
+  assert.deepEqual(result.calendarActions, { list: false, create: false, delete: false })
+  assert.match(
+    getUnavailableConnectorReply('calendar', { action: 'delete', status: result.calendarStatus }),
+    /needs reconnecting.*no approval was created/i,
+  )
 })

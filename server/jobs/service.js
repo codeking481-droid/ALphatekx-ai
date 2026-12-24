@@ -69,9 +69,8 @@ export async function getActiveJobs({ userId, database = pool }) {
      FROM jobs
      WHERE user_id = $1
        AND status IN ('queued', 'running', 'waiting_approval')
-       AND created_at >= now() - interval '24 hours'
      ORDER BY created_at DESC
-     LIMIT 10`,
+     LIMIT 50`,
     [userId],
   )
   return rows

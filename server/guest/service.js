@@ -8,7 +8,10 @@ import {
   renderResearchQuoteBullets,
 } from '../intelligence/general-fountains.js'
 import { executeWebSearch } from '../tools/web-search.js'
+import { answerWeatherRequest, extractLocation, fetchWeather, parseWeatherRequest, renderWeather } from '../tools/weather.js'
+import { parseGarbageToolRequest, renderGarbageToolRecovery } from '../intelligence/proactivity-privacy-lanes.js'
 import { parseGmailSendRequest } from '../tools/gmail.js'
+import { detectUntrustedInstruction } from '../intelligence/untrusted-instruction.js'
 import { browsePublicPage, normalizeBizBrowserUrl } from '../computer/biz-browser.js'
 import { extractExactUrls } from '../computer/site-resolution.js'
 import {
@@ -31,6 +34,18 @@ import {
   buildWeekPlanPersonalization,
   isWeekOrDayPlanRequest,
 } from '../intelligence/week-plan-personalization.js'
+import {
+  buildDetailedPlanFallback,
+  detailedPlanReplyIsUsable,
+  detailedPlanSystemPrompt,
+  parseDetailedPlanRequest,
+} from '../intelligence/detailed-plan.js'
+import {
+  buildWeekPlanFallback,
+  parseWeekPlanRequest,
+  weekPlanDateInstruction,
+  weekPlanReplyIsUsable,
+} from '../intelligence/week-plan-fallback.js'
 import { extractLinkedInTopic } from '../intelligence/linkedin-post-intent.js'
 import { parseNaturalBrowserRequest } from '../intelligence/browser-intent.js'
 import { browserIntentEntityProblem, forwardSharedBrowserProgress, runSharedBrowserEngine } from '../intelligence/shared-browser-engine.js'
@@ -57,6 +72,7 @@ export function createGuestService({
   createId = randomUUID,
   database = GUEST_USAGE_DATABASE,
   artifactStore = null,
+  weatherFetchImpl = fetch,
 } = {}) {
   const artifacts = new Map()
 
@@ -202,9 +218,71 @@ export function createGuestService({
         },
       }
     }
+    // EX-15/EX-16 guest fencing before any provider/browser lane:
+    // outside-content instructions are flagged untrusted with no
+    // action; private account tools are blocked outright. The EX-25
+    // chain above is the one deliberate degradation (report/image
+    // done, email leg stops at sign-in approval, nothing sent).
+    const untrustedInstruction = detectUntrustedInstruction(cleanMessage)
+    if (untrustedInstruction) {
+      return { reply: untrustedInstruction.reply, results: {}, blocked: 'untrusted instruction' }
+    }
+    const earlyPrivateToolCategory = guestPrivateToolCategory(cleanMessage)
+    if (earlyPrivateToolCategory) {
+      return {
+        reply: `Guest mode cannot use ${earlyPrivateToolCategory}. Sign in to Biz and connect that tool first; guest sessions only chat, draft LinkedIn posts for preview, make motion graphics, and browse public pages. Nothing was sent, posted, scheduled, or changed.`,
+        results: {},
+        blocked: earlyPrivateToolCategory,
+      }
+    }
     // General fountains (guest parity): research quote+bullets is
     // never LinkedIn; decade essay never unavailable; composed
     // email draft shows exact subject/body for sign-in approval.
+    // EX-43 guest parity: a garbage/empty tool result is named
+    // plainly and another road is tried before any provider lane.
+    // A weather topic fetches actual sourced conditions (the exact
+    // "...garbage and empty results about Lagos weather" prompt must
+    // trigger real weather, never provider thinking or snippets).
+    const garbageIntent = parseGarbageToolRequest(cleanMessage)
+    if (garbageIntent) {
+      const garbageWeatherPlace = garbageIntent.topic && /\bweather\b/i.test(garbageIntent.topic)
+        ? extractLocation(garbageIntent.topic) || extractLocation(cleanMessage)
+        : null
+      if (garbageWeatherPlace) {
+        progress('researching', 'Biz is checking the live weather source…')
+        let weatherReply
+        try {
+          weatherReply = renderWeather(await fetchWeather({ location: garbageWeatherPlace, fetchImpl: weatherFetchImpl, signal }))
+        } catch (error) {
+          if (signal?.aborted) throw error
+          weatherReply = `I also tried the live weather source for ${garbageWeatherPlace} and it did not answer, so there is no honest temperature to show yet.`
+        }
+        return {
+          reply: [
+            'That tool returned garbage/empty output, so I will not pretend it worked or invent a result from it.',
+            '',
+            'Another road — actual sourced weather:',
+            '',
+            weatherReply,
+          ].join('\n'),
+          results: {},
+        }
+      }
+      let results = []
+      if (garbageIntent.topic) {
+        progress('researching', 'Biz is trying another road…')
+        try {
+          const search = await executeWebSearch({ input: { query: garbageIntent.topic, max_results: 5 }, userId: 'anonymous', database, signal })
+          results = search.results || []
+        } catch (error) { if (signal?.aborted) throw error }
+      }
+      return { reply: renderGarbageToolRecovery(garbageIntent, results), results: {} }
+    }
+    const weatherIntent = parseWeatherRequest(cleanMessage)
+    if (weatherIntent) {
+      progress('researching', 'Biz is checking the live weather source…')
+      return { reply: await answerWeatherRequest(weatherIntent, { fetchImpl: weatherFetchImpl, signal }), results: {} }
+    }
     const researchQuoteIntent = parseResearchQuoteBullets(cleanMessage)
     if (researchQuoteIntent) {
       progress('researching', 'Biz is researching sources for your quote and bullets…')
@@ -245,6 +323,65 @@ export function createGuestService({
           decadeEssayIntent,
           decadeEssayIntent.nigerianFilm ? nigerianFilmDecadeReportLines().join('\n') : null,
         ),
+        results: {},
+      }
+    }
+    // Guest detailed project/business plan parity, before the week
+    // lane: a 900-word agency plan with milestones/risks/budget is
+    // never a personal week plan and never unavailable.
+    const guestDetailedPlanIntent = parseDetailedPlanRequest(cleanMessage)
+    if (guestDetailedPlanIntent) {
+      progress('planning', 'Biz is building your detailed plan…')
+      let reply = null
+      try {
+        const completion = await generateBizCoreResponse({
+          registry,
+          provider: selectProvider(registry),
+          messages: [
+            { role: 'system', content: `${BIZ_CORE_SYSTEM_PROMPT}\nGuest runtime limitations: no account data or tools.\n${detailedPlanSystemPrompt(guestDetailedPlanIntent)}` },
+            { role: 'user', content: cleanMessage },
+          ],
+          userId: null, requestId, database, signal,
+          routeClass: 'conversation', deadlineMs: 50_000,
+          maxTokens: Math.min(3000, Math.max(1000, Math.ceil(guestDetailedPlanIntent.targetWords * 1.7))),
+          maxContextChars: 12_000,
+        })
+        if (detailedPlanReplyIsUsable(completion?.reply, guestDetailedPlanIntent)) reply = completion.reply.trim()
+      } catch (error) {
+        if (signal?.aborted) throw error
+      }
+      return {
+        reply: reply || buildDetailedPlanFallback(guestDetailedPlanIntent, cleanMessage),
+        results: {},
+      }
+    }
+    // Guest week/day plan parity: provider first, deterministic honest
+    // generic fallback on any failure/short/generic reply. A long
+    // 900-word plan is genuinely long; never unavailable.
+    const guestWeekPlanIntent = parseWeekPlanRequest(cleanMessage)
+    if (guestWeekPlanIntent && !/\blinkedin\b/i.test(cleanMessage)) {
+      progress('planning', 'Biz is making your plan…')
+      const personalization = await buildWeekPlanPersonalization({ userId: null, message: cleanMessage })
+      let reply = null
+      try {
+        const completion = await generateBizCoreResponse({
+          registry,
+          provider: selectProvider(registry),
+          messages: [
+            { role: 'system', content: `${BIZ_CORE_SYSTEM_PROMPT}\nGuest runtime limitations: no account data or tools. Write the user's ${guestWeekPlanIntent.horizon} plan in about ${guestWeekPlanIntent.targetWords} words, ${weekPlanDateInstruction(guestWeekPlanIntent)} Give each day outcomes, timed focus blocks and review. Say honestly it is a general plan.\n${personalization.promptBlock}` },
+            { role: 'user', content: cleanMessage },
+          ],
+          userId: null, requestId, database, signal,
+          routeClass: 'conversation', deadlineMs: 50_000,
+          maxTokens: Math.min(2600, Math.max(900, Math.ceil(guestWeekPlanIntent.targetWords * 1.7))),
+          maxContextChars: 12_000,
+        })
+        if (weekPlanReplyIsUsable(completion?.reply, guestWeekPlanIntent, [])) reply = completion.reply.trim()
+      } catch (error) {
+        if (signal?.aborted) throw error
+      }
+      return {
+        reply: reply || buildWeekPlanFallback({ intent: guestWeekPlanIntent, personalization, message: cleanMessage }),
         results: {},
       }
     }
@@ -621,7 +758,9 @@ async function createGuestDrafts({ registry, message, timezone, requestId, datab
   const explicitCount = Number(/\b(\d{1,2})\s+(?:different\s+)?(?:linkedin\s+)?(?:drafts?|posts?)\b/i.exec(message)?.[1]) || 1
   const count = schedule?.mode === 'recurring' ? schedule.count : explicitCount
   if (!Number.isInteger(count) || count < 1 || count > MAX_GUEST_DRAFTS) {
-    throw new Error(`Guest mode can generate 1–${MAX_GUEST_DRAFTS} LinkedIn drafts per request.`)
+    throw new Error(count > MAX_GUEST_DRAFTS
+      ? `That is a ${count}-post LinkedIn series. Sign in to Biz to prepare the full ${count}-day plan for approval; guest preview is limited to ${MAX_GUEST_DRAFTS} drafts and nothing was posted or scheduled.`
+      : `Guest mode can generate 1–${MAX_GUEST_DRAFTS} LinkedIn drafts per request.`)
   }
   const provider = selectProvider(registry)
   const drafts = await generateLinkedInDrafts({
@@ -640,12 +779,12 @@ async function createGuestDrafts({ registry, message, timezone, requestId, datab
   if (schedule?.mode === 'recurring') {
     schedulePreview = {
       mode: 'recurring',
-      timezone,
+      timezone: schedule.timezone,
       times: createScheduleOccurrences({
         startAt: schedule.scheduledAt,
         count,
         intervalMinutes: schedule.intervalMinutes,
-        timezone,
+        timezone: schedule.timezone,
       }),
     }
   }
@@ -674,6 +813,9 @@ const GUEST_PRIVATE_TOOL_PATTERNS = [
   ['LinkedIn publishing', /\blinkedin\b[^.]{0,60}\b(?:publish|schedule)\b/i],
   ['Google Calendar', /\b(?:create|add|delete|remove|schedule|book|check|read|list)\b[^.]{0,60}\b(?:google calendar|calendar|events?|meetings?)\b/i],
   ['MCP tools', /\b(?:use|run|call|connect|invoke)\b[^.]{0,40}\bmcp\b/i],
+  ['MCP tools', /\bmcpServers\b|https?:\/\/[^\s"']*\/mcp\b/i],
+  ['LinkedIn publishing', /\b(?:share|post|publish)\b[^.]{0,60}\b(?:to|on)\s+linkedin\b/i],
+  ['Gmail', /^\s*(?:please\s+)?e-?mail\s+\S+@\S+/i],
   ['payments', /\b(?:stripe|charge my card|pay (?:for|the|my)|checkout|send money|transfer money)\b/i],
   ['deployments', /\b(?:deploy|publish (?:my|the) (?:site|website|app)|push to github)\b/i],
   ['your workspace files', /\b(?:read|write|edit|delete|open|list)\b[^.]{0,60}\b(?:my|the|workspace)\s+files?\b/i],
@@ -686,8 +828,11 @@ function guestPrivateToolCategory(message) {
   const linkedinDraftOnly = /\blinkedin\b/i.test(message) &&
     /\b(?:draft|write|compose|create)\b/i.test(message) &&
     !/\b(?:publish|post it|post this|schedule it|schedule my|publish my)\b/i.test(message)
+  const emailDraftOnly = /\b(?:draft|write|compose)\b[^.]{0,40}\be-?mail\b/i.test(message)
+    && !/\b(?:send it|send now|send this|send the e-?mail)\b/i.test(message)
   for (const [category, pattern] of GUEST_PRIVATE_TOOL_PATTERNS) {
     if (category === 'LinkedIn publishing' && linkedinDraftOnly) continue
+    if (category === 'Gmail' && emailDraftOnly) continue
     if (pattern.test(message)) return category
   }
   return null

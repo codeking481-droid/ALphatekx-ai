@@ -33,6 +33,40 @@ export function takeoverTypeDiff(previous, next) {
   ];
 }
 
+// Editable exact-values at a form approval pause: fields come from
+// the server snapshot of the live DOM; older pauses without field
+// descriptors fall back to editable text rows from formValues.
+export function approvalFormFields(pendingAction) {
+  if (Array.isArray(pendingAction?.formFields) && pendingAction.formFields.length) {
+    return pendingAction.formFields
+  }
+  return Object.entries(pendingAction?.formValues || {}).map(([label, value], index) => ({
+    key: `field-${index}`,
+    label,
+    value: String(value ?? ""),
+    kind: "text",
+    editable: !String(value).startsWith("[hidden"),
+    options: [],
+  }));
+}
+
+export function formEditsDirty(fields, edits) {
+  return (fields || []).some((field) =>
+    field.editable && edits && field.key in edits &&
+    String(edits[field.key]) !== String(field.value ?? ""));
+}
+
+export function changedFormEdits(fields, edits) {
+  const changed = {};
+  for (const field of fields || []) {
+    if (field.editable && edits && field.key in edits &&
+        String(edits[field.key]) !== String(field.value ?? "")) {
+      changed[field.key] = String(edits[field.key]);
+    }
+  }
+  return changed;
+}
+
 export function fitFrameRect(canvasWidth, canvasHeight, frameWidth, frameHeight) {
   const scale = Math.min(canvasWidth / frameWidth, canvasHeight / frameHeight);
   const width = Math.round(frameWidth * scale);
@@ -223,6 +257,20 @@ export default function LiveVideo({
   const pointerRef = useRef(null);
   const [redirectText, setRedirectText] = useState("");
   const redirectTextRef = useRef("");
+  // Editable exact-values: local edits keyed by field key, reset on
+  // every new pause (pauseId changes even if values end up identical).
+  const [formEdits, setFormEdits] = useState({});
+  const [applyingEdits, setApplyingEdits] = useState(false);
+  const pauseKey = pendingAction?.pauseId || pendingAction?.payloadHash || "";
+  const pauseKeyRef = useRef("");
+  useEffect(() => {
+    if (pauseKey && pauseKey !== pauseKeyRef.current) {
+      pauseKeyRef.current = pauseKey;
+      setFormEdits({});
+      setApplyingEdits(false);
+    }
+    if (!pauseKey) pauseKeyRef.current = "";
+  }, [pauseKey]);
   const [localMode, setLocalMode] = useState(null);
   const [stopping, setStopping] = useState(false);
   const mode = localMode || agentState;
@@ -682,31 +730,128 @@ export default function LiveVideo({
     (agentState || onStop) && connectionState !== "ended" && h(
       "div",
       { className: "biz-browser-controls space-y-2 px-3 py-2" },
-      mode === "paused_approval" && pendingAction && h(
+      mode === "paused_approval" && pendingAction && (() => {
+        const fields = approvalFormFields(pendingAction);
+        const dirty = formEditsDirty(fields, formEdits);
+        const valueOf = (field) => (field.key in formEdits ? formEdits[field.key] : String(field.value ?? ""));
+        const setValue = (field, value) =>
+          setFormEdits((current) => ({ ...current, [field.key]: value }));
+        const inputClass = "min-w-0 flex-1 rounded-md border border-border bg-background px-2 py-1.5 text-[12px] text-foreground disabled:opacity-60";
+        return h(
         "div",
         { className: "rounded-lg border border-amber-400/40 bg-amber-400/10 px-3 py-2 text-[11px]" },
         h("p", null, `Biz paused: approval needed to ${pendingAction.action} "${pendingAction.label}".`),
-        pendingAction.formValues && Object.keys(pendingAction.formValues).length > 0 && h(
+        fields.length > 0 && h(
           "div",
-          { className: "mt-2 max-h-32 overflow-y-auto rounded-md bg-background/60 px-2 py-1.5" },
+          { className: "mt-2 max-h-64 overflow-y-auto rounded-md bg-background/60 px-2 py-1.5" },
           h("p", { className: "font-semibold" }, "Exact values to submit:"),
-          h("ul", { className: "mt-1 space-y-0.5" },
-            Object.entries(pendingAction.formValues).map(([field, value]) =>
-              h("li", { key: field, className: "break-words" }, `${field}: ${value}`))),
+          h("p", { className: "mt-0.5 text-muted-foreground" },
+            "Edit any value here, then Apply edits — Biz updates the page and asks again with the new exact values. Or Take over below to edit on the page itself."),
+          h("div", { className: "mt-1.5 space-y-1.5" },
+            fields.map((field) => {
+              const label = h("span", { className: "w-28 shrink-0 break-words pt-1.5 font-medium" }, `${field.label}:`);
+              if (!field.editable) {
+                return h("div", { key: field.key, className: "flex items-start gap-2" },
+                  label,
+                  h("span", { className: "min-w-0 flex-1 break-words pt-1.5" }, String(field.value ?? "")));
+              }
+              if (field.kind === "checkbox" && field.options?.length) {
+                const chosen = valueOf(field).split(",").map((part) => part.trim()).filter(Boolean);
+                return h("div", { key: field.key, className: "flex items-start gap-2" },
+                  label,
+                  h("div", { className: "flex min-w-0 flex-1 flex-wrap gap-x-3 gap-y-1 pt-1" },
+                    field.options.map((option) => h("label", {
+                      key: option.value,
+                      className: "flex items-center gap-1.5",
+                    },
+                      h("input", {
+                        type: "checkbox",
+                        checked: chosen.includes(option.value) || chosen.includes(option.label),
+                        "aria-label": `Edit ${field.label}: ${option.label}`,
+                        onChange: (event) => {
+                          const next = event.target.checked
+                            ? [...chosen.filter((item) => item !== option.label), option.value]
+                            : chosen.filter((item) => item !== option.value && item !== option.label);
+                          setValue(field, next.join(", "));
+                        },
+                      }),
+                      option.label))));
+              }
+              if ((field.kind === "select" || field.kind === "radio") && field.options?.length) {
+                const current = field.options.find((option) =>
+                  option.value === valueOf(field) || option.label === valueOf(field));
+                return h("div", { key: field.key, className: "flex items-start gap-2" },
+                  label,
+                  h("select", {
+                    value: current ? current.value : valueOf(field),
+                    "aria-label": `Edit ${field.label}`,
+                    className: inputClass,
+                    onChange: (event) => setValue(field, event.target.value),
+                  },
+                    !current && h("option", { value: valueOf(field) }, valueOf(field) || "—"),
+                    field.options.map((option) =>
+                      h("option", { key: option.value, value: option.value }, option.label))));
+              }
+              if (field.kind === "textarea" || String(field.value ?? "").length > 80) {
+                return h("div", { key: field.key, className: "flex items-start gap-2" },
+                  label,
+                  h("textarea", {
+                    value: valueOf(field),
+                    rows: 2,
+                    "aria-label": `Edit ${field.label}`,
+                    className: inputClass,
+                    onChange: (event) => setValue(field, event.target.value),
+                  }));
+              }
+              return h("div", { key: field.key, className: "flex items-start gap-2" },
+                label,
+                h("input", {
+                  type: ["email", "tel", "date", "number", "url", "search", "time"].includes(field.kind)
+                    ? field.kind : "text",
+                  value: valueOf(field),
+                  "aria-label": `Edit ${field.label}`,
+                  className: inputClass,
+                  onChange: (event) => setValue(field, event.target.value),
+                }));
+            })),
         ),
-        h("div", { className: "mt-2 flex gap-2" },
+        dirty && h("p", { className: "mt-2 font-medium", role: "status" },
+          applyingEdits
+            ? "Applying your edits to the page… Biz will ask again with the new exact values."
+            : "You changed a value — Apply edits first. Approve unlocks when Biz asks again with the new exact values."),
+        h("div", { className: "mt-2 flex flex-wrap gap-2" },
+          dirty && h("button", {
+            type: "button",
+            disabled: applyingEdits,
+            className: "min-h-[40px] rounded-md bg-amber-500 px-4 py-2 font-semibold text-white disabled:opacity-60",
+            onClick: () => {
+              setApplyingEdits(true);
+              sendControl("edit_form_values", {
+                values: changedFormEdits(fields, formEdits),
+                payloadHash: pendingAction.payloadHash,
+              });
+            },
+          }, applyingEdits ? "Applying edits…" : "Apply edits"),
           h("button", {
             type: "button",
-            className: "rounded-md bg-primary px-3 py-1.5 font-semibold text-primary-foreground",
-            onClick: () => { sendControl("approve"); setLocalMode("agent"); },
+            disabled: dirty || applyingEdits,
+            className: "min-h-[40px] rounded-md bg-primary px-4 py-2 font-semibold text-primary-foreground disabled:opacity-50",
+            onClick: () => {
+              sendControl("approve", { payloadHash: pendingAction.payloadHash });
+              setLocalMode("agent");
+            },
           }, "Approve"),
           h("button", {
             type: "button",
-            className: "rounded-md border border-border px-3 py-1.5",
-            onClick: () => { sendControl("reject"); setLocalMode("agent"); },
+            className: "min-h-[40px] rounded-md border border-border px-4 py-2",
+            onClick: () => {
+              sendControl("reject", { payloadHash: pendingAction.payloadHash });
+              setLocalMode("agent");
+            },
           }, "Reject"),
         ),
-      ),
+        );
+      })(),
       h("div", { className: "flex flex-wrap items-center gap-2" },
         mode !== "takeover"
           ? h("button", {

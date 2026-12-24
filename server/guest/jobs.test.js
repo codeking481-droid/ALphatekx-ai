@@ -8,6 +8,7 @@ import {
   hashGuestToken,
   isValidGuestToken,
   recoverStaleGuestJobs,
+  resetGuestSession,
   submitGuestJob,
 } from './jobs.js'
 import { createJobWorker } from '../jobs/worker.js'
@@ -108,4 +109,23 @@ test('claim and complete are lease-guarded', async () => {
     jobId: 'job-1', workerId: 'w1', result: { reply: 'ok' }, database: done,
   }), true)
   assert.match(done.calls[0].sql, /lease_owner = \$2 AND status = 'running'/)
+})
+
+test('guest new chat reset cancels live work and deletes history for the token only', async () => {
+  const token = createGuestToken()
+  const db = fakeDb(async (sql) => ({
+    rows: [],
+    rowCount: sql.startsWith('UPDATE') ? 1 : 3,
+  }))
+  const reset = await resetGuestSession({ token, database: db })
+  assert.deepEqual(reset, { cleared: true, cancelled_jobs: 1, deleted_jobs: 3 })
+  assert.equal(db.calls.length, 2)
+  assert.match(db.calls[0].sql, /cancel_requested_at = now\(\)/)
+  assert.match(db.calls[0].sql, /status IN \('queued', 'running'\)/)
+  assert.match(db.calls[1].sql, /DELETE FROM guest_jobs/)
+  assert.match(db.calls[1].sql, /status IN \('completed', 'failed', 'cancelled'\)/)
+  for (const call of db.calls) {
+    assert.deepEqual(call.params, [hashGuestToken(token)])
+    assert.ok(!call.sql.includes(token))
+  }
 })

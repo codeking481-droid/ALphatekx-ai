@@ -345,9 +345,16 @@ function cleanTopicCandidate(value) {
 
 function hasLinkedInAction(value) {
   const text = normalizeText(value)
-  if (!text || /\b(?:do not|don't|never)\s+(?:post|publish|share)\b/i.test(text)) return false
-  return /\blinkedin\b/i.test(text) &&
-    /\b(?:posts?|publish|share|drafts?|write|compose|create|make|generate)\b/i.test(text)
+  if (!text || !/\blinkedin\b/i.test(text)) return false
+  const createsDrafts = WRITING_VERB.test(text) ||
+    /\b(?:plan|series|schedule)\b/i.test(text)
+  // "Do not post or schedule anything until I approve" is an approval
+  // safety constraint on a creation request, not a cancellation of the
+  // request. Only a bare negated publish/share with no draft/plan work
+  // is a non-action.
+  if (/\b(?:do not|don't|never)\s+(?:post|publish|share|schedule)\b/i.test(text) &&
+      !createsDrafts) return false
+  return /\b(?:posts?|publish|share|drafts?|write|compose|create|make|generate|prepare|plan|series|schedule)\b/i.test(text)
 }
 
 // The instruction part before any supplied-copy colon, so a writing verb
@@ -439,3 +446,19 @@ function wordCount(value) {
   return normalizeText(value).match(/\b[\w'-]+\b/g)?.length || 0
 }
 
+
+
+export function linkedInTopicClarificationQuestion(message = '', scheduleIntent = null) {
+  const text = normalizeText(message)
+  const explicitCount = Number(/\b([2-9]|[12]\d|30)\s+(?:(?:different|distinct|unique|professional)\s+){0,3}(?:linkedin\s+)?posts?\b/i.exec(text)?.[1]) || null
+  const durationCount = /\bfor\s+(?:one|a|1)\s+month\b/i.test(text) ? 30
+    : /\bfor\s+(?:one|a|1)\s+week\b/i.test(text) ? 7
+    : Number(/\b(\d{1,2})[- ]days?\b/i.exec(text)?.[1]) || null
+  const count = scheduleIntent?.mode === 'recurring' && scheduleIntent.count > 1
+    ? scheduleIntent.count
+    : explicitCount || durationCount
+  if (count && count > 1) {
+    return `What topic should the ${count}-day LinkedIn series be about? Tell me the topic and I will prepare the full ${count}-day plan for your approval — nothing will be posted or scheduled until you approve.`
+  }
+  return 'What topic should the LinkedIn post be about? Tell me the topic (for example, your business, AI, or a lesson from your work), and whether you want one post or a 7-day series.'
+}

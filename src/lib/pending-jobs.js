@@ -122,6 +122,32 @@ export function mergePendingJobs(localEntries, serverActive) {
   return dedupePendingJobs([...(Array.isArray(localEntries) ? localEntries : []), ...server]);
 }
 
+/**
+ * Reconcile local pending against the server's active list.
+ * The server is authoritative for "still running": a local entry the
+ * server no longer lists finished (or was collected) elsewhere, so
+ * after a short grace for just-submitted jobs it is pruned instead
+ * of haunting the other-chat banner forever. Entries for the chat
+ * being opened are kept regardless — their terminal result is
+ * fetched and shown exactly once on return.
+ */
+export const PENDING_JOB_GRACE_MS = 2 * 60 * 1000;
+export function reconcilePendingJobs(localEntries, serverActive, { now = Date.now(), keepConversationId = undefined } = {}) {
+  const serverIds = new Set((Array.isArray(serverActive) ? serverActive : [])
+    .map((job) => job?.id || job?.jobId).filter(Boolean));
+  const kept = [];
+  const pruned = [];
+  for (const entry of dedupePendingJobs(localEntries)) {
+    const savedAt = entry.savedAt ? new Date(entry.savedAt).getTime() : null;
+    const fresh = savedAt !== null && Number.isFinite(savedAt) && now - savedAt < PENDING_JOB_GRACE_MS;
+    const keepForChat = keepConversationId !== undefined &&
+      (entry.conversationId || null) === (keepConversationId || null);
+    if (serverIds.has(entry.jobId) || fresh || keepForChat) kept.push(entry);
+    else pruned.push(entry);
+  }
+  return { kept, pruned, merged: mergePendingJobs(kept, serverActive) };
+}
+
 export function pendingForConversation(entries, conversationId) {
   return dedupePendingJobs(entries).filter(
     (entry) => (entry.conversationId || null) === (conversationId || null),
