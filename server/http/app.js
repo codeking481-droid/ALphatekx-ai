@@ -4,11 +4,12 @@ import { createReadStream } from 'node:fs'
 import path from 'node:path'
 import { fromNodeHeaders } from 'better-auth/node'
 import { auth } from '../auth/auth.js'
-import { requireAdmin, requireSession, requireUser, requireVerifiedUser } from '../auth/session.js'
+import { requireAccountStatus, requireAdmin, requireSession, requireUser, requireVerifiedUser } from '../auth/session.js'
 import { createApiToken, createRequireApiToken, listApiTokens, revokeApiToken } from '../auth/api-tokens.js'
 import { createAuthGuard } from '../auth/auth-guard.js'
 import { isAdminUser, publicAccountStatus } from '../auth/account.js'
 import { claimFirstAdmin } from '../auth/admin-bootstrap.js'
+import { banUser, listAdminUsers, unbanUser } from '../auth/admin-users.js'
 import { getProviderUsageSummary, getQuotaDecision } from '../quotas/quota.js'
 import { mailConfiguration } from '../auth/mail.js'
 import { recordAdClick, serveSponsoredAd, validateCampaignInput, SPONSOR_PACKAGES } from '../ads/service.js'
@@ -274,7 +275,7 @@ app.use('/mcp', createMcpRouter({
 }))
 
 
-app.get('/api/account/status', requireSession, (req, res) => {
+app.get('/api/account/status', requireAccountStatus, (req, res) => {
   res.json(publicAccountStatus(req.user))
 })
 
@@ -296,6 +297,28 @@ app.post('/api/admin/claim', requireUser, requireVerifiedUser, adminClaimRateLim
     })
     if (!result.ok) return res.status(result.status).json({ error: result.error, code: result.code })
     return res.status(result.status).json({ ok: true, isAdmin: true, grantedAt: result.grantedAt })
+  } catch (error) { next(error) }
+})
+
+app.get('/api/admin/users', requireUser, requireVerifiedUser, requireAdmin, async (req, res, next) => {
+  try {
+    res.json({ users: await listAdminUsers({ database: pool, search: req.query.search || '', limit: req.query.limit }) })
+  } catch (error) { next(error) }
+})
+
+app.post('/api/admin/users/:userId/ban', requireUser, requireVerifiedUser, requireAdmin, requireObjectBody, async (req, res, next) => {
+  try {
+    const result = await banUser({ database: pool, admin: req.user, userId: req.params.userId, reason: req.body.reason })
+    if (!result.ok) return res.status(result.status).json({ error: result.error, code: result.code })
+    res.json({ ok: true, user: result.user })
+  } catch (error) { next(error) }
+})
+
+app.post('/api/admin/users/:userId/unban', requireUser, requireVerifiedUser, requireAdmin, requireObjectBody, async (req, res, next) => {
+  try {
+    const result = await unbanUser({ database: pool, userId: req.params.userId })
+    if (!result.ok) return res.status(result.status).json({ error: result.error, code: result.code })
+    res.json({ ok: true, user: result.user })
   } catch (error) { next(error) }
 })
 
@@ -1511,6 +1534,7 @@ app.patch('/api/profile', requireUser, requireObjectBody, async (req, res, next)
 
 app.get('/api/providers/health', requireUser, async (req, res, next) => {
   try {
+    if (!isAdminUser(req.user)) return res.json({ brain: { name: 'Biz', poweredBy: 'Alphatekx', status: 'ready' }, providers: [] })
     const registry = providerRegistry
     {
       const observed = await loadProviderObservedHealth(pool)
@@ -1544,6 +1568,7 @@ app.get('/api/providers/health', requireUser, async (req, res, next) => {
 
 app.get('/api/providers', requireUser, async (req, res, next) => {
   try {
+    if (!isAdminUser(req.user)) return res.json({ brain: { name: 'Biz', poweredBy: 'Alphatekx', status: 'ready' }, providers: [], preset: null })
     const registry = providerRegistry
     const observed = await loadProviderObservedHealth(pool)
     const circuits = healthForRegistry(registry).snapshot()
@@ -1556,7 +1581,7 @@ app.get('/api/providers', requireUser, async (req, res, next) => {
   }
 })
 
-app.post('/api/providers/:providerId/test', requireUser, async (req, res, next) => {
+app.post('/api/providers/:providerId/test', requireUser, requireAdmin, async (req, res, next) => {
   try {
     if (!['requesty', 'openrouter_gemma', 'openrouter', 'gemini', 'workers_ai', 'groq', 'worker1'].includes(req.params.providerId)) {
       return res.status(404).json({ error: 'AI provider was not found.' })
@@ -1615,7 +1640,7 @@ app.post('/api/providers/:providerId/test', requireUser, async (req, res, next) 
   }
 })
 
-app.get('/api/providers/:providerId/models', requireUser, async (req, res, next) => {
+app.get('/api/providers/:providerId/models', requireUser, requireAdmin, async (req, res, next) => {
   try {
     const models = await providerRegistry.discoverModels(req.params.providerId)
     const provider = providerRegistry.get(req.params.providerId)

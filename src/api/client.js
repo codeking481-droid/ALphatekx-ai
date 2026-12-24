@@ -358,6 +358,11 @@ export const api = {
     update: (preferences) => request('/api/settings', { method: 'PATCH', body: preferences }),
     plan: () => request('/api/settings/plan'),
   },
+  admin: {
+    users: (search = '') => request(`/api/admin/users${search ? `?search=${encodeURIComponent(search)}` : ''}`),
+    banUser: (userId, reason = '') => request(`/api/admin/users/${encodeURIComponent(userId)}/ban`, { method: 'POST', body: { reason } }),
+    unbanUser: (userId) => request(`/api/admin/users/${encodeURIComponent(userId)}/unban`, { method: 'POST', body: {} }),
+  },
   providers: {
     list: () => request('/api/providers'),
     test: (providerId) => request(`/api/providers/${encodeURIComponent(providerId)}/test`, {

@@ -77,6 +77,11 @@ export default function Settings() {
   const [aiProviders, setAiProviders] = useState([]);
   const [providerStatus, setProviderStatus] = useState({});
   const [providerTestBusy, setProviderTestBusy] = useState("");
+  const [adminUsers, setAdminUsers] = useState([]);
+  const [adminSearch, setAdminSearch] = useState("");
+  const [adminBusy, setAdminBusy] = useState("");
+  const [adminNotice, setAdminNotice] = useState("");
+  const [adminError, setAdminError] = useState("");
   const [computerToken, setComputerToken] = useState("");
   const [computerNotice, setComputerNotice] = useState("");
   const [pairingId, setPairingId] = useState(getComputerPairingId);
@@ -207,12 +212,29 @@ export default function Settings() {
   }, []);
 
   useEffect(() => {
+    if (!accountStatus?.isAdmin) return;
     api.providers.list()
       .then(({ providers }) => setAiProviders(
         (providers || []).filter((provider) => ["gemini", "requesty", "openrouter_gemma", "groq", "openrouter", "workers_ai", "worker1"].includes(provider.id))
       ))
       .catch(() => setProviderStatus({ workers_ai: { status: "failed", error: "Provider status couldn't be loaded." } }));
-  }, []);
+  }, [accountStatus?.isAdmin]);
+
+  const loadAdminUsers = async (search = "") => {
+    if (!accountStatus?.isAdmin) return;
+    try {
+      const { users } = await api.admin.users(search);
+      setAdminUsers(users || []);
+      setAdminError("");
+    } catch (requestError) {
+      setAdminError(requestError.message || "Users couldn't be loaded.");
+    }
+  };
+
+  useEffect(() => {
+    if (accountStatus?.isAdmin) loadAdminUsers();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [accountStatus?.isAdmin]);
 
   useEffect(() => {
     api.settings.coder()
@@ -286,6 +308,26 @@ export default function Settings() {
       setPluginError(requestError.message || "Plugin couldn't be removed.");
     } finally {
       setPluginBusy("");
+    }
+  };
+
+  const changeUserBan = async (target) => {
+    const action = target.banned ? "unban" : "ban";
+    if (!window.confirm(`${action === "ban" ? "Ban" : "Unban"} ${target.email}?`)) return;
+    const reason = action === "ban" ? (window.prompt("Ban reason (optional). The user will see this.") || "") : "";
+    setAdminBusy(target.id);
+    setAdminNotice("");
+    setAdminError("");
+    try {
+      const { user: updated } = action === "ban"
+        ? await api.admin.banUser(target.id, reason)
+        : await api.admin.unbanUser(target.id);
+      setAdminUsers((current) => current.map((item) => item.id === updated.id ? updated : item));
+      setAdminNotice(action === "ban" ? `${updated.email} has been disabled.` : `${updated.email} has been unbanned.`);
+    } catch (requestError) {
+      setAdminError(requestError.message || "Admin action failed.");
+    } finally {
+      setAdminBusy("");
     }
   };
 
@@ -756,7 +798,56 @@ export default function Settings() {
         {pushError && <p role="alert" className="mt-2 text-xs text-destructive">{pushError}</p>}
       </Section>
 
+      {accountStatus?.isAdmin && (
+        <Section title="Supreme admin" description="Only you can see this. Ban or unban Biz accounts.">
+          <div className="max-w-xl space-y-3">
+            <div className="flex gap-2">
+              <input
+                value={adminSearch}
+                onChange={(event) => setAdminSearch(event.target.value)}
+                onKeyDown={(event) => { if (event.key === "Enter") loadAdminUsers(adminSearch); }}
+                placeholder="Search name or email"
+                aria-label="Search users"
+                className="h-10 min-w-0 flex-1 rounded-lg border border-border bg-background px-3 text-sm"
+              />
+              <button type="button" onClick={() => loadAdminUsers(adminSearch)} className="h-10 rounded-lg border border-border px-3 text-xs hover:bg-accent">Search</button>
+            </div>
+            {adminNotice && <p role="status" className="text-xs text-primary">{adminNotice}</p>}
+            {adminError && <p role="alert" className="text-xs text-destructive">{adminError}</p>}
+            {adminUsers.map((target) => (
+              <div key={target.id} className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border/70 p-3.5">
+                <div className="min-w-0">
+                  <p className="truncate text-[13px] font-medium">{target.name} {target.isAdmin && <span className="text-primary">· Supreme admin</span>}</p>
+                  <p className="truncate text-[11px] text-muted-foreground">{target.email}</p>
+                  <p className="mt-1 text-[11px] text-muted-foreground">
+                    {target.banned ? `Disabled${target.banReason ? ` · ${target.banReason}` : ""}` : "Active"}
+                  </p>
+                </div>
+                {!target.isAdmin && (
+                  <button
+                    type="button"
+                    disabled={Boolean(adminBusy)}
+                    onClick={() => changeUserBan(target)}
+                    className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-border px-2.5 text-xs hover:bg-accent disabled:opacity-50"
+                  >
+                    {adminBusy === target.id && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                    {target.banned ? "Unban" : "Ban account"}
+                  </button>
+                )}
+              </div>
+            ))}
+            {adminUsers.length === 0 && <p className="text-xs text-muted-foreground">No users found.</p>}
+          </div>
+        </Section>
+      )}
+
       <Section title="AI provider" description="Biz server credits. No key needed from you.">
+        {!accountStatus?.isAdmin ? (
+          <div className="max-w-xl rounded-xl border border-border/70 p-3.5">
+            <p className="text-[13px] font-medium">Biz brain</p>
+            <p className="mt-1 text-[11px] text-muted-foreground">Powered by Alphatekx · Ready</p>
+          </div>
+        ) : (
         <div className="max-w-xl space-y-3">
           {AI_PROVIDER_ORDER.map(({ id, label }) => {
             const provider = aiProviders.find((item) => item.id === id);
@@ -854,6 +945,7 @@ export default function Settings() {
             <p className="text-[12.5px] text-muted-foreground">Workers AI credentials are not configured on the server.</p>
           )}
         </div>
+        )}
       </Section>
 
       <Section title="Coder connections" description="Encrypted tokens. Isolated builds.">

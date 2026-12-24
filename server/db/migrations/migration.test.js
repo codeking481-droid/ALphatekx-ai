@@ -351,3 +351,10 @@ test('no-BYOK migration deletes only saved user AI/Tavily keys', async () => {
   assert.match(migration, /provider_id = 'tavily_search'/)
   assert.doesNotMatch(migration, /mcp:|gmail_direct|coder:|DROP\s+(?:TABLE|COLUMN)|TRUNCATE/i)
 })
+
+test('account bans migration is additive and preserves user data', async () => {
+  const migration = await readFile(new URL('./045_account_bans.sql', import.meta.url), 'utf8')
+  assert.match(migration, /CREATE TABLE IF NOT EXISTS account_bans/)
+  assert.match(migration, /REFERENCES "user"\("id"\) ON DELETE CASCADE/)
+  assert.doesNotMatch(migration, /\bDROP\s+(?:TABLE|COLUMN)|\bDELETE\s+FROM|\bTRUNCATE\b/i)
+})

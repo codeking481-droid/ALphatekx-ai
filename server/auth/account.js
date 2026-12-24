@@ -28,10 +28,12 @@ export async function getAccountState(userId, database = pool) {
             u."ageConfirmed18At" AS "ageConfirmed18At",
             u."adsOptOutAt" AS "adsOptOutAt",
             COALESCE(p.plan, 'free') AS plan,
-            (g.user_id IS NOT NULL) AS "hasAdminGrant"
+            (g.user_id IS NOT NULL) AS "hasAdminGrant",
+            b.banned_at AS "bannedAt", b.reason AS "banReason"
        FROM "user" u
        LEFT JOIN user_plans p ON p.user_id = u.id
        LEFT JOIN admin_grants g ON g.user_id = u.id AND g.revoked_at IS NULL
+       LEFT JOIN account_bans b ON b.user_id = u.id
       WHERE u.id = $1`,
     [userId],
   )
@@ -51,6 +53,9 @@ export function accountAccess(user) {
     adsOptOut: Boolean(user?.adsOptOutAt),
     plan: 'free',
     isAdmin: isAdminUser(user),
+    banned: Boolean(user?.bannedAt),
+    bannedAt: user?.bannedAt || null,
+    banReason: user?.banReason || null,
   }
 }
 

@@ -4,7 +4,7 @@ import { accountAccess, getAccountState, isAdminUser } from './account.js'
 
 export function createRequireUser(
   getSession = (headers) => auth.api.getSession({ headers }),
-  { allowUnverified = false, getState = getAccountState } = {},
+  { allowUnverified = false, allowBanned = false, getState = getAccountState } = {},
 ) {
   return async function requireUser(req, res, next) {
     try {
@@ -21,6 +21,14 @@ export function createRequireUser(
       req.user = user
       req.session = session.session
       req.accountAccess = access
+      if (!allowBanned && access.banned && !access.isAdmin) {
+        return res.status(403).json({
+          error: 'Your account has been disabled.',
+          code: 'account_disabled',
+          banned: true,
+          banReason: access.banReason,
+        })
+      }
       if (!allowUnverified && access.verificationRequired) {
         return res.status(403).json({
           error: 'Continue with the same verified Google email to link and enter Biz.',
@@ -38,6 +46,7 @@ export function createRequireUser(
 
 export const requireUser = createRequireUser()
 export const requireSession = createRequireUser(undefined, { allowUnverified: true })
+export const requireAccountStatus = createRequireUser(undefined, { allowUnverified: true, allowBanned: true })
 
 export function requireVerifiedUser(req, res, next) {
   if (!req.user?.id) return res.status(401).json({ error: 'Authentication required', code: 'authentication_required' })

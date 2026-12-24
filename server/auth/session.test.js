@@ -63,3 +63,17 @@ test('allowUnverified session route lets verification page read status', async (
   await middleware({ headers: {} }, response(), () => { nextCalled = true })
   assert.equal(nextCalled, true)
 })
+
+test('banned user is blocked with account disabled message', async () => {
+  const session = { user: { id: 'u1', emailVerified: true }, session: { id: 's' } }
+  const middleware = createRequireUser(async () => session, {
+    getState: async () => ({ id: 'u1', emailVerified: true, plan: 'free', bannedAt: new Date(), banReason: 'Abuse' }),
+  })
+  const res = response()
+  let nextCalled = false
+  await middleware({ headers: {} }, res, () => { nextCalled = true })
+  assert.equal(res.statusCode, 403)
+  assert.equal(res.body.error, 'Your account has been disabled.')
+  assert.equal(res.body.code, 'account_disabled')
+  assert.equal(nextCalled, false)
+})
