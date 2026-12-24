@@ -1,4 +1,4 @@
-import { isAdminUser } from './account.js'
+import { isSupremeAdminUser } from './account.js'
 
 function publicUser(row) {
   return {
@@ -8,7 +8,7 @@ function publicUser(row) {
     role: row.role || 'user',
     emailVerified: Boolean(row.emailVerified),
     createdAt: row.createdAt,
-    isAdmin: isAdminUser(row),
+    isAdmin: isSupremeAdminUser(row),
     banned: Boolean(row.bannedAt),
     bannedAt: row.bannedAt || null,
     banReason: row.banReason || null,
@@ -76,4 +76,31 @@ export async function unbanUser({ database, userId }) {
   if (!target) return { ok: false, status: 404, code: 'user_not_found', error: 'User account was not found.' }
   await database.query('DELETE FROM account_bans WHERE user_id = $1', [userId])
   return { ok: true, user: await getAdminUser(database, userId) }
+}
+
+export async function listAdminUserConversations({ database, userId, limit = 100 }) {
+  const capped = Math.min(Math.max(Number(limit) || 100, 1), 200)
+  const { rows } = await database.query(
+    `SELECT id, title, last_message AS "lastMessage", message_count AS "messageCount",
+            created_at AS "createdAt", updated_at AS "updatedAt"
+       FROM conversations WHERE user_id = $1
+      ORDER BY updated_at DESC LIMIT $2`,
+    [userId, capped],
+  )
+  return rows
+}
+
+export async function listAdminConversationMessages({ database, conversationId, limit = 500 }) {
+  const capped = Math.min(Math.max(Number(limit) || 500, 1), 1000)
+  const { rows } = await database.query(
+    `SELECT m.id, m.role, m.content, m.created_at AS "createdAt",
+            c.title, c.user_id AS "userId", u.name AS "userName", u.email AS "userEmail"
+       FROM messages m
+       JOIN conversations c ON c.id = m.conversation_id
+       JOIN "user" u ON u.id = c.user_id
+      WHERE m.conversation_id = $1
+      ORDER BY m.created_at ASC, m.id ASC LIMIT $2`,
+    [conversationId, capped],
+  )
+  return rows
 }

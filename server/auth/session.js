@@ -1,6 +1,6 @@
 import { auth } from './auth.js'
 import { fromNodeHeaders } from 'better-auth/node'
-import { accountAccess, getAccountState, isAdminUser } from './account.js'
+import { accountAccess, getAccountState, isAdminUser, isSupremeAdminUser } from './account.js'
 
 export function createRequireUser(
   getSession = (headers) => auth.api.getSession({ headers }),
@@ -21,7 +21,7 @@ export function createRequireUser(
       req.user = user
       req.session = session.session
       req.accountAccess = access
-      if (!allowBanned && access.banned && !access.isAdmin) {
+      if (!allowBanned && access.banned && !access.isSupremeAdmin) {
         return res.status(403).json({
           error: 'Your account has been disabled.',
           code: 'account_disabled',
@@ -62,5 +62,11 @@ export function requireVerifiedUser(req, res, next) {
 export function requireAdmin(req, res, next) {
   if (!req.user?.id) return res.status(401).json({ error: 'Authentication required', code: 'authentication_required' })
   if (!isAdminUser(req.user)) return res.status(403).json({ error: 'Admin access required.', code: 'admin_required' })
+  next()
+}
+
+export function requireSupremeAdmin(req, res, next) {
+  if (!req.user?.id) return res.status(401).json({ error: 'Authentication required', code: 'authentication_required' })
+  if (!isSupremeAdminUser(req.user)) return res.status(403).json({ error: 'Supreme admin access required.', code: 'supreme_admin_required' })
   next()
 }

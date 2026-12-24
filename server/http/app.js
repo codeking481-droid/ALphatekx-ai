@@ -4,12 +4,12 @@ import { createReadStream } from 'node:fs'
 import path from 'node:path'
 import { fromNodeHeaders } from 'better-auth/node'
 import { auth } from '../auth/auth.js'
-import { requireAccountStatus, requireAdmin, requireSession, requireUser, requireVerifiedUser } from '../auth/session.js'
+import { requireAccountStatus, requireAdmin, requireSession, requireSupremeAdmin, requireUser, requireVerifiedUser } from '../auth/session.js'
 import { createApiToken, createRequireApiToken, listApiTokens, revokeApiToken } from '../auth/api-tokens.js'
 import { createAuthGuard } from '../auth/auth-guard.js'
-import { isAdminUser, publicAccountStatus } from '../auth/account.js'
+import { isAdminUser, isSupremeAdminUser, publicAccountStatus } from '../auth/account.js'
 import { claimFirstAdmin } from '../auth/admin-bootstrap.js'
-import { banUser, listAdminUsers, unbanUser } from '../auth/admin-users.js'
+import { banUser, listAdminConversationMessages, listAdminUserConversations, listAdminUsers, unbanUser } from '../auth/admin-users.js'
 import { getProviderUsageSummary, getQuotaDecision } from '../quotas/quota.js'
 import { mailConfiguration } from '../auth/mail.js'
 import { recordAdClick, serveSponsoredAd, validateCampaignInput, SPONSOR_PACKAGES } from '../ads/service.js'
@@ -201,7 +201,7 @@ const skillUpload = multer({
   storage: multer.memoryStorage(),
   limits: { fileSize: MAX_SKILL_UPLOAD_BYTES, files: 9, fields: 3, fieldSize: 4096 },
 })
-const ownerRateLimitSkip = (req) => isAdminUser(req.user)
+const ownerRateLimitSkip = (req) => isSupremeAdminUser(req.user)
 const chatRateLimit = createRateLimiter({
   limit: 30,
   windowMs: 60_000,
@@ -319,6 +319,33 @@ app.post('/api/admin/users/:userId/unban', requireUser, requireVerifiedUser, req
     const result = await unbanUser({ database: pool, userId: req.params.userId })
     if (!result.ok) return res.status(result.status).json({ error: result.error, code: result.code })
     res.json({ ok: true, user: result.user })
+  } catch (error) { next(error) }
+})
+
+app.post('/api/admin/mode', requireUser, requireVerifiedUser, requireSupremeAdmin, requireObjectBody, async (req, res, next) => {
+  try {
+    if (typeof req.body.enabled !== 'boolean') return res.status(400).json({ error: 'Set enabled to true or false.', code: 'invalid_admin_mode' })
+    await pool.query(
+      `INSERT INTO user_settings (user_id, preferences)
+       VALUES ($1, jsonb_build_object('adminMode', $2::boolean))
+       ON CONFLICT (user_id) DO UPDATE
+         SET preferences = user_settings.preferences || jsonb_build_object('adminMode', $2::boolean),
+             updated_at = now()`,
+      [req.user.id, req.body.enabled],
+    )
+    res.json({ ok: true, adminMode: req.body.enabled, isAdmin: req.body.enabled })
+  } catch (error) { next(error) }
+})
+
+app.get('/api/admin/users/:userId/conversations', requireUser, requireVerifiedUser, requireAdmin, async (req, res, next) => {
+  try {
+    res.json({ conversations: await listAdminUserConversations({ database: pool, userId: req.params.userId, limit: req.query.limit }) })
+  } catch (error) { next(error) }
+})
+
+app.get('/api/admin/conversations/:conversationId/messages', requireUser, requireVerifiedUser, requireAdmin, async (req, res, next) => {
+  try {
+    res.json({ messages: await listAdminConversationMessages({ database: pool, conversationId: req.params.conversationId, limit: req.query.limit }) })
   } catch (error) { next(error) }
 })
 

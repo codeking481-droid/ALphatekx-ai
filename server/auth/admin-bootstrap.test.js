@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { bootstrapClaimState, claimFirstAdmin } from './admin-bootstrap.js'
-import { isAdminUser } from './account.js'
+import { isAdminUser, isSupremeAdminUser } from './account.js'
 
 const SECRET = 'x'.repeat(40)
 const verified = { id: 'user-1', email: 'owner@example.com', emailVerified: true }
@@ -22,13 +22,14 @@ function fakeAudit() {
   return { entries, log: async (entry) => { entries.push(entry) } }
 }
 
-test('no default admin: bare role grants nothing, env email and grant do', () => {
-  assert.equal(isAdminUser({ ...verified, role: 'admin' }, {}), true) // grandfathered while ADMIN_EMAILS empty (no owner lockout)
-  assert.equal(isAdminUser({ ...verified, role: 'admin' }, { ADMIN_EMAILS: 'someone@example.com' }), false) // strict once configured
-  assert.equal(isAdminUser(verified, { ADMIN_EMAILS: 'Owner@Example.com' }), true)
-  assert.equal(isAdminUser({ ...verified, hasAdminGrant: true }, {}), true)
-  assert.equal(isAdminUser({ ...verified, emailVerified: false, hasAdminGrant: true }, {}), false)
-  assert.equal(isAdminUser(null, { ADMIN_EMAILS: 'owner@example.com' }), false)
+test('supreme admin is only alphatekxcompany@gmail.com and needs Admin mode on', () => {
+  const supreme = { id: 's', email: 'alphatekxcompany@gmail.com', emailVerified: true }
+  assert.equal(isSupremeAdminUser(supreme, {}), true)
+  assert.equal(isSupremeAdminUser({ ...supreme, email: 'programminghero94@gmail.com' }, {}), false)
+  assert.equal(isAdminUser(supreme, {}), false)
+  assert.equal(isAdminUser({ ...supreme, adminMode: true }, {}), true)
+  assert.equal(isAdminUser({ ...verified, role: 'admin', hasAdminGrant: true, adminMode: true }, {}), false)
+  assert.equal(isSupremeAdminUser({ ...supreme, emailVerified: false }, {}), false)
 })
 
 test('claim is disabled without an env secret, with a short secret, or when ADMIN_EMAILS is set', async () => {

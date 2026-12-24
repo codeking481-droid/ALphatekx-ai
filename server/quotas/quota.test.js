@@ -103,7 +103,7 @@ test('getQuotaDecision bypasses queueing for a verified admin owner over the sof
   }
   const owner = { id: 'owner-1', email: 'owner@example.com', emailVerified: true, role: 'user' }
   const decision = await getQuotaDecision({
-    userId: owner.id, user: owner, database, env: { ADMIN_EMAILS: 'owner@example.com' }, now,
+    userId: owner.id, user: owner, database, env: { SUPREME_ADMIN_EMAIL: 'owner@example.com' }, now,
   })
   assert.equal(decision.decision, 'allow')
   assert.equal(decision.bypass, true)
@@ -111,7 +111,7 @@ test('getQuotaDecision bypasses queueing for a verified admin owner over the sof
 
   const regular = { id: 'user-2', email: 'user@example.com', emailVerified: true, role: 'user' }
   const queued = await getQuotaDecision({
-    userId: regular.id, user: regular, database, env: { ADMIN_EMAILS: 'owner@example.com' }, now,
+    userId: regular.id, user: regular, database, env: { SUPREME_ADMIN_EMAIL: 'owner@example.com' }, now,
   })
   assert.equal(queued.decision, 'queue')
 })

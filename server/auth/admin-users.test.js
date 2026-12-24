@@ -26,7 +26,7 @@ test('supreme admin can ban a normal user and queued work is cancelled', async (
 
 test('admin cannot ban self or another admin', async () => {
   assert.equal((await banUser({ database: db([user]), admin, userId: 'owner' })).code, 'cannot_ban_self')
-  const otherAdmin = { ...user, id: 'a2', hasAdminGrant: true }
+  const otherAdmin = { ...user, id: 'a2', email: 'alphatekxcompany@gmail.com' }
   assert.equal((await banUser({ database: db([otherAdmin]), admin, userId: 'a2' })).code, 'cannot_ban_admin')
 })
 

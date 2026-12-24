@@ -4,21 +4,17 @@ export function adminEmails(env = process.env) {
   return new Set(String(env.ADMIN_EMAILS || '').split(',').map((item) => item.trim().toLowerCase()).filter(Boolean))
 }
 
-export function isAdminUser(user, env = process.env) {
-  // Env/claim only, no default admin: a verified email listed in
-  // ADMIN_EMAILS, or a verified user with an active admin_grants row
-  // from the env-secret-gated first-admin claim (hasAdminGrant, joined
-  // in getAccountState). A bare role='admin' grants nothing, so a
-  // stray role value can never silently mint an admin once
-  // ADMIN_EMAILS is configured. Migration path: while ADMIN_EMAILS is
-  // still empty (current prod), a pre-existing verified role='admin'
-  // is grandfathered so deploying this cannot lock the owner out;
-  // setting ADMIN_EMAILS switches to strict env/claim-only.
+export const SUPREME_ADMIN_EMAIL = 'alphatekxcompany@gmail.com'
+
+export function isSupremeAdminUser(user, env = process.env) {
   if (!user || !user.emailVerified) return false
-  if (user.hasAdminGrant === true) return true
-  const emails = adminEmails(env)
-  if (emails.size === 0) return user.role === 'admin'
-  return emails.has(String(user.email || '').toLowerCase())
+  const supreme = String(env.SUPREME_ADMIN_EMAIL || SUPREME_ADMIN_EMAIL).trim().toLowerCase()
+  return String(user.email || '').trim().toLowerCase() === supreme
+}
+
+// Admin powers are active only when the supreme admin turns Admin mode on.
+export function isAdminUser(user, env = process.env) {
+  return isSupremeAdminUser(user, env) && user.adminMode === true
 }
 
 export async function getAccountState(userId, database = pool) {
@@ -29,11 +25,13 @@ export async function getAccountState(userId, database = pool) {
             u."adsOptOutAt" AS "adsOptOutAt",
             COALESCE(p.plan, 'free') AS plan,
             (g.user_id IS NOT NULL) AS "hasAdminGrant",
-            b.banned_at AS "bannedAt", b.reason AS "banReason"
+            b.banned_at AS "bannedAt", b.reason AS "banReason",
+            COALESCE((us.preferences->>'adminMode')::boolean, false) AS "adminMode"
        FROM "user" u
        LEFT JOIN user_plans p ON p.user_id = u.id
        LEFT JOIN admin_grants g ON g.user_id = u.id AND g.revoked_at IS NULL
        LEFT JOIN account_bans b ON b.user_id = u.id
+       LEFT JOIN user_settings us ON us.user_id = u.id
       WHERE u.id = $1`,
     [userId],
   )
@@ -52,6 +50,8 @@ export function accountAccess(user) {
     // Biz is free for everyone; adsOptOut is a free choice, not a plan.
     adsOptOut: Boolean(user?.adsOptOutAt),
     plan: 'free',
+    isSupremeAdmin: isSupremeAdminUser(user),
+    adminMode: Boolean(user?.adminMode),
     isAdmin: isAdminUser(user),
     banned: Boolean(user?.bannedAt),
     bannedAt: user?.bannedAt || null,

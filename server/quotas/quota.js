@@ -1,5 +1,5 @@
 import { pool } from '../db/pool.js'
-import { isAdminUser } from '../auth/account.js'
+import { isSupremeAdminUser } from '../auth/account.js'
 
 // Per-user / per-provider quota accounting with SOFT caps.
 //
@@ -116,7 +116,7 @@ export async function getQuotaDecision({
   env = process.env,
   now = Date.now(),
 } = {}) {
-  const ownerBypass = bypass ?? (user ? isAdminUser(user, env) : false)
+  const ownerBypass = bypass ?? (user ? isSupremeAdminUser(user, env) : false)
   const config = parseQuotaConfig(env)
   const since = new Date(now - config.windowMs)
   try {
