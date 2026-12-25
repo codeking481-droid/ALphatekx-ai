@@ -68,7 +68,6 @@ import { resolveTaskOutputReferences } from './task-output-references.js'
 import { formatRecentMessages, parseRecentMessagesRequest } from './conversation-history.js'
 import { BIZ_CORE_SYSTEM_PROMPT, generateBizCoreResponse } from './biz-core.js'
 import { getConnectedToolContext, getUnavailableConnectorReply } from './connected-tools.js'
-import { createLocalConversationalResponse } from '../providers/fallback-chain.js'
 import { detectMediaIntent, matchMediaToolsByIntent, matchToolsByIntent } from './tool-matcher.js'
 import { log } from '../observability/logger.js'
 import { getMcpToolPreferences } from '../mcp/tool-learning.js'
@@ -619,30 +618,6 @@ export async function processChatRequest({
       progressMessage: 'Signed-in profile checked.',
     })
   }
-  const localConversation = attachments.length ? null : createLocalConversationalResponse(message, {
-    languageStyle: context.languageStyle,
-    preferredName: context.preferredName,
-  })
-  if (localConversation) {
-    return persistRecentHistoryReply({
-      userId,
-      requestId,
-      conversationId,
-      projectId: context.projectId || projectId,
-      message,
-      reply: localConversation,
-      count: 0,
-      attachments,
-      activeTask: context.activeTask,
-      database,
-      signal,
-      jobId,
-      workerId,
-      auditEvent: 'conversation.local_smalltalk.answered',
-      auditDetails: { request_id: requestId },
-      progressMessage: 'Local conversation reply prepared.',
-    })
-  }
   const rawClarificationAnswers = clarificationAnswers
   clarificationAnswers = normalizeClarificationAnswers(clarificationAnswers, {
     previousRequest: context.pendingQuestion?.previousUserMessage || '',
@@ -659,7 +634,7 @@ export async function processChatRequest({
     || parseCodingCreation(message)
     || parseCodingEdit(message)
   const quizAnswerClassification = classifyConversation(message, { history: context.messages || [] })
-  const intentMessage = quizAnswerClassification.kind === 'quiz_answer' || quizAnswerClassification.topicSwitch || freshCodingInstruction
+  const intentMessage = ['quiz_answer', 'social', 'greeting'].includes(quizAnswerClassification.kind) || quizAnswerClassification.topicSwitch || freshCodingInstruction
     || parseNaturalBrowserRequest(message, { history: context.messages || [] })
     ? message
     : mergeShortClarification(message, context.pendingQuestion, clarificationAnswers)
@@ -758,7 +733,14 @@ export async function processChatRequest({
     }
     return laneReply(renderGarbageToolRecovery(garbageIntent, results), 'conversation.garbage_tool.recovered', 'Tool output was unusable; another road tried.')
   }
-  const musicIntent = attachments.length ? null : parseMusicCreateRequest(intentMessage)
+  // A dedicated Music MCP wins over the local synth lane; a generic
+  // generateAudio on a media server does not (it failed live verification
+  // 2026-12-24 while the synth is proven). Synth = never-break backup.
+  const musicIntent = attachments.length ||
+    matchMediaToolsByIntent('music', registeredTools).matches
+      .some((tool) => /music/i.test(tool.mcpServerName || ''))
+    ? null
+    : parseMusicCreateRequest(intentMessage)
   if (musicIntent) {
     await onProgress({ stage: 'creating', message: 'Biz is making your music…' })
     const track = await generateMusic({ userId, prompt: musicIntent.prompt, durationSeconds: musicIntent.durationSeconds, database, signal })
@@ -864,7 +846,7 @@ export async function processChatRequest({
     preferenceFacts: context.preferenceFacts || [],
   }
   const rawClassification = classifyConversation(message, judgmentOptions)
-  const judgmentKinds = ['preference_recall', 'greeting', 'clarify', 'writing_exact_lines', 'writing']
+  const judgmentKinds = ['preference_recall', 'greeting', 'social', 'clarify', 'writing_exact_lines', 'writing']
   const conversationClassification = judgmentKinds.includes(rawClassification.kind)
     ? rawClassification
     : classifyConversation(intentMessage, judgmentOptions)
@@ -877,8 +859,10 @@ export async function processChatRequest({
     : conversationClassification
   if (directConversation?.route === 'direct') {
     await onProgress({ stage: 'thinking', message: directConversation.lesson ? 'Biz is teaching…' : 'Biz is thinking…' })
+    const simpleChat = ['social', 'greeting'].includes(directConversation.kind)
     const historyMessages = selectConversationHistory(intentMessage, context.messages || [], directConversation)
-      .map((item) => ({ role: item.role, content: String(item.content).slice(0, 4000) }))
+      .slice(simpleChat ? -4 : undefined)
+      .map((item) => ({ role: item.role, content: String(item.content).slice(0, simpleChat ? 1000 : 4000) }))
     const directMessages = [
         { role: 'system', content: `${BIZ_IDENTITY_SYSTEM_PROMPT}\n${conversationSystemPrompt({ classification: directConversation, languageStyle: context.languageStyle })}` },
         ...historyMessages,
@@ -891,8 +875,8 @@ export async function processChatRequest({
       generate: (messages) => generateBizCoreResponse({
         registry, provider, messages, userId, requestId, database, signal,
         routeClass: 'conversation',
-        deadlineMs: directConversation.lesson ? 50_000 : 35_000,
-        maxTokens: directConversation.lesson ? 750 : 450,
+        deadlineMs: 60_000, // whole real-provider backup stack fits; simple chat must not starve backups
+        maxTokens: directConversation.lesson ? 750 : simpleChat ? 220 : 450,
         maxContextChars: 12_000,
         onPartial: async (partialReply) => {
           await onProgress({ stage: 'thinking', message: directConversation.lesson ? 'Biz is teaching…' : 'Biz is thinking…', partialReply })
@@ -2079,6 +2063,8 @@ export async function processChatRequest({
         coderWorkflow.deployToCloudflare
           ? 'The user explicitly requested deployment; prepare cloudflare_deploy only after the build is verified, and require its own Approve click.'
           : 'Do not deploy or publish the site unless the user explicitly requested it.',
+        'Work in batches: make every independent explore/search/read call together instead of one per step, read the relevant files (start from coder_explore relevant_files when present) before editing, and run checks with the final patch instead of after a prose summary.',
+        'Never end a coding turn on a status line or a plan: if work remains, call the next tool. Before claiming done, self-review the change like a critical reviewer: every requirement in the request addressed, no dead code, no missing imports, nothing deleted that was not meant to be deleted, checks actually passed.',
         'Never claim an action completed before the relevant tool verifies it.',
         'Use a concise project name derived from the request and sensible design defaults. Do not ask optional questions or invent a GitHub repository, credential, or deployment result.',
         'The isolated Oracle workspace and container are the coder environment; do not claim that VS Code was opened on the paired laptop.',
@@ -4254,7 +4240,7 @@ function createCodingExplorationPlan(intent) {
     expectedOutput: 'The project file tree.',
     acceptanceCriteria: ['Entries are returned by coder_explore for the inferred project.'],
     completionConditions: ['Project tree evidence was returned.'],
-    toolInput: { project_name: intent.projectName },
+    toolInput: { project_name: intent.projectName, ...(intent.focus ? { focus: intent.focus } : {}) },
   }]
   intent.queries.forEach((q, index) => {
     tasks.push({
@@ -5804,7 +5790,9 @@ function renderIncompleteExecution(report, planGraph, externalActionUnverified, 
     ? 'I can regenerate the animation and verify the saved file again.'
     : /context limit|payload|too large/i.test(failureReason)
       ? 'That was my own context packing, not your request — please send it again and I will handle it with a trimmed context.'
-      : /rate limit|quota|429/i.test(failureReason)
+      : /paid balance|balance is empty|insufficient (?:balance|credit|funds)|top[ -]?up|out of credits?/i.test(failureReason)
+        ? 'That tool needs paid credit and the balance is empty, so retrying will not help. Top up the connected service (the link is in the reason above), then ask me again — or say "make it as motion graphics instead" and I will create an animated version right away, no credit needed.'
+        : /rate limit|quota|429/i.test(failureReason)
         ? 'The AI providers are rate-limited right now; please retry in a minute.'
         : 'Please retry, or tell me how you would like to adjust the request.'
   const nextStep = failedTask

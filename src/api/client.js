@@ -451,7 +451,7 @@ export const api = {
     }),
   },
   computer: {
-    liveFrame: async (streamId, fetchImpl = fetch, liveFrameUrl = null, jobId = null, guestToken = null) => {
+    liveFrame: async (streamId, fetchImpl = fetch, liveFrameUrl = null, jobId = null, guestToken = null, sinceTimestamp = null) => {
       const expectedPath = `/api/computer/live/${encodeURIComponent(streamId)}/frame${
         jobId ? `?jobId=${encodeURIComponent(jobId)}` : ''
       }`
@@ -462,7 +462,7 @@ export const api = {
           cache: 'no-store',
           credentials: 'include',
           signal: withRequestTimeout(null, 15_000),
-          headers: { accept: 'image/jpeg', ...(guestToken ? { 'x-guest-token': guestToken } : {}) },
+          headers: { accept: 'image/jpeg', ...(guestToken ? { 'x-guest-token': guestToken } : {}), ...(sinceTimestamp ? { 'x-frame-since': String(sinceTimestamp) } : {}) },
         },
       )
       if (response.status === 204) return null
@@ -480,7 +480,9 @@ export const api = {
         throw new Error(errorMessage)
       }
       const frame = await response.blob()
-      return frame.size ? frame : null
+      if (!frame.size) return null
+      Object.assign(frame, { frameTimestamp: response.headers?.get?.('x-frame-timestamp') || null })
+      return frame
     },
     // HTTP control fallback: the Pages proxy does not deliver the
     // viewer WebSocket upgrade, so critical live controls (approve /

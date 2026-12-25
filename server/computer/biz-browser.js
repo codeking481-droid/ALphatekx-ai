@@ -1917,7 +1917,7 @@ export async function startBizBrowserScreencast(page, framePublisher, onFailure 
   try {
     await session.send('Page.startScreencast', {
       format: 'jpeg',
-      quality: 55,
+      quality: 48,
       maxWidth: BIZ_BROWSER_VIEWPORT.width,
       maxHeight: BIZ_BROWSER_VIEWPORT.height,
       everyNthFrame: 1,
@@ -1937,7 +1937,7 @@ export async function startBizBrowserScreencast(page, framePublisher, onFailure 
         if (stopped || heartbeatInFlight) return
         if (Date.now() - lastFrameAt < heartbeatMs) return
         heartbeatInFlight = true
-        page.screenshot({ type: 'jpeg', quality: 55, timeout: 5_000 })
+        page.screenshot({ type: 'jpeg', quality: 48, timeout: 5_000 })
           .then((frame) => {
             if (!stopped && frame?.length && frame.length <= MAX_FRAME_BYTES) publish(frame)
           })

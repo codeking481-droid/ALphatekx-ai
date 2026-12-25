@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
-import { approvalFormFields, changedFormEdits, formEditsDirty, mapContainClick, mergeBizBrowserProgress, takeoverTypeDiff } from './LiveVideo.js'
+import { approvalFormFields, changedFormEdits, formEditsDirty, LIVE_VIDEO_POLL_MS, mapContainClick, mergeBizBrowserProgress, takeoverTypeDiff } from './LiveVideo.js'
 
 test('expanded takeover click maps through contain-fit bars exactly', () => {
   // Square expanded shell, 1280x800 page: bars top/bottom.
@@ -89,3 +89,19 @@ test('approval card exact values are editable, dirty locks approve, takeover sta
   assert.match(live, /element\.addEventListener\("input", update\)/)
 })
 
+
+test('live view smoothness: fast polling, latest-frame decode, rAF paint, coalesced scroll', async () => {
+  assert.ok(LIVE_VIDEO_POLL_MS <= 100, 'polling fallback is not a 1fps slideshow')
+  const live = await readFile(new URL('./LiveVideo.js', import.meta.url), 'utf8')
+  assert.match(live, /pendingFrame = \{ image, fromPolling/)
+  assert.match(live, /requestAnimationFrame\(resolve\)/)
+  assert.match(live, /desynchronized: true/)
+  assert.match(live, /queueTakeoverScroll/)
+  assert.match(live, /canvasRefs/)
+  assert.match(live, /activeCanvasRef/)
+  assert.match(live, /x-frame-since|lastFrameTimestamp/)
+  const css = await readFile(new URL('../../index.css', import.meta.url), 'utf8')
+  assert.match(css, /aspect-ratio: 8 \/ 5/)
+  assert.match(css, /translateZ\(0\)/)
+  assert.match(css, /scrollbar-gutter: stable/)
+})

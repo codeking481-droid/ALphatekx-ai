@@ -14,6 +14,11 @@ export const LIVE_VIDEO_STALE_MS = 8_000;
 // it, flashing blank whenever frame dimensions changed mid-search).
 export const LIVE_VIDEO_CANVAS_WIDTH = 1280;
 export const LIVE_VIDEO_CANVAS_HEIGHT = 800;
+// Polling is the real road behind the Pages proxy (viewer WebSocket
+// upgrade does not arrive), so 1s polling was a 1fps slideshow.
+// 90ms + in-flight backpressure + unchanged-frame 204s gives a
+// smooth ~11fps floor without flooding a slow phone connection.
+export const LIVE_VIDEO_POLL_MS = 90;
 
 // Takeover typing streams as the owner types: appended text and
 // backspaces are sent immediately so characters visibly enter the
@@ -175,8 +180,8 @@ export function getLiveVideoUrl(streamId, jobId, origin = window.location.origin
   return url.toString();
 }
 
-export function fetchBizBrowserFrame(streamId, requestFrame = api.computer.liveFrame, liveFrameUrl, jobId, guestToken = null) {
-  return requestFrame(streamId, undefined, liveFrameUrl, jobId, guestToken);
+export function fetchBizBrowserFrame(streamId, requestFrame = api.computer.liveFrame, liveFrameUrl, jobId, guestToken = null, sinceTimestamp = null) {
+  return requestFrame(streamId, undefined, liveFrameUrl, jobId, guestToken, sinceTimestamp);
 }
 
 export function mergeBizBrowserProgress(current, update) {
@@ -230,6 +235,8 @@ export function BizBrowserScreenshot({ screenshot, pageUrl = "", pageTitle = "" 
       h("img", {
         src: screenshot,
         alt: "Screenshot of Biz Computer",
+        decoding: "async",
+        draggable: false,
         className: "absolute inset-0 h-full w-full object-contain",
       })));
 }
@@ -250,11 +257,17 @@ export default function LiveVideo({
   onStop = null,
 }) {
   const { shellRef, expanded, toggleExpanded } = useExpandableBrowser();
-  const canvasRef = useRef(null);
+  const frameRef = useRef(null);
+  // Double-buffered canvases (DoomAgent lesson): decode+draw the
+  // hidden buffer, then swap opacity. The visible frame is never
+  // cleared/redrawn in place, so no blank flash or tearing.
+  const canvasRefs = [useRef(null), useRef(null)];
+  const activeCanvasRef = useRef(0);
   const typeInputRef = useRef(null);
   const socketRef = useRef(null);
   const controlOutboxRef = useRef([]);
   const pointerRef = useRef(null);
+  const scrollQueueRef = useRef(null);
   const [redirectText, setRedirectText] = useState("");
   const redirectTextRef = useRef("");
   // Editable exact-values: local edits keyed by field key, reset on
@@ -325,6 +338,24 @@ export default function LiveVideo({
   // fires — EX-13 proof 2026-12-23: Select all worked, typing into
   // the box never reached the page). One diff against a ref, fed by
   // native input/change listeners AND onChange, deduped by the ref.
+  // Coalesce wheel/swipe bursts to one control per display frame;
+  // the server then eases the summed distance. Sending every raw
+  // event made takeover scrolling stutter and overshoot.
+  const queueTakeoverScroll = useCallback((dx, dy, point) => {
+    const queued = scrollQueueRef.current;
+    if (queued) {
+      queued.dx += dx; queued.dy += dy; queued.point = point;
+      return;
+    }
+    const next = { dx, dy, point };
+    scrollQueueRef.current = next;
+    requestAnimationFrame(() => {
+      scrollQueueRef.current = null;
+      if (next.dx || next.dy) {
+        sendControl("takeover_scroll", { dx: Math.round(next.dx), dy: Math.round(next.dy), ...next.point });
+      }
+    });
+  }, [sendControl]);
   const sendTakeoverTextDiff = useCallback((next) => {
     const value = String(next ?? "");
     if (modeRef.current !== "takeover") {
@@ -372,7 +403,7 @@ export default function LiveVideo({
       if (target === typeInputRef.current) return;
       const tag = target?.tagName || "";
       if (["INPUT", "TEXTAREA", "SELECT"].includes(tag) || target?.isContentEditable) return;
-      const onCanvasOrBody = target === canvasRef.current || target === document.body;
+      const onCanvasOrBody = target === frameRef.current || target === document.body;
       const keys = ["Enter", "Tab", "Escape", "Backspace", "ArrowDown", "ArrowUp", "PageDown", "PageUp", "Home", "End"];
       if ((event.ctrlKey || event.metaKey) && String(event.key).toLowerCase() === "a") {
         event.__bizTakeoverHandled = true;
@@ -447,6 +478,10 @@ export default function LiveVideo({
     let hasFrame = false;
     let frameSeq = 0;
     let drawnSeq = 0;
+    let pendingFrame = null;
+    let decodingFrame = false;
+    let lastFrameTimestamp = null;
+    let lastWatchdogResetAt = 0;
     let stateRef = "connecting";
     let staleTimer = null;
     const setStateOnce = (next) => {
@@ -488,41 +523,78 @@ export default function LiveVideo({
       }, LIVE_VIDEO_STALE_MS);
     };
     const drawFrame = async (image, { fromPolling = false } = {}) => {
-      const seq = ++frameSeq;
-      const bitmap = await createImageBitmap(image);
+      // Latest-frame-only decode queue: while one JPEG decodes, newer
+      // frames replace the pending one instead of queueing behind it.
+      // Drawing stale frames late is what made scrolling shake.
+      pendingFrame = { image, fromPolling, seq: ++frameSeq };
+      if (decodingFrame) return;
+      decodingFrame = true;
       try {
-        // Drop out-of-order decodes: an older frame landing after a
-        // newer one reads as the page shaking backwards.
-        if (!active || seq < drawnSeq) return;
-        const canvas = canvasRef.current;
-        const context = canvas?.getContext("2d");
-        if (canvas && context) {
-          drawnSeq = seq;
-          hasFrame = true;
-          const rect = fitFrameRect(canvas.width, canvas.height, bitmap.width, bitmap.height);
-          if (rect.x > 0 || rect.y > 0) {
-            context.fillStyle = "#000";
-            context.fillRect(0, 0, canvas.width, canvas.height);
+        while (active && pendingFrame) {
+          const current = pendingFrame;
+          pendingFrame = null;
+          let bitmap;
+          try {
+            bitmap = await createImageBitmap(current.image);
+          } catch (error) {
+            if (!hasFrame) setStateOnce("failed");
+            reportError(error.message || "A live video frame could not be decoded.");
+            startPolling();
+            continue;
           }
-          context.drawImage(bitmap, rect.x, rect.y, rect.width, rect.height);
-          // State setters only on real change: per-frame setState
-          // re-rendered the whole Chrome chrome at frame rate.
-          setStateOnce("live");
-          setConnectionError((current) => (current ? "" : current));
-          lastReportedError = "";
-          resetFrameTimeout();
-          if (!fromPolling) stopPolling();
+          try {
+            if (!active || current.seq < drawnSeq) continue;
+            // Paint on the display refresh, never mid-composite.
+            await new Promise((resolve) => requestAnimationFrame(resolve));
+            if (!active || current.seq < drawnSeq) continue;
+            const nextIndex = 1 - activeCanvasRef.current;
+            const canvas = canvasRefs[nextIndex].current;
+            const context = canvas?.getContext("2d", { alpha: false, desynchronized: true });
+            if (canvas && context) {
+              drawnSeq = current.seq;
+              hasFrame = true;
+              context.imageSmoothingEnabled = true;
+              const rect = fitFrameRect(canvas.width, canvas.height, bitmap.width, bitmap.height);
+              if (rect.x > 0 || rect.y > 0) {
+                context.fillStyle = "#202124";
+                context.fillRect(0, 0, canvas.width, canvas.height);
+              }
+              context.drawImage(bitmap, rect.x, rect.y, rect.width, rect.height);
+              const previous = canvasRefs[activeCanvasRef.current].current;
+              canvas.style.opacity = "1";
+              canvas.style.zIndex = "2";
+              if (previous && previous !== canvas) {
+                previous.style.opacity = "0";
+                previous.style.zIndex = "1";
+              }
+              activeCanvasRef.current = nextIndex;
+              setStateOnce("live");
+              setConnectionError((currentError) => (currentError ? "" : currentError));
+              lastReportedError = "";
+              const now = Date.now();
+              if (now - lastWatchdogResetAt > 500) {
+                lastWatchdogResetAt = now;
+                resetFrameTimeout();
+              }
+              if (!current.fromPolling) stopPolling();
+            }
+          } finally {
+            bitmap.close();
+          }
         }
       } finally {
-        bitmap.close();
+        decodingFrame = false;
       }
     };
     const pollFrame = async () => {
       if (!active || pollInFlight || streamEnded) return;
       pollInFlight = true;
       try {
-        const frame = await fetchBizBrowserFrame(streamId, api.computer.liveFrame, liveFrameUrl, jobId, guestToken);
-        if (frame) await drawFrame(frame, { fromPolling: true });
+        const frame = await fetchBizBrowserFrame(streamId, api.computer.liveFrame, liveFrameUrl, jobId, guestToken, lastFrameTimestamp);
+        if (frame) {
+          if (frame['frameTimestamp']) lastFrameTimestamp = frame['frameTimestamp'];
+          await drawFrame(frame, { fromPolling: true });
+        }
       } catch (error) {
         if (active && !streamEnded && !hasFrame) {
           setStateOnce("failed");
@@ -535,7 +607,7 @@ export default function LiveVideo({
     const startPolling = () => {
       if (!active || pollTimer || streamEnded) return;
       void pollFrame();
-      pollTimer = setInterval(() => void pollFrame(), 1_000);
+      pollTimer = setInterval(() => void pollFrame(), LIVE_VIDEO_POLL_MS);
     };
 
     const connect = () => {
@@ -587,13 +659,7 @@ export default function LiveVideo({
           return;
         }
 
-        try {
-          await drawFrame(event.data);
-        } catch (error) {
-          if (!hasFrame) setStateOnce("failed");
-          reportError(error.message || "A live video frame could not be decoded.");
-          startPolling();
-        }
+        void drawFrame(event.data);
       };
       socket.onerror = () => {
         if (active) {
@@ -616,6 +682,7 @@ export default function LiveVideo({
     connect();
     return () => {
       active = false;
+      pendingFrame = null;
       clearTimeout(retryTimer);
       clearTimeout(frameTimeout);
       clearTimeout(staleTimer);
@@ -633,11 +700,11 @@ export default function LiveVideo({
     const image = new Image();
     image.onload = () => {
       if (cancelled) return;
-      const canvas = canvasRef.current;
-      const context = canvas?.getContext("2d");
+      const canvas = canvasRefs[activeCanvasRef.current].current;
+      const context = canvas?.getContext("2d", { alpha: false, desynchronized: true });
       if (!canvas || !context) return;
       const rect = fitFrameRect(canvas.width, canvas.height, image.naturalWidth, image.naturalHeight);
-      context.fillStyle = "#000";
+      context.fillStyle = "#202124";
       context.fillRect(0, 0, canvas.width, canvas.height);
       context.drawImage(image, rect.x, rect.y, rect.width, rect.height);
     };
@@ -702,21 +769,19 @@ export default function LiveVideo({
     ),
     h(
       "div",
-      { className: "biz-live-frame biz-live-frame--browser bg-[#202124]" },
-      h("canvas", {
-        ref: canvasRef,
-        width: LIVE_VIDEO_CANVAS_WIDTH,
-        height: LIVE_VIDEO_CANVAS_HEIGHT,
+      {
+        ref: frameRef,
         tabIndex: mode === "takeover" ? 0 : -1,
+        role: "img",
         "aria-label": mode === "takeover"
           ? "You have control of Biz Computer — tap to click, swipe or scroll to scroll, type to type"
           : "Biz Computer live video",
-        className: `absolute inset-0 block h-full w-full object-contain outline-none ${mode === "takeover" ? "cursor-pointer touch-none" : ""}`,
+        className: `biz-live-frame biz-live-frame--browser bg-[#202124] outline-none ${mode === "takeover" ? "cursor-pointer touch-none" : ""}`,
         onDoubleClick: mode === "takeover" ? undefined : () => void toggleExpanded(),
         onWheel: mode === "takeover" ? (event) => {
           event.preventDefault();
           const point = mapContainClick(event.clientX, event.clientY, event.currentTarget.getBoundingClientRect()) || { x: 0.5, y: 0.5 };
-          sendControl("takeover_scroll", { dx: Math.round(event.deltaX), dy: Math.round(event.deltaY), ...point });
+          queueTakeoverScroll(event.deltaX, event.deltaY, point);
         } : undefined,
         // Keyboard handled by the native document listener above so
         // synthetic/non-bubbling keydown on the canvas also lands.
@@ -735,7 +800,7 @@ export default function LiveVideo({
           if (Math.abs(dx) + Math.abs(dy) > 8) pointer.moved = true;
           // Touch swipe scrolls the page under the finger, like Muse.
           if (pointer.touch && pointer.moved && (Math.abs(dx) > 2 || Math.abs(dy) > 2)) {
-            sendControl("takeover_scroll", { dx: Math.round(-dx * 2), dy: Math.round(-dy * 2), ...pointer.start });
+            queueTakeoverScroll(-dx * 2, -dy * 2, pointer.start);
             pointer.clientX = event.clientX;
             pointer.clientY = event.clientY;
           }
@@ -754,8 +819,17 @@ export default function LiveVideo({
           }
         } : undefined,
         onPointerCancel: () => { pointerRef.current = null; },
-      }),
-    ),
+      },
+      [0, 1].map((index) => h("canvas", {
+        key: index,
+        ref: canvasRefs[index],
+        width: LIVE_VIDEO_CANVAS_WIDTH,
+        height: LIVE_VIDEO_CANVAS_HEIGHT,
+        "aria-hidden": true,
+        className: "biz-live-canvas absolute inset-0 block h-full w-full object-contain",
+        style: { opacity: index === 0 ? 1 : 0, zIndex: index === 0 ? 2 : 1 },
+      }))),
+
     statusBar,
     (agentState || onStop) && connectionState !== "ended" && h(
       "div",
@@ -893,7 +967,7 @@ export default function LiveVideo({
               onClick: () => {
                 sendControl("takeover");
                 setLocalMode("takeover");
-                requestAnimationFrame(() => canvasRef.current?.focus?.());
+                requestAnimationFrame(() => frameRef.current?.focus?.());
               },
             }, "✋ Take over")
           : h("button", {
@@ -1031,6 +1105,8 @@ export function BizBrowserPreview({
       h("img", {
         src: fallbackScreenshot,
         alt: "Screenshot of Biz Computer",
+        decoding: "async",
+        draggable: false,
         className: "absolute inset-0 h-full w-full object-contain",
       })),
     fallbackError && h("p", { role: "status", className: "px-3 py-2 text-xs text-muted-foreground" },

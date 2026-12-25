@@ -467,7 +467,7 @@ test('one-tap takeover: scroll, drag, type and keys execute, handback resumes', 
   assert.equal(await waiting, true)
   assert.equal(control.mode, 'agent')
   assert.deepEqual(states, ['takeover', 'agent'])
-  assert.ok(calls.some(([k, dx, dy]) => k === 'wheel' && dx === 0 && dy === 600))
+  assert.equal(calls.filter(([k]) => k === 'wheel').reduce((sum, [, , dy]) => sum + dy, 0), 600, 'takeover scroll eases in steps summing to 600')
   assert.ok(calls.some(([k]) => k === 'down') && calls.some(([k]) => k === 'up'))
   assert.ok(calls.some(([k, t]) => k === 'type' && t === 'hello'))
   assert.ok(calls.some(([k, key]) => k === 'key' && key === 'Enter'))
@@ -494,7 +494,7 @@ test('one-tap takeover: scroll, drag, type and keys execute, handback resumes', 
   hygiene.handle({ type: 'control', action: 'handback' })
   assert.equal(hygiene.takeoverQueue.length, 1, 'handback retains pre-hand-back owner input for the drainer')
   await executeTakeoverInput(page, { kind: 'scroll', dx: 0, dy: -300, x: 0.5, y: 0.5 })
-  assert.ok(calls.some(([k, dx, dy]) => k === 'wheel' && dy === -300))
+  assert.equal(calls.filter(([k]) => k === 'wheel').reduce((sum, [, , dy]) => sum + dy, 0), 300, 'second scroll eases -300 (600-300 net)')
 })
 
 // EX-11/12/13 stateful form: deterministic fill of dictated assignments,

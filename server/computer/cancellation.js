@@ -7,6 +7,8 @@
 // post-processing all observe. Before this module the deterministic
 // road received neither signal nor control, so Stop was cosmetic.
 
+import { smoothWheel } from './smooth-scroll.js'
+
 export function userStoppedError(message = 'Stopped by the user. No further action was taken.') {
   return Object.assign(new Error(message), {
     name: 'AbortError',
@@ -428,7 +430,7 @@ export async function executeTakeoverInput(page, item, showCursor = async () => 
     }
   } else if (item.kind === 'scroll') {
     await page.mouse.move(Math.round((item.x ?? 0.5) * width), Math.round((item.y ?? 0.5) * height)).catch(() => {})
-    await page.mouse.wheel(item.dx || 0, item.dy || 0)
+    await smoothWheel(page, item.dx || 0, item.dy || 0)
   } else if (item.kind === 'drag') {
     const fx = Math.round(item.fromX * width); const fy = Math.round(item.fromY * height)
     const tx = Math.round(item.toX * width); const ty = Math.round(item.toY * height)
@@ -481,6 +483,13 @@ export async function waitWhileTakeover({ page, control, signal = null, onProgre
         // consecutive run so focus/verify runs once, not per letter.
         while (control.takeoverQueue?.[0]?.kind === 'type' && item.text.length < 500) {
           item = { ...item, text: item.text + control.takeoverQueue.shift().text }
+        }
+      } else if (item?.kind === 'scroll') {
+        // Coalesce a burst of wheel/swipe events into one eased
+        // motion instead of executing stale jumps back-to-back.
+        while (control.takeoverQueue?.[0]?.kind === 'scroll') {
+          const next = control.takeoverQueue.shift()
+          item = { ...next, dx: Math.max(-2000, Math.min(2000, (item.dx || 0) + (next.dx || 0))), dy: Math.max(-2000, Math.min(2000, (item.dy || 0) + (next.dy || 0))) }
         }
       } else if (item?.kind === 'key' && item.key === 'Backspace') {
         let count = 1

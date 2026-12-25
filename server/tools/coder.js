@@ -7,6 +7,7 @@ import { registerTool } from './registry.js'
 import { exploreProject, readProjectFile, searchProject } from '../coder/repo.js'
 import { applyPatch, describePatchSession, preparePatch } from '../coder/patch.js'
 import { ALLOWED_CHECKS, runProjectChecks } from '../coder/checks.js'
+import { rankRelevantFiles } from '../intelligence/file-picker.js'
 
 export function registerCoderTools(options = {}) {
   const unregister = [
@@ -253,11 +254,11 @@ export function registerCoderTools(options = {}) {
     }),
     registerTool({
       id:'coder_explore',name:'Explore project repo',
-      description:'List a workspace project tree recursively with file sizes and hashes, ignoring secrets, node_modules, dist and .git. Read-only.',
-      inputSchema:{type:'object',properties:{project_name:{type:'string',maxLength:41}},required:['project_name'],additionalProperties:false},
+      description:'List a workspace project tree recursively with file sizes and hashes, ignoring secrets, node_modules, dist and .git. Pass focus (the task in plain words) to also get relevant_files: at most 12 ranked candidate files with reasons, so reading starts in the right place. Read-only.',
+      inputSchema:{type:'object',properties:{project_name:{type:'string',maxLength:41},focus:{type:'string',maxLength:500}},required:['project_name'],additionalProperties:false},
       permissions:['tool:read'],requiresApproval:false,readOnly:true,retrySafe:true,timeoutMs:30000,
-      validate:i=>/^[a-z0-9][a-z0-9-]{0,40}$/i.test(i?.project_name||''),
-      execute:({input,userId})=>(options.exploreProject||exploreProject)({userId,projectName:input.project_name,workspaceDir:options.workspaceDir}),
+      validate:i=>/^[a-z0-9][a-z0-9-]{0,40}$/i.test(i?.project_name||'')&&(i.focus===undefined||typeof i.focus==='string'),
+      execute:async({input,userId})=>{const result=await (options.exploreProject||exploreProject)({userId,projectName:input.project_name,workspaceDir:options.workspaceDir});if(input.focus&&Array.isArray(result?.entries))result.relevant_files=rankRelevantFiles(result.entries,input.focus);return result},
       verifyResult:r=>Boolean(r&&Array.isArray(r.entries)),
     }),
     registerTool({

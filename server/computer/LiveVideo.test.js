@@ -21,7 +21,8 @@ test('LiveVideo renders a canvas stream surface instead of a static image by def
     steps: ['Opened browser'],
   }))
 
-  assert.match(markup, /<canvas[^>]*aria-label="Biz Computer live video"/)
+  assert.match(markup, /aria-label="Biz Computer live video"/)
+  assert.equal((markup.match(/<canvas\b/g) || []).length, 2, 'double-buffered canvases, one visible surface')
   assert.doesNotMatch(markup, /<img\b/)
   assert.match(markup, /Biz Computer/)
   assert.match(markup, /Biz is opening your page/)
@@ -59,7 +60,8 @@ test('BizBrowserPreview renders live video for an open stream', () => {
     fallbackScreenshot: 'data:image/jpeg;base64,abc',
   }))
 
-  assert.match(markup, /<canvas[^>]*aria-label="Biz Computer live video"/)
+  assert.match(markup, /aria-label="Biz Computer live video"/)
+  assert.equal((markup.match(/<canvas\b/g) || []).length, 2, 'double-buffered canvases, one visible surface')
   assert.doesNotMatch(markup, /aria-label="Biz Computer screenshot"/)
 })
 
@@ -89,6 +91,7 @@ test('Biz Browser stream metadata flows from progress into the Chat viewer', asy
     undefined,
     '/api/computer/live/stream-123/frame?jobId=job-456',
     'job-456',
+    null,
     null,
   ])
 })
@@ -201,7 +204,7 @@ test('one Chrome live view renders exactly one tab, address bar and URL', () => 
 
   const count = (pattern) => (markup.match(pattern) || []).length
   assert.equal(count(/aria-label="Biz Computer Live Video"/g), 1, 'exactly one live view')
-  assert.equal(count(/<canvas\b/g), 1, 'exactly one live canvas')
+  assert.equal(count(/<canvas\b/g), 2, 'double-buffered canvases behind one live view')
   assert.equal(count(/aria-label="Biz Computer screenshot"/g), 0, 'no screenshot fallback beside the live view')
   assert.equal(count(/<img\b/g), 0)
   // Tab strip shows the hostname; address bar shows the full URL.
@@ -236,9 +239,9 @@ test('live view has no overlay covering the browser frame', () => {
   assert.doesNotMatch(markup, /biz-live-caption/)
   assert.doesNotMatch(markup, /bg-black\/80|bg-black\/75|opacity-60/)
   assert.doesNotMatch(markup, /absolute bottom-2/)
-  // Exactly one canvas, fixed 1280x800 internal size (never resized).
+  // Double-buffered canvases, fixed 1280x800 internal size (never resized).
   assert.match(markup, /<canvas[^>]*width="1280"[^>]*height="800"/)
-  assert.equal((markup.match(/<canvas\b/g) || []).length, 1)
+  assert.equal((markup.match(/<canvas\b/g) || []).length, 2)
   // Status bar below the frame carries the current action.
   assert.match(markup, /biz-live-status/)
   assert.match(markup, /Typing &quot;mr beast&quot; into Search/)

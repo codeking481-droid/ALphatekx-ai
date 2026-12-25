@@ -5,7 +5,7 @@ import { log } from '../observability/logger.js'
 const STREAM_PATH = '/api/computer/live'
 const TOKEN_TTL_MS = 15 * 60_000
 export const MAX_BIZ_BROWSER_FRAME_BYTES = 512 * 1024
-const MIN_FRAME_INTERVAL_MS = 100
+export const MIN_FRAME_INTERVAL_MS = 40
 
 export function getBizBrowserLiveFrameUrl(streamId, jobId) {
   const path = `/api/computer/live/${encodeURIComponent(streamId)}/frame`
@@ -70,6 +70,8 @@ export function attachBizBrowserStreamServer(server, {
           viewers: new Set(),
           lastFrameAt: 0,
           latestFrame: null,
+          pendingFrame: null,
+          pendingFrameTimer: null,
         }
         streams.set(streamId, stream)
         log('info', 'computer.biz_browser_stream.producer_connected', {
@@ -181,7 +183,23 @@ export function attachBizBrowserStreamServer(server, {
     const stream = streams.get(streamId)
     if (!stream || !Buffer.isBuffer(frame) || frame.length === 0 || frame.length > MAX_BIZ_BROWSER_FRAME_BYTES) return false
     const now = Date.now()
-    if (now - stream.lastFrameAt < MIN_FRAME_INTERVAL_MS) return false
+    const waitMs = MIN_FRAME_INTERVAL_MS - (now - stream.lastFrameAt)
+    if (waitMs > 0) {
+      // Latest-frame coalescing: never drop the final position of a
+      // scroll (that read as a jump/shake); keep only the newest
+      // frame and flush it on the next pacing tick.
+      stream.pendingFrame = Buffer.from(frame)
+      if (!stream.pendingFrameTimer) {
+        stream.pendingFrameTimer = setTimeout(() => {
+          stream.pendingFrameTimer = null
+          const pending = stream.pendingFrame
+          stream.pendingFrame = null
+          if (pending && streams.get(streamId) === stream) publishFrame(streamId, pending)
+        }, waitMs)
+        stream.pendingFrameTimer.unref?.()
+      }
+      return true
+    }
     stream.lastFrameAt = now
     stream.latestFrame = Buffer.from(frame)
     for (const viewer of stream.viewers) {
@@ -194,6 +212,8 @@ export function attachBizBrowserStreamServer(server, {
 
   function finishStream(stream) {
     if (streams.get(stream.id) !== stream) return
+    clearTimeout(stream.pendingFrameTimer)
+    stream.pendingFrame = null
     streams.delete(stream.id)
     for (const viewer of stream.viewers) {
       sendJson(viewer, { type: 'stream_ended' })
@@ -251,6 +271,8 @@ export async function createBizBrowserFramePublisher({
   let socket = null
   let closed = false
   let lastFrameAt = 0
+  let pendingFrame = null
+  let pendingFrameTimer = null
   let reconnectTimer = null
   let connectTimeout = null
   let retryDelay = 250
@@ -358,9 +380,21 @@ export async function createBizBrowserFramePublisher({
         frame.length === 0 || frame.length > MAX_BIZ_BROWSER_FRAME_BYTES) {
         return false
       }
-      if (socket.bufferedAmount > MAX_BIZ_BROWSER_FRAME_BYTES) return true
       const now = Date.now()
-      if (now - lastFrameAt < MIN_FRAME_INTERVAL_MS) return true
+      const waitMs = MIN_FRAME_INTERVAL_MS - (now - lastFrameAt)
+      if (waitMs > 0 || socket.bufferedAmount > MAX_BIZ_BROWSER_FRAME_BYTES) {
+        pendingFrame = Buffer.from(frame)
+        if (!pendingFrameTimer) {
+          pendingFrameTimer = setTimeout(() => {
+            pendingFrameTimer = null
+            const pending = pendingFrame
+            pendingFrame = null
+            if (pending) publisher.sendFrame(pending)
+          }, Math.max(waitMs, 16))
+          pendingFrameTimer.unref?.()
+        }
+        return true
+      }
       lastFrameAt = now
       socket.send(frame, { binary: true })
       return true
@@ -369,6 +403,8 @@ export async function createBizBrowserFramePublisher({
       if (closed) return
       closed = true
       clearTimeout(reconnectTimer)
+      clearTimeout(pendingFrameTimer)
+      pendingFrame = null
       clearTimeout(connectTimeout)
       signal?.removeEventListener('abort', abort)
       notifyStatus(false)

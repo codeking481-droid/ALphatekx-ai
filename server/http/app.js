@@ -1158,6 +1158,7 @@ app.get('/api/computer/live/:streamId/frame', optionalLiveViewer, async (req, re
       'X-Content-Type-Options': 'nosniff',
     })
     if (!stream.frame) return res.status(204).end()
+    if (req.headers['x-frame-since'] && String(req.headers['x-frame-since']) === String(stream.timestamp)) return res.status(204).end()
     res.set({
       'Content-Type': 'image/jpeg',
       'X-Frame-Timestamp': String(stream.timestamp),

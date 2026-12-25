@@ -97,6 +97,7 @@ export function parseCodingExploration(message) {
   return {
     projectName,
     queries: queries.length ? queries : [{ query: projectName, regex: false }],
+    focus: text.slice(0, 500),
     readOnly: true,
     noChange,
   }

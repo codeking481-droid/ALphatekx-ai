@@ -28,6 +28,7 @@ import {
 } from './site-fallbacks.js'
 import { searchDuckDuckGo } from './biz-browser.js'
 import { EXTRACT_VISIBLE_HEADINGS_SOURCE } from './visible-heading.js'
+import { smoothWheel } from './smooth-scroll.js'
 import {
   abortableDelay,
   combineCancellation,
@@ -1794,7 +1795,7 @@ export async function executeAction(page, action, element, { showCursor, navigat
     return
   }
   if (action.action === 'press') { await checkpoint(); return page.keyboard.press(action.key) }
-  if (action.action === 'scroll') { await checkpoint(); return page.mouse.wheel(0, action.direction === 'up' ? -600 : 600) }
+  if (action.action === 'scroll') { await checkpoint(); return smoothWheel(page, 0, action.direction === 'up' ? -600 : 600) }
   if (action.action === 'navigate') {
     if (typeof navigate !== 'function') throw new Error('Navigation is not available in this session.')
     const { result } = await runWithTakeoverFreeze(

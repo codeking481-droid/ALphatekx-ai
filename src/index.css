@@ -425,7 +425,7 @@ button, a, summary { -webkit-tap-highlight-color: transparent; }
 
 /* ---- Scroll-stability foundation: live Chrome never shakes chat ---- */
 /* Browser scroll anchoring must not fight our pinned-follow logic. */
-.biz-chat-scroll { overflow-anchor: none; scroll-behavior: auto; scroll-padding-bottom: 24px; }
+.biz-chat-scroll { overflow-anchor: none; scroll-behavior: auto; scroll-padding-bottom: 24px; scrollbar-gutter: stable; }
 /* Jump pill lives in flow above the composer — never an overlay over text. */
 .biz-jump-pill { position: static; display: inline-flex; height: 36px; align-items: center; gap: 6px; padding: 0 14px; border-radius: 9999px; border: 1px solid hsl(var(--primary) / 0.4); background: hsl(var(--background) / 0.95); color: hsl(var(--primary)); font-size: 12px; font-weight: 600; box-shadow: 0 8px 24px rgb(0 0 0 / 0.35); }
 .biz-jump-pill:active { transform: scale(0.95); }
@@ -438,10 +438,11 @@ button, a, summary { -webkit-tap-highlight-color: transparent; }
   aspect-ratio: 4 / 3;
   max-height: min(62dvh, 480px);
   overflow: hidden;
-  contain: layout paint;
+  contain: layout paint size;
 }
 .biz-live-frame > canvas,
-.biz-live-frame > img { will-change: opacity; }
+.biz-live-frame > img { will-change: transform, opacity; transform: translateZ(0); backface-visibility: hidden; pointer-events: none; }
+.biz-live-canvas { transition: opacity 60ms linear; }
 /* Browser frames are the 1280x800 viewport: exact 8/5 shape, no
    letterbox bars, nothing overlaid inside the frame. */
 .biz-live-frame--browser { aspect-ratio: 8 / 5; width: 100%; max-height: none; }
