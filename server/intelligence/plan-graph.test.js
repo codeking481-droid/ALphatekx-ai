@@ -502,3 +502,24 @@ test('tool input strings clamp to schema maxLength instead of task-length failur
     {goal:'clarify which story was topmost and summarise it cleanly please',steps:[{goal:'123456789012345'}]})
   assert.ok(out.goal.length<=20); assert.ok(out.steps[0].goal.length<=10)
 })
+
+test('long MCP tool ids (mcp:<uuid>:<slug>:<hash>) are valid plan inputs', () => {
+  const toolId = 'mcp:123e4567-e89b-12d3-a456-426614174000:resolve-library-id:abcd1234'
+  assert.ok(toolId.length > 64)
+  const unregister = registerTool({
+    id: toolId, name: 'Resolve Library Id', description: 'Resolve a library id.',
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+    permissions: ['tool:read'], readOnly: true, requiresApproval: false,
+    validate: () => true, execute: async () => ({ ok: true }),
+  })
+  try {
+    const graph = validatePlanGraph({
+      tasks: [task('use-mcp', {
+        type: 'tool', requiredCapability: 'tool_execution', specialistRole: 'execution',
+        toolInput: {},
+        requiredInputs: [{ kind: 'tool_output', description: 'Library id result', toolId }],
+      })],
+    }, { allowedToolIds: [toolId] })
+    assert.equal(graph.tasks[0].requiredInputs[0].toolId, toolId)
+  } finally { unregister() }
+})

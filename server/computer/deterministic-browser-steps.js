@@ -3613,7 +3613,11 @@ async function runDeterministicStepInner({ step, session, onProgress = async () 
         }
         lastFound = found
         const before = merged.length
-        merged = mergeWebSearchResults(merged, found.results, target, plan.term)
+        // Count recovery broadens the query, so relevance must be
+        // judged against the broadened subject (synonyms included),
+        // not the exact quoted phrase that starved the first engine.
+        merged = mergeWebSearchResults(merged, found.results, target,
+          requested ? (broadenWebSearchQueries(plan.term).at(-1) || plan.term) : plan.term)
         if (merged.length > before && !enginesUsed.includes(road.label)) enginesUsed.push(road.label)
         roads.push(`${road.label} (${road.term}): ${found.results.length} organic title${found.results.length === 1 ? '' : 's'}`)
         if (!requested) break

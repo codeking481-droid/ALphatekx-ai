@@ -9,7 +9,7 @@ import { createApiToken, createRequireApiToken, listApiTokens, revokeApiToken } 
 import { createAuthGuard } from '../auth/auth-guard.js'
 import { isAdminUser, isSupremeAdminUser, publicAccountStatus } from '../auth/account.js'
 import { claimFirstAdmin } from '../auth/admin-bootstrap.js'
-import { banUser, listAdminConversationMessages, listAdminUserConversations, listAdminUsers, unbanUser } from '../auth/admin-users.js'
+import { banUser, cancelAdminJob, deleteAdminConversation, getAdminOverview, listAdminConversationMessages, listAdminUserConversations, listAdminUsers, unbanUser } from '../auth/admin-users.js'
 import { getProviderUsageSummary, getQuotaDecision } from '../quotas/quota.js'
 import { mailConfiguration } from '../auth/mail.js'
 import { recordAdClick, serveSponsoredAd, validateCampaignInput, SPONSOR_PACKAGES } from '../ads/service.js'
@@ -264,7 +264,7 @@ registerCoderTools()
 app.disable('x-powered-by')
 app.set('trust proxy', 'loopback')
 app.use(requestContext)
-app.use('/api', createCorsMiddleware(config.webOrigin))
+app.use('/api', createCorsMiddleware(config.trustedOrigins))
 app.all('/api/auth/*', createAuthGuard({ handler: auth.handler }))
 app.use('/api/computer', express.json({ limit: '8mb' }))
 app.use(express.json({ limit: '1mb' }))
@@ -300,6 +300,28 @@ app.post('/api/admin/claim', requireUser, requireVerifiedUser, adminClaimRateLim
   } catch (error) { next(error) }
 })
 
+app.get('/api/admin/overview', requireUser, requireVerifiedUser, requireAdmin, async (req, res, next) => {
+  try { res.json(await getAdminOverview({ database: pool })) } catch (error) { next(error) }
+})
+
+app.post('/api/admin/jobs/:jobId/cancel', requireUser, requireVerifiedUser, requireAdmin, requireObjectBody, async (req, res, next) => {
+  try {
+    const result = await cancelAdminJob({ database: pool, jobId: req.params.jobId })
+    if (!result.ok) return res.status(result.status).json({ error: result.error, code: result.code })
+    await audit({ userId: req.user.id, event: 'admin.job.cancelled', resourceType: 'job', resourceId: req.params.jobId }).catch(() => {})
+    res.json(result)
+  } catch (error) { next(error) }
+})
+
+app.delete('/api/admin/conversations/:conversationId', requireUser, requireVerifiedUser, requireAdmin, async (req, res, next) => {
+  try {
+    const result = await deleteAdminConversation({ database: pool, conversationId: req.params.conversationId })
+    if (!result.ok) return res.status(result.status).json({ error: result.error, code: result.code })
+    await audit({ userId: req.user.id, event: 'admin.conversation.deleted', resourceType: 'conversation', resourceId: req.params.conversationId, details: { ownerUserId: result.conversation.userId } }).catch(() => {})
+    res.json({ ok: true })
+  } catch (error) { next(error) }
+})
+
 app.get('/api/admin/users', requireUser, requireVerifiedUser, requireAdmin, async (req, res, next) => {
   try {
     res.json({ users: await listAdminUsers({ database: pool, search: req.query.search || '', limit: req.query.limit }) })
@@ -310,6 +332,7 @@ app.post('/api/admin/users/:userId/ban', requireUser, requireVerifiedUser, requi
   try {
     const result = await banUser({ database: pool, admin: req.user, userId: req.params.userId, reason: req.body.reason })
     if (!result.ok) return res.status(result.status).json({ error: result.error, code: result.code })
+    await audit({ userId: req.user.id, event: 'admin.user.banned', resourceType: 'user', resourceId: req.params.userId }).catch(() => {})
     res.json({ ok: true, user: result.user })
   } catch (error) { next(error) }
 })
@@ -318,6 +341,7 @@ app.post('/api/admin/users/:userId/unban', requireUser, requireVerifiedUser, req
   try {
     const result = await unbanUser({ database: pool, userId: req.params.userId })
     if (!result.ok) return res.status(result.status).json({ error: result.error, code: result.code })
+    await audit({ userId: req.user.id, event: 'admin.user.unbanned', resourceType: 'user', resourceId: req.params.userId }).catch(() => {})
     res.json({ ok: true, user: result.user })
   } catch (error) { next(error) }
 })
@@ -333,19 +357,24 @@ app.post('/api/admin/mode', requireUser, requireVerifiedUser, requireSupremeAdmi
              updated_at = now()`,
       [req.user.id, req.body.enabled],
     )
+    await audit({ userId: req.user.id, event: req.body.enabled ? 'admin.mode.on' : 'admin.mode.off', resourceType: 'user', resourceId: req.user.id }).catch(() => {})
     res.json({ ok: true, adminMode: req.body.enabled, isAdmin: req.body.enabled })
   } catch (error) { next(error) }
 })
 
 app.get('/api/admin/users/:userId/conversations', requireUser, requireVerifiedUser, requireAdmin, async (req, res, next) => {
   try {
-    res.json({ conversations: await listAdminUserConversations({ database: pool, userId: req.params.userId, limit: req.query.limit }) })
+    const conversations = await listAdminUserConversations({ database: pool, userId: req.params.userId, limit: req.query.limit })
+    await audit({ userId: req.user.id, event: 'admin.user.chats.viewed', resourceType: 'user', resourceId: req.params.userId }).catch(() => {})
+    res.json({ conversations })
   } catch (error) { next(error) }
 })
 
 app.get('/api/admin/conversations/:conversationId/messages', requireUser, requireVerifiedUser, requireAdmin, async (req, res, next) => {
   try {
-    res.json({ messages: await listAdminConversationMessages({ database: pool, conversationId: req.params.conversationId, limit: req.query.limit }) })
+    const messages = await listAdminConversationMessages({ database: pool, conversationId: req.params.conversationId, limit: req.query.limit })
+    await audit({ userId: req.user.id, event: 'admin.conversation.viewed', resourceType: 'conversation', resourceId: req.params.conversationId }).catch(() => {})
+    res.json({ messages })
   } catch (error) { next(error) }
 })
 
@@ -2623,7 +2652,8 @@ app.patch('/api/tasks/:taskId', requireUser, requireObjectBody, async (req, res,
 app.get('/api/settings', requireUser, async (req, res, next) => {
   try {
     const { rows } = await pool.query('SELECT preferences FROM user_settings WHERE user_id = $1', [req.user.id])
-    res.json({ preferences: rows[0]?.preferences || {} })
+    const { language_style: _removedLanguageStyle, ...preferences } = rows[0]?.preferences || {}
+    res.json({ preferences })
   } catch (error) {
     next(error)
   }
@@ -2631,7 +2661,7 @@ app.get('/api/settings', requireUser, async (req, res, next) => {
 
 app.patch('/api/settings', requireUser, requireObjectBody, async (req, res, next) => {
   try {
-    const { theme, accent, design, language_style, appearance_version } = req.body
+    const { theme, accent, design, appearance_version } = req.body
     if (theme !== undefined && !['dark', 'light', 'system'].includes(theme)) {
       return res.status(400).json({ error: 'Theme must be dark, light, or system.' })
     }
@@ -2646,14 +2676,10 @@ app.patch('/api/settings', requireUser, requireObjectBody, async (req, res, next
     if (design !== undefined && !['classic', 'soft', 'aurora', 'sharp'].includes(design)) {
       return res.status(400).json({ error: 'Choose a supported interface style.' })
     }
-    if (language_style !== undefined && !['professional', 'pidgin'].includes(language_style)) {
-      return res.status(400).json({ error: 'Language style must be Professional or Pidgin.' })
-    }
     const preferences = {
       ...(theme ? { theme } : {}),
       ...(accent ? { accent } : {}),
       ...(design ? { design } : {}),
-      ...(language_style ? { language_style } : {}),
       ...(appearance_version ? { appearance_version } : {}),
     }
     const { rows } = await pool.query(
@@ -2663,7 +2689,8 @@ app.patch('/api/settings', requireUser, requireObjectBody, async (req, res, next
        RETURNING preferences`,
       [req.user.id, JSON.stringify(preferences)],
     )
-    res.json({ preferences: rows[0].preferences })
+    const { language_style: _removedLanguageStyle, ...savedPreferences } = rows[0].preferences || {}
+    res.json({ preferences: savedPreferences })
   } catch (error) {
     next(error)
   }

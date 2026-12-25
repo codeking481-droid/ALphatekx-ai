@@ -1064,8 +1064,11 @@ function assertInputs(task) {
     }
     if (!INPUT_KINDS.includes(input.kind)) throw new Error(`PlanGraph task "${task.id}" has an invalid input kind.`)
     assertText(input.description, `PlanGraph task "${task.id}" input description`, 500)
+    // MCP tool ids are mcp:<uuid>:<slug>:<hash> and routinely exceed 64
+    // chars; the tool registry allows 128. Task ids stay capped at 64.
+    const maxLengths = { sourceTaskId: 64, toolId: 128 }
     for (const key of ['sourceTaskId', 'toolId']) {
-      if (input[key] !== undefined && (typeof input[key] !== 'string' || !input[key].trim() || input[key].length > 64)) {
+      if (input[key] !== undefined && (typeof input[key] !== 'string' || !input[key].trim() || input[key].length > maxLengths[key])) {
         throw new Error(`PlanGraph task "${task.id}" input ${key} is invalid.`)
       }
     }

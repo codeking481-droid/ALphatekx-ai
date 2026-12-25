@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useEffect } from "react";
 import { Link } from "react-router-dom";
 import Brand from "@/components/Brand";
 import SiteFooter from "@/components/layout/SiteFooter";
@@ -6,6 +6,28 @@ import SiteFooter from "@/components/layout/SiteFooter";
 // Standalone shell for public pages (Privacy, Terms, About, Advertise)
 // that must work signed out as well as signed in.
 export default function PublicPage({ title, description, children }) {
+  useEffect(() => {
+    const previousTitle = document.title;
+    document.title = `${title} | Biz by Alphatekx`;
+    const setMeta = (selector, attribute, value) => {
+      const node = document.querySelector(selector);
+      if (!node || !value) return () => {};
+      const previous = node.getAttribute(attribute);
+      node.setAttribute(attribute, value);
+      return () => { if (previous) node.setAttribute(attribute, previous); };
+    };
+    const canonical = `https://alphabiz.pages.dev${window.location.pathname}`;
+    const restores = [
+      setMeta('meta[name="description"]', "content", description),
+      setMeta('link[rel="canonical"]', "href", canonical),
+      setMeta('meta[property="og:title"]', "content", `${title} | Biz by Alphatekx`),
+      setMeta('meta[property="og:description"]', "content", description),
+      setMeta('meta[property="og:url"]', "content", canonical),
+      setMeta('meta[name="twitter:title"]', "content", `${title} | Biz by Alphatekx`),
+      setMeta('meta[name="twitter:description"]', "content", description),
+    ];
+    return () => { document.title = previousTitle; restores.forEach((restore) => restore()); };
+  }, [title, description]);
   return (
     <div className="biz-shell flex min-h-[100dvh] flex-col bg-background text-foreground">
       <header className="shrink-0 border-b border-border/60 pt-[env(safe-area-inset-top)]">

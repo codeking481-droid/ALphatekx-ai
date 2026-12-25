@@ -87,3 +87,18 @@ test('keeps requests without an Origin header available for local tools and heal
   assert.equal(nextCalls, 1)
   assert.equal(res.headers['Access-Control-Allow-Origin'], undefined)
 })
+
+test('allows every configured Biz front door (alphabiz and alphatekx-ai)', () => {
+  const origins = ['https://alphabiz.pages.dev', 'https://alphatekx-ai.pages.dev']
+  for (const origin of origins) {
+    const res = response()
+    let nextCalls = 0
+    createCorsMiddleware(origins)(
+      request('POST', { origin }),
+      res,
+      () => { nextCalls += 1 },
+    )
+    assert.equal(nextCalls, 1, origin)
+    assert.equal(res.headers['Access-Control-Allow-Origin'], origin)
+  }
+})

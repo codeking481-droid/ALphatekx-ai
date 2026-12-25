@@ -166,9 +166,13 @@ function nearBrandMatch(term, token) {
 export function scoreWebSearchResult(result, query) {
   const exactTerm = /^["“]([^"”]+)["”]$/.exec(normalizeWebSearchQuery(query))?.[1]
   if (exactTerm) {
-    const needle = exactTerm.toLowerCase()
-    const haystack = `${result?.title || ''} ${result?.href || result?.url || ''} ${result?.snippet || result?.content || result?.description || ''}`.toLowerCase()
-    const included = new RegExp(`(^|[^a-z0-9])${needle.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}([^a-z0-9]|$)`).test(haystack)
+    // Hyphenated/underscored forms are the same phrase: "Deep-sea
+    // volcanoes" must satisfy the exact query "deep sea volcanoes",
+    // especially on broadened recovery roads.
+    const fold = (v) => String(v || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()
+    const needle = fold(exactTerm)
+    const haystack = fold(`${result?.title || ''} ${result?.href || result?.url || ''} ${result?.snippet || result?.content || result?.description || ''}`)
+    const included = ` ${haystack} `.includes(` ${needle} `)
     return { score: included ? 10 : 0, matched: included ? 1 : 0, terms: 1, relevant: included }
   }
   const terms = webSearchQueryTerms(query)

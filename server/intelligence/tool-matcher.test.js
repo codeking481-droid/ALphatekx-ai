@@ -48,3 +48,22 @@ test('music creation auto-picks Music MCP generate audio over duplicate Image MC
   assert.deepEqual(result.matches.map(({ id }) => id), ['music-generate-audio'])
   assert.ok(result.scores.every(({ tool }) => tool.id !== 'image-isolate-speech'))
 })
+
+test('learned success never matches an unrelated tool; verbs distinguish send vs read', () => {
+  const unrelated = [{ id: 'x', name: 'Weather Lookup', connector: 'mcp', description: 'Forecasts.', learnedSuccesses: 4 }]
+  assert.equal(matchToolsByIntent('capital of France', unrelated).matches.length, 0)
+  const mail = [
+    { id: 'read-email', name: 'Read Email', connector: 'mcp', description: 'Read an email message.' },
+    { id: 'send-email', name: 'Send Email', connector: 'mcp', description: 'Send an email message.' },
+  ]
+  assert.equal(matchToolsByIntent('send an email to Ada', mail).matches[0].id, 'send-email')
+  assert.equal(matchToolsByIntent('read my email', mail).matches[0].id, 'read-email')
+})
+
+test('media generation action beats a list tool on a music-named server', () => {
+  const candidates = [
+    { id: 'list-music', name: 'List Music', mcpToolName: 'list_music', mcpServerName: 'Music MCP', connector: 'mcp', description: 'List music tracks.' },
+    { id: 'gen-song', name: 'Generate Song', mcpToolName: 'generate_song', mcpServerName: 'Audio Tools', connector: 'mcp', description: 'Generate a song.' },
+  ]
+  assert.equal(matchMediaToolsByIntent('music', candidates).matches[0].id, 'gen-song')
+})

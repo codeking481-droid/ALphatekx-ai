@@ -116,7 +116,6 @@ function createDatabase({
   memories = [],
   attachments = [],
   profileName = null,
-  languageStyle = 'professional',
   pendingApprovalContext = null,
   connectedConnectors = ['gmail', 'calendar', 'sheets', 'linkedin', 'mcp'],
 } = {}) {
@@ -162,7 +161,7 @@ function createDatabase({
       return { rows: profileName ? [{ name: profileName }] : [] }
     }
     if (sql.includes('FROM user_settings')) {
-      return { rows: [{ preferences: { language_style: languageStyle } }] }
+      return { rows: [{ preferences: {} }] }
     }
     if (sql.includes('FROM oauth_tokens')) {
       return {
@@ -2344,25 +2343,26 @@ test('capability questions return a short grouped inventory without planning an 
   assert.equal(database.state.toolExecutions.length, 0)
 })
 
-test('simple mood questions bypass providers and answer locally ten times', async () => {
+test('simple mood/social chat uses real provider, never canned local replies', async () => {
   const { registry, calls } = createRegistry()
-  for (let attempt = 0; attempt < 10; attempt += 1) {
-    const result = await request({ database: createDatabase(), registry, message: 'are you mad?' })
-    assert.match(result.reply, /No, I am not angry/)
+  for (const message of ['are you mad?', 'are you smart?', 'are you okay?', 'Shut up', 'I am tired today']) {
+    const result = await request({ database: createDatabase(), registry, message })
+    assert.equal(result.reply, 'Here is the requested response.', message)
+    assert.doesNotMatch(result.reply, /AI service unavailable/i, message)
   }
-  const smart = await request({ database: createDatabase(), registry, message: 'are you smart?' })
-  const okay = await request({ database: createDatabase(), registry, message: 'are you okay?' })
-  assert.match(smart.reply, /I will do my best/)
-  assert.match(okay.reply, /I am doing well/)
-  assert.equal(calls.length, 0)
+  assert.ok(calls.length >= 5)
+  assert.ok(calls.every((call) => call.stage === 'synthesis'))
 })
 
-test('default greeting uses the signed-in name and professional English', async () => {
+test('default greeting is provider-generated', async () => {
+  const { registry, calls } = createRegistry()
   const result = await request({
     database: createDatabase({ profileName: 'Daniel Smith' }),
+    registry,
     message: 'hello',
   })
-  assert.equal(result.reply, 'Hello Daniel, how can I help you today?')
+  assert.equal(result.reply, 'Here is the requested response.')
+  assert.ok(calls.length >= 1)
 })
 
 test('tool inventory requests group enabled tools and detail requests show one group', async () => {
@@ -2551,6 +2551,44 @@ test('video generation without a connected video MCP asks to connect and never u
   assert.doesNotMatch(result.reply, /motion.graphics|animation\.html|created/i)
   assert.equal(database.state.toolExecutions.length, 0)
   assert.equal(calls.length, 0)
+})
+
+test('video tool paid-balance failure gives top-up and motion-graphics roads, never generic retry', async () => {
+  const unregister = registerTool({
+    id: 'mcp:image-server:generatevideo:44444444', name: 'Generate Video',
+    mcpToolName: 'image_mcp__generatevideo_44444444',
+    connector: 'mcp', mcpServerName: 'Image MCP',
+    description: 'Generate one video and return a media resource link.',
+    inputSchema: { type: 'object', properties: { prompt: { type: 'string' } }, required: ['prompt'] },
+    permissions: ['tool:read'], requiresApproval: false, readOnly: true,
+    validate: (input) => typeof input?.prompt === 'string',
+    execute: async () => {
+      throw new Error('MCP tool generateVideo reported an execution error: Your paid balance is empty, and this model uses the paid balance only. Top up (https://enter.pollinations.ai/top-up).')
+    },
+    verifyResult: (result) => result?.mediaArtifact?.kind === 'video',
+  })
+  try {
+    const database = createDatabase()
+    const { registry } = createRegistry({
+      handlers: {
+        'mock-primary': {
+          understanding: () => ({ text: JSON.stringify(objective({ goal: 'Create a video.', planningRequired: true })) }),
+          planning: () => ({ text: JSON.stringify({ tasks: [task('make-video', {
+            type: 'tool', requiredInputs: [{ kind: 'tool_output', description: 'Verified MP4.', toolId: 'mcp:image-server:generatevideo:44444444' }],
+            requiredCapability: 'tool_execution', specialistRole: 'execution', toolInput: { prompt: 'A sunrise' },
+          })] }) }),
+        },
+      },
+    })
+    const result = await request({ database, registry, message: 'Create a video of a sunrise for me.', skillResolver: async () => [] })
+    assert.match(result.reply, /paid balance is empty/i)
+    assert.match(result.reply, /retrying will not help/i)
+    assert.match(result.reply, /motion graphics instead/i)
+    assert.doesNotMatch(result.reply, /Verified video file|please retry in a minute/i)
+    assert.equal(result.execution.complete, false)
+  } finally {
+    unregister()
+  }
 })
 
 test('music request auto-picks Music MCP generate audio over Image MCP duplicates without asking for a tool', async () => {

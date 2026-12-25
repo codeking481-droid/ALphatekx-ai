@@ -106,7 +106,7 @@ export async function createPlanGraph(registry, provider, {
       skill,
       toolContext,
     })
-  } catch {
+  } catch (validationError) {
     const repairInstruction = toolContext.coderWorkflow
       ? `Regenerate the requested coder workflow with coder_create_project then coder_build_project${toolContext.coderWorkflow.pushToGithub ? ', then github_push' : ''}${toolContext.coderWorkflow.deployToCloudflare ? ', and cloudflare_deploy' : ''}. Never add GitHub or deployment tasks unless explicitly requested. Preserve separate approvals and valid prerequisites.`
       : toolContext.scheduleIntent?.mode === 'recurring' && toolContext.scheduleIntent.sameText === false
@@ -119,6 +119,7 @@ export async function createPlanGraph(registry, provider, {
         role: 'system',
         content: [
           'Regenerate a valid PlanGraph from the original request and ObjectiveSpec because the previous response did not pass validation.',
+          `Validation error to fix: ${String(validationError?.message || validationError || 'invalid plan').slice(0, 600)}`,
           'Return only a complete JSON object with a tasks array that follows the PlanGraph instructions exactly.',
           `Do not invent tools or weaken approval requirements. ${repairInstruction}`,
         ].join(' '),
@@ -186,8 +187,13 @@ export async function createPlanGraph(registry, provider, {
         } else if (!requiresExternalAction && repairError?.code !== 'missing_required_information') {
           throw repairError
         } else {
+          const missingDetail = Array.isArray(repairError?.missing) && repairError.missing.length
+            ? repairError.missing.join(', ')
+            : null
           const plain = new Error(
-            'I could not prepare that action safely because a required detail was missing, so nothing was submitted. Tell me the missing detail (for example the exact site, recipient, or item) and I will do it straight away.',
+            missingDetail
+              ? `I need one more detail before I can do that: ${missingDetail}. Nothing was submitted — tell me that and I will do it straight away.`
+              : 'I need one more detail before I can do that safely, so nothing was submitted. Tell me exactly what you want done (the specific thing, and where or to whom if that applies) and I will do it straight away.',
           )
           plain.code = 'missing_required_information'
           plain.cause = repairError

@@ -9,7 +9,7 @@
 // conversation context instead of a generic site clarification.
 
 import { detectCurrentUiFact } from './current-ui-facts.js'
-import { deterministicSmallTalkReply } from './smalltalk.js'
+import { isSmallTalk } from './smalltalk.js'
 
 const EXPLICIT_BROWSE = /\b(?:use\s+(?:your|biz(?:'s)?|the)\s+browser|browser\s+only|in\s+(?:your|biz(?:'s)?|the)\s+browser|browse\s+(?:to|for|the\s+web)|search\s+(?:the\s+web|online|google|youtube|wikipedia|github|mdn|duckduckgo|bing)|google\s+(?:it|this|for)|look\s+(?:it\s+)?up\s+online|open\s+(?:the\s+)?(?:website|site|page|link|url|youtube|wikipedia|github|mdn|whatsapp|guardian|jumia|konga)|go\s+to\s+(?:the\s+)?(?:website|site|youtube|wikipedia|github|mdn|whatsapp|guardian|jumia|konga)|visit\s+(?:the\s+)?(?:website|site|youtube|wikipedia|github|mdn|guardian)|check\s+(?:online|the\s+website|the\s+site|youtube|wikipedia|github|mdn|jumia|konga))\b/i
 const URL_PRESENT = /\bhttps?:\/\/[^\s]+/i
@@ -190,11 +190,11 @@ export function falseClaimCorrection(text) {
   return null
 }
 function deterministicJudgment(text, { timezone = null, preferenceFacts = [], now = null, pidgin = false } = {}) {
-  const smallTalk = deterministicSmallTalkReply(text, { pidgin })
-  if (smallTalk) {
+  if (isSmallTalk(text)) {
+    // Detection only: the reply itself is provider-generated through
+    // the real fallback chain, never a canned custom reply.
     return {
-      route: 'direct', kind: 'greeting', reason: 'smalltalk_deterministic_no_provider', lesson: false,
-      deterministicReply: smallTalk,
+      route: 'direct', kind: 'greeting', reason: 'smalltalk_provider_direct', lesson: false,
     }
   }
   const facts = (Array.isArray(preferenceFacts) ? preferenceFacts : []).map(String)
@@ -225,9 +225,7 @@ function deterministicJudgment(text, { timezone = null, preferenceFacts = [], no
     // (exact-line birthday); otherwise the correction leads and the
     // model is not needed for the checkable part.
     const exactWithCorrection = exactLineRequest(text)
-    const extra = exactWithCorrection?.birthday
-      ? `\n${birthdayLines(exactWithCorrection.count, exactWithCorrection.recipient)}`
-      : ''
+    const extra = ''
     return {
       route: 'direct', kind: 'praise_correction', reason: 'false_claim_corrected_deterministic', lesson: false,
       deterministicReply: `${correction}${extra}`,
@@ -238,26 +236,13 @@ function deterministicJudgment(text, { timezone = null, preferenceFacts = [], no
     return {
       route: 'direct', kind: 'writing_exact_lines', reason: 'exact_line_count', lesson: false,
       exactLines: exact.count, recipient: exact.recipient, birthday: exact.birthday,
-      deterministicReply: exact.birthday ? birthdayLines(exact.count, exact.recipient) : null,
+      deterministicReply: null,
     }
   }
   if (/^(?:(?:please|abeg|oya|bro|biz)[,.]?\s+)*(?:draft|write|compose)\s+(?:a\s+|an\s+|the\s+)?(?:\d+[-\s]+line\s+)?(?:birthday\s+)?(?:message|note|text|greeting)\b/i.test(text)) {
     return { route: 'direct', kind: 'writing', reason: 'clear_writing_request', lesson: false }
   }
   return null
-}
-function birthdayLines(count, recipient) {
-  const name = recipient || 'you'
-  const lines = [
-    `Happy birthday, ${name}! Wishing you joy, good health, and many reasons to smile today.`,
-    'May this new year bring you favour, peace, and success in everything you do.',
-    'Enjoy your special day and know that you are truly appreciated.',
-    'May your dreams grow closer with every step you take this year.',
-    'Sending you love and warm wishes on your birthday.',
-    'Have a wonderful celebration!',
-  ]
-  if (count === 1) return lines[0]
-  return lines.slice(0, count).join('\n')
 }
 export function enforceExactLines(value, count) {
   const clean = String(value || '').trim()
@@ -271,6 +256,28 @@ export function enforceExactLines(value, count) {
   }
   if (lines.length > count) lines = [...lines.slice(0, count - 1), lines.slice(count - 1).join(' ')]
   return lines.join('\n')
+}
+
+const SIMPLE_CHAT_TASK = /\b(?:open|search|browse|visit|check|send|post|publish|share|delete|remove|pay|buy|purchase|book|deploy|push|schedule|automate|upload|download|connect|remind|email|calendar|drive|sheets|linkedin|gmail|whatsapp|youtube|website|site|url|link|file|files|document|spreadsheet|image|picture|photo|video|music|song|code|coding|bug|repo|repository|github|mcp|tool|connector|skill|price|weather|news|latest|current|subs?|subscribers?|score|exchange|account|password|login|sign\s*in)\b/i
+const SIMPLE_CHAT_ACTION = /^(?:(?:please|abeg|oya|bro|biz)[,.]?\s+)*(?:fix|edit|change|update|build|create|generate|make|draw|write|draft|compose|summarise|summarize|translate|calculate|solve|analyse|analyze|research|find|get|give\s+me\s+(?:the|a\s+list)|list|show\s+me\s+(?:the|my)|set|turn|enable|disable|start|stop\s+(?:the|my|that|it)|cancel|approve|reject)\b/i
+export function isSimpleConversation(message) {
+  const text = String(message || '').trim()
+  if (!text || URL_PRESENT.test(text)) return false
+  const words = text.match(/[\w'-]+/g) || []
+  if (!words.length || words.length > 18) return false
+  if (SIMPLE_CHAT_TASK.test(text) || SIMPLE_CHAT_ACTION.test(text)) return false
+  if (/^(?:what|why|how|when|where|who|which|is|are|can|could|should|do|does|did)\b/i.test(text)) return false
+  if (text.includes('?') && /\b(?:what|why|how|when|where|who|which)\b/i.test(text)) return false
+  if (EXPLICIT_BROWSE.test(text) || TOOL_REQUEST.test(text) || TEACH.test(text) || FOLLOWUP.test(text)) return false
+  // Entertainment/social asks are conversation, not tool actions.
+  if (/^(?:(?:please|abeg|oya|bro|biz)[,.]?\s+)*(?:tell\s+me\s+(?:a\s+)?(?:joke|story)|make\s+me\s+laugh|sing(?:\s+for\s+me)?|talk\s+to\s+me|say\s+something|chat\s+with\s+me)\b/i.test(text)) return true
+  // Short social/emotional/opinion utterances ("shut up", "I am
+  // tired", "you are annoying", "sorry bro", "lol") must never fall
+  // into the objective/planner road, where JSON lanes can die as
+  // "AI service unavailable". They are plain provider chat.
+  if (words.length <= 10) return true
+  return /^(?:i|i'm|i\s+am|you|you're|you\s+are|we|that|this|it|lol|haha|sorry|please|abeg|omo|bro)\b/i.test(text) &&
+    !/\b(?:should|must|need\s+to|have\s+to|want\s+you\s+to)\b/i.test(text)
 }
 
 export function classifyConversation(message, { history = [], timezone = null, preferenceFacts = [], now = null } = {}) {
@@ -299,6 +306,9 @@ export function classifyConversation(message, { history = [], timezone = null, p
     /^(?:search|find|look\s+up)\s+(?:exact(?:ly)?\s+)?["']?[\w.-]+["']?[.!?]*$/i.test(text)
   const currentInfo = CURRENT_INFO.test(text) &&
     /\b(?:latest|current|today|tonight|breaking|live|price|subscriber|subscribers|subs?|stars?|weather|news|score|exchange)\b/i.test(text)
+  if (!explicitBrowse && isSimpleConversation(text)) {
+    return { route: 'direct', kind: 'social', reason: 'simple_conversation_provider_direct', lesson: false, pidgin, ...(topicSwitch ? { topicSwitch: true } : {}) }
+  }
   if (explicitBrowse || currentInfo) {
     return { route: 'browse', kind: 'browser_or_current', reason: explicitBrowse ? 'explicit_browse' : 'current_information', lesson: false, pidgin }
   }
@@ -333,8 +343,8 @@ export function classifyConversation(message, { history = [], timezone = null, p
   return { route: 'other', kind: 'other', reason: 'not_conversation_first', lesson: false, pidgin }
 }
 
-export function conversationSystemPrompt({ classification, languageStyle = 'professional' } = {}) {
-  const pidgin = languageStyle === 'pidgin' || classification?.pidgin
+export function conversationSystemPrompt({ classification } = {}) {
+  const pidgin = Boolean(classification?.pidgin)
   return [
     'This is a normal conversation/question/lesson. Answer ONLY the user\'s latest message directly and helpfully. Conversation history is context only when the latest message clearly refers to it; never repeat, summarise, continue, or mention a previous lesson/topic unless the latest message explicitly asks for that.',
     'Do NOT ask which site or URL to open, do not say you need to browse, and do not give a generic clarification when the user\'s meaning can reasonably be understood. Interpret imperfect/Nigerian English generously.',
@@ -342,7 +352,9 @@ export function conversationSystemPrompt({ classification, languageStyle = 'prof
     pidgin
       ? 'Reply in clear Nigerian Pidgin for the WHOLE answer: every heading, step, example and closing line must be Pidgin/simple mixed English, not standard-English paragraphs. Keep technical/exam terms and exact exam statements exact, then explain them in Pidgin.'
       : 'Reply in clear, simple English. If the user used Nigerian phrasing, understand it without mocking or over-correcting it.',
-    classification?.kind === 'quiz_answer'
+    ['social', 'greeting'].includes(classification?.kind)
+      ? 'This is simple social chat. Reply naturally, warmly and briefly like a real assistant in conversation — match the user tone without mocking them, do not over-explain, do not turn it into a task list, and do not ask a follow-up unless it genuinely helps. If they tell you to be quiet/stop talking, acknowledge briefly and respectfully.'
+      : classification?.kind === 'quiz_answer'
       ? 'The user is answering your quiz/check question. Mark it now: say Correct, Partly correct, or Not correct first, give the correct answer, explain briefly why using the lesson picture, then ask one next check question only if useful. Never ask for a site, tool, skill, or clarification instead of marking.'
       : classification?.lesson
       ? 'Teach like a patient teacher: start with a concrete picture/hand analogy the learner can imagine or act out, then give the exact WAEC/JAMB-ready statement, repeat that exact statement once slowly in its own line, then one tiny example or check question. If you ask a quiz/check question (including MCQ options), END with that question/options and invite the learner to answer: never give, hint at, or explain the quiz answer in the same reply. One idea at a time; do not dump a textbook.'
@@ -412,6 +424,7 @@ export function looksPidgin(text) {
 const DIRECT_CACHE = new Map()
 const DIRECT_CACHE_TTL_MS = 6 * 60 * 60 * 1000
 function directCacheKey(messages, classification, wantsPidgin) {
+  if (['social', 'greeting'].includes(classification?.kind)) return null
   if (!Array.isArray(messages) || messages.length !== 2) return null
   const user = String(messages[1]?.content || '')
   if (!user || user.length > 1200) return null
@@ -420,11 +433,11 @@ function directCacheKey(messages, classification, wantsPidgin) {
   return `v2|${classification?.kind || 'question'}|${wantsPidgin ? 'pidgin' : 'english'}|${user.trim().toLowerCase().replace(/\s+/g, ' ')}`
 }
 
-export async function answerDirectConversation({ generate, messages, classification, languageStyle = 'professional' }) {
+export async function answerDirectConversation({ generate, messages, classification }) {
   if (classification?.deterministicReply) {
     return { reply: classification.deterministicReply, attempts: 0, deterministic: true }
   }
-  const wantsPidgin = languageStyle === 'pidgin' || classification?.pidgin
+  const wantsPidgin = Boolean(classification?.pidgin)
   const cacheKey = directCacheKey(messages, classification, wantsPidgin)
   if (cacheKey) {
     const hit = DIRECT_CACHE.get(cacheKey)
@@ -458,11 +471,10 @@ export async function answerDirectConversation({ generate, messages, classificat
     // Pidgin mismatches may retry inside the budget.
     if (Date.now() - startedAt > 25_000) break
   }
-  const lastUser = [...messages].reverse().find((item) => item.role === 'user')?.content || ''
-  const smallTalk = deterministicSmallTalkReply(lastUser, { pidgin: wantsPidgin })
-  if (smallTalk) return { reply: smallTalk, attempts: 3, deterministic: true, recoveredFailure: true }
-  return { ...(last || {}), reply: wantsPidgin
-    ? 'Abeg bro, my brain lane just shake small. Send am again now, I go answer am direct for Pidgin — no wahala.'
-    : 'My brain lane just shook for a moment. Send it again now and I will answer directly.',
+  // Every real provider lane/backup already ran inside generate().
+  // If they all failed, say so honestly instead of inventing a
+  // canned conversational reply.
+  return { ...(last || {}), reply: String(last?.reply || last?.result?.text || '').trim() ||
+    'AI service unavailable: no configured provider returned a usable response. No action was completed. Please retry in 1 minute.',
     attempts: 3, recoveredFailure: true }
 }

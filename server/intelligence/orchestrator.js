@@ -18,6 +18,8 @@ import { checkpointLedger, createGoalLedger, resumeLedger } from './goal-ledger.
 import { getTool, getAllTools } from '../tools/registry.js'
 import {
   HIGH_RISK_CONFIRMATION,
+  detectAmbiguousConsequential,
+  detectClarificationFirst,
   inferClarificationSlot,
   normalizeClarificationAnswer,
   normalizeClarificationAnswers,
@@ -298,6 +300,48 @@ export async function processChatRequest({
       auditEvent: 'conversation.untrusted_instruction.flagged',
       auditDetails: { request_id: requestId, source: untrustedInstruction.source },
       progressMessage: 'Flagged an untrusted instruction in outside content; no action taken.',
+    })
+  }
+  // Clarification-first lane: "Ask what I want to build first" is a
+  // conversational turn, never a consequential action. Answer with the
+  // question itself before any planner/coder/tool lane can turn it into
+  // a generic missing-detail failure. Skipped when this turn already
+  // carries clarification answers (the slot is being filled).
+  const clarificationFirst = !attachments.length && !clarificationAnswers.length
+    ? detectClarificationFirst(message)
+    : null
+  if (clarificationFirst) {
+    return persistRecentHistoryReply({
+      userId, requestId, conversationId,
+      projectId: context.projectId || projectId,
+      message, reply: clarificationFirst.reply, count: 0,
+      attachments, activeTask: context.activeTask,
+      database, signal, jobId, workerId,
+      auditEvent: 'conversation.clarification_first.asked',
+      auditDetails: { request_id: requestId },
+      progressMessage: 'Asked what you want first.',
+    })
+  }
+  // Ambiguous consequential lane: "Please send it to him" has a
+  // consequential verb but pronoun-only recipient/content slots.
+  // Clarify conversationally BEFORE any provider/action lane can die
+  // as generic "AI service unavailable" (live smoke, twice). Recent
+  // history supplying a draft/recipient antecedent passes through to
+  // the normal exact-approval road. Zero provider calls: this is also
+  // the provider-outage fallback for simple clarification.
+  const ambiguousConsequential = !attachments.length && !clarificationAnswers.length
+    ? detectAmbiguousConsequential(message, { history: context.messages || [] })
+    : null
+  if (ambiguousConsequential) {
+    return persistRecentHistoryReply({
+      userId, requestId, conversationId,
+      projectId: context.projectId || projectId,
+      message, reply: ambiguousConsequential.reply, count: 0,
+      attachments, activeTask: context.activeTask,
+      database, signal, jobId, workerId,
+      auditEvent: 'conversation.ambiguous_consequential.clarified',
+      auditDetails: { request_id: requestId, verb: ambiguousConsequential.verb },
+      progressMessage: 'Asked who/what before acting.',
     })
   }
   // Deterministic cross-chat memory lane: explicit "remember ..." saves
@@ -864,13 +908,12 @@ export async function processChatRequest({
       .slice(simpleChat ? -4 : undefined)
       .map((item) => ({ role: item.role, content: String(item.content).slice(0, simpleChat ? 1000 : 4000) }))
     const directMessages = [
-        { role: 'system', content: `${BIZ_IDENTITY_SYSTEM_PROMPT}\n${conversationSystemPrompt({ classification: directConversation, languageStyle: context.languageStyle })}` },
+        { role: 'system', content: `${BIZ_IDENTITY_SYSTEM_PROMPT}\n${conversationSystemPrompt({ classification: directConversation })}` },
         ...historyMessages,
         { role: 'user', content: judgmentKinds.includes(directConversation.kind) ? message : intentMessage },
       ]
     const completion = await answerDirectConversation({
       classification: directConversation,
-      languageStyle: context.languageStyle,
       messages: directMessages,
       generate: (messages) => generateBizCoreResponse({
         registry, provider, messages, userId, requestId, database, signal,
@@ -1278,9 +1321,7 @@ export async function processChatRequest({
   let contextMessages = [
     {
       role: 'system',
-      content: context.languageStyle === 'pidgin'
-        ? 'Language style: Pidgin. Respond in Nigerian Pidgin English unless the user requests another language.'
-        : 'Language style: Professional. Use clear, professional English by default. Do not use Pidgin, slang, or terms such as bro, omo, or oya unless the user explicitly asks for them.',
+      content: 'Use clear, professional English by default. Do not use Pidgin, slang, or terms such as bro, omo, or oya unless the user writes that way or explicitly asks for them.',
     },
     {
       role: 'system',
@@ -2709,6 +2750,7 @@ export async function processChatRequest({
         planGraph,
         signal,
         attemptLimit: getSpecialistAttemptLimit,
+        isReadOnlyToolTask,
         dispatch: async (task, taskContext) => {
           const toolInput = task.type === 'tool'
             ? task.requiredInputs.find((item) => item.kind === 'tool_output')
@@ -2809,6 +2851,7 @@ export async function processChatRequest({
             planGraph,
             signal,
             attemptLimit: getSpecialistAttemptLimit,
+            isReadOnlyToolTask,
             dispatch: async (task, taskContext) => {
               const toolInput = task.type === 'tool'
                 ? task.requiredInputs.find((item) => item.kind === 'tool_output')
@@ -3545,6 +3588,7 @@ export async function resumeExecutionAfterApproval({
     approvedTaskResult,
     signal,
     attemptLimit: getSpecialistAttemptLimit,
+    isReadOnlyToolTask,
     dispatch: (task, taskContext) => dispatchSpecialistTask({
       task,
       taskContext,
@@ -5720,6 +5764,13 @@ function renderDeliveredArtifacts(planGraph, report) {
   return lines.length ? `Delivered so far:\n${lines.join('\n')}` : null
 }
 
+function isReadOnlyToolTask(task) {
+  if (task?.type !== 'tool') return false
+  const toolId = task.requiredInputs?.find((item) => item.kind === 'tool_output')?.toolId
+  const tool = toolId ? getTool(toolId) : null
+  return Boolean(tool?.readOnly && !tool.requiresApproval && !tool.needsApproval)
+}
+
 function renderIncompleteExecution(report, planGraph, externalActionUnverified, scheduleIntent = null) {
   const approvalTask = report.tasks.find((task) => task.status === 'awaiting_approval')
   const plannedApprovalTask = planGraph?.tasks?.find((task) => task.id === approvalTask?.taskId)
@@ -5795,15 +5846,22 @@ function renderIncompleteExecution(report, planGraph, externalActionUnverified, 
         : /rate limit|quota|429/i.test(failureReason)
         ? 'The AI providers are rate-limited right now; please retry in a minute.'
         : 'Please retry, or tell me how you would like to adjust the request.'
+  // The per-task lines above already carry the failure reason; repeating
+  // it verbatim under "What happened" read as a duplicated generic
+  // failure. State each reason once, then only the next step.
+  const reasonAlreadyShown = lines.some((line) =>
+    line.includes(String(failureReason).replace(/\.+$/, '').slice(0, 120)))
   const nextStep = failedTask
-    ? `\nWhat happened: ${String(failureReason).replace(/\.+$/, '')}. Next step: ${plainNextStep}`
+    ? reasonAlreadyShown
+      ? `\nNext step: ${plainNextStep}`
+      : `\nWhat happened: ${String(failureReason).replace(/\.+$/, '')}. Next step: ${plainNextStep}`
     : ''
   const actionStatus = externalActionUnverified && report.status !== 'awaiting_approval'
     ? `\n${renderUnverifiedExternalAction(report)}`
     : ''
-  const partialOutputs = report.tasks
+  const partialOutputs = [...new Set(report.tasks
     .filter((task) => typeof task.output === 'string' && task.output.trim())
-    .map((task) => task.output.trim())
+    .map((task) => task.output.trim()))]
   const partial = partialOutputs.length
     ? `\n\nHere is the useful work completed so far:\n${partialOutputs.join('\n\n')}`
     : ''
@@ -5811,7 +5869,7 @@ function renderIncompleteExecution(report, planGraph, externalActionUnverified, 
   // while a later step waits for approval — never held hostage, and
   // never used to imply the pending action already happened.
   const delivered = renderDeliveredArtifacts(planGraph, report)
-  return `${heading}\n${lines.join('\n')}${nextStep}${actionStatus}${partial}${delivered ? `\n\n${delivered}` : ''}`
+  return `${heading}\n${[...new Set(lines)].join('\n')}${nextStep}${actionStatus}${partial}${delivered ? `\n\n${delivered}` : ''}`
 }
 
 function hasVerifiedExternalAction(report) {

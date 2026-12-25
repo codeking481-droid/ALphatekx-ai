@@ -35,7 +35,7 @@ test('selected project context excludes another project memory', async () => {
   assert.doesNotMatch(context.projectMemories.map(({ content }) => content).join(' '), /Biz launch plan/)
 })
 
-test('language style loads as professional by default and supports Pidgin preference', async () => {
+test('removed Pidgin mode: legacy language_style preference is stripped from context', async () => {
   const makeDatabase = (language_style) => ({
     async query(sql) {
       if (sql.includes('FROM user_settings')) {
@@ -44,10 +44,12 @@ test('language style loads as professional by default and supports Pidgin prefer
       return { rows: [] }
     },
   })
-  const professional = await retrieveContext({ userId: 'user-1', database: makeDatabase(null) })
-  const pidgin = await retrieveContext({ userId: 'user-1', database: makeDatabase('pidgin') })
-  assert.equal(professional.languageStyle, 'professional')
-  assert.equal(pidgin.languageStyle, 'pidgin')
+  const none = await retrieveContext({ userId: 'user-1', database: makeDatabase(null) })
+  const legacy = await retrieveContext({ userId: 'user-1', database: makeDatabase('pidgin') })
+  assert.equal('languageStyle' in none, false)
+  assert.equal('languageStyle' in legacy, false)
+  assert.equal('language_style' in legacy.preferences, false)
+  assert.equal(legacy.preferenceFacts.some((fact) => fact.includes('language_style')), false)
 })
 
 test('context retrieval includes global and only the selected owned project memory', async () => {

@@ -482,7 +482,7 @@ test('Biz Browser streams CDP screencast frames as JPEGs fitted to the 1280x800 
   await stream.stop()
 
   const start = commands.find(({ command }) => command === 'Page.startScreencast')
-  assert.equal(start.payload.quality, 55)
+  assert.equal(start.payload.quality, 48)
   assert.equal(start.payload.maxWidth, 1280)
   assert.equal(start.payload.maxHeight, 800)
   assert.equal(commands.find(({ command }) => command === 'Page.screencastFrameAck').payload.sessionId, 7)

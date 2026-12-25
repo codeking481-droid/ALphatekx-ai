@@ -1,0 +1,22 @@
+# Biz by Alphatekx — public pages are welcome in search.
+User-agent: *
+Allow: /
+Allow: /try-biz
+Allow: /about
+Allow: /advertise
+Allow: /privacy
+Allow: /terms
+Disallow: /api/
+Disallow: /settings
+Disallow: /history
+Disallow: /connections
+Disallow: /approvals
+Disallow: /memory
+Disallow: /projects
+Disallow: /automations
+Disallow: /agents
+Disallow: /exam-pack
+Disallow: /c/
+Disallow: /pair/
+
+Sitemap: https://alphabiz.pages.dev/sitemap.xml

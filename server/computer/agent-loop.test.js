@@ -8,6 +8,7 @@ import {
   runAgentLoop,
   formPayloadHash,
   detectPageInjection,
+  verifyStep,
 } from './agent-loop.js'
 import { sanitizeControlMessage } from './biz-browser-stream.js'
 
@@ -775,4 +776,30 @@ test('EX-13 editable exact-values card edit updates live DOM, voids approval, re
   assert.equal(result.state, 'needs_user')
   assert.equal(result.ownerDecision, 'rejected')
   assert.equal(page.state.submitted, false, 'edit + stale approve submitted nothing')
+})
+
+
+test('verifyStep: select/type postconditions bind to the same element', () => {
+  const dropdown = { kind: 'dropdown', name: 'Size', selector: '#size', selectedText: 'Large', options: ['Medium', 'Large'], value: 'Large' }
+  const before = { url: 'https://x.test/', title: 'x', text: 'Medium Large', links: [], elements: [dropdown] }
+  // Dropdown still shows Large: not verified even though Medium exists.
+  assert.equal(verifyStep({ action: { action: 'select', text: 'Medium' }, before, after: before, element: dropdown }), false)
+  const afterSelect = { ...before, elements: [{ ...dropdown, selectedText: 'Medium', value: 'Medium' }] }
+  assert.equal(verifyStep({ action: { action: 'select', text: 'Medium' }, before, after: afterSelect, element: dropdown }), true)
+
+  const field = { kind: 'textbox', name: 'Full name', selector: '#name', value: '' }
+  const other = { kind: 'textbox', name: 'City', selector: '#city', value: 'Ada Lovelace' }
+  const beforeType = { url: 'https://x.test/', title: 'x', text: '', links: [], elements: [field, other] }
+  // Another field already containing the text is not verification.
+  assert.equal(verifyStep({ action: { action: 'type', text: 'Ada Lovelace' }, before: beforeType, after: beforeType, element: field }), false)
+  const afterType = { ...beforeType, elements: [{ ...field, value: 'Ada Lovelace' }, other] }
+  assert.equal(verifyStep({ action: { action: 'type', text: 'Ada Lovelace' }, before: beforeType, after: afterType, element: field }), true)
+})
+
+test('consequential: type+submit into message box and Save/Continue clicks gate', () => {
+  assert.equal(isConsequentialAction({ action: 'type', submit: true, text: 'hi' }, { kind: 'textbox', name: 'Message' }), true)
+  assert.equal(isConsequentialAction({ action: 'type', submit: true, text: 'cats' }, { kind: 'searchbox', name: 'Search' }), false)
+  assert.equal(isConsequentialAction({ action: 'click' }, { kind: 'button', name: 'Save changes' }), true)
+  assert.equal(isConsequentialAction({ action: 'click' }, { kind: 'button', name: 'Add to cart' }), true)
+  assert.equal(isConsequentialAction({ action: 'click' }, { kind: 'link', name: 'About us' }), false)
 })

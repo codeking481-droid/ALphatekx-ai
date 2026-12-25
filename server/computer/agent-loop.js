@@ -372,7 +372,7 @@ export const AGENT_CONTROL_TYPES = [
   'takeover_click', 'takeover_type', 'takeover_key', 'takeover_scroll', 'takeover_drag',
 ]
 const ALLOWED_KEYS = new Set(['Enter', 'Tab', 'Escape', 'Backspace', 'ArrowDown', 'ArrowUp', 'PageDown', 'PageUp', 'Home', 'End', 'Control+A', 'Meta+A'])
-const CONSEQUENTIAL_PATTERN = /\b(buy|pay|payment|checkout|place (?:an )?order|confirm order|submit|send|post|publish|delete|remove account|sign in|log ?in|password|upload|download|subscribe|book now|reserve|transfer|withdraw|approve|accept (?:terms|cookies)|agree)\b/i
+const CONSEQUENTIAL_PATTERN = /\b(buy|pay|payment|checkout|place (?:an )?order|confirm order|submit|send|post|publish|delete|remove account|sign in|log ?in|sign up|register|password|upload|download|subscribe|book now|reserve|transfer|withdraw|approve|accept (?:terms|cookies)|agree|save(?: changes)?|update|create account|add to cart|apply|join|continue|next)\b/i
 const MAX_ELEMENTS = 60
 const MAX_TEXT_EXCERPT = 2_600
 
@@ -380,6 +380,10 @@ export function isConsequentialAction(action, element) {
   if (!action || typeof action !== 'object') return false
   if (action.action === 'type' && element?.sensitive) return true
   if (action.action === 'press' && action.key === 'Enter' && action.submits) return true
+  // Typing + Enter into a non-search field submits/sends just like a
+  // Send click; only searchboxes are safe to auto-submit.
+  if (action.action === 'type' && action.submit && element?.kind !== 'searchbox' &&
+      !/search/i.test(element?.name || '')) return true
   // Element label only, never planner prose: a reason like "pressing Enter
   // to submit the search" paused a Wikipedia search for approval and the
   // task died on approval timeout while the owner was away (gauntlet
@@ -391,7 +395,7 @@ export function isConsequentialAction(action, element) {
   // controls (YouTube gauntlet 2026-12-16: clicking a description that
   // said "SUBSCRIBE FOR A COOKIE" paused for approval and died). Real
   // consequential controls are short or start with the verb.
-  if (label.length > 70 && !/^(buy|pay|submit|send|post|publish|delete|subscribe|checkout|place (?:an )?order|confirm|sign in|log ?in|upload|download|book|reserve|transfer|withdraw|approve|accept|agree)\b/i.test(label.trim())) {
+  if (label.length > 70 && !/^(buy|pay|submit|send|post|publish|delete|subscribe|checkout|place (?:an )?order|confirm|sign in|log ?in|sign up|register|upload|download|book|reserve|transfer|withdraw|approve|accept|agree|save|update|add to cart|apply|join|continue|next)\b/i.test(label.trim())) {
     return false
   }
   return CONSEQUENTIAL_PATTERN.test(label)
@@ -604,7 +608,7 @@ export async function extractObservation(page) {
   if (typeof page.evaluate === 'function') {
     snapshot = await page.evaluate(({ maxElements, extractSource }) => {
       const clean = (value) => String(value || '').replace(/\s+/g, ' ').trim().slice(0, 120)
-      const selector = 'a[href], button, input, textarea, select, [role="button"], [role="link"], [role="tab"], [role="menuitem"], [contenteditable="true"]'
+      const selector = 'a[href], button, input, textarea, select, summary, [role="button"], [role="link"], [role="tab"], [role="menuitem"], [role="checkbox"], [role="radio"], [role="switch"], [role="combobox"], [role="option"], [contenteditable="true"], [contenteditable=""], [tabindex]:not([tabindex="-1"])'
       const elements = []
       for (const node of document.querySelectorAll(selector)) {
         if (elements.length >= maxElements) break
@@ -630,9 +634,11 @@ export async function extractObservation(page) {
           : tag === 'a' ? 'link'
           : node.getAttribute('role') === 'tab' ? 'tab'
           : 'button'
-        const labelText = node.id
-          ? clean(document.querySelector(`label[for="${CSS.escape(node.id)}"]`)?.innerText)
-          : clean(node.closest('label')?.innerText)
+        const labelledBy = (node.getAttribute('aria-labelledby') || '').split(/\s+/).filter(Boolean)
+          .map((id) => clean(document.getElementById(id)?.innerText)).filter(Boolean).join(' ')
+        const labelText = labelledBy || (node.id
+          ? clean(document.querySelector(`label[for="${CSS.escape(node.id)}"]`)?.innerText) || clean(node.closest('label')?.innerText)
+          : clean(node.closest('label')?.innerText))
         const name = clean(
           node.getAttribute('aria-label') || labelText || node.getAttribute('placeholder') ||
           node.getAttribute('title') || (['dropdown', 'textbox', 'searchbox', 'date', 'file'].includes(kind) ? '' : node.innerText || '') ||
@@ -642,12 +648,14 @@ export async function extractObservation(page) {
         // the anchor text/href; verification and planning need both.
         const href = tag === 'a' && /^https:\/\//i.test(node.href || '') ? node.href.slice(0, 500) : ''
         const options = kind === 'dropdown'
-          ? [...node.options].slice(0, 30).map((option) => clean(option.text)).filter(Boolean)
+          ? [...node.options].slice(0, 80).map((option) => clean(option.text)).filter(Boolean)
           : undefined
         // Stable selector so typing can focus the field directly: banners
         // and overlays cover coordinate clicks (Wikipedia donation banner
         // covered its search box, gauntlet 2026-12-16) but focus still lands.
+        const testId = node.getAttribute('data-testid') || node.getAttribute('data-test-id') || ''
         const selector = node.id ? `#${CSS.escape(node.id)}`
+          : testId ? `[data-testid="${CSS.escape(testId)}"]`
           : node.getAttribute('name') ? `${tag}[name="${CSS.escape(node.getAttribute('name'))}"]`
           : ''
         elements.push({
@@ -1229,7 +1237,7 @@ export async function runAgentLoop({
   const recipeSteps = []
   let initialUrl = ''
   let redirected = false
-  const failures = new Map() // "action:index" -> unverified count; banned at 2
+  const failures = new Map() // "action:descriptor" -> unverified count; banned at 2
   const rejectedKeys = new Set()
   const formValues = {}
   // Consequential action paused when the owner took over to edit: after
@@ -1466,7 +1474,7 @@ export async function runAgentLoop({
       continue
     }
     if (action.action === 'type' && element && !['searchbox', 'textbox', 'date'].includes(element.kind || element.role)) {
-      const key = `type:${action.index}`
+      const key = failureKey(action, element)
       failures.set(key, (failures.get(key) || 0) + 1)
       history.push({ action: 'type', label: element.name, verified: false, note: `element ${action.index} is a ${element.kind || element.role}, not typable; type only into searchbox/textbox/date, select dropdowns, click checkbox/radio` })
       continue
@@ -1475,8 +1483,8 @@ export async function runAgentLoop({
       history.push({ action: 'navigate', verified: false, note: `navigate to ${action.url} already failed twice; banned, finish from page evidence or choose another road` })
       continue
     }
-    if (['click', 'type', 'select'].includes(action.action) && banned().includes(`${action.action}:${action.index}`)) {
-      history.push({ action: action.action, label: element?.name, verified: false, note: `element ${action.index} already failed twice for ${action.action}; banned, choose another` })
+    if (['click', 'type', 'select'].includes(action.action) && banned().includes(failureKey(action, element))) {
+      history.push({ action: action.action, label: element?.name, verified: false, note: `"${element?.name || action.index}" already failed twice for ${action.action}; banned, choose another` })
       continue
     }
 
@@ -1589,6 +1597,10 @@ export async function runAgentLoop({
       await executeAction(page, action, element, { showCursor, navigate, signal: combinedSignal, control, onProgress: (progress) => emit(progress.message, { agent_state: progress.agent_state, current_action: progress.current_action }) })
     } catch (error) {
       if (interrupted()) return finish('stopped', 'Stopped by the owner. No further action was taken.')
+      if (['click', 'type', 'select'].includes(action.action)) {
+        const key = failureKey(action, element)
+        failures.set(key, (failures.get(key) || 0) + 1)
+      }
       history.push({ action: action.action, label: element?.name, verified: false, note: error.message.slice(0, 160) })
       steps.push(`Failed: ${description} — ${error.message.slice(0, 160)}`)
       await emit(`That step failed: ${error.message.slice(0, 160)}. Biz is re-observing.`)
@@ -1608,9 +1620,9 @@ export async function runAgentLoop({
       if (interrupted()) return finish('stopped', 'Stopped by the owner. No further action was taken.')
       step -= 1; continue
     }
-    const verified = verifyStep({ action, before, after })
+    const verified = verifyStep({ action, before, after, element })
     if (!verified && ['click', 'type', 'select'].includes(action.action)) {
-      const key = `${action.action}:${action.index}`
+      const key = failureKey(action, element)
       failures.set(key, (failures.get(key) || 0) + 1)
     }
     if (!verified && action.action === 'navigate') {
@@ -1689,7 +1701,28 @@ function describeAction(action, element) {
   return action.action
 }
 
-export function verifyStep({ action, before, after }) {
+export function elementDescriptor(element) {
+  if (!element) return ''
+  return [element.kind || element.role || '', element.name || '', element.href || '', element.selector || '']
+    .join('|').toLowerCase().slice(0, 240)
+}
+
+function failureKey(action, element) {
+  return `${action.action}:${elementDescriptor(element) || action.index}`
+}
+
+function sameElement(candidate, element) {
+  if (!candidate || !element) return false
+  if (element.selector && candidate.selector === element.selector) return true
+  if (element.href && candidate.href === element.href) return true
+  const name = String(element.name || '').trim().toLowerCase()
+  return Boolean(name) && String(candidate.name || '').trim().toLowerCase() === name &&
+    (candidate.kind || candidate.role || '') === (element.kind || element.role || '')
+}
+
+const normalizeValue = (value) => String(value || '').toLowerCase().replace(/[\s\-().]/g, '')
+
+export function verifyStep({ action, before, after, element = null }) {
   if (action.expectedText) {
     return observationCorpus(after).includes(action.expectedText.toLowerCase())
   }
@@ -1698,22 +1731,99 @@ export function verifyStep({ action, before, after }) {
     if (Number.isFinite(before.scrollY) && Number.isFinite(after.scrollY)) return after.scrollY !== before.scrollY
     return after.text !== before.text
   }
+  // Bound postconditions: the SAME field/dropdown must show the result.
+  // Any other field containing the text, or a dropdown merely having
+  // the option, is not verification.
   if (action.action === 'select' && action.text) {
-    const selected = after.elements.some((element) =>
-      (element.value || '').toLowerCase() === action.text.toLowerCase() ||
-      (element.options || []).some((option) => option.toLowerCase() === action.text.toLowerCase()) &&
-      after.text.toLowerCase().includes(action.text.toLowerCase()))
-    if (selected) return true
+    const target = element
+      ? after.elements.find((candidate) => sameElement(candidate, element))
+      : after.elements.find((candidate) => candidate.kind === 'dropdown')
+    if (!target) return false
+    return normalizeValue(target.selectedText || target.value) === normalizeValue(action.text)
   }
   if (action.action === 'type' && action.text) {
-    const typed = after.elements.some((element) =>
-      (element.value || '').toLowerCase().includes(action.text.toLowerCase().slice(0, 40)))
-    if (typed) return true
+    if (element?.sensitive) return after.url !== before.url || after.text !== before.text
+    const target = element
+      ? after.elements.find((candidate) => sameElement(candidate, element))
+      : null
+    if (target) return normalizeValue(target.value).includes(normalizeValue(action.text).slice(0, 60))
+    if (element) return false
+    return after.elements.some((candidate) =>
+      normalizeValue(candidate.value).includes(normalizeValue(action.text).slice(0, 60)))
+  }
+  if (action.action === 'click' && element && (element.kind === 'checkbox' || element.kind === 'radio')) {
+    const target = after.elements.find((candidate) => sameElement(candidate, element))
+    if (target && typeof target.checked === 'boolean' && typeof element.checked === 'boolean') {
+      return target.checked !== element.checked || element.kind === 'radio'
+    }
   }
   return after.url !== before.url || after.title !== before.title ||
     after.text !== before.text ||
     (after.links?.length || 0) !== (before.links?.length || 0) ||
     (after.elements?.length || 0) !== (before.elements?.length || 0)
+}
+
+// Re-resolve the observed element immediately before acting: planner
+// thinking takes seconds and layout shifts (banners, lazy load, sticky
+// headers) make stale coordinates click the wrong thing. Match by
+// selector, then href, then kind+accessible name; scroll into view and
+// hit-test the centre. Returns fresh coordinates/selector, or null when
+// the page cannot be queried (unit fakes) — callers keep the observed
+// element then. Throws only when a strong descriptor no longer matches
+// anything, so the failure is honest instead of a wrong click.
+export async function resolveFreshElement(page, element) {
+  if (!element || typeof page?.evaluate !== 'function') return null
+  const fresh = await page.evaluate((descriptor) => {
+    const clean = (v) => String(v || '').replace(/\s+/g, ' ').trim().toLowerCase()
+    const nameOf = (node) => clean(
+      node.getAttribute('aria-label') || node.getAttribute('placeholder') ||
+      node.getAttribute('title') || node.innerText || node.querySelector?.('img')?.alt ||
+      node.getAttribute('name') || node.id || '',
+    )
+    let node = null
+    if (descriptor.selector) {
+      try { node = document.querySelector(descriptor.selector) } catch { node = null }
+    }
+    if (!node && descriptor.href) {
+      node = [...document.querySelectorAll('a[href]')].find((a) => a.href === descriptor.href) || null
+    }
+    if (!node && descriptor.name) {
+      const candidates = [...document.querySelectorAll(
+        'a[href], button, input, textarea, select, summary, [role="button"], [role="link"], [role="tab"], [role="menuitem"], [role="checkbox"], [role="radio"], [role="switch"], [role="combobox"], [contenteditable="true"]',
+      )].filter((candidate) => nameOf(candidate) === clean(descriptor.name))
+      node = candidates.find((candidate) => {
+        const rect = candidate.getBoundingClientRect()
+        return rect.width >= 4 && rect.height >= 4
+      }) || candidates[0] || null
+    }
+    if (!node) return null
+    node.scrollIntoView({ block: 'center', inline: 'nearest' })
+    const rect = node.getBoundingClientRect()
+    if (rect.width < 4 || rect.height < 4) return null
+    const x = Math.round(rect.left + rect.width / 2)
+    const y = Math.round(rect.top + rect.height / 2)
+    const hit = document.elementFromPoint(x, y)
+    const hitOk = Boolean(hit) && (hit === node || node.contains(hit) || hit.contains(node))
+    return { x, y, hitOk, name: nameOf(node) }
+  }, {
+    selector: element.selector || '',
+    href: element.href || '',
+    name: element.name || '',
+  }).catch(() => undefined)
+  if (fresh === undefined) return null
+  if (fresh && (!Number.isFinite(fresh.x) || !Number.isFinite(fresh.y) || typeof fresh.hitOk !== 'boolean')) {
+    return null // page.evaluate is not a real DOM (unit fakes)
+  }
+  if (!fresh) {
+    if (element.selector || element.href) {
+      throw new Error(`Element "${element.name || element.selector}" is no longer on the page; re-observing instead of clicking stale coordinates.`)
+    }
+    return null
+  }
+  if (!fresh.hitOk && element.kind !== 'textbox' && element.kind !== 'searchbox') {
+    throw new Error(`Element "${element.name || 'target'}" is covered by another element; re-observing instead of clicking through it.`)
+  }
+  return { ...element, x: fresh.x, y: fresh.y }
 }
 
 export async function executeAction(page, action, element, { showCursor, navigate, cursorDelayMs = 520, typeDelayMs = 80, signal = null, control = null, onProgress = async () => {} }) {
@@ -1729,6 +1839,9 @@ export async function executeAction(page, action, element, { showCursor, navigat
   }
   registerTakeoverPage(control, page)
   await checkpoint()
+  if (['click', 'type', 'select'].includes(action.action) && element) {
+    element = (await resolveFreshElement(page, element)) || element
+  }
   if (action.action === 'select') {
     await showCursor(page, element.x, element.y).catch(() => {})
     if (typeof page.mouse?.move === 'function') {

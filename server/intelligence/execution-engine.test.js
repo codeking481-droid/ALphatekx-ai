@@ -320,3 +320,35 @@ test('interruption stops queued work and preserves already completed task eviden
   assert.equal(report.tasks[0].status, 'verified')
   assert.equal(report.tasks[1].status, 'interrupted')
 })
+
+test('independent read-only tool tasks run in parallel; state-changing stay serial', async () => {
+  const unregisters = ['a', 'b', 'c'].map((suffix) => registerTool({
+    id: `engine-readonly-probe-${suffix}`, name: `Readonly Probe ${suffix}`, description: 'Read-only probe.',
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+    permissions: ['tool:read'], readOnly: true, requiresApproval: false,
+    validate: () => true, execute: async () => ({ ok: true }),
+  }))
+  try {
+    const toolTask = (id) => task(id, {
+      type: 'tool', requiredCapability: 'tool_execution', specialistRole: 'execution',
+      toolInput: {},
+      requiredInputs: [{ kind: 'tool_output', description: 'Probe result', toolId: `engine-readonly-probe-${id.slice(-1)}` }],
+    })
+    let active = 0
+    let maximumActive = 0
+    const report = await executePlanGraph({
+      planGraph: { tasks: [toolTask('probe-a'), toolTask('probe-b'), toolTask('probe-c')] },
+      isReadOnlyToolTask: () => true,
+      dispatch: async (item, { onAuthorized }) => {
+        onAuthorized({ agentId: 'execution', agentRunId: `run-${item.id}` })
+        active += 1
+        maximumActive = Math.max(maximumActive, active)
+        await new Promise((resolve) => setTimeout(resolve, 20))
+        active -= 1
+        return verified({ text: `${item.id} result value` })
+      },
+    })
+    assert.equal(report.status, 'completed')
+    assert.ok(maximumActive > 1, `expected parallel read-only tools, max active was ${maximumActive}`)
+  } finally { unregisters.forEach((unregister) => unregister()) }
+})

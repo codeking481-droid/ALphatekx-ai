@@ -1,9 +1,10 @@
 const ALLOWED_METHODS = 'GET, POST, PUT, PATCH, DELETE, OPTIONS'
 
 export function createCorsMiddleware(allowedOrigin) {
+  const allowedOrigins = new Set([allowedOrigin].flat().filter(Boolean))
   return (req, res, next) => {
     const origin = req.get('origin')
-    if (origin && origin !== allowedOrigin) {
+    if (origin && !allowedOrigins.has(origin)) {
       return res.status(403).json({ error: 'Request origin is not allowed.' })
     }
 

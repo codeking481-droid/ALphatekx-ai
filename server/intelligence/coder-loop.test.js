@@ -100,3 +100,42 @@ test('reviewer gate sends issues back for repair, once per patch', async () => {
   assert.equal(reviews, 1)
   assert.ok(result.history.some((h) => h.observation.review_issues?.length))
 })
+
+test('reviewer failure fails closed as unreviewed partial, never done', async () => {
+  const result = await runCoderLoop({
+    instruction: 'fix it',
+    tools,
+    reviewer: async () => { throw new Error('reviewer down') },
+    modelAction: scripted([
+      { action: 'patch', ops: [] },
+      { action: 'done', summary: 'fixed' },
+    ]),
+  })
+  assert.equal(result.status, 'partial')
+  assert.match(result.reason, /unreviewed/)
+})
+
+test('patch errors and unknown actions are observations, not crashes', async () => {
+  let patchCalls = 0
+  const flaky = {
+    ...tools,
+    preparePatch: async () => {
+      patchCalls += 1
+      if (patchCalls === 1) throw new Error('context mismatch in src/index.js')
+      return tools.preparePatch()
+    },
+  }
+  const result = await runCoderLoop({
+    instruction: 'fix it',
+    tools: flaky,
+    modelAction: scripted([
+      { action: 'teleport' },
+      { action: 'patch', ops: [] },
+      { action: 'patch', ops: [] },
+      { action: 'done', summary: 'fixed' },
+    ]),
+  })
+  assert.equal(result.status, 'done')
+  assert.ok(result.history.some((h) => /Unknown action/.test(h.observation.error || '')))
+  assert.ok(result.history.some((h) => /context mismatch/.test(h.observation.error || '')))
+})

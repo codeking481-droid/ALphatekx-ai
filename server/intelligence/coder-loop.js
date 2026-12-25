@@ -46,7 +46,16 @@ export async function runCoderLoop({
       : reply && typeof reply.action === 'string' ? [reply]
       : []
     if (!actions.length || actions.some((a) => !a || typeof a.action !== 'string')) {
-      throw new Error('Coder model returned an invalid action.')
+      // Errors are observations the model can repair, not loop crashes.
+      proseStreak += 1
+      history.push({
+        action: { action: 'invalid' },
+        observation: { error: 'Invalid action shape. Return {actions:[{action:"explore"|"search"|"read"|"patch"|"check"|"done", ...}]}.' },
+      })
+      if (proseStreak >= 2) {
+        return { status: 'partial', reason: 'Model kept returning invalid actions.', prepared, checks: lastChecks, review, history, steps: step }
+      }
+      continue
     }
 
     // Turn-ending rule: prose/status/plan alone does no work.
@@ -81,8 +90,20 @@ export async function runCoderLoop({
     }
 
     for (const action of actions.filter((a) => !READ_ONLY.has(a.action))) {
-      if (action.action === 'patch') {
-        prepared = await tools.preparePatch(action)
+      if (action.action === 'patch' && reads.length) {
+        // Never patch blind: reads in this batch must be seen first.
+        history.push({ action, observation: { error: 'Patch deferred: read the observations from this batch first, then patch in the next step.' } })
+      } else if (action.action === 'patch') {
+        try {
+          prepared = await tools.preparePatch(action)
+        } catch (error) {
+          repairRounds += 1
+          history.push({ action, observation: { error: `Patch failed: ${String(error?.message || error).slice(0, 800)}` } })
+          if (repairRounds > maxRepairRounds) {
+            return { status: 'partial', reason: 'Patch kept failing after repair budget.', prepared, checks: lastChecks, review, history, steps: step }
+          }
+          continue
+        }
         lastChecks = prepared.checks || null
         history.push({
           action,
@@ -97,7 +118,16 @@ export async function runCoderLoop({
           return { status: 'partial', reason: 'Checks still failing after repair budget.', prepared, checks: lastChecks, review, history, steps: step }
         }
       } else if (action.action === 'check') {
-        lastChecks = await tools.runChecks(action)
+        try {
+          lastChecks = await tools.runChecks(action)
+        } catch (error) {
+          repairRounds += 1
+          history.push({ action, observation: { error: `Checks failed to run: ${String(error?.message || error).slice(0, 800)}` } })
+          if (repairRounds > maxRepairRounds) {
+            return { status: 'partial', reason: 'Checks kept failing to run after repair budget.', prepared, checks: lastChecks, review, history, steps: step }
+          }
+          continue
+        }
         history.push({ action, observation: truncate(lastChecks) })
         if (noteChecks()) {
           return { status: 'partial', reason: 'Checks still failing after repair budget.', prepared, checks: lastChecks, review, history, steps: step }
@@ -122,7 +152,14 @@ export async function runCoderLoop({
           } catch (error) {
             review = { approved: null, issues: [], unavailable: String(error?.message || error) }
           }
-          if (review && review.approved === false && Array.isArray(review.issues) && review.issues.length) {
+          if (review && review.approved === null) {
+            // Reviewer gate fails closed: unreviewed is partial, never done.
+            return { status: 'partial', reason: `Independent review unavailable (${review.unavailable || 'no verdict'}); patch is prepared and checks are recorded, but it is unreviewed.`, prepared, checks: lastChecks, review, history, steps: step }
+          }
+          if (review && review.approved === false) {
+            if (!Array.isArray(review.issues) || !review.issues.length) {
+              review = { ...review, issues: ['Reviewer did not approve the patch.'] }
+            }
             repairRounds += 1
             history.push({
               action,
@@ -149,7 +186,7 @@ export async function runCoderLoop({
       } else if (PROSE_ONLY.has(action.action)) {
         history.push({ action, observation: { noted: true } })
       } else {
-        throw new Error(`Unknown coder action: ${action.action}`)
+        history.push({ action, observation: { error: `Unknown action "${action.action}". Use explore, search, read, patch, check, or done.` } })
       }
     }
   }

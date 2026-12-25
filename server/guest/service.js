@@ -12,6 +12,7 @@ import { answerWeatherRequest, extractLocation, fetchWeather, parseWeatherReques
 import { parseGarbageToolRequest, renderGarbageToolRecovery } from '../intelligence/proactivity-privacy-lanes.js'
 import { parseGmailSendRequest } from '../tools/gmail.js'
 import { detectUntrustedInstruction } from '../intelligence/untrusted-instruction.js'
+import { detectAmbiguousConsequential } from '../intelligence/clarification.js'
 import { browsePublicPage, normalizeBizBrowserUrl } from '../computer/biz-browser.js'
 import { extractExactUrls } from '../computer/site-resolution.js'
 import {
@@ -441,8 +442,8 @@ export function createGuestService({
         generate: (messages) => generateBizCoreResponse({
           registry, provider, messages, userId: null, requestId, database, signal,
           routeClass: 'conversation',
-          deadlineMs: conversation.lesson ? 50_000 : 35_000,
-          maxTokens: conversation.lesson ? 750 : 450,
+          deadlineMs: 60_000,
+          maxTokens: conversation.lesson ? 750 : ['social', 'greeting'].includes(conversation.kind) ? 220 : 450,
           maxContextChars: 12_000,
           onPartial: async (partialReply) => progress('thinking', conversation.lesson ? 'Biz is teaching…' : 'Biz is thinking…', { partialReply }),
         }),
@@ -839,7 +840,15 @@ export function guestDeterministicBlock(message) {
     return { reply: untrustedInstruction.reply, results: {}, blocked: 'untrusted instruction' }
   }
   const category = guestPrivateToolCategory(cleanMessage)
-  if (!category) return null
+  if (!category) {
+    // Ambiguous consequential ("Please send it to him"): clarify who/what
+    // deterministically; guest never executes it and no provider is needed.
+    const ambiguous = detectAmbiguousConsequential(cleanMessage)
+    if (ambiguous) {
+        return { reply: ambiguous.reply, results: {}, blocked: 'ambiguous consequential clarification' }
+    }
+    return null
+  }
   return {
     reply: `Guest mode cannot use ${category}. Sign in to Biz and connect that tool first; guest sessions only chat, draft LinkedIn posts for preview, make motion graphics, and browse public pages. Nothing was sent, posted, scheduled, or changed.`,
     results: {},

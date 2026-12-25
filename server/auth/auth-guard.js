@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
 import { config } from '../config.js'
+import { HANDOFF_PREFIX, getDefaultHandoffStore } from './oauth-handoff.js'
 
 const BLOCKED_PREFIXES = [
   '/api/auth/sign-in/email',
@@ -67,7 +68,9 @@ export function createAuthGuard({
   handler,
   rateCheck = createAuthRateLimiter(),
   trustedOrigins = config.trustedOrigins,
+  handoffStore = null,
 } = {}) {
+  const resolveHandoffStore = async () => handoffStore || getDefaultHandoffStore()
   if (typeof handler !== 'function') throw new TypeError('Auth guard requires a handler.')
   return async function authGuard(req, res, next) {
     try {
@@ -106,13 +109,39 @@ export function createAuthGuard({
           }, { 'Retry-After': String(result.retryAfterSeconds) })
         }
       }
-      if (path.startsWith('/api/auth/callback/') && path !== '/api/auth/callback/google') {
+      if (path.startsWith('/api/auth/callback/') && path !== '/api/auth/callback/google' && path !== '/api/auth/callback/google/oauth-proxy') {
         return sendJson(res, 404, { error: 'Biz accounts use Continue with Google only.', code: 'google_only_auth' })
       }
 
       const protocol = req.protocol || 'http'
       const host = req.get?.('host') || req.headers?.host || 'localhost'
-      const url = `${protocol}://${host}${req.originalUrl || req.url}`
+      // Behind the Pages proxy the Host header is the API origin, not
+      // the front door the user is on. When the Origin header names a
+      // trusted front door, present that as the request origin so
+      // Better Auth (and its OAuth proxy) can tell alphabiz sign-ins
+      // from alphatekx-ai sign-ins and land the session correctly.
+      const originHeader = req.get?.('origin') || req.headers?.origin
+      const base = originHeader && trustedOrigins.includes(originHeader)
+        ? originHeader
+        : `${protocol}://${host}`
+      let url = `${base}${req.originalUrl || req.url}`
+      // OAuth-proxy completion arriving with a short handoff code:
+      // swap it back for the stashed encrypted payload so Better Auth
+      // sees exactly what it issued. Unknown/expired codes pass
+      // through untouched and Better Auth rejects them honestly.
+      if (path === '/api/auth/callback/google/oauth-proxy') {
+        try {
+          const parsed = new URL(url)
+          const profile = parsed.searchParams.get('profile') || ''
+          if (profile.startsWith(HANDOFF_PREFIX)) {
+            const payload = await (await resolveHandoffStore()).take(profile.slice(HANDOFF_PREFIX.length))
+            if (payload) {
+              parsed.searchParams.set('profile', payload)
+              url = parsed.toString()
+            }
+          }
+        } catch { /* fall through with the original URL */ }
+      }
       const headers = new Headers()
       for (const [key, value] of Object.entries(req.headers || {})) {
         if (value === undefined || ['host', 'content-length', 'connection'].includes(key.toLowerCase())) continue
@@ -126,9 +155,28 @@ export function createAuthGuard({
         body: rawBody?.length ? rawBody : undefined,
         redirect: 'manual',
       }))
+      // OAuth-proxy redirect leaving with the whole encrypted profile
+      // in the Location URL: stash it and pass only a short one-time
+      // code. The raw header is several KB and nginx rejects it
+      // ("upstream sent too big header" -> Cloudflare 502, no
+      // session). If the stash fails, keep the original redirect;
+      // enlarged nginx buffers are the second line of defence.
+      let location = response.headers.get('location')
+      if (location && location.includes('/oauth-proxy')) {
+        try {
+          const parsed = new URL(location)
+          const profile = parsed.searchParams.get('profile') || ''
+          if (profile.length > 512) {
+            const code = await (await resolveHandoffStore()).put(profile)
+            parsed.searchParams.set('profile', `${HANDOFF_PREFIX}${code}`)
+            location = parsed.toString()
+          }
+        } catch { location = response.headers.get('location') }
+      }
       res.status(response.status)
       response.headers.forEach((value, key) => {
-        if (key.toLowerCase() !== 'set-cookie') res.setHeader(key, value)
+        if (key.toLowerCase() === 'set-cookie') return
+        res.setHeader(key, key.toLowerCase() === 'location' && location ? location : value)
       })
       const cookies = typeof response.headers.getSetCookie === 'function' ? response.headers.getSetCookie() : []
       if (cookies.length) res.setHeader('set-cookie', cookies)

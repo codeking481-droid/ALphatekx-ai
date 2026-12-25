@@ -23,3 +23,9 @@ test('AI provider lane labels are unique', () => {
   const labels = [...order.matchAll(/label: "([^"]+)"/g)].map((match) => match[1])
   assert.equal(new Set(labels).size, labels.length)
 })
+
+test('Settings has no Pidgin mode or language-style option', () => {
+  assert.doesNotMatch(pageSource, /pidgin/i)
+  assert.doesNotMatch(pageSource, /language[_ ]style/i)
+  assert.doesNotMatch(pageSource, /title="Language style"/)
+})

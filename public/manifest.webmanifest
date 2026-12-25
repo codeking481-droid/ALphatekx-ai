@@ -1,36 +1,44 @@
 {
-    "background_color": "#ffffff",
-    "description": "Biz, your AI assistant for business and everyday work. Powered by Alphatekx.",
-    "display": "standalone",
-    "icons": [
-        {
-            "purpose": "any",
-            "sizes": "192x192",
-            "src": "/biz-icon-white-192.png",
-            "type": "image/png"
-        },
-        {
-            "purpose": "maskable",
-            "sizes": "192x192",
-            "src": "/biz-icon-white-192.png",
-            "type": "image/png"
-        },
-        {
-            "purpose": "any",
-            "sizes": "512x512",
-            "src": "/biz-icon-white-512.png",
-            "type": "image/png"
-        },
-        {
-            "purpose": "maskable",
-            "sizes": "512x512",
-            "src": "/biz-icon-white-512.png",
-            "type": "image/png"
-        }
-    ],
-    "name": "Biz \u2014 Powered by Alphatekx",
-    "scope": "/",
-    "short_name": "Biz",
-    "start_url": "/",
-    "theme_color": "#ffffff"
+  "background_color": "#ffffff",
+  "description": "Biz is a free AI assistant by Alphatekx for chat, learning, browsing, building and multi-step tasks.",
+  "display": "standalone",
+  "icons": [
+    {
+      "purpose": "any",
+      "sizes": "192x192",
+      "src": "/biz-icon-white-192.png",
+      "type": "image/png"
+    },
+    {
+      "purpose": "maskable",
+      "sizes": "192x192",
+      "src": "/biz-icon-white-192.png",
+      "type": "image/png"
+    },
+    {
+      "purpose": "any",
+      "sizes": "512x512",
+      "src": "/biz-icon-white-512.png",
+      "type": "image/png"
+    },
+    {
+      "purpose": "maskable",
+      "sizes": "512x512",
+      "src": "/biz-icon-white-512.png",
+      "type": "image/png"
+    }
+  ],
+  "name": "Biz \u2014 Powered by Alphatekx",
+  "scope": "/",
+  "short_name": "Biz",
+  "start_url": "/",
+  "theme_color": "#ffffff",
+  "id": "https://alphabiz.pages.dev/",
+  "lang": "en-NG",
+  "dir": "ltr",
+  "categories": [
+    "productivity",
+    "business",
+    "education"
+  ]
 }

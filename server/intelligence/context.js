@@ -20,7 +20,6 @@ export async function retrieveContext({ userId, conversationId, projectId = null
       memories: [],
       profileName: null,
       preferredName: null,
-      languageStyle: 'professional',
       preferences: {},
       timezonePreference: null,
       preferenceFacts: [],
@@ -150,8 +149,8 @@ export async function retrieveContext({ userId, conversationId, projectId = null
     recallingMemories,
   )
   const profileName = normalizeProfileName(profileResult.rows?.[0]?.name)
-  const preferences = settingsResult.rows?.[0]?.preferences || {}
-  const languageStyle = preferences.language_style === 'pidgin' ? 'pidgin' : 'professional'
+  const { language_style: _removedLanguageStyle, ...preferences } =
+    settingsResult.rows?.[0]?.preferences || {}
   const preferenceFacts = [
     ...Object.entries(preferences).map(([key, value]) => `${key}: ${typeof value === 'string' ? value : JSON.stringify(value)}`),
     ...memories.filter((item) => /\b(?:timezone|time zone|greeting|schedule)\b/i.test(item.content || '')).map((item) => item.content),
@@ -186,7 +185,6 @@ export async function retrieveContext({ userId, conversationId, projectId = null
     memories,
     profileName,
     preferredName: cleanPreferredName(profileName),
-    languageStyle,
     preferences,
     timezonePreference,
     preferenceFacts,

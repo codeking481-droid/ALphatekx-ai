@@ -5,6 +5,7 @@ import { api, GENERIC_SERVER_MESSAGES } from "@/api/client";
 
 import PageContainer from "@/components/layout/PageContainer";
 import Section from "@/components/settings/Section";
+import SupremeAdmin from "@/components/settings/SupremeAdmin";
 import {
   ACCENT_OPTIONS,
   APPEARANCE_VERSION,
@@ -61,7 +62,6 @@ export default function Settings() {
   const [theme, setThemeChoice] = useState(getTheme());
   const [accent, setAccentChoice] = useState(getAccent());
   const [design, setDesignChoice] = useState(getDesign());
-  const [languageStyle, setLanguageStyle] = useState("professional");
   const [accentSavePending, setAccentSavePending] = useState(false);
   const [bizBuddyEnabled, setBizBuddyEnabledState] = useState(getBizBuddyEnabled);
   const [bizBuddyPreferenceError, setBizBuddyPreferenceError] = useState("");
@@ -77,14 +77,6 @@ export default function Settings() {
   const [aiProviders, setAiProviders] = useState([]);
   const [providerStatus, setProviderStatus] = useState({});
   const [providerTestBusy, setProviderTestBusy] = useState("");
-  const [adminUsers, setAdminUsers] = useState([]);
-  const [adminSearch, setAdminSearch] = useState("");
-  const [adminBusy, setAdminBusy] = useState("");
-  const [adminNotice, setAdminNotice] = useState("");
-  const [adminError, setAdminError] = useState("");
-  const [adminConversations, setAdminConversations] = useState([]);
-  const [adminMessages, setAdminMessages] = useState([]);
-  const [adminChatTitle, setAdminChatTitle] = useState("");
   const [computerToken, setComputerToken] = useState("");
   const [computerNotice, setComputerNotice] = useState("");
   const [pairingId, setPairingId] = useState(getComputerPairingId);
@@ -180,13 +172,9 @@ export default function Settings() {
             ? preferences.accent
             : getAccent();
         const nextDesign = DESIGN_OPTIONS.some((item) => item.value === preferences.design) ? preferences.design : getDesign();
-        const nextLanguageStyle = ["professional", "pidgin"].includes(preferences.language_style)
-          ? preferences.language_style
-          : "professional";
         setThemeChoice(nextTheme);
         setAccentChoice(nextAccent);
         setDesignChoice(nextDesign);
-        setLanguageStyle(nextLanguageStyle);
         setTheme(nextTheme);
         setAccent(nextAccent);
         setDesign(nextDesign);
@@ -223,21 +211,6 @@ export default function Settings() {
       .catch(() => setProviderStatus({ workers_ai: { status: "failed", error: "Provider status couldn't be loaded." } }));
   }, [accountStatus?.isAdmin]);
 
-  const loadAdminUsers = async (search = "") => {
-    if (!accountStatus?.isAdmin) return;
-    try {
-      const { users } = await api.admin.users(search);
-      setAdminUsers(users || []);
-      setAdminError("");
-    } catch (requestError) {
-      setAdminError(requestError.message || "Users couldn't be loaded.");
-    }
-  };
-
-  useEffect(() => {
-    if (accountStatus?.isAdmin) loadAdminUsers();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [accountStatus?.isAdmin]);
 
   useEffect(() => {
     api.settings.coder()
@@ -311,65 +284,6 @@ export default function Settings() {
       setPluginError(requestError.message || "Plugin couldn't be removed.");
     } finally {
       setPluginBusy("");
-    }
-  };
-
-  const toggleAdminMode = async () => {
-    const enabled = !accountStatus?.adminMode;
-    setAdminBusy("mode");
-    setAdminError("");
-    try {
-      await api.admin.setMode(enabled);
-      await checkUserAuth();
-      setAdminNotice(enabled ? "Admin mode is ON. Supreme power active." : "Admin mode is OFF.");
-      if (!enabled) { setAdminUsers([]); setAdminConversations([]); setAdminMessages([]); }
-    } catch (requestError) {
-      setAdminError(requestError.message || "Admin mode couldn't be changed.");
-    } finally { setAdminBusy(""); }
-  };
-
-  const viewUserChats = async (target) => {
-    setAdminBusy(`chats-${target.id}`);
-    setAdminError("");
-    setAdminMessages([]);
-    try {
-      const { conversations } = await api.admin.userConversations(target.id);
-      setAdminConversations(conversations || []);
-      setAdminChatTitle(`${target.name} · ${target.email}`);
-    } catch (requestError) {
-      setAdminError(requestError.message || "Chats couldn't be loaded.");
-    } finally { setAdminBusy(""); }
-  };
-
-  const viewConversation = async (conversation) => {
-    setAdminBusy(`conversation-${conversation.id}`);
-    setAdminError("");
-    try {
-      const { messages } = await api.admin.conversationMessages(conversation.id);
-      setAdminMessages(messages || []);
-      setAdminChatTitle(conversation.title || "Conversation");
-    } catch (requestError) {
-      setAdminError(requestError.message || "Messages couldn't be loaded.");
-    } finally { setAdminBusy(""); }
-  };
-
-  const changeUserBan = async (target) => {
-    const action = target.banned ? "unban" : "ban";
-    if (!window.confirm(`${action === "ban" ? "Ban" : "Unban"} ${target.email}?`)) return;
-    const reason = action === "ban" ? (window.prompt("Ban reason (optional). The user will see this.") || "") : "";
-    setAdminBusy(target.id);
-    setAdminNotice("");
-    setAdminError("");
-    try {
-      const { user: updated } = action === "ban"
-        ? await api.admin.banUser(target.id, reason)
-        : await api.admin.unbanUser(target.id);
-      setAdminUsers((current) => current.map((item) => item.id === updated.id ? updated : item));
-      setAdminNotice(action === "ban" ? `${updated.email} has been disabled.` : `${updated.email} has been unbanned.`);
-    } catch (requestError) {
-      setAdminError(requestError.message || "Admin action failed.");
-    } finally {
-      setAdminBusy("");
     }
   };
 
@@ -505,16 +419,6 @@ export default function Settings() {
       await api.settings.update({ design: next, appearance_version: APPEARANCE_VERSION });
     } catch (requestError) {
       setSettingsError(requestError.message || "Your design preference couldn't be saved.");
-    }
-  };
-
-  const chooseLanguageStyle = async (next) => {
-    setLanguageStyle(next);
-    setSettingsError("");
-    try {
-      await api.settings.update({ language_style: next });
-    } catch (requestError) {
-      setSettingsError(requestError.message || "Your language style couldn't be saved.");
     }
   };
 
@@ -660,29 +564,8 @@ export default function Settings() {
         </div>
       </Section>
 
-      <Section title="Language style" description="How Biz speaks.">
-        <div className="flex max-w-md gap-2">
-          {[{ value: "professional", label: "Professional" }, { value: "pidgin", label: "Pidgin" }].map(({ value, label }) => (
-            <button
-              key={value}
-              type="button"
-              aria-pressed={languageStyle === value}
-              onClick={() => chooseLanguageStyle(value)}
-              className={cn(
-                "rounded-xl border px-4 py-2.5 text-[13px] font-medium transition-colors",
-                languageStyle === value
-                  ? "border-primary/40 bg-primary/[0.07] text-foreground"
-                  : "border-border/80 text-muted-foreground hover:bg-accent hover:text-foreground",
-              )}
-            >
-              {label}
-            </button>
-          ))}
-        </div>
-        {settingsError && <p role="alert" className="mt-3 text-[12.5px] text-destructive">{settingsError}</p>}
-      </Section>
-
       <Section title="Appearance" description="Theme and accent.">
+        {settingsError && <p role="alert" className="mb-3 text-[12.5px] text-destructive">{settingsError}</p>}
         <div className="grid max-w-md grid-cols-3 gap-2">
           {THEMES.map(({ value, label, icon: Icon }) => {
             const active = theme === value;
@@ -841,84 +724,8 @@ export default function Settings() {
       </Section>
 
       {accountStatus?.isSupremeAdmin && (
-        <Section title="Supreme admin" description="Only alphatekxcompany@gmail.com can see this.">
-          <div className="max-w-xl space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border/70 p-3.5">
-              <div>
-                <p className="text-[13px] font-medium">Admin mode {accountStatus?.adminMode ? "ON" : "OFF"}</p>
-                <p className="mt-1 text-[11px] text-muted-foreground">{accountStatus?.adminMode ? "You can see Biz brain details, user chats, and ban accounts." : "Turn on to use supreme admin power."}</p>
-              </div>
-              <button type="button" disabled={Boolean(adminBusy)} onClick={toggleAdminMode} className="h-9 rounded-lg border border-border px-3 text-xs hover:bg-accent disabled:opacity-50">
-                {accountStatus?.adminMode ? "Turn OFF" : "Turn ON"}
-              </button>
-            </div>
-            {adminNotice && <p role="status" className="text-xs text-primary">{adminNotice}</p>}
-            {adminError && <p role="alert" className="text-xs text-destructive">{adminError}</p>}
-            {accountStatus?.adminMode && (<>
-
-            <div className="flex gap-2">
-              <input
-                value={adminSearch}
-                onChange={(event) => setAdminSearch(event.target.value)}
-                onKeyDown={(event) => { if (event.key === "Enter") loadAdminUsers(adminSearch); }}
-                placeholder="Search name or email"
-                aria-label="Search users"
-                className="h-10 min-w-0 flex-1 rounded-lg border border-border bg-background px-3 text-sm"
-              />
-              <button type="button" onClick={() => loadAdminUsers(adminSearch)} className="h-10 rounded-lg border border-border px-3 text-xs hover:bg-accent">Search</button>
-            </div>
-            {adminUsers.map((target) => (
-              <div key={target.id} className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border/70 p-3.5">
-                <div className="min-w-0">
-                  <p className="truncate text-[13px] font-medium">{target.name} {target.isAdmin && <span className="text-primary">· Supreme admin</span>}</p>
-                  <p className="truncate text-[11px] text-muted-foreground">{target.email}</p>
-                  <p className="mt-1 text-[11px] text-muted-foreground">
-                    {target.banned ? `Disabled${target.banReason ? ` · ${target.banReason}` : ""}` : "Active"}
-                  </p>
-                </div>
-                <div className="flex gap-2">
-                  <button type="button" disabled={Boolean(adminBusy)} onClick={() => viewUserChats(target)} className="inline-flex h-8 items-center rounded-lg border border-border px-2.5 text-xs hover:bg-accent disabled:opacity-50">View chats</button>
-                {!target.isAdmin && (
-                  <button
-                    type="button"
-                    disabled={Boolean(adminBusy)}
-                    onClick={() => changeUserBan(target)}
-                    className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-border px-2.5 text-xs hover:bg-accent disabled:opacity-50"
-                  >
-                    {adminBusy === target.id && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-                    {target.banned ? "Unban" : "Ban account"}
-                  </button>
-                )}
-                </div>
-              </div>
-            ))}
-            {adminUsers.length === 0 && <p className="text-xs text-muted-foreground">No users found.</p>}
-            {adminConversations.length > 0 && (
-              <div className="rounded-xl border border-border/70 p-3.5">
-                <p className="text-[13px] font-medium">{adminChatTitle}</p>
-                <div className="mt-2 space-y-2">
-                  {adminConversations.map((conversation) => (
-                    <button key={conversation.id} type="button" onClick={() => viewConversation(conversation)} className="block w-full rounded-lg border border-border/70 p-2.5 text-left hover:bg-accent">
-                      <span className="block truncate text-xs font-medium">{conversation.title || "Untitled chat"}</span>
-                      <span className="block truncate text-[11px] text-muted-foreground">{conversation.lastMessage || ""}</span>
-                    </button>
-                  ))}
-                </div>
-              </div>
-            )}
-            {adminMessages.length > 0 && (
-              <div className="max-h-[480px] space-y-2 overflow-y-auto rounded-xl border border-border/70 p-3.5">
-                <p className="text-[13px] font-medium">{adminChatTitle}</p>
-                {adminMessages.map((message) => (
-                  <div key={message.id} className="rounded-lg bg-muted/50 p-2.5">
-                    <p className="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">{message.role}</p>
-                    <p className="mt-1 whitespace-pre-wrap break-words text-xs">{message.content}</p>
-                  </div>
-                ))}
-              </div>
-            )}
-            </>)}
-          </div>
+        <Section title="Supreme admin" description="Your private Biz control room.">
+          <SupremeAdmin accountStatus={accountStatus} checkUserAuth={checkUserAuth} />
         </Section>
       )}
 

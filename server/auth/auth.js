@@ -1,4 +1,5 @@
 import { betterAuth } from 'better-auth'
+import { oAuthProxy } from 'better-auth/plugins'
 import { pool } from '../db/pool.js'
 import { config } from '../config.js'
 
@@ -26,6 +27,15 @@ export const auth = betterAuth({
     },
   },
   appName: 'Biz',
+  // Two production front doors (alphabiz.pages.dev + the original
+  // alphatekx-ai.pages.dev). Google's registered redirect URI stays on
+  // the original origin; the OAuth proxy hands the finished session
+  // back to whichever front door started sign-in, so the session
+  // cookie lands on the right domain. Production only: local dev must
+  // never proxy sign-in through the live site.
+  ...(config.isProduction
+    ? { plugins: [oAuthProxy({ productionURL: config.authUrl })] }
+    : {}),
   user: {
     additionalFields: {
       role: { type: 'string', required: false, defaultValue: 'user', input: false },

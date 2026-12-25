@@ -27,6 +27,7 @@ export async function executePlanGraph({
   attemptLimit = (task) => task.maxAttempts,
   initialReport = null,
   approvedTaskResult = null,
+  isReadOnlyToolTask = () => false,
 }) {
   const graph = validatePlanGraph(planGraph)
   if (typeof dispatch !== 'function') throw new TypeError('Plan execution requires a task dispatcher.')
@@ -108,13 +109,14 @@ export async function executePlanGraph({
       transition(state, 'failed')
       return
     }
+    const baseAttempts = state.attempts || 0
     for (let attempt = 1; attempt <= attemptsAllowed; attempt += 1) {
       if (signal?.aborted) {
         transition(state, 'interrupted')
         state.error = abortMessage(signal)
         return
       }
-      state.attempts = attempt
+      state.attempts = baseAttempts + attempt
       const dependencyOutputs = Object.fromEntries(task.dependencies.map((id) => [id, outputs.get(id)]))
       try {
         let result = await dispatch(task, {
@@ -216,6 +218,25 @@ export async function executePlanGraph({
     const readyModelTasks = ready.filter((task) => task.type !== 'tool')
     if (readyModelTasks.length) {
       await Promise.all(readyModelTasks.slice(0, maxParallel).map(runTask))
+      continue
+    }
+    // Independent read-only tool tasks (explore/search/read batches,
+    // multi-source research) run in parallel; anything state-changing
+    // or approval-gated stays strictly serial.
+    // Distinct tools only: same-tool parallels can race shared tool
+    // state (workspace scans, sessions) for no proven gain.
+    const seenToolIds = new Set()
+    const readyReadOnlyTools = ready.filter((task) => {
+      try {
+        if (isReadOnlyToolTask(task) !== true) return false
+      } catch { return false }
+      const toolId = task.requiredInputs?.find((input) => input.kind === 'tool_output')?.toolId || task.id
+      if (seenToolIds.has(toolId)) return false
+      seenToolIds.add(toolId)
+      return true
+    })
+    if (readyReadOnlyTools.length > 1) {
+      await Promise.all(readyReadOnlyTools.slice(0, maxParallel).map(runTask))
     } else {
       await runTask(ready[0])
     }

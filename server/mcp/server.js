@@ -7,6 +7,7 @@ import { executeTool } from '../tools/executor.js'
 import { getTool, listTools } from '../tools/registry.js'
 import { withUserMcpTools } from './registry.js'
 import { accountAccess, getAccountState } from '../auth/account.js'
+import { config } from '../config.js'
 
 export const MCP_PROTOCOL_VERSION = '2025-03-26'
 const EXPOSED_TOOL_IDS = Object.freeze([
@@ -276,7 +277,7 @@ async function handleMcpRequest({ request, userId, database, runToolCall, withUs
 }
 
 function isAllowedMcpOrigin(origin) {
-  if (origin === 'https://alphatekx-ai.pages.dev') return true
+  if (origin === 'https://alphabiz.pages.dev' || origin === 'https://alphatekx-ai.pages.dev' || config.trustedOrigins.includes(origin)) return true
   try {
     const parsed = new URL(origin)
     return ['http:', 'https:'].includes(parsed.protocol) &&

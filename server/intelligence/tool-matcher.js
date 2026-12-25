@@ -1,8 +1,29 @@
 const STOP_WORDS = new Set([
   'a', 'an', 'and', 'are', 'for', 'from', 'i', 'make', 'me', 'my', 'of', 'please',
-  'the', 'to', 'use', 'want', 'with', 'create', 'generate', 'make', 'build', 'find',
-  'check', 'send', 'write', 'get', 'do', 'can', 'could', 'would', 'it', 'this', 'that',
+  'the', 'to', 'use', 'want', 'with', 'do', 'can', 'could', 'would', 'it', 'this', 'that',
 ])
+
+const ACTION_VERBS = new Set([
+  'create', 'generate', 'make', 'build', 'find', 'check', 'send', 'write',
+  'get', 'read', 'list', 'delete', 'update', 'search', 'fetch', 'post',
+  'publish', 'upload', 'download', 'edit', 'remove', 'add', 'open', 'run',
+])
+
+const VERB_SYNONYMS = {
+  create: ['create', 'generate', 'make', 'build', 'produce', 'compose'],
+  generate: ['create', 'generate', 'make', 'build', 'produce', 'compose'],
+  make: ['create', 'generate', 'make', 'build', 'produce'],
+  build: ['create', 'generate', 'make', 'build'],
+  send: ['send', 'deliver'],
+  read: ['read', 'get', 'fetch', 'retrieve'],
+  get: ['get', 'read', 'fetch', 'retrieve'],
+  find: ['find', 'search', 'lookup'],
+  search: ['search', 'find', 'lookup'],
+  delete: ['delete', 'remove'],
+  remove: ['remove', 'delete'],
+  post: ['post', 'publish'],
+  publish: ['publish', 'post'],
+}
 
 const MEDIA_INTENTS = [
   { key: 'music', pattern: /\b(?:music|song|soundtrack|audio track)\b/i, terms: /\b(?:music|song|audio|soundtrack|track)\b/i },
@@ -19,11 +40,17 @@ export function matchToolsByIntent(message, tools = []) {
     const server = tokenize(tool.mcpServerName || '')
     const description = tokenize(tool.description || '')
     let score = 0
+    let objectScore = 0
     const evidence = []
     for (const term of terms) {
-      if (name.includes(term)) { score += 5; evidence.push(`name:${term}`) }
-      else if (server.includes(term)) { score += 4; evidence.push(`server:${term}`) }
-      else if (description.includes(term)) { score += 2; evidence.push(`description:${term}`) }
+      // Action verbs distinguish send vs read / create vs list, but a
+      // verb alone must never select a tool: they weigh less and the
+      // filter below requires a real object/server/description match.
+      const verb = ACTION_VERBS.has(term)
+      const synonyms = verb ? (VERB_SYNONYMS[term] || [term]) : [term]
+      if (synonyms.some((word) => name.includes(word))) { const w = verb ? 3 : 5; score += w; if (!verb) objectScore += w; evidence.push(`name:${term}`) }
+      else if (server.includes(term)) { score += 4; objectScore += 4; evidence.push(`server:${term}`) }
+      else if (synonyms.some((word) => description.includes(word))) { const w = verb ? 1 : 2; score += w; if (!verb) objectScore += w; evidence.push(`description:${term}`) }
     }
     for (const intent of MEDIA_INTENTS) {
       if (!intent.pattern.test(text)) continue
@@ -33,13 +60,15 @@ export function matchToolsByIntent(message, tools = []) {
         evidence.push(`media:${intent.key}`)
       }
     }
+    // Learned success is a tie-breaker only: it must never make an
+    // unrelated tool match a request with zero lexical evidence.
     const learnedSuccesses = Math.min(4, Math.max(0, Number(tool.learnedSuccesses) || 0))
-    if (learnedSuccesses) {
+    if (learnedSuccesses && objectScore > 0) {
       score += learnedSuccesses * 1.5
       evidence.push(`learned-success:${learnedSuccesses}`)
     }
-    return { tool, score, evidence: [...new Set(evidence)] }
-  }).filter((item) => item.score >= 4)
+    return { tool, score, objectScore, evidence: [...new Set(evidence)] }
+  }).filter((item) => item.score >= 4 && item.objectScore > 0)
     .sort((left, right) => right.score - left.score || left.tool.id.localeCompare(right.tool.id))
 
   if (!scores.length) return { matches: [], ambiguous: false, scores }
@@ -78,11 +107,11 @@ export function matchMediaToolsByIntent(mediaType, tools = []) {
 
     let score = 0
     const evidence = []
-    if (music && /music|audio/i.test(serverName)) { score += 100; evidence.push('server:music-audio') }
-    if (!music && /video|film/i.test(serverName)) { score += 100; evidence.push('server:video') }
+    if (music && /music|audio/i.test(serverName)) { score += 30; evidence.push('server:music-audio') }
+    if (!music && /video|film/i.test(serverName)) { score += 30; evidence.push('server:video') }
     if (/music|audio|song|soundtrack|track/i.test(toolName)) { score += 24; evidence.push('tool:music-audio') }
     if (/video|film|movie|clip|mp4/i.test(toolName)) { score += 24; evidence.push('tool:video') }
-    if (actionPattern.test(toolName) || actionPattern.test(compactName)) { score += 22; evidence.push('tool:generation-action') }
+    if (actionPattern.test(toolName) || actionPattern.test(compactName)) { score += 40; evidence.push('tool:generation-action') }
     if (mediaPattern.test(description)) { score += 8; evidence.push('description:media-type') }
     if (actionPattern.test(description)) { score += 6; evidence.push('description:generation-action') }
     if (/image|picture|photo/i.test(`${toolName} ${serverName}`)) { score -= 35; evidence.push('penalty:image-tool') }

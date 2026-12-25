@@ -359,6 +359,9 @@ export const api = {
     plan: () => request('/api/settings/plan'),
   },
   admin: {
+    overview: () => request('/api/admin/overview'),
+    cancelJob: (jobId) => request(`/api/admin/jobs/${encodeURIComponent(jobId)}/cancel`, { method: 'POST', body: {} }),
+    deleteConversation: (conversationId) => request(`/api/admin/conversations/${encodeURIComponent(conversationId)}`, { method: 'DELETE' }),
     users: (search = '') => request(`/api/admin/users${search ? `?search=${encodeURIComponent(search)}` : ''}`),
     banUser: (userId, reason = '') => request(`/api/admin/users/${encodeURIComponent(userId)}/ban`, { method: 'POST', body: { reason } }),
     unbanUser: (userId) => request(`/api/admin/users/${encodeURIComponent(userId)}/unban`, { method: 'POST', body: {} }),

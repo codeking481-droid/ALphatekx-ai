@@ -438,6 +438,7 @@ export async function replayRecipe({
       action,
       before: { url: observation.url, text: observation.text, scrollY: observation.scrollY },
       after,
+      element,
     })
     history.push({ action: action.action, label: element?.name, verified, note: verified ? 'recipe replay' : 'no visible change' })
     if (!verified) return stale(`step ${index + 1} (${description}) produced no verified change`)

@@ -8,6 +8,19 @@ const webOrigin = process.env.WEB_ORIGIN || (isProduction ? 'https://alphatekx-a
 const authUrl = process.env.BETTER_AUTH_URL || (
   isProduction ? 'https://alphatekx-ai.pages.dev' : `http://localhost:${process.env.PORT || 3001}`
 )
+// Biz is served from two production front doors: the simple alphabiz
+// home and the original alphatekx-ai home (kept as backup and as the
+// registered OAuth callback origin). Both must be trusted for CORS,
+// Better Auth, callback URLs, and the live-browser stream, or sign-in
+// from alphabiz fails with "Request origin is not allowed."
+const productionOrigins = isProduction
+  ? ['https://alphabiz.pages.dev', 'https://alphatekx-ai.pages.dev']
+  : []
+const extraTrustedOrigins = String(process.env.TRUSTED_ORIGINS || '')
+  .split(',')
+  .map((value) => value.trim())
+  .filter(Boolean)
+  .map((value) => new URL(value).origin)
 
 export const config = {
   nodeEnv: process.env.NODE_ENV || 'development',
@@ -17,7 +30,7 @@ export const config = {
   // the public door. Set HOST=0.0.0.0 only deliberately.
   host: (process.env.HOST || '127.0.0.1').trim() || '127.0.0.1',
   webOrigin: new URL(webOrigin).origin,
-  trustedOrigins: [...new Set([new URL(webOrigin).origin, new URL(authUrl).origin])],
+  trustedOrigins: [...new Set([new URL(webOrigin).origin, new URL(authUrl).origin, ...productionOrigins, ...extraTrustedOrigins])],
   databaseUrl: process.env.DATABASE_URL,
   authSecret: process.env.BETTER_AUTH_SECRET,
   authUrl,
